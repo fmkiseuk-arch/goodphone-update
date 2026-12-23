@@ -184,12 +184,10 @@ function bright({ w, h, px }, x, y) {
   return top + (low - top) * (yy - yi);
 }
 
-/** 줄에서 0 <= from + i × step <= last인 i들(0 ~ n-1)의 처음과 끝(끝은 안 들어요). */
-function insideOf(from, step, last, n) {
-  if (Math.abs(step) < 1e-9) return from >= 0 && from <= last ? [0, n] : [0, 0];
-  const ends = [-from / step, (last - from) / step].sort((p, q) => p - q);
-  return [Math.min(n, Math.max(0, Math.ceil(ends[0]))), Math.min(n, Math.max(0, Math.floor(ends[1]) + 1))];
-}
+/** 줄에서 0 <= from + i × step <= last인 첫 i(0 ~ n). */
+const firstIn = (from, step, last, n) => (Math.abs(step) < 1e-9 ? 0 : Math.min(n, Math.max(0, Math.ceil((step > 0 ? -from : last - from) / step))) | 0);
+/** 그런 마지막 i의 다음. */
+const pastIn = (from, step, last, n) => (Math.abs(step) < 1e-9 ? (from >= 0 && from <= last ? n : 0) : Math.min(n, Math.max(0, Math.floor((step > 0 ? last - from : -from) / step) + 1)) | 0);
 
 /**
  * 볼 자리를 떠내요. back은 떠낸 그림의 점을 사진의 점으로 되돌려요. 돌리기와 키우기를 한 번에 해요(두 번 하면 가는 줄이 뭉개져요). reach를 주면
@@ -208,41 +206,43 @@ export function lift(img, { cx, cy, w, h, deg, scale, tall = scale, rows = 1 }, 
     return { img: { w: W, h: H, px }, back: (x, y) => [x + x0, y + y0] };
   }
   if (deg === 0 && scale === 1 && tall === 1 && rows === 1 && w === img.w && h === img.h) return { img: sharpen(img, reach), back: (x, y) => [x, y] };
-  const { w: iw, px: from } = img;
+  const { w: iw, h: ih, px: from } = img;
   const [cos, sin] = [Math.cos(deg * RAD), Math.sin(deg * RAD)];
   const [c, s] = [cos / scale, sin / scale];
-  // 자리는 픽셀의 65,536분의 1까지, 밝기는 256배 한 정수로 셈해요.
-  const [dx, dy] = [Math.round(c * 65536), Math.round(s * 65536)];
+  // 자리는 픽셀의 65,536분의 1까지, 밝기는 256배 한 정수로 셈해요. 자리는 사진의 모서리가 아니라 볼 자리의 가운데부터 세요: 세로로 3만 픽셀이 넘는 긴 캡처는
+  // 모서리부터 세면 정수가 넘쳐요.
+  const [ox, oy] = [Math.floor(cx), Math.floor(cy)];
+  const mid = oy * iw + ox;
+  const dx = Math.round(c * 65536) | 0;
+  const dy = Math.round(s * 65536) | 0;
   const line = new Int32Array(W);
-  const share = Math.round(1024 / rows);
+  const share = Math.round(1024 / rows) | 0;
   for (let j = 0; j < H; j += 1) {
     if (rows > 1) line.fill(0);
     for (let k = 0; k < rows; k += 1) {
       const v = (j + (k + 0.5) / rows - H / 2) / tall;
       const x = cx + (0.5 - W / 2) * c - v * sin - 0.5;
       const y = cy + (0.5 - W / 2) * s + v * cos - 0.5;
-      const [a0, a1] = insideOf(x, c, iw - 1.01, W);
-      const [b0, b1] = insideOf(y, s, img.h - 1.01, W);
-      const start = Math.max(a0, b0);
-      const stop = Math.max(start, Math.min(a1, b1));
+      const start = Math.max(firstIn(x, c, iw - 1.01, W), firstIn(y, s, ih - 1.01, W)) | 0;
+      const stop = Math.max(start, Math.min(pastIn(x, c, iw - 1.01, W), pastIn(y, s, ih - 1.01, W))) | 0;
       const keep = rows > 1 ? 1 : 0; // 한 줄뿐이면 앞 줄의 값을 지우지 않고 덮어써요.
       for (let i = 0; i < start; i += 1) line[i] = line[i] * keep + bright(img, x + i * c, y + i * s) * 256;
-      let X = Math.round((x + start * c) * 65536);
-      let Y = Math.round((y + start * s) * 65536);
+      let X = Math.round((x - ox + start * c) * 65536) | 0;
+      let Y = Math.round((y - oy + start * s) * 65536) | 0;
       if (keep && Math.abs(sin) < 0.5) {
         // 여러 줄을 평균 낼 때는 읽는 쪽으로만 이어도 돼요(막대는 다른 쪽으로 똑같아요). 절반만 읽어서 두 배 빨라요.
-        for (let i = start; i < stop; i += 1, X += dx, Y += dy) {
-          const p = Math.imul((Y + 32768) >> 16, iw) + (X >> 16);
+        for (let i = start; i < stop; i += 1, X = (X + dx) | 0, Y = (Y + dy) | 0) {
+          const p = mid + Math.imul((Y + 32768) >> 16, iw) + (X >> 16);
           line[i] += (from[p] << 8) + Math.imul(from[p + 1] - from[p], (X >> 8) & 255);
         }
       } else if (keep && Math.abs(cos) < 0.5) {
-        for (let i = start; i < stop; i += 1, X += dx, Y += dy) {
-          const p = Math.imul(Y >> 16, iw) + ((X + 32768) >> 16);
+        for (let i = start; i < stop; i += 1, X = (X + dx) | 0, Y = (Y + dy) | 0) {
+          const p = mid + Math.imul(Y >> 16, iw) + ((X + 32768) >> 16);
           line[i] += (from[p] << 8) + Math.imul(from[p + iw] - from[p], (Y >> 8) & 255);
         }
       } else {
-        for (let i = start; i < stop; i += 1, X += dx, Y += dy) {
-          const p = Math.imul(Y >> 16, iw) + (X >> 16);
+        for (let i = start; i < stop; i += 1, X = (X + dx) | 0, Y = (Y + dy) | 0) {
+          const p = mid + Math.imul(Y >> 16, iw) + (X >> 16);
           const fx = (X >> 8) & 255;
           const top = (from[p] << 8) + Math.imul(from[p + 1] - from[p], fx);
           const low = (from[p + iw] << 8) + Math.imul(from[p + iw + 1] - from[p + iw], fx);
@@ -412,10 +412,14 @@ function tiltLeft({ w: iw, h: ih, px }, { cx, cy, w, h, deg }, cross) {
   const c = Math.cos(deg * RAD);
   const s = Math.sin(deg * RAD);
   const step = Math.max(1, Math.sqrt((w * h) / 12000));
-  const [cc, ss] = [Math.round(c * 65536), Math.round(s * 65536)];
-  /** 65,536배 한 자리의 밝기. 사진 안쪽만 봐요. */
+  const cc = Math.round(c * 65536) | 0;
+  const ss = Math.round(s * 65536) | 0;
+  const many = Math.ceil(w / step);
+  const [ox, oy] = [Math.floor(cx), Math.floor(cy)];
+  const mid = oy * iw + ox;
+  /** [ox, oy]부터 65,536배 한 자리의 밝기(lift처럼). 사진 안쪽만 봐요. */
   const dot = (x, y) => {
-    const p = Math.imul(y >> 16, iw) + (x >> 16);
+    const p = mid + Math.imul(y >> 16, iw) + (x >> 16);
     const fx = (x >> 8) & 255;
     const top = (px[p] << 8) + Math.imul(px[p + 1] - px[p], fx);
     const low = (px[p + iw] << 8) + Math.imul(px[p + iw + 1] - px[p + iw], fx);
@@ -425,12 +429,13 @@ function tiltLeft({ w: iw, h: ih, px }, { cx, cy, w, h, deg }, cross) {
   for (let v = -h / 2; v < h / 2; v += step) {
     const [x0, y0] = [cx - v * s, cy + v * c];
     // 둘레의 네 점까지 사진 안에 드는 곳만 봐요.
-    const [a0, a1] = insideOf(x0 - (w / 2) * c - 1, step * c, iw - 3.01, Math.ceil(w / step));
-    const [b0, b1] = insideOf(y0 - (w / 2) * s - 1, step * s, ih - 3.01, Math.ceil(w / step));
-    for (let i = Math.max(a0, b0); i < Math.min(a1, b1); i += 1) {
+    const [xa, ya] = [x0 - (w / 2) * c - 1, y0 - (w / 2) * s - 1];
+    const start = Math.max(firstIn(xa, step * c, iw - 3.01, many), firstIn(ya, step * s, ih - 3.01, many)) | 0;
+    const stop = Math.min(pastIn(xa, step * c, iw - 3.01, many), pastIn(ya, step * s, ih - 3.01, many)) | 0;
+    for (let i = start; i < stop; i += 1) {
       const u = i * step - w / 2;
-      const x = Math.round((x0 + u * c) * 65536);
-      const y = Math.round((y0 + u * s) * 65536);
+      const x = Math.round((x0 - ox + u * c) * 65536) | 0;
+      const y = Math.round((y0 - oy + u * s) * 65536) | 0;
       const gx = (dot(x + cc, y + ss) - dot(x - cc, y - ss)) / 256;
       const gy = (dot(x - ss, y + cc) - dot(x + ss, y - cc)) / 256;
       const all = gx * gx + gy * gy;
@@ -1236,35 +1241,36 @@ const inView = ({ cx, cy, w, h, deg }, x, y) => {
   return Math.abs((x - cx) * c + (y - cy) * s) <= w / 2 && Math.abs((y - cy) * c - (x - cx) * s) <= h / 2;
 };
 /**
- * 라벨을 세워 보는 [더 돌리는 도, 배율, 아래로 옮기는 픽셀]들. 막대가 굵으면(세 픽셀쯤) 안 키우는 쪽이, 가늘면 키우는 쪽이 흐린 막대를 더 잘 봐요. 잰
- * 기울기가 1 ~ 2도쯤 틀릴 수도 있고 많이 흐린 사진은 줄마다 읽히다 말다 해서, 작은 라벨부터 LABELS_MAX(픽셀)까지는 조금씩 돌리고 옮겨서도 봐요.
+ * 라벨을 세워 보는 [더 돌리는 도, 배율, 아래로 옮기는 픽셀]들. 막대가 굵으면(세 픽셀쯤) 안 키우는 쪽이, 가늘면 키우는 쪽이 흐린 막대를 더 잘 봐요.
  */
-const LABEL_LOOKS = [[0, 1]];
-const MORE_LOOKS = [[0, 2], [2, 3], [-2, 2], [1, 1], [-1, 1], [0, 1, 1], [0, 1, -1]];
+const LABEL_LOOKS = [[0, 1], [0, 2]];
+/** 잰 기울기가 1 ~ 2도쯤 틀릴 수도 있고 많이 흐린 사진은 줄마다 읽히다 말다 해서, 바코드가 있는 라벨은 조금씩 돌리고 옮겨서도 봐요. */
+const MORE_LOOKS = [[2, 3], [-2, 2], [1, 1], [-1, 1], [0, 1, 1], [0, 1, -1]];
+/** 그렇게까지 보는 라벨의 넓이(픽셀)를 다 더한 한도. 작은 라벨부터 봐요. */
 const LABELS_MAX = 4e6;
 /**
- * 덜 읽힌 라벨들을 세워서 볼 자리들. strips는 사진에서 찾은 막대 줄들이고, views는 사진을 k분의 1로 줄인 그림의 자리예요. 막대 줄이 하나도 없는 곳은
- * 글씨뿐이라 안 봐요. 표가 찍힌 종이 위에서는 종이의 가로줄 때문에 라벨이 90도 돌아간 것으로 재지기도 해서, 막대 줄이 더 많이 가리키는 쪽을
- * 가로로 봐요.
+ * 덜 읽힌 라벨들을 세워서 볼 자리들: [{ view, first, more }], 작은 것부터. strips는 사진에서 찾은 막대 줄들이고, views는 사진을 k분의 1로 줄인 그림의
+ * 자리예요. 막대 줄이 하나도 없는 곳은 글씨뿐이라 안 봐요. 표가 찍힌 종이 위에서는 종이의 가로줄 때문에 라벨이 90도 돌아간 것으로 재지기도 해서, 막대
+ * 줄이 더 많이 가리키는 쪽을 가로로 봐요.
  */
 export function labelViews(views, strips, k) {
-  let left = LABELS_MAX;
   const inside = view => strips.filter(b => inView(view, b.cx / k, b.cy / k));
-  return views.map(view => ({ view, mine: inside(view) })).filter(({ mine }) => mine.length).sort((p, q) => p.view.w * p.view.h - q.view.w * q.view.h).flatMap(({ view, mine }) => {
+  return views.map(view => ({ view, mine: inside(view) })).filter(({ mine }) => mine.length).sort((p, q) => p.view.w * p.view.h - q.view.w * q.view.h).map(({ view, mine }) => {
     const across = mine.reduce((sum, b) => sum + (apart(b.deg, view.deg, 180) > 45 ? b.w : -b.w), 0);
     const { cx, cy, w, h, deg } = across > 0 ? { ...view, w: view.h, h: view.w, deg: view.deg - 90 } : view;
     const [c, s] = [Math.cos(deg * RAD), Math.sin(deg * RAD)];
-    left -= w * h;
-    return [...LABEL_LOOKS, ...(left >= 0 ? MORE_LOOKS : [])].map(([turn, scale, down = 0]) => thin({ cx: cx - down * s, cy: cy + down * c, w, h, deg: deg + turn, turn }, scale));
+    const [first, more] = [LABEL_LOOKS, MORE_LOOKS].map(looks => looks.map(([turn, scale, down = 0]) => thin({ cx: cx - down * s, cy: cy + down * c, w, h, deg: deg + turn, turn }, scale)));
+    return { view, first, more };
   });
 }
 /** 이만큼 한쪽으로만 서 있으면 글씨가 아니라 막대예요. */
 const SURE_BAR = 0.8;
-/** 다 읽은 라벨인지: 번호와 상품 바코드가 둘 다 읽혔고, 막대가 뚜렷이 보이는데 못 읽은 줄이 없어요. view는 사진을 k분의 1로 줄인 그림의 자리예요. */
+/** view 안에 막대가 뚜렷이 보이는데 못 읽은 줄이 있는지. view는 사진을 k분의 1로 줄인 그림의 자리예요. */
+const hasUnread = (view, k, read, bars) => bars.some(b => b.clear > SURE_BAR && b.w > 3 * b.h && inView(view, b.cx / k, b.cy / k) && !read.some(f => onBar({ x: b.cx, y: b.cy }, f.way, b.h)));
+/** 다 읽은 라벨인지: 번호와 상품 바코드가 둘 다 읽혔고, 못 읽은 줄이 없어요. */
 function isDone(view, k, read, bars) {
-  const [products, numbers] = [true, false].map(want => read.filter(f => isProduct(f) === want && inView(view, f.way.x / k, f.way.y / k)));
-  const unread = b => b.clear > SURE_BAR && b.w > 3 * b.h && inView(view, b.cx / k, b.cy / k) && ![...products, ...numbers].some(f => onBar({ x: b.cx, y: b.cy }, f.way, b.h));
-  return products.length > 0 && numbers.length > 0 && !bars.some(unread);
+  const [products, numbers] = [true, false].map(want => read.some(f => isProduct(f) === want && inView(view, f.way.x / k, f.way.y / k)));
+  return products && numbers && !hasUnread(view, k, read, bars);
 }
 /** 막대 줄 하나를 보는 자리. 시작과 끝 막대는 덩어리에서 빠졌을 수 있어서 양옆을 넉넉히 봐요. */
 const stripView = ({ cx, cy, w, h, deg }) => thin({ cx, cy, w: w + 60, h: h + 6, deg });
@@ -1331,11 +1337,19 @@ export async function readLuma(img, decode) {
   // 라벨을 통째로 세워 보는 것은 아직 덜 읽힌 라벨만이에요. 또렷한 사진은 여기서 거의 다 빠져요.
   const read = sure(reads, check);
   const bars = strips.filter(b => b.k === 1);
+  let left = LABELS_MAX;
   for (const [from, k] of [[even, 1], [evenHalf, 2]]) {
-    const views = labelViews(tiltViews(from).filter(view => !isDone(view, k, read, bars)), strips, k);
-    await look(from, views, ['level'], { crisp: true, k, level: 1 });
+    const labels = labelViews(tiltViews(from).filter(view => !isDone(view, k, read, bars)), strips, k);
+    for (const { view, first, more } of labels) {
+      const how = { crisp: true, k, level: 1 };
+      const got = await look(from, first, ['level'], how);
+      // 하나도 안 읽히고 뚜렷한 막대 줄도 없으면 대개 글씨뿐이에요. 줄인 그림에서 더 봐서 읽히는 것은 거의 없어요.
+      if (k > 1 || (!got.length && !hasUnread(view, k, read, bars))) continue;
+      left -= view.w * view.h;
+      if (left >= 0) await look(from, more, ['level'], how);
+    }
     // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 덜 읽힌 라벨이 있을 때만 한 번 더 봐요.
-    if (k === 1 && views.length) await look(even, [whole], ['squares'], { crisp: true });
+    if (k === 1 && labels.length) await look(even, [whole], ['squares'], { crisp: true });
   }
 
   // 라벨은 보이는데 번호나 상품 바코드 가운데 한쪽만 읽혔으면, 읽힌 것이 누운 대로 그 둘레만 조금씩 달리 세워 한 번 더 봐요. 네모도 거기서는

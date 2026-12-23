@@ -183,6 +183,21 @@ test('떠내기: 그대로 떠내면 같은 픽셀이고, 돌리고 키워도 �
   }
 });
 
+test('아주 긴 캡처(세로 4만 픽셀)의 맨 아래에서도 자리가 어긋나지 않아요', () => {
+  const small = D.paper(600, 700);
+  labelOn(small, 300, 350, 5, 2.2);
+  const far = 39000;
+  const long = { w: 600, h: far + 700, px: new Uint8Array(600 * (far + 700)).fill(255) };
+  long.px.set(small.px, 600 * far);
+  for (const how of [{ deg: 5, scale: 2, tall: 1 / 3, rows: 3 }, { deg: 95, scale: 1, tall: 1 / 3, rows: 3 }, { deg: 50, scale: 2, tall: 1 / 3, rows: 3 }, { deg: 0, scale: 2 }]) {
+    const view = { cx: 300, cy: 350, w: 400, h: 300, ...how };
+    const [there, here] = [M.lift(long, { ...view, cy: 350 + far }, 3), M.lift(small, view, 3)].map(({ img }) => img);
+    assert.ok(there.w === here.w && Buffer.compare(there.px, here.px) === 0, `${how.deg}도`);
+  }
+  const at = spots => spots.map(({ cx, cy, deg }) => [cx, cy, deg].map(v => Math.round(v * 10)));
+  assert.deepEqual(at(M.barsIn(long).map(b => ({ ...b, cy: b.cy - far }))), at(M.barsIn(small)));
+});
+
 test('떠내기: 막대만 읽을 자리는 세로만 3분의 1로 줄여도 되돌린 자리가 맞고, 줄이는 세 줄은 평균을 내요', () => {
   const dot = { w: 240, h: 200, px: new Uint8Array(240 * 200).fill(230) };
   for (let y = 74; y < 86; y += 1) for (let x = 144; x < 156; x += 1) dot.px[y * 240 + x] = 0;
@@ -888,6 +903,11 @@ test('다 읽힌 라벨은 다시 세워 보지 않고, 번호나 상품 바코�
     assert.equal(some.codes.length, 3);
     assert.ok(some.times('level') > all.times('level'), `${missing.raw}을 못 읽었을 때 ${some.times('level')}번`);
   }
+  // 상품 바코드는 높아서 뚜렷한 막대 줄로는 안 쳐요. 그래도 안 읽혔으면 라벨을 세워 보고, 그다음 번호의 둘레도 일곱 번까지 봐요.
+  const two = D.paper(1500, 1300);
+  const label = D.label(230, 120).bars('SQW3RT5YU8P', D.code128('SQW3RT5YU8P'), 20, 12, 14).bars('8806097679431', D.ean13('8806097679431'), 20, 45, 60);
+  const both = D.paste(two, label, { cx: 750, cy: 650, unit: 2.5, n: 2 });
+  assert.ok((await readWith(two, both.slice(0, 1))).times('level') > (await readWith(two, both)).times('level') + 7);
 });
 
 test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 찾고, 상품 바코드만 읽혔으면 그 둘레에서도 찾아요', async () => {
@@ -899,23 +919,44 @@ test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 �
   assert.deepEqual(await squares(marks.filter(m => m.raw.length === 13)), [true, true, false]);
 });
 
-test('덜 읽힌 라벨을 세워 보는 자리: 막대 줄이 가리키는 쪽을 가로로 보고, 막대 줄이 없으면 안 보고, 작은 라벨부터 여러 크기로 봐요', () => {
+test('덜 읽힌 라벨을 세워 보는 자리: 막대 줄이 가리키는 쪽을 가로로 보고, 막대 줄이 없으면 안 보고, 작은 라벨부터예요', () => {
   const strip = (cx, cy, deg) => ({ cx, cy, w: 400, h: 30, deg });
+  const looks = (views, strips, k) => M.labelViews(views, strips, k).flatMap(({ first, more }) => [...first, ...more]);
   // 종이의 가로줄 때문에 90도 돌아간 것으로 재진 라벨(300 × 900). 막대만 보는 엔진은 누운 막대를 못 읽어요.
   const turned = { cx: 500, cy: 400, w: 300, h: 900, deg: 92, scale: 1 };
-  for (const look of M.labelViews([turned], [strip(480, 390, 1), strip(520, 420, 3)], 1)) {
+  assert.ok(looks([turned], [strip(480, 390, 1), strip(520, 420, 3)], 1).length > 2);
+  for (const look of looks([turned], [strip(480, 390, 1), strip(520, 420, 3)], 1)) {
     assert.deepEqual([look.w, look.h], [900, 300]);
     near(look.deg, 2, 2.01);
   }
-  assert.ok(M.labelViews([turned], [strip(480, 390, 88)], 1).every(look => look.w === 300 && Math.abs(look.deg - 92) < 2.01));
+  assert.ok(looks([turned], [strip(480, 390, 88)], 1).every(look => look.w === 300 && Math.abs(look.deg - 92) < 2.01));
   assert.deepEqual(M.labelViews([turned], [strip(1500, 390, 1)], 1), []);
   // 반으로 줄인 그림의 자리면 줄의 자리도 반으로 봐요.
-  assert.equal(M.labelViews([turned], [strip(1000, 800, 1)], 2)[0].w, 900);
-  // 시간에 끝이 있게, 큰 자리(여기서는 600만 픽셀)는 한 번만 봐요.
-  const [large, small] = [{ cx: 1500, cy: 1000, w: 3000, h: 2000, deg: 0 }, { cx: 1500, cy: 1000, w: 700, h: 500, deg: 0 }];
-  const looks = M.labelViews([large, small], [strip(1500, 1000, 0)], 1);
-  assert.ok(looks.filter(look => look.w === 700).length > 5);
-  assert.equal(looks.filter(look => look.w === 3000).length, 1);
+  assert.equal(looks([turned], [strip(1000, 800, 1)], 2)[0].w, 900);
+  const [large, small] = [3000, 700].map(w => ({ cx: 1500, cy: 1000, w, h: 500, deg: 0 }));
+  assert.deepEqual(M.labelViews([large, small], [strip(1500, 1000, 0)], 1).map(({ view }) => view.w), [700, 3000]);
+});
+
+test('덜 읽힌 라벨은 두 번씩만 보고, 거기서 무엇이든 읽혔거나 뚜렷한 막대 줄이 남은 라벨만 조금씩 돌려 가며 더 봐요', async () => {
+  const looksOf = async (value, tall, answer = []) => {
+    const img = D.paper(1500, 1300);
+    D.paste(img, D.label(230, 100).bars(value, value.length === 13 ? D.ean13(value) : D.code128(value), 20, 20, tall), { cx: 750, cy: 650, unit: 2.5, n: 2 });
+    const even = M.evenLight(img);
+    const labels = M.labelViews(M.tiltViews(even), M.barsIn(even), 1);
+    assert.ok(labels.length > 0);
+    const sizes = new Set(labels.flatMap(({ first, more }) => [...first, ...more]).map(v => `${Math.round(v.w * v.scale)} ${Math.round(v.h / 3)}`));
+    let looks = 0;
+    await M.readLuma(img, ({ w, h }, what) => {
+      if (what !== 'level' || !sizes.has(`${w} ${h}`)) return [];
+      looks += 1;
+      return answer;
+    });
+    return looks / labels.length;
+  };
+  // 상품 바코드 하나: 막대 줄은 있지만 높아서 뚜렷한 번호 줄로는 안 쳐요.
+  assert.equal(await looksOf('8806097679431', 60), 2);
+  assert.equal(await looksOf('8806097679431', 60, [{ raw: 'GPTEST0001', format: 'Code128', quad: [[20, 20], [200, 20], [200, 40], [20, 40]] }]), 8);
+  assert.equal(await looksOf('SQW3RT5YU8P', 14), 8);
 });
 
 test('네모는 그림마다 보지 않아요: 통째로 한 번, 작은 사진은 2배로 한 번 더, 검은 바탕의 흰 네모는 반으로 줄여서', async () => {
