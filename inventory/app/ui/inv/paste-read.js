@@ -622,7 +622,7 @@ const EACH = (() => {
 const EACH_FEW = /^\s*(?:각\s)?(\d{1,3}|[한두세네])\s?(?:대|개|폰|건|EA)\s?에\s?[)\]]?\s?[1-9]\d{4}00$/i;
 const EACH_WORD = /^(?:(?:\d{1,3}|[한두세네각])?(?:대|개|폰|건|EA|기기|단말기?))?(?:당|마다)[은는이가]?$/i;
 // 비고 칸에 적은 원가. 직원 화면에 보이면 안 돼요
-const COST_NOTE = /(?:입고가|매입가?|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d{1,4}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d[\d,.]{3,10}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))\s?원?/g;
+const COST_NOTE = /(?:입고가|매입가|매입(?!\s?[:=]?\s?(?:(?:20)?\d\d[-./]\d{1,2}[-./]\d{1,2}(?!\d)|(?:0?[1-9]|1[0-2])[./](?:0?[1-9]|[12]\d|3[01])(?![\d.,]|\s?만)))|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d{1,4}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d[\d,.]{3,10}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))\s?원?/g;
 // 지금 여기 없는 폰을 말하는 글(품절이에요 · 다음주 입고 예정). 값을 같이 적은 단가 줄은 아니에요
 const AWAY = /없(?:어|습|네|다|는|고)|품절|부족|예정|미입고|미도착|다음\s?(?:주|달|번)|내일|모레|언제|문의|주문\s?(?:할|하|드|해)|올랐|내렸|인상|인하|(?:가격|단가|시세|정산)(?!\s?:?\s?\d)|남았|때문|연락|늦/;
 // 입고할 폰이 아닐 수 있는 말. 저절로 빼지 않고 물어요
@@ -876,6 +876,11 @@ const isPart = (xs) => xs.length > 0 && xs.length <= 6 && xs.every((x) => x.c ==
 /** 조각들 → 이름 글. 붙여 쓴 것은 붙여 쓴 대로예요. */
 const textOf = (xs, max = NAME_MAX) => xs.reduce((s, x, i) => s + (i ? (x.at && x.of === xs[i - 1].of && x.at === xs[i - 1].at + 1 ? x.pre : ' ') : '') + x.text, '').slice(0, max).trim();
 /** 견줄 때의 색 · 용량 글(256 · 256GB · 256기가는 같아요). */
+/** 줄표로 끊어 적은 일련번호(GPTEST-0001). SM- · EP-처럼 두 글자로 시작하는 것은 제품 코드이고, 떼어도 모델 말이면(S26-256-BLUE) 아니에요. */
+const isDashed = (x) => {
+  const v = isName(x) && /^(?!SM|[A-Z]{2}-)[A-Z0-9]+(?:-[A-Z0-9]+)+$/i.test(x.text) ? squeeze(x.text) : '';
+  return v.length === 10 && mixed(v) && !modelLike(v);
+};
 const plainOf = (x) => (hasCap(x) ? x.text.replace(/테라/, 'T').replace(/(?:GB?|B|기가)$/i, '') : squeeze(x.text));
 /** 모델 줄의 낱말에서 새로 적힌 것(색이면 색, 용량이면 용량)만 바꿔요. */
 const recolour = (base, part) => {
@@ -1174,6 +1179,8 @@ function finish({ words, units, sheet, under, titled }) {
   const vague = titled && units.length > 0 && xs.every((x) => x.c === 'W' || x.c === 'O' || x.c === 'N') && xs.some((x) => x.c === 'W' && HANGUL.test(x.text));
   const spot = (x) => vague || BOXED.test(x.text) || (under && SPOT.test(x.text) && !xs.some(hasCap));
   let state = false;
+  // 상태 A · 등급 B · 외관 S: 갤럭시의 A · S가 아니라 폰의 상태예요
+  xs = xs.map((x, i, all) => (i && /^[SABC]$/i.test(x.text) && /^(?:상태|등급|외관|컨디션)$/.test(all[i - 1].text) ? { ...x, c: 'N' } : x));
   xs = xs.map((x) => (x.c === 'W' ? { ...x, c: spot(x) ? 'N' : maybe ? 'M' : 'O' } : x.c === 'O' && ((state = state || STATE.test(x.text)) || STORE.test(x.text) || PLAIN.test(x.text)) ? { ...x, c: 'N', state } : x));
   const known = xs.filter((x) => x.c !== 'O' && x.c !== 'N');
   const alien = xs.some((x) => x.c === 'O' && STRANGER.test(x.text));
@@ -1211,7 +1218,7 @@ function finish({ words, units, sheet, under, titled }) {
   };
   const asked = words.some((w) => w.k === 'ask');
   const nets = [...new Set(words.filter((w) => w.k === 'carrier').map((w) => w.carrier))]; // 다른 통신사가 둘이면 어느 것인지 몰라요
-  const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1));
+  const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1)) || (!units.length && words.some(isDashed));
   return {
     units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess || w.apart) ? ['ask'] : []), ...(vague ? ['above'] : [])] })),
     name, text, model, part, novel, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
@@ -3096,10 +3103,10 @@ const CARD = /^\d{4}([\s-])\d{4}\1\d{4}\1\d{4}$/;
 // 뒤에 아무 글자나 붙이면 '강원○' · '전라○' 같은 이름이 주소에 들어가요
 const REGION = '(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주)(?:(?:특별|광역)?(?:자치)?[시도]|[남북]도)?(?:[가-힣]{1,5}[시군구])?';
 // 도 이름 없이 시작하는 주소(○○시 · ○○구). '다시' · '친구'는 아니에요
-const TOWN = '(?!(?:다|혹|역|잠|즉|임|반드|일|몇|동|무|상)시|(?:친|가|입|출|야|농|축|공|도|요|연|지|누|복|기|용)구)[가-힣]{1,5}[시군구]';
+const TOWN = '(?!(?:다|혹|역|잠|즉|임|반드|일|몇|동|무|상|갤럭)시|(?:친|가|입|출|야|농|축|공|도|요|연|지|누|복|기|용)구)[가-힣]{1,5}[시군구]';
 const PLACE_END = '(?=번?가?길|번지|[동호층]|[\\s,()/|;\\uE000-\\uF8FF]|입니다|이에요|$)';
 // 길 이름 · 동 이름 뒤에 번지 숫자가 있어야 주소예요
-const ADDRESS = new RegExp(`(?<![\\d가-힣])(?:\\(?\\d{5}\\)?[\\s,]{1,2})?(?:${REGION}|${TOWN})\\s[^\\uE000-\\uF8FF|\\t]{0,40}?(?:[가-힣\\d]{1,12}(?:로|길|동|리|읍|면|가)\\s?(?:산|지하)?\\s?\\d{1,5}(?:-\\d{1,5}){0,3}${PLACE_END}|\\d{1,5}\\s?(?:동|호|층|번지|단지)(?![가-힣]))`);
+const ADDRESS = new RegExp(`(?<![\\d가-힣])(?:\\(?\\d{5}\\)?[\\s,]{1,2})?(?:${REGION}|${TOWN})\\s[^\\uE000-\\uF8FF|\\t]{0,40}?(?:[가-힣\\d]{1,12}(?:로|길|동|(?<!배터|모서|테두)리|읍|면|가)\\s?(?:산|지하)?\\s?\\d{1,5}(?:-\\d{1,5}){0,3}${PLACE_END}|\\d{1,5}\\s?(?:동|호|층|번지|단지)(?![가-힣]))`);
 const MORE_LINE = /^(?:[가-힣A-Za-z0-9]{1,12}\s?){0,3}?(?:지하\s?)?[A-Za-z가-하]?\d{1,5}(?:-\d{1,5})?\s?(?:동|호실?|층|단지)(?:[\s,(].{0,30})?$/; // 주소의 둘째 줄
 const UNIT = '(?:동|호실?|층|단지|번지|번?가?길|관|차|블[록럭])';
 const OVER = `(?![\\dA-Za-z]|(?!${POLITE}|이고|으?로\\s|에\\s)[가-힣])`;
