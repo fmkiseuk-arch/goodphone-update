@@ -1626,6 +1626,12 @@ async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_n
         page.click(page.button(name, dlg));
         await page.settle();
       },
+      /** 커서가 있는 곳에서 글쇠를 차례로 누르고, 커서가 간 곳을 말해요. */
+      go: (...keys) => {
+        const here = () => globalThis.document.activeElement;
+        for (const key of keys) here().dispatchEvent({ type: 'keydown', key, bubbles: true, preventDefault() {} });
+        return here().id || here().textContent;
+      },
     });
   });
 }
@@ -1776,18 +1782,49 @@ test('naming_reaches_the_candidates_with_the_arrow_keys', async () => {
   // 커서가 찾기 칸에 있어서, 바로 위의 후보를 고르려고 마우스를 잡아야 했어요.
   const found = [{ model_name: 'SM-T002N', pet_name: null, capacity: null, colours: [{ model_id: 8, colour: '블랙' }] }];
   const unit = { name_text: '아이폰 17 프로 256', app_model: { model: '아이폰 17 프로', colour: null, capacity: '256GB' } };
-  await withNaming({ unit, hints: { candidates: [PRO(31, '실버'), PRO(32, '딥블루')], suggest: null, pet_name: '아이폰 17 프로', warn: null }, found }, async (page, dlg) => {
+  await withNaming({ unit, hints: { candidates: [PRO(31, '실버'), PRO(32, '딥블루')], suggest: null, pet_name: '아이폰 17 프로', warn: null }, found }, async (page, dlg, { go }) => {
     await page.settle();
-    const here = () => globalThis.document.activeElement;
-    const go = (...keys) => {
-      for (const key of keys) here().dispatchEvent({ type: 'keydown', key, bubbles: true, preventDefault() {} });
-      return here().id || here().textContent;
-    };
     assert.equal(go(), 'naming-q');
     assert.deepEqual([go('ArrowDown'), go('ArrowRight'), go('ArrowDown'), go('ArrowDown')], ['실버', '딥블루', '고르기', '고르기']);
     assert.deepEqual([go('ArrowUp'), go('ArrowLeft'), go('ArrowUp'), go('ArrowUp')], ['딥블루', '실버', 'naming-q', 'naming-q']);
     // 글을 치는 칸에서는 좌우로 글자 사이를 다녀요.
     assert.equal(go('ArrowRight'), 'naming-q');
+  });
+});
+
+test('naming_goes_down_to_what_the_person_searched', async () => {
+  // 찾기 칸에 직접 쳐서 찾은 뒤 ↓ Enter를 누르면 위의 후보가 묻지 않고 붙었어요. 후보는 붙인 글과 맞는 모델이라 '글과 다른 모델' 표시도 안 떠요.
+  const found = [{ model_name: 'SM-T002N', pet_name: null, capacity: null, colours: [{ model_id: 8, colour: '크림' }] }];
+  const unit = { name_text: '아이폰 17 프로 256', app_model: { model: '아이폰 17 프로', colour: null, capacity: '256GB' } };
+  const start = { unit, hints: { candidates: [PRO(31, '실버'), PRO(32, '딥블루')], suggest: null, pet_name: '아이폰 17 프로', warn: null }, found };
+  await withNaming(start, async (page, dlg, { go }) => {
+    await page.settle();
+    page.type(dlg.querySelector('#naming-q'), '크림');
+    go('Enter');
+    await page.settle();
+    assert.equal(go('ArrowDown'), '고르기');
+    // 보이는 대로예요: 위의 후보는 ↑로 가요.
+    assert.deepEqual([go('ArrowUp'), go('ArrowUp'), go('ArrowUp'), go('ArrowUp')], ['naming-q', '딥블루', '실버', '실버']);
+    assert.deepEqual([go('ArrowDown'), go('ArrowRight'), go('ArrowLeft'), go('ArrowRight')], ['딥블루', 'naming-q', 'naming-q', 'naming-q']);
+    go('ArrowDown');
+    globalThis.document.activeElement.click();
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body.model_id), [8]);
+  });
+  // 치기만 하고 아직 안 찾은 글이면 ↓는 그 글을 찾아요. 앞 글의 목록으로 가면 친 것과 다른 모델이 붙어요.
+  await withNaming(start, async (page, dlg, { go }) => {
+    await page.settle();
+    const query = dlg.querySelector('#naming-q');
+    const asked = () => page.calls.filter(c => c.path.startsWith('/models?')).map(c => decodeURIComponent(c.path.slice(10)));
+    page.type(query, '크림');
+    assert.equal(go('ArrowDown', 'ArrowDown'), 'naming-q');
+    assert.deepEqual(asked(), ['아이폰 17 프로', '크림']);
+    await page.settle();
+    assert.equal(go('ArrowDown'), '고르기');
+    // 위의 후보는 찾은 것과 상관없어서 ↑로 바로 가요.
+    query.focus();
+    page.type(query, '민트');
+    assert.deepEqual([go('ArrowUp'), go('ArrowDown', 'ArrowDown'), asked().slice(2)], ['딥블루', 'naming-q', ['민트']]);
   });
 });
 

@@ -47,7 +47,7 @@ export function openNaming(unit, onDone, opts = {}) {
   const results = h('div', { class: 'naming-results' });
   let busy = false;
   let gen = 0; // 늦게 온 찾기 답은 버려요.
-  let typed = false; // 사람이 칸을 고쳤는지
+  let typed = false; // 사람이 칸을 고치거나 직접 찾았는지
   let moved = -Infinity; // 창이 커서를 저절로 옮긴 때
 
   const close = () => {
@@ -147,11 +147,14 @@ export function openNaming(unit, onDone, opts = {}) {
   const query = h('input', {
     id: 'naming-q', type: 'text', maxlength: 60, autocomplete: 'off', value: first,
   });
+  let asked = first; // 찾아 둔 글
   /**
    * 모델 표에서 찾아요. auto(열자마자 찾기)면 위의 비슷한 모델에 이미 있는 것은 다시 안 보여요. 고를 모델이 하나도 없으면 true예요.
    */
   async function search(auto = false) {
     const my = ++gen;
+    asked = query.value;
+    typed ||= !auto;
     clear(results);
     message.textContent = '';
     try {
@@ -186,14 +189,17 @@ export function openNaming(unit, onDone, opts = {}) {
     }
   });
 
-  // 찾기 칸에서 ↓로 위의 후보와 찾은 것을 고르러 가요. 단추에서는 화살표로 옆 단추, 맨 앞에서는 찾기 칸이에요.
+  // 화살표로 고르러 가요. 창이 저절로 찾아 둔 처음에는 찾기 칸의 ↓가 위의 후보부터예요. 사람이 찾은 뒤에는 보이는 대로(찾은 것은 ↓, 후보는 ↑)예요:
+  // 그때도 후보부터면 ↓ Enter에 찾은 것과 다른 모델이 묻지 않고 붙어요.
   dlg.addEventListener('keydown', ev => {
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[ev.key];
-    const picks = [...similar.querySelectorAll('button'), ...results.querySelectorAll('button')];
-    const at = picks.indexOf(ev.target);
-    if (!step || ev.isComposing || (at < 0 && !(ev.target === query && ev.key === 'ArrowDown'))) return;
+    const [above, below] = [similar, results].map(el => [...el.querySelectorAll('button')]);
+    const stops = typed ? [...above, query, ...below] : [query, ...above, ...below];
+    const at = stops.indexOf(ev.target);
+    if (!step || ev.isComposing || at < 0 || (ev.target === query && !/Down|Up/.test(ev.key))) return;
     ev.preventDefault();
-    (at + step < 0 ? query : picks[at + step])?.focus();
+    if (ev.target === query && step > 0 && query.value !== asked) search(); // 아래에 있는 것은 앞 글로 찾은 것이에요.
+    else stops[at + step]?.focus();
   });
 
   const field = (id, label, max) => {
