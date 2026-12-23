@@ -551,12 +551,19 @@ test('paste: 주민번호처럼 보여서 뺀 줄은 글을 가린 채 알려요
   await withPage(server({ see: byName }), async page => {
     await page.paste('SM-S948N256 블랙 7654321\nSM-S948N256 블랙 261223-1234567\n261223-3234567 급함\n');
     assert.equal(page.status(), '1대를 읽었어요 · 못 읽은 줄 2개는 아래에 있어요');
-    assert.deepEqual(page.$('#intake-bad').querySelectorAll('li').map(x => x.textContent.trim()), [2, 3].map(n => `${n}번째 줄(글은 가렸어요)주민번호처럼 보여서 뺐어요  지우기`));
+    // 어느 폰인지 알게 모델은 남기고, 다음에 할 일까지 말해요
+    const told = (...lines) => assert.deepEqual(page.$('#intake-bad').querySelectorAll('li').map(x => x.textContent.trim()), lines.map(x => `${x}번째 줄(글은 가렸어요)주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요  지우기`));
+    told('SM-S948N256 블랙 · 2', '3');
     assert.equal(page.button('고치기'), undefined, '가린 글은 칸에 다시 넣어도 고칠 수 없어요');
     for (const left of [page.host.textContent, page.box().value, page.stores.session.dump(), page.stores.local.dump(), page.calls]) assert.doesNotMatch(JSON.stringify(left), /261223|[13]234567/);
     await page.click(page.button('지우기'));
     await page.click(page.button('지우기'));
     assert.ok(page.$('#intake-bad').hidden);
+    // 따로 붙인 글의 같은 줄도 저마다 남아요. 하나로 합치면 한 대가 말없이 사라져요
+    await page.paste('S26 256 블랙 261223-1234567');
+    await page.paste('S26 256 화이트 261223-2345678');
+    told('S26 256 블랙 · 1', 'S26 256 화이트 · 1');
+    assert.match(page.text('#intake-bad'), /못 읽은 줄 2개/);
   });
 });
 

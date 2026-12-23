@@ -50,7 +50,7 @@ const KNOWN = { text: '글', gtin: '바코드' };
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
 const NO_LISTS = '목록을 못 받았어요';
-const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요', full: `한 번에 ${L.LIST_MAX}대까지예요` };
+const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요` };
 const NO_CODE = '바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요';
 const NO_NUMBER = '바코드는 읽었는데 폰 번호가 없어요. 일련번호(S/N) 바코드가 보이게 찍어 주세요';
 const NO_ENV = { suppliers: [], carriers: [], receive_methods: [], places: [], work: null, default_place_id: null, names: [] };

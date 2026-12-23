@@ -190,6 +190,18 @@ test('read: 이어 읽은 것이 앞의 것과 안 맞으면 틀린 값을 넣�
   assert.deepEqual(list.tips.map(t => t.text), ['붙인 글의 뒤 120대는 안 들어갔어요. GPTES00499 다음 줄부터 골라서 붙여 주세요']);
 });
 
+test('bad: 글을 가린 줄은 따로 붙인 글의 같은 줄 번호여도 하나로 합치지 않아요. 어느 폰인지 알게 모델은 남겨요', () => {
+  const list = L.newList();
+  for (const [text, bad] of [['S26 256 블랙 261223-1234567', 1], ['S26 256 화이트 261223-2345678', 1], ['261223-1234567\n261223-2345678', 2], ['261223-1234567', 1]]) assert.equal(paste(list, text).bad, bad);
+  const told = (n, model) => ({ text: `${model ? `${model} · ` : ''}${n}번째 줄(글은 가렸어요)`, why: 'rrn' });
+  assert.deepEqual(list.bad.map(({ text, why }) => ({ text, why })), [told(1, 'S26 256 블랙'), told(1, 'S26 256 화이트'), told(1), told(2), told(1)]);
+  assert.equal(new Set(list.bad.map(b => b.id)).size, 5);
+  // 다른 까닭은 같은 글이면 전처럼 하나예요
+  const same = L.newList();
+  for (let i = 0; i < 2; i += 1) paste(same, 'S26 256 블랙 12345678');
+  assert.equal(same.bad.length, 1);
+});
+
 test('over: 목록이 차서 못 넣은 대수는 앞의 것을 넣은 뒤에도 남고, 비우면 없어져요', () => {
   const list = L.newList();
   const r = L.addRead(list, L.readLong(serials(1003).join('\n'), OPT), 'paste', ENV);

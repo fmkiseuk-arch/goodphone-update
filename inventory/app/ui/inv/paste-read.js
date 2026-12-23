@@ -1276,7 +1276,7 @@ const DOUBTS = ['zero', 'money', 'above', 'ask'];
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
  * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
- *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 몇 번째 줄인지만이에요).
+ *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 모델 말과 몇 번째 줄인지만이에요: 'S26 256 블랙 · 2번째 줄(글은 가렸어요)').
  * opt.names: 서버가 아는 모델명들(모양이 일련번호 같아도 모델명이면 번호로 세지 않아요). opt.suppliers · opt.places: 아는 입고처 · 매장
  *   이름들(글에 있으면 supplier · place로 가요).
  */
@@ -1353,7 +1353,9 @@ function readAll(text, opt, box) {
     });
     line = top ? shipParts(line.split('\t'), top).map(dig).join('\t') : dig(line);
     if (isVague(line)) {
-      miss(no, `${no}번째 줄(글은 가렸어요)`, 'rrn');
+      // 어느 폰인지 알게 모델 · 용량 · 색으로 읽히는 말만 남겨요. 모르는 말은 손님 이름일 수도 있어요
+      const phone = textOf(wordsOf(hide(line), names, known).filter((w) => isName(w) && (w.c === 'M' || w.c === 'C' || (w.c === 'D' && (hasCap(w) || /^\d{1,2}$/.test(w.text))))), 60);
+      miss(no, `${phone ? `${phone} · ` : ''}${no}번째 줄(글은 가렸어요)`, 'rrn');
       // 번호 칸에는 적힌 그대로 줘요: 화면이 가리고 뺐다고 말해요
       if (box) for (const [text] of line.matchAll(RRN_LIKE)) if (isVague(text)) box.push({ line: no, after: 0, text });
     }

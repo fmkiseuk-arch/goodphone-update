@@ -960,8 +960,9 @@ export function addUnits(list, units, via, env) {
   return out;
 }
 
+/** 알림 · 못 읽은 줄 하나를 모아 둬요. 같은 것은 하나예요. 글을 가린 줄(rrn)은 줄 번호만 같아도 다른 폰이라서 저마다예요. */
 const tell = (list, where, item) => {
-  if (!list[where].some(x => x.text === item.text && x.why === item.why && x.file === item.file)) list[where].push({ id: list.seq += 1, ...item });
+  if (item.why === 'rrn' || !list[where].some(x => x.text === item.text && x.why === item.why && x.file === item.file)) list[where].push({ id: list.seq += 1, ...item });
 };
 
 /** 알려 줄 글 하나. file은 그 글이 말하는 파일의 이름이에요. stay: 앞의 것을 넣은 뒤에도 남겨 둘 때 짧게 한 말(안 들어간 것이 있어요). */
