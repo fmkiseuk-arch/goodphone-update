@@ -5835,6 +5835,44 @@ test('fill: 답을 기다리는 사이 다음 거래처의 글을 붙여도, 앞
   }
 });
 
+test('fill: 확인 대기에 넣는 동안에는 [입고 완료]를 안 받아요: 앞에서 고른 매장과 적은 비고가 다음 거래처의 폰에 말없이 안 들어가요', async () => {
+  const WAIT = '확인 대기에 있는 폰에 넣고 있어요. 다 넣은 뒤에 눌러 주세요';
+  const sent = page => page.posts('/intake').map(({ body }) => [body.supplier_id, body.place_id, body.note ?? null, body.units.map(u => [u.number, u.carrier])]);
+  // wish: 번호를 보는 중에 [입고 완료]를 먼저 눌러서, 다 보면 이어서 넣기로 한 것이에요
+  for (const wish of [false, true]) {
+    const [late, slow] = [hold(), hold()];
+    let reads = 0;
+    const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { 'POST /intake/fill': async body => { await late.wait; return at.fill(body); } });
+    const route = async (method, path, body, call) => {
+      if (path === '/intake/read') { reads += 1; if (wish && reads === 2) await slow.wait; }
+      return at.route(method, path, body, call);
+    };
+    await withPage(route, async page => {
+      await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+      await page.choose(page.$('#intake-carrier'), 'KT');
+      await page.choose(page.$('#intake-place'), '2');
+      await page.click(page.button('더 적기'));
+      await page.write(page.$('#intake-note'), '박스 눌림 확인');
+      if (!wish) await page.click(fillGo(page));
+      await page.paste('거래처: 시험도매\nUIP17PR-256 실버 GPTEST0093 SKT');
+      await page.click(page.go());
+      if (wish) assert.equal(page.status(), '번호를 보고 있어요. 다 보면 이어서 넣을게요');
+      if (wish) await page.click(fillGo(page));
+      slow.go();
+      await page.settle();
+      if (!wish) assert.equal(page.status(), WAIT);
+      assert.deepEqual([fills(page).length, sent(page)], [1, []], '확인 대기에 다 넣기 전에 다음 것을 넣었어요');
+      late.go();
+      await page.settle();
+      // 확인 대기에 넣기 전부터 있던 폰이면(wish) 이번 것이라 위 칸의 것으로 들어가요. 넣는 사이에 붙였으면 다음 것이에요
+      assert.match(page.status(), wish ? /^2대에 넣었어요\..* 새 폰은 아직 안 넣었어요\. 목록을 보고 \[입고 완료\]를 다시 눌러 주세요$/ : /^2대에 넣었어요\..* 위에 적은 비고는 안 넣었어요\. 묶음에서 적어 주세요$/);
+      assert.deepEqual([page.numbers(), sent(page), page.$('#intake-place').value], [['GPTEST0093'], [], wish ? '2' : '1']);
+      await page.click(page.go());
+      assert.deepEqual(sent(page), [wish ? [2, 2, '박스 눌림 확인', [['GPTEST0093', 'SKT']]] : [2, 1, null, [['GPTEST0093', 'SKT']]]]);
+    });
+  }
+});
+
 test('fill: 자릿수가 달라 못 읽은 줄을 넣은 뒤에 고쳐도, 앞에서 고른 통신사 · 매장으로 들어가요. 위 칸은 다음 것을 받게 비어 있어요', async () => {
   await withPage(waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }).route, async page => {
     await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 GPTEST091`);

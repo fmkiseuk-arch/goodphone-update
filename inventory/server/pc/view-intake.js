@@ -1031,6 +1031,9 @@ async function fillThere(tell = () => {}) {
   const batches = new Set();
   let why = '';
   let top = '';
+  // 번호를 보는 중에 누른 [입고 완료]도 넣는 사이에 이어서 하지 않아요(go). 다 넣은 뒤에 다시 누르라고 해요
+  const wished = Boolean(S.wish);
+  S.wish = null;
   S.filling = new Set(jobs.flatMap(({ puts }) => puts.map(x => x.id)));
   say(`확인 대기에 있는 ${S.filling.size}대에 넣고 있어요…`);
   draw();
@@ -1063,6 +1066,7 @@ async function fillThere(tell = () => {}) {
     all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요`,
     top && `위에 적은 ${top}는 안 넣었어요. 묶음에서 적어 주세요`,
     why,
+    wished && '새 폰은 아직 안 넣었어요. 목록을 보고 [입고 완료]를 다시 눌러 주세요',
   ].filter(Boolean).join('. ');
   tell();
   const stay = new Set(S.list.rows.map(r => r.id));
@@ -2144,6 +2148,8 @@ function askPairs() {
 
 /** [입고 완료] · Ctrl+Enter. 답을 못 받은 묶음이 있으면 그것부터 같은 batch_id로 다시 보내요. */
 function go() {
+  // 다 넣어야 위 칸이 비워져요: 그 전에 넣으면 이번 것의 매장 · 비고가 다음 거래처의 폰에 들어가요
+  if (S.filling) { say('확인 대기에 있는 폰에 넣고 있어요. 다 넣은 뒤에 눌러 주세요'); return; }
   if (S.sending) return;
   // 끝 글쇠 없이 막 찍은 것이면 먼저 끝내요: 큰 칸에 남은 글로 읽으면 손으로 친 번호가 돼요. 아직 멈칫한 것일 수 있으면 조각이 서버까지 가지 않게
   // 기다려요
