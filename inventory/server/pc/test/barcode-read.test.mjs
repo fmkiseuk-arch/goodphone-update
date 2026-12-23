@@ -149,6 +149,16 @@ test('검은 상자의 라벨(어두운 바탕의 흰 칸에 찍힌 검은 막�
   }
 });
 
+test('표가 빽빽한 종이 위에 상자를 조금 비뚤게 놓고 찍어도 다 읽어요', async () => {
+  for (const off of [4, 5]) {
+    const img = D.paper(1300, 900);
+    D.paste(img, D.table(1500, 1100), { cx: 650, cy: 450, unit: 1, deg: 2, n: 2 });
+    D.paste(img, phoneLabel(), { cx: 650, cy: 450, unit: 1.75, deg: 2 + off, n: 3, ink: 30, ground: 236 });
+    const { codes, unsure } = await readAll(D.noise(D.blur(img, 0.8), 4, 0.1));
+    assert.deepEqual([values(codes), unsure], [ALL, 0], `표와 ${off}도 어긋난 라벨`);
+  }
+});
+
 test('작은 사진(카톡으로 줄어든 것)은 키워서 읽어요', async () => {
   for (const deg of [0, 6]) {
     const { img } = photo(phoneLabel(), { unit: 1.9, deg, w: 960, h: 720 });

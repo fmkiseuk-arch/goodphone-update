@@ -208,6 +208,9 @@ export function sharpen({ w, h, px }, reach) {
 //
 // 검은 라벨은 바코드가 흰 칸에 찍혀 있어서 막대와 직각인 흰 칸의 가장자리가 막대 바로 옆을 지나가요. 직각인 두 방향은 더하면 서로
 // 지워져서 막대가 있는 칸을 못 알아보고, 얇은 번호 줄이 토막 나요. 그래서 그런 칸은 직각인 두 방향을 같은 것으로 보고 한 번 더 재요.
+//
+// 그렇게 이으면 표가 찍힌 종이(거래명세서 · 운송장)와 그 위에 놓인 라벨이 한 덩어리가 되어 종이의 기울기로 서요. 라벨이 4도만 비뚤어도
+// 얇은 번호 줄이 안 읽혀요. 그래서 라벨만 가르는 덩어리도 따로 찾아서 같이 봐요: 한 방향인 칸만, 가장 뚜렷한 칸과 나란한 것까지만 이어요.
 
 const CELL = 32;
 /** 이보다 약한 밝기 변화(두 픽셀 사이)는 잡티로 보고 안 세요. */
@@ -221,6 +224,8 @@ const TWO_WAY = 0.5;
 const DENSE = 0.12;
 /** 이웃 칸이 이만큼(도) 안에서 같은 쪽을 보면 한 덩어리. */
 const SAME_WAY = 6;
+/** 라벨만 가를 때는 가장 뚜렷한 칸(막대 한가운데)과 이만큼 안에서 같은 쪽을 봐야 해요. */
+const SAME_LABEL = 2.5;
 /** 바코드 사이 빈 줄을 건너뛰어 잇는 칸 수. */
 const REACH = 2;
 const CELLS_MIN = 4;
@@ -297,7 +302,7 @@ function frameOf(cells, nx, deg) {
 }
 
 /** deg도 기울었다고 보고 다시 쟀을 때 남은 기울기(도). 가는 줄은 처음 잰 값이 실제보다 크게 나와서 되풀이해 맞춰요. */
-function tiltLeft(img, { cx, cy, w, h, deg }) {
+function tiltLeft(img, { cx, cy, w, h, deg }, cross) {
   const c = Math.cos(deg * RAD);
   const s = Math.sin(deg * RAD);
   const step = Math.max(1, Math.sqrt((w * h) / 40000));
@@ -310,12 +315,13 @@ function tiltLeft(img, { cx, cy, w, h, deg }) {
       note(sum, bright(img, x + c, y + s) - bright(img, x - c, y - s), bright(img, x - s, y + c) - bright(img, x + s, y - c));
     }
   }
-  return turnOf(sum);
+  if (cross) return turnOf(sum);
+  const left = wayOf(sum);
+  return Math.abs(left) > 45 ? 0 : left;
 }
 
-/** 글씨나 바코드가 한쪽으로 나란한 덩어리들. 뚜렷한 것부터예요. */
-export function spotsOf(img) {
-  const { nx, ny, cells } = cellsOf(img);
+/** 글씨나 바코드가 한쪽으로 나란한 덩어리들. 뚜렷한 것부터예요. cross가 false면 직각이 섞인 칸은 빼고, 밑에 깔린 종이와 라벨을 갈라요. */
+export function spotsOf(img, cross = true, { nx, ny, cells } = cellsOf(img)) {
   const around = (k, reach) => {
     const [i, j] = [k % nx, Math.floor(k / nx)];
     const out = [];
@@ -331,22 +337,27 @@ export function spotsOf(img) {
     const sum = sumOf(beside.map(t => cells[t]));
     const all = sum.a + sum.b;
     const dense = sum.n > DENSE * beside.length * (CELL / 2) ** 2;
-    if (Math.hypot(sum.a - sum.b, 2 * sum.d) > ONE_WAY * all) return { way: wayOf(sum), round: 180, dense };
-    return Math.hypot(sum.e, sum.f) > TWO_WAY * all ? { way: turnOf(sum), round: 90, dense } : null;
+    const clear = Math.hypot(sum.a - sum.b, 2 * sum.d);
+    if (clear > ONE_WAY * all) return { way: wayOf(sum), round: 180, dense, clear };
+    return cross && Math.hypot(sum.e, sum.f) > TWO_WAY * all ? { way: turnOf(sum), round: 90, dense } : null;
   });
   // 직각이 섞인 칸은 어느 쪽이 막대인지 몰라서 90도 돌아간 칸과도 이어요. 가는 선뿐인 칸하고는 말고요.
   const tied = (p, q) => {
     const round = Math.min(p.round, q.round);
-    return apart(p.way, q.way, round) < SAME_WAY && (round === 180 || (p.dense && q.dense));
+    return apart(p.way, q.way, round) < (cross ? SAME_WAY : SAME_LABEL) && (round === 180 || (p.dense && q.dense));
   };
+  // 라벨과 종이의 경계에 있는 칸은 두 기울기의 가운데로 재져요. 이웃끼리만 견주면 그런 칸을 거쳐 조금씩 다 이어져요.
+  const order = [...ways.keys()];
+  if (!cross) order.sort((p, q) => (ways[q]?.clear ?? 0) - (ways[p]?.clear ?? 0));
   const out = [];
-  for (let first = 0; first < ways.length; first += 1) {
-    if (!ways[first]) continue;
-    const found = [{ k: first, one: ways[first] }];
+  for (const first of order) {
+    const top = ways[first];
+    if (!top) continue;
+    const found = [{ k: first, one: top }];
     ways[first] = null;
     for (const { k, one } of found) {
       for (const t of around(k, REACH)) {
-        if (ways[t] && tied(ways[t], one)) {
+        if (ways[t] && tied(ways[t], cross ? one : top)) {
           found.push({ k: t, one: ways[t] });
           ways[t] = null;
         }
@@ -357,7 +368,7 @@ export function spotsOf(img) {
     const sum = sumOf(at.map(k => cells[k]));
     let spot = frameOf(at, nx, wayOf(sum));
     for (let i = 0; i < 3; i += 1) {
-      const left = tiltLeft(img, spot);
+      const left = tiltLeft(img, spot, cross);
       if (Math.abs(left) < 0.3) break;
       spot = frameOf(at, nx, spot.deg + left);
     }
@@ -366,22 +377,36 @@ export function spotsOf(img) {
   return out.sort((p, q) => q.power - p.power);
 }
 
+/** 덩어리 p가 거의 같은 쪽으로 돌아간 덩어리 q 안에 다 드는지. 90도 돌아간 것은 달라요: 막대를 또렷하게 하는 것은 가로로만 하니까요. */
+function within(p, q) {
+  const [c, s] = [Math.cos(q.deg * RAD), Math.sin(q.deg * RAD)];
+  const [dx, dy] = [p.cx - q.cx, p.cy - q.cy];
+  return apart(p.deg, q.deg, 180) < 0.5 && Math.abs(dx * c + dy * s) + p.w / 2 <= q.w / 2 + CELL && Math.abs(dy * c - dx * s) + p.h / 2 <= q.h / 2 + CELL;
+}
+
 /** 기운 덩어리들을 세워서 볼 자리들. most배까지 키우되, 덩어리가 크거나 많으면 모두 볼 수 있게 덜 키워요. */
 export function tiltViews(img, most = 2) {
   // 이미 2배로 본 작은 사진의 곧은 덩어리는 다시 볼 까닭이 없어요.
   const seen = most > 1 && Math.min(img.w, img.h) < SMALL_SIDE;
-  let left = ZOOM_MAX;
-  const spots = spotsOf(img)
-    .filter(s => !seen || Math.abs(s.deg - 90 * Math.round(s.deg / 90)) >= STRAIGHT)
-    .map(({ cx, cy, w, h, deg }) => ({ cx, cy, w: w + 2 * PAD, h: h + 2 * PAD, deg }))
-    .filter(({ w, h }) => {
-      // 비스듬한 줄무늬 천처럼 안 키워도 한도를 넘는 것은 건너뛰어요(반으로 줄인 그림에서는 봐요). 거기서 그만두면 천 위의 라벨이 몰래 빠져요.
-      const fits = w * h <= left;
-      if (fits) left -= w * h;
-      return fits;
-    });
-  const scale = Math.min(most, zoomFor(spots));
-  return spots.map(spot => ({ ...spot, scale }));
+  const viewsOf = spots => {
+    let left = ZOOM_MAX;
+    const views = spots
+      .filter(s => !seen || Math.abs(s.deg - 90 * Math.round(s.deg / 90)) >= STRAIGHT)
+      .map(({ cx, cy, w, h, deg }) => ({ cx, cy, w: w + 2 * PAD, h: h + 2 * PAD, deg }))
+      .filter(({ w, h }) => {
+        // 비스듬한 줄무늬 천처럼 안 키워도 한도를 넘는 것은 건너뛰어요(반으로 줄인 그림에서는 봐요). 거기서 그만두면 천 위의 라벨이 몰래 빠져요.
+        const fits = w * h <= left;
+        if (fits) left -= w * h;
+        return fits;
+      });
+    const scale = Math.min(most, zoomFor(views));
+    return views.map(view => ({ ...view, scale }));
+  };
+  const made = cellsOf(img);
+  const spots = spotsOf(img, true, made);
+  // 밑에 종이가 없으면 대개 앞의 것과 같은 덩어리라 더 볼 것이 없어요. 한도는 따로 써요(나눠 쓰면 앞의 것을 덜 키우게 돼요).
+  const labels = spotsOf(img, false, made).filter(p => !spots.some(q => within(p, q)));
+  return [...viewsOf(spots), ...viewsOf(labels)];
 }
 
 // ───────── 엔진과 말 맞추기 ─────────

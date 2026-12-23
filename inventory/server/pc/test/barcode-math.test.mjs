@@ -247,6 +247,28 @@ test('기운 라벨 찾기: 상자 모서리와 라벨 테두리의 가는 선�
   }
 });
 
+test('기운 라벨 찾기: 표가 빽빽한 종이 위에 조금 비뚤게 놓인 라벨은 종이가 아니라 제 기울기로 세워 봐요', () => {
+  // 종이와 라벨이 한 덩어리가 되면 종이의 기울기로 서요. 4도만 어긋나도 얇은 번호 줄이 안 읽혀요.
+  for (const [sheet, off] of [[2, 4], [2, -5], [-6, 8], [0, 0.2]]) {
+    const img = D.paper(1300, 1300);
+    D.paste(img, D.table(1900, 1900), { cx: 650, cy: 650, unit: 1, deg: sheet, n: 2 });
+    const marks = labelOn(img, 650, 650, sheet + off, 1.75);
+    const views = M.tiltViews(D.blur(img, 0.8)).filter(v => Math.abs(v.deg - sheet - off) < 1 && v.scale > 1.5);
+    for (const { raw, quad: at } of marks) assert.ok(views.some(v => holds(v, at)), `종이 ${sheet}도 라벨 ${off}도 어긋남 ${raw}`);
+  }
+});
+
+test('기운 라벨 찾기: 줄만 촘촘한 종이에 나란히 놓인 라벨은 종이와 달리 막대를 가로지르는 쪽으로 세워 봐요', () => {
+  // 그런 종이는 줄을 가로지르는 쪽, 곧 90도 돌아간 쪽으로 서요. 그렇게 세우면 라벨의 막대를 또렷하게 하지 못해요.
+  const sheet = D.label(1900, 1900);
+  for (let y = 0; y < 1900; y += 40) sheet.boxes.push([0, y, 1900, y + 3]);
+  const img = D.paper(1300, 1300);
+  D.paste(img, sheet, { cx: 650, cy: 650, unit: 1, deg: 5, n: 2 });
+  const marks = labelOn(img, 650, 650, 5.2, 1.75);
+  const views = M.tiltViews(D.blur(img, 0.8)).filter(v => Math.abs(v.deg - 5.2) < 1);
+  for (const { raw, quad: at } of marks) assert.ok(views.some(v => holds(v, at)), raw);
+});
+
 test('기운 라벨 찾기: 빈 종이 · 잡티 · 아주 작은 그림은 없음', () => {
   assert.deepEqual(M.spotsOf(D.paper(800, 600)), []);
   assert.deepEqual(M.spotsOf(D.noise(D.paper(800, 600, 128), 120)), []);

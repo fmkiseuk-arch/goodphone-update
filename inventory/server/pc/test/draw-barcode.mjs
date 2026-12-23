@@ -234,6 +234,19 @@ export function darkLabel({ line, matrix, product }, quiet = 10) {
   return one.bars(product, ean13(product), 141, 15, 11, 0.93).bars(line, bits, 20, 67, 7.5).matrix(matrix, rows, 236, 65, 1.3);
 }
 
+/** 거래명세서나 운송장처럼 표와 글씨가 빽빽하게 찍힌 종이. */
+export function table(w, h) {
+  const one = label(w, h);
+  one.ink = 30;
+  one.ground = 236;
+  for (let y = 0; y < h; y += 50) {
+    one.boxes.push([0, y, w, y + 2]);
+    for (let x = 0; x < w; x += 190) one.words(x + 10, y + 14, 140, 24, 1 + ((x * 7 + y * 3) % 997));
+  }
+  for (let x = 0; x < w; x += 190) one.boxes.push([x, 0, x + 2, h]);
+  return one;
+}
+
 /**
  * 라벨을 종이에 붙여요: 라벨 가운데가 (cx, cy), 줄 하나가 unit 픽셀, 시계 방향으로 deg도. 라벨을 옆으로 tilt도 돌려 놓고 far칸 떨어진
  * 곳에서 찍은 것처럼(먼 쪽이 좁게) 그릴 수도 있어요.
