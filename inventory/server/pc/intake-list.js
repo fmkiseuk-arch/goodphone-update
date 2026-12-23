@@ -834,12 +834,13 @@ function noted(note) {
 const NOT_THIS = /^\s?(?:색상?)?\s?[은는이가도]?\s?(?:아[니닌님닙]|말고|대신|에서|→|➡|[-=]+>|\(?[x×❌]\)?(?![a-z\d])|(?:으?로\s?)?(?:잘못|적[었혔혀힌]))/i;
 // 폰이 아니라 딸린 것의 색(블루 케이스)
 const PARTS = /케이스|필름|박스|상자|커버|스트랩|충전|이어폰|유심|스티커|파우치|봉투|가방/;
-// 고쳐 달라는 글에서 비고로 남길 것이 아닌 말. 말끝까지 맞는 꼴만이에요: 교체폰 · 맞교환건 · 확인필요 · 색상불량은 비고예요
+// 색을 고쳐 적은 글에서 비고로 남길 것이 아닌 말: 고쳐 달라는 말(MEND)과 군말(IDLE). 말끝까지 맞는 꼴만이에요: 교체폰 · 맞교환건 · 확인필요 · 색상불량은 비고예요
 const PLEASE = '(?:부탁(?:드려요|드립니다|드릴게요|해요|합니다)?|바랍니다|주세요|주십시오|줘요)', DONE = '(?:어요|습니다|네요|는데요?|음)';
-const MEND = new RegExp(`^(?:번|[이그저네넵아]|이거|이건|폰[은이도]?|[xo×❌⭕]|대신|잘못|${PLEASE}|색[상깔]?[은는이가을를도]?`
-  + `|(?:색[상깔]?[은이]?)?(?:정정|수정|변경|교체|재?확인|오류|오타)(?:이?요|입니다|이?에요|예요|[합됩]니다|[함됨]|해요?|(?:했|됐|되었)${DONE})?${PLEASE}?`
-  + `|죄송(?:합니다|해요)?|맞(?:아요?|습니다|음|네요)|아(?:니(?:[고구]요?|라|요|에요|예요)|닌데요?|님|닙니다|녜요)|바(?:꿔|꾸어)(?:요|${PLEASE})?|바(?:꿨|뀌었)${DONE}|바[꿈뀜뀐]|고쳐(?:요|${PLEASE})?|고쳤${DONE}|고침`
-  + `|적어${PLEASE}|적(?:혀|힘|음)|(?:잘못)?(?:적(?:었|혔|혀있)|보냈|나갔|왔|됐|되었)${DONE}|입고(?:[함됨]|(?:했|됐|되었)${DONE})?)$`, 'i');
+const DOING = `(?:이?요|입니다|이?에요|예요|[합됩]니다|[함됨]|해(?:요|서)?|(?:했|됐|되었)${DONE})?${PLEASE}?`;
+const MEND = new RegExp(`^(?:[xo×❌⭕]|대신|잘못|(?:색[상깔]?[은이]?)?(?:정정|수정|변경|교체|오류|오타)${DOING}|맞(?:아요?|습니다|음|네요|는데요?)|아(?:니(?:[고구]요?|라|요|에요|예요)|닌데요?|님|닙니다|녜요)`
+  + `|바(?:꿔|꾸어)(?:요|서|${PLEASE})?|바(?:꿨|뀌었)${DONE}|바[꿈뀜뀐]|고쳐(?:요|서|${PLEASE})?|고쳤${DONE}|고침|적(?:혀|힘|음)|적어${PLEASE}|(?:잘못)?적(?:었|혔|혀있|어드렸)${DONE})$`, 'i');
+const IDLE = new RegExp(`^(?:번|네{1,2}|넵|넹|예|아|앗|어|아이[고구]|[이그저요]|[이그요]거[는만]?|[이그]것[은만]?|[이요]건|폰[은이도]?|번호[는가]?|제가|저희가?|다시|보니까?|죄송(?:합니다|해요)?|${PLEASE}`
+  + `|색[상깔]?(?:[은는이가을를도만]|으로|입니다|이에요|예요)?|(?:재?확인|입고|등록|처리)${DOING}|확인(?:해보|하)니까?|(?:해|넣어|올려)(?:요|서|${PLEASE})?|임|(?:보(?:냈|내드렸)|나갔|왔|됐|되었)${DONE}|나?갑니다|나?가요)$`);
 const HUE_TAIL = /^(?:에서|인데|네|였|이었|이?라|폰|[이가은는도]?$)/;
 /** 토씨를 붙여 적어서 읽개가 색으로 안 본 말의 색('실버에서' · '딥블루인데' → 실버 · 딥블루). '블루투스'처럼 다른 말이면 ''. */
 function hueOf(word) {
@@ -869,9 +870,9 @@ function hueSaid(note, off = []) {
   const all = huesSaid(note);
   if (!all.length || PARTS.test(note)) return null;
   const to = all.filter(hue => !off.includes(hue));
-  const words = huesIn(note).rest.filter(w => !hueOf(w)), more = words.filter(w => !MEND.test(w)), size = w => sizesOf(w).length > 0;
+  const words = huesIn(note).rest.filter(w => !hueOf(w)), more = words.filter(w => !MEND.test(w) && !IDLE.test(w)), size = w => sizesOf(w).length > 0;
   const sized = more.some(size);
-  return { to: to.length === 1 && !sized ? to[0] : '', said: sized ? note : all.join(' '), note: sized ? '' : more.join(' '), odd: !more.every(size), mend: more.length < words.length };
+  return { to: to.length === 1 && !sized ? to[0] : '', said: sized ? note : all.join(' '), note: sized ? '' : more.join(' '), odd: !more.every(size), mend: words.some(w => MEND.test(w)) };
 }
 
 /**
