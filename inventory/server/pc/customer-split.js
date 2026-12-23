@@ -42,7 +42,23 @@ const SP = '[^\\S\\n]?';
 /** 떼어 적은 주민번호: 앞자리(900101 · 19900101 · 90.1.1 · 90년 1월 1일), 사이의 부호 · 빈칸 · 말(뒤 · 뒷번호는 · 생 · 주민번호 · 7자리), 뒷자리. */
 const SPLIT_ID = new RegExp(`(앞${SP}(?:[6여]${SP}섯?${SP})?(?:번호|자리)?${SP}[에은는]?${SP}[:=]?${SP})?(?<![\\d-])(19|20)?(\\d\\d)`
   + `(?:${SP}(0[1-9]|1[0-2])${SP}(0[1-9]|[12]\\d|3[01])|${SP}[.\\-/년]${SP}(0?[1-9]|1[0-2])${SP}[.\\-/월]${SP}(0?[1-9]|[12]\\d|3[01])(?:${SP}[일.])?)(?!\\d)`
-  + `((?:[\\s.,:;=/|_~·()ㅡ-]|[앞뒤뒷끝년월일생주민등록번호자리여곱에은는이가의고하그다시구요쪽거꺼것나머지]|[67]${SP}자리){0,30}?)([1-8]\\d{6}(?!\\d)|[1-8]?[*xX●○•]{5,7})`, 'g');
+  + `((?:[\\s.,:;=/|_~·()ㅡ-]|[앞뒤뒷끝년월일생주민등록번호자리여남곱에은는이가의고하그다시구요쪽거꺼것나머지]|[67]${SP}자리){0,30}?)([1-8]\\d{6}(?!\\d)|[1-8]?[*xX●○•]{5,7})`, 'g');
+
+/** 사람을 부르는 직함(김실장). 손님의 이름이 아니에요. */
+const TITLE = /(?:[실사부차과팀점소]장|대리|주임|매니저)$/;
+/** 모델 · 용량 바로 뒤(S26 256 하늘): 여기 적은 말은 이름을 닮아도 색이에요. */
+const COLOR_AT = /(?<![\d-])\d{1,4}(?:[^\S\n]?[GT]B?)?[^\S\n]*$/i;
+/** 괄호에 적은 들어온 날과, 주민번호의 뒷자리일 수 없는 일련번호((25.12.01) 7654321). */
+const CAME_ON = /\(2\d[.-]?\d{1,2}[.-]?\d{1,2}\)[^\S\n]{0,3}[05-9]\d{6}(?!\d)/;
+/**
+ * 생일을 적은 괄호(글의 at) 바로 앞이 사람의 이름인지(김새봄(250315)). 폰이 들어온 날 앞에는 모델이나 색이 와요. 들어온 날을 괄호에 적은 줄이 또
+ * 있으면 두 글자 말(홍대 · 천안)은 매장이에요.
+ */
+function nameBefore(plain, at) {
+  const line = plain.slice(Math.max(plain.lastIndexOf('\n', at - 1) + 1, at - 60), at);
+  const m = line.match(/(?<![가-힣])([가-힣]{2,4}?)(?:님|씨)?[^\S\n]{0,3}[([]?[^\S\n]?$/);
+  return Boolean(m) && !COLOR_AT.test(line.slice(0, m.index)) && !TITLE.test(m[1]) && !(m[1].length < 3 && CAME_ON.test(plain)) && readsName(m[1]);
+}
 
 /**
  * 앞자리와 뒷자리를 떼어 적은 주민번호(앞 900101 뒤 1234567 · 90년 1월 1일생 1234567)를 900101-1234567 꼴로 붙여요. 줄과 칸의 수는 그대로예요.
@@ -52,8 +68,8 @@ const SPLIT_ID = new RegExp(`(앞${SP}(?:[6여]${SP}섯?${SP})?(?:번호|자리)
 export function joinIds(plain, year, guest = false) {
   const cols = serialCols(plain);
   return plain.replace(SPLIT_ID, (all, ahead = '', century, yy, m1, d1, m2, d2, gap, tail, at) => {
-    // '(25.12.01) 3234567' · '25.12.01(월) 3234567'의 괄호는 생일이라는 말이 아니에요. 24 ~ 29년이면 폰이 들어온 날이에요
-    const said = guest || ahead || /[앞뒤뒷끝생]|다시|나머지|주민|자리/.test(gap) || (/[자주)]/.test(gap) && !/^2[4-9]/.test(yy)) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
+    // '(25.12.01) 3234567' · '25.12.01(월) 3234567'의 괄호는 생일이라는 말이 아니에요. 24 ~ 29년이고 앞이 사람의 이름이 아니면 폰이 들어온 날이에요
+    const said = guest || ahead || /[앞뒤뒷끝생여남]|다시|나머지|주민|자리/.test(gap) || (/[자주)]/.test(gap) && (!/^2[4-9]/.test(yy) || nameBefore(plain, at))) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
     const age = year - yy - (century ? century * 100 : '1256'.includes(tail[0]) ? 1900 : 2000);
     const alive = said ? age >= 0 && age < 100 : age > 6 && age < 100 && /^(?:[^\S\n]*[-._/~·ㅡ,|]?[^\S\n]*| *[-ㅡ] *\n *)$/.test(gap) && (!century || (century === '19') === '1256'.includes(tail[0]));
     if (/\d$/.test(tail) && (!alive || inSerial(plain, gap, at + all.length, cols))) return all;
@@ -302,7 +318,7 @@ function birthIds(plain, today) {
   const names = new Map();
   /** 사람의 이름으로 읽는 말인지. 은행 이름 · 직함(김실장) · 유무선은 아니에요. */
   const named = word => {
-    if (!names.has(word)) names.set(word, !SELF.test(word) && !/(?:실장|과장|대리|점장|팀장|부장|차장|사장|주임|유무선)$/.test(word) && !bankOf(word) && splitCustomer(`${word} 010-0000-0000`).values.name === word);
+    if (!names.has(word)) names.set(word, !SELF.test(word) && !TITLE.test(word) && word !== '유무선' && !bankOf(word) && splitCustomer(`${word} 010-0000-0000`).values.name === word);
     return names.get(word);
   };
   /** 글(near)의 맨 뒤에 적은 사람, 없으면 ''. splitCustomer가 제자리에 넣은 말(주소의 읍 · 리)은 사람이 아니에요. */
@@ -315,7 +331,7 @@ function birthIds(plain, today) {
       const heads = (before.match(/[가-힣]+(?=[^\S\n]?[:=])/g) || []).slice(-1).concat(/[:=]/.test(before) ? [] : before.match(/[가-힣]+/g) || []);
       if (/^신청[자인]/.test(heads[0] || '')) return ''; // 신청인은 손님일 때도 부모일 때도 있어요
       // 'S26 256 하늘'은 색이에요
-      if (heads.some((head, i) => NOT_MAN.test(head) && (i === 0 || i === heads.length - 1 || /주소|소재/.test(head))) || /(?<![\d-])\d{1,4}(?:[^\S\n]?[GT]B?)?[^\S\n]*$/i.test(before)) continue;
+      if (heads.some((head, i) => NOT_MAN.test(head) && (i === 0 || i === heads.length - 1 || /주소|소재/.test(head))) || COLOR_AT.test(before)) continue;
       if (named(word)) return word;
     }
     return '';
