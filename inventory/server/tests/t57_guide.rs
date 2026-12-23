@@ -2974,8 +2974,9 @@ fn sales_guides_follow_paste_intake() {
     for (line, button) in [("손님이 미성년자예요", "미성년자로 바꾸고 넣기"), ("법인번호가 있어요", "법인으로 바꾸고 넣기")] {
         let said = format!("line: '{line}', button: '{button}'");
         assert!(pc_has(&said) && app_has(&said), "{said}");
-        m.want(button, line_in(two, &format!("**[{button}]**")), &["저절로 바꾸지는 않아요", "법정대리인(대표) 칸까지", "**[되돌리기]**는 구분까지"]);
+        m.want(button, line_in(two, &format!("**[{button}]**")), &["저절로 바꾸지는 않아요", "법정대리인(대표) 칸까지", "구분 칸을 손으로 바꿔도 똑같이", "**[되돌리기]**는 구분까지"]);
     }
+    assert!(pc_has("if (customerPicked(split, kind)) write(customerSwitch);") && repo_has("inventory/app/ui/inv/slip.js", "if (customerPicked(SL.split, SL.cust.kind)) takeSplit(customerSwitch("));
     assert!(pc_has("'구분을 개인으로 되돌렸어요'") && app_has("'구분을 개인으로 되돌렸어요'"));
     // 거꾸로 구분은 미성년자인데 어른의 주민번호면 물어요.
     assert!(pc_has("주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고") && app_has("주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고"));
