@@ -590,6 +590,13 @@ test('sender: 빈 줄을 채우려고 고른 것 · 글에서 찾은 것 · 앞�
   paste(fill, `${talk('시험 도매 김가상', 'S26 256 블랙 1234567')}\n${talk('이가상', 'S26 256 블랙 1234568')}`);
   assert.equal(L.setHead(fill, 'supplier', { name: '새가게' }, ENV).filled, 1);
   assert.deepEqual(next(fill), [{ id: 1 }, '']);
+  // [목록에 없어요]만 누르고 이름을 안 적은 것
+  for (const name of ['', '  ']) {
+    const half = L.newList();
+    L.setHead(half, 'supplier', { name: '' }, ENV);
+    L.renameSupplier(half, name, ENV);
+    assert.deepEqual([half.head.supplierHand, half.head.supplierSure, ...next(half), half.head.supplier], [true, false, { id: 1 }, '', { id: 1 }], JSON.stringify(name));
+  }
   // 글에 적혀 있던 것. 그 앞에 고른 것이 있었어도 이제는 글의 것이에요
   for (const pick of [null, { name: '새가게' }]) {
     const text = L.newList();
@@ -4036,6 +4043,20 @@ test('undo: 이름으로 갈래를 모르는 모델을 고정하고 다른 갈�
   L.undo(other, old);
   shoot(other, APPLE1);
   assert.equal(id(other, APPLE1), undefined);
+});
+
+test('undo: 거래처를 고른 것을 되돌려도, 그 뒤에 손으로 고른 거래처는 여전히 손으로 고른 것이라 다음 대화가 말없이 못 바꿔요', () => {
+  const list = L.newList();
+  const { token } = L.track(list, () => L.setHead(list, 'supplier', { id: 1 }, ENV));
+  L.setHead(list, 'supplier', { name: '새가게' }, ENV);
+  L.undo(list, token);
+  assert.deepEqual([list.head.supplier, list.head.supplierSure, list.head.supplierHand], [{ name: '새가게' }, true, true]);
+  const out = paste(list, talk('시험 도매 김가상', 'S26 256 블랙 1234567'));
+  assert.deepEqual([suppliersOf(list), out.differ.length, L.changedText(list)], [[{ name: '새가게' }], 1, '1대는 거래처가 카톡 보낸 사람(시험 도매)과 달라요']);
+  // 그 뒤에 안 바꿨으면 고르기 앞으로 돌아가요
+  const back = L.newList();
+  L.undo(back, L.track(back, () => L.setHead(back, 'supplier', { id: 1 }, ENV)).token);
+  assert.deepEqual([paste(back, talk('시험 도매 김가상', 'S26 256 블랙 1234567')).differ, suppliersOf(back)], [[], [{ id: 2 }]]);
 });
 
 test('undo: 되돌리면 찍던 차례도 돌아와서, 이어 찍는 것이 앞의 것과 짝이 돼요', () => {
