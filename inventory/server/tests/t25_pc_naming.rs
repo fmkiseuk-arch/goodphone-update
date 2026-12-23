@@ -392,6 +392,92 @@ fn a_barcode_known_after_the_phones_came_is_asked_the_same_way() {
     assert_eq!(key_model(&ts, "gtin", GTIN), Some(s26));
 }
 
+/// 색만 다른 모델을 고르면 상품 바코드가 옆 상자의 것인지, 이 이름이 틀렸는지 상자만 봐서는 몰라요. 그래서 [이 폰만 이름 붙이기]는 글자 그대로 이
+/// 폰만이에요: 맞게 붙어 있던 폰도(확인이 끝난 재고도), 이름 없는 폰도, 다음에 오는 폰도 그대로이고, 한 대만 다르게 둘 수 있어요.
+#[test]
+fn naming_only_this_phone_changes_nothing_else() {
+    for (own, confirmed) in [("code", false), ("code", true), ("label_key", false), ("label_key", true)] {
+        let ts = TestServer::start();
+        let (grey, black) = models(&ts);
+        let blue = seed::model(&ts, "SM-A175N_128G", "라이트 블루", Some("128GB"), Some("갤럭시 A17"));
+        seed::model_key(&ts, "gtin", GTIN, grey);
+        let phone = |number: &str| {
+            let mut unit = boxed(number, json!("SMA175AA"));
+            match own {
+                "code" => unit["code_one_colour"] = json!(true),
+                _ => unit["label_key"] = json!("SM-A175NZAA"),
+            }
+            unit
+        };
+        let key = if own == "code" { "SMA175AA" } else { "SM-A175NZAA" };
+        let mut units = vec![phone("0000001"), phone("0000002"), phone("0000003")];
+        if !confirmed {
+            // 상품 바코드를 못 읽어서 아직 이름이 없어요
+            let mut bare = phone("0000004");
+            bare["gtin"] = Value::Null;
+            units.push(bare);
+        }
+        let batch = ts.app_batch("김시험", "0420", units);
+        let h = ts.pc_office("박시험");
+        if confirmed {
+            let r = h.post(&format!("/pc/api/batches/{batch}/confirm"), &json!({}));
+            assert_eq!(r.status, 200, "{}", r.code());
+        }
+        let all = ["0000001", "0000002", "0000003"].map(|n| unit_id(&ts, n));
+        let [one, two, _] = all;
+        let now = || all.map(|u| model_of(&ts, u));
+        let bare = || (!confirmed).then(|| model_of(&ts, unit_id(&ts, "0000004"))).flatten();
+        let what = format!("{own}, 확인 {confirmed}");
+        assert_eq!(now(), [Some(grey); 3], "{what}");
+
+        let r = name(&h, one, &json!({ "model_id": black }));
+        assert_eq!((r.status, &r.json()["error"]["gtin_only"]), (409, &json!(true)), "{what}");
+        let v = name(&h, one, &json!({ "model_id": black, "gtin": "leave" })).json();
+        assert_eq!((&v["applied_unit_ids"], &v["saved_keys"]), (&json!([one]), &json!([])), "{what}");
+        assert_eq!((now(), bare()), ([Some(black), Some(grey), Some(grey)], None), "{what}");
+        assert_eq!((key_model(&ts, "gtin", GTIN), key_model(&ts, own, key)), (Some(grey), None), "{what}");
+        assert!(doubted(&ts, one), "{what}");
+        let next = app_check(&ts, "이시험", "1357", phone("0000009"));
+        assert_eq!(next["units"][0]["model"]["colour"], "그레이", "{what}");
+
+        // 한 번 따로 붙였으면 그 폰의 이름을 또 바꿔도 그 폰만이에요
+        let v = name(&h, one, &json!({ "model_id": blue })).json();
+        assert_eq!((&v["applied_unit_ids"], &v["saved_keys"]), (&json!([one]), &json!([])), "{what}");
+        assert_eq!((now(), key_model(&ts, own, key)), ([Some(blue), Some(grey), Some(grey)], None), "{what}");
+        // 다른 폰의 이름을 붙이며 그 코드 · 라벨을 배워도 따로 둔 폰은 안 따라가요
+        assert_eq!(name(&h, two, &json!({ "model_id": grey })).status, 200, "{what}");
+        assert_eq!((now(), key_model(&ts, own, key)), ([Some(blue), Some(grey), Some(grey)], Some(grey)), "{what}");
+        // 그 바코드의 모델로 되돌리면 다시 한 무리예요: 바코드까지 바꿀 때 같이 바뀌어요
+        assert_eq!(name(&h, one, &json!({ "model_id": grey })).status, 200, "{what}");
+        assert!(!doubted(&ts, one), "{what}");
+        let r = name(&h, two, &json!({ "model_id": black, "rebind": true }));
+        assert_eq!((r.status, now()), (200, [Some(black); 3]), "{what}");
+    }
+}
+
+/// 고른 모델이 상품 바코드의 모델과 다른 기종이면 그 바코드는 옆 상자의 것이라, [이 폰만 이름 붙이기]여도 제 코드는 배우고 이름 없는 같은 폰도 같이
+/// 붙어요. 이미 이름이 있는 폰은 그때도 안 바꿔요.
+#[test]
+fn naming_only_this_phone_leaves_named_phones_of_the_same_code() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let s26 = seed::model(&ts, "SM-S942N_256G", "화이트", None, None);
+    seed::model_key(&ts, "gtin", GTIN, s26);
+    let units = ["0000001", "0000002", "0000003"].map(|n| {
+        let mut unit = boxed(n, json!("SMA175AK"));
+        unit["code_one_colour"] = json!(true);
+        unit
+    });
+    ts.app_batch("김시험", "0420", units.to_vec());
+    seed::set_unit(&ts, "0000002", &format!("model_id = {grey}"));
+    let [one, two, three] = ["0000001", "0000002", "0000003"].map(|n| unit_id(&ts, n));
+    let h = ts.pc_office("박시험");
+    let v = name(&h, one, &json!({ "model_id": black, "gtin": "leave" })).json();
+    assert_eq!(v["applied_unit_ids"], json!([one, three]));
+    assert_eq!(v["saved_keys"], json!([{ "kind": "code", "key": "SMA175AK" }]));
+    assert_eq!([one, two, three].map(|u| model_of(&ts, u)), [Some(black), Some(grey), Some(black)]);
+}
+
 /// 상품 바코드가 같아도 상자에 적힌 기종이 다르면 이름은 따로 붙어요. '이름 붙일 것'의 가짓수도 처음부터 그래요.
 #[test]
 fn phones_of_different_galaxies_are_counted_apart() {

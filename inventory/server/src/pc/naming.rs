@@ -33,6 +33,9 @@ const SAME_AS: &str = "same_as";
 /// `model_bound` 기록의 칸: 확인 대기의 폰에 넣을 모델을 고른 줄의 열쇠 가운데 기억할 수 있는 것. 앱에서 글을 붙여 올린 폰처럼 제 글 · 바코드가 있는 폰에는
 /// 그 줄의 것이 안 적혀서, 반려할 때 여기서 찾아 잊어요(`forget_taught`).
 const ASKED: &str = "asked";
+/// `model_bound` 기록의 칸: [이 폰만 이름 붙이기]로 이 폰만 따로 붙인 이름이에요. 상품 바코드가 누구의 것인지 몰라서 제 코드와 라벨도 배우지 않았고, 다른
+/// 폰의 이름을 바꿔도 따라가지 않아요.
+const ONLY: &str = "only";
 
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
@@ -69,6 +72,8 @@ struct Held {
     test: bool,
     /// 앱이 읽은 이름(JSON 글).
     app_model: Option<String>,
+    /// 이 폰만 따로 이름을 붙였는지(`ONLY`).
+    only: bool,
 }
 
 impl Held {
@@ -89,6 +94,7 @@ impl Held {
             pasted: true,
             test: false,
             app_model: None,
+            only: false,
         }
     }
 
@@ -276,7 +282,10 @@ fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result
                                       AND json_extract(e.data, '$.gtin_doubt'))
                     AND NOT EXISTS(SELECT 1 FROM events e WHERE e.unit_id = units.unit_id
                                    AND e.kind = '{MODEL_BOUND}'
-                                   AND json_extract(e.data, '$.{SAME_AS}') IS NULL)
+                                   AND json_extract(e.data, '$.{SAME_AS}') IS NULL),
+                COALESCE((SELECT json_extract(e.data, '$.{ONLY}') FROM events e
+                          WHERE e.unit_id = units.unit_id AND e.kind = '{MODEL_BOUND}'
+                          ORDER BY e.event_id DESC LIMIT 1), 0)
          FROM units WHERE {which} ORDER BY unit_id"
     ))?;
     let rows = stmt.query_map(values, |r| {
@@ -294,6 +303,7 @@ fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result
             test: r.get(10)?,
             app_model: r.get(11)?,
             unsettled: r.get(12)?,
+            only: r.get(13)?,
         })
     })?;
     rows.collect()
@@ -587,6 +597,25 @@ fn ask_whose(
         .with("keys", json!([{ "kind": kind, "key": gtin, "model_id": id }])))
 }
 
+/// 그 폰의 상품 바코드가 말하는 모델: 기억한 것, 없으면 90일 안에 그 바코드로 들어온 다른 회사나 기종의 폰의 것.
+fn gtin_owner(
+    conn: &Connection,
+    finder: &mut Finder,
+    unit: &Held,
+) -> rusqlite::Result<Option<ModelHit>> {
+    let Some(gtin) = unit.gtin.as_deref() else {
+        return Ok(None);
+    };
+    if let Some((id, ..)) = bound_to(conn, "gtin", gtin)? {
+        return models::by_id(conn, id);
+    }
+    let keys = Keys {
+        gtin_doubt: false,
+        ..unit.barcodes()
+    };
+    Ok(finder.by_keys(conn, &unit.brand, &keys)?.1)
+}
+
 /// 묶음의 폰들(반려한 것은 빼고).
 fn held_in(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<Held>> {
     held(
@@ -860,7 +889,7 @@ pub(super) fn remember_filled(
 }
 
 /// [확인]한 폰들에서 아직 아무 데도 안 붙은 열쇠와 글을 기억해요. 붙여넣기 입고로 온 폰 가운데 지금 다시 찾아도 그 폰 · 그 색이
-/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰에서는 배우지 않아요. 폰클 이름은 달라도 돼요: 바코드는 이름을
+/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 이 폰만 따로 붙인 폰, 글과 바코드가 다른 말을 하는 폰에서는 배우지 않아요. 폰클 이름은 달라도 돼요: 바코드는 이름을
 /// 말하지 않고, 이름이 여럿인 폰의 글은 `keys_for`가 빼요.
 pub(crate) fn remember_confirmed(
     tx: &Transaction,
@@ -879,7 +908,7 @@ pub(crate) fn remember_confirmed(
     let mut finder = Finder::new(now).apart_from(batch_id);
     let mut picks = HashMap::new();
     for u in &mut batch {
-        if !u.pasted || u.model_id.is_none() || !confirmed.contains(&u.unit_id) {
+        if !u.pasted || u.only || u.model_id.is_none() || !confirmed.contains(&u.unit_id) {
             continue;
         }
         let ask = Ask {
@@ -1244,7 +1273,7 @@ enum Pick {
 struct Said {
     /// 다른 모델에 붙은 열쇠도 바꿔요.
     rebind: bool,
-    /// 다른 모델에 붙은 상품 바코드가 이 상자의 것인지(`gtin`): 참이면(`move`) 같이 바꾸고, 거짓이면(`leave`) 옆 상자의 것이라 이 폰만 붙여요.
+    /// 다른 모델에 붙은 상품 바코드가 이 상자의 것인지(`gtin`): 참이면(`move`) 같이 바꾸고, 거짓이면(`leave`) 이 폰만 붙여요.
     gtin: Option<bool>,
     /// 상자에 적힌 기종과 다른 모델이어도 붙여요.
     other_code: bool,
@@ -1342,6 +1371,18 @@ fn name_in(
     }
     let model = models::by_id(tx, model_id)?;
     let mut finder = Finder::new(now);
+    let owner = gtin_owner(tx, &mut finder, &me)?;
+    // 따로 붙였던 폰도 그 상품 바코드의 모델로 되돌리면 다시 한 무리예요
+    let back = me.only && owner.as_ref().is_some_and(|owner| owner.model_id == model_id);
+    let me = match back {
+        true => Held { only: false, gtin_doubt: false, unsettled: true, ..me },
+        false => me,
+    };
+    // [이 폰만 이름 붙이기]라고 했거나 전에 그렇게 붙인 폰이에요. 고른 모델이 그 바코드의 모델과 다른 기종이면 바코드만 옆 상자의 것이지만, 색이나
+    // 용량만 다르면 어느 쪽이 틀렸는지 몰라요: 그때는 배우지도 않고 다른 폰을 건드리지도 않아요
+    let leave = said.gtin == Some(false) || said.gtin.is_none() && me.only;
+    let sure = owner.zip(model.as_ref()).is_some_and(|(owner, model)| names::other_phone(&owner, model));
+    let only = leave && !sure;
     // `like`는 이 묶음에서 같이 바꿀 폰을 찾는 것, `keys`는 기억할 것
     let (mut like, mut keys) = match &model {
         Some(model) => {
@@ -1364,13 +1405,14 @@ fn name_in(
     };
     let mut taught = false;
     match said.gtin {
-        Some(false) => {
-            like.retain(|(kind, _)| kind != "gtin");
-            keys.retain(|(kind, _)| kind != "gtin");
+        _ if leave => {
+            let own = |(kind, _): &(String, String)| !only && kind != "gtin";
+            like.retain(own);
+            keys.retain(own);
         }
         Some(true) => taught = bind_keys(tx, &gtins(&keys), model_id, true, actor, now)?,
-        None if said.rebind => {}
-        None => ask_whose(tx, &mut finder, &me, &keys, model_id)?,
+        _ if said.rebind => {}
+        _ => ask_whose(tx, &mut finder, &me, &keys, model_id)?,
     }
     taught |= bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
     // 이 폰의 상품 바코드는 이 모델의 것이 아니에요: 옆 상자의 것이거나, 상자에 적힌 기종과 다른 모델을 골랐어요
@@ -1393,6 +1435,8 @@ fn name_in(
         // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요
         let next = finder.by_keys(tx, &other.brand, &other.barcodes())?.1;
         same.retain(|(kind, _)| kind != "gtin" || next.is_none());
+        // [이 폰만 이름 붙이기]는 이미 이름이 있는 폰을 안 바꿔요. 그렇게 따로 붙인 폰도 다른 폰을 따라가지 않아요
+        same.retain(|_| !other.only && !(leave && other.model_id.is_some()));
         let coded = same.iter().any(|(kind, _)| kind != TEXT);
         let had = other.model_id;
         // 아직 모델이 없거나 이 폰과 같은 모델로 맞았던 폰이에요
@@ -1411,6 +1455,7 @@ fn name_in(
             alike
         };
         let asked = !follows
+            && !only
             && group
             && had != Some(model_id)
             && me.same_words(&other)
@@ -1461,6 +1506,9 @@ fn name_in(
         let mut data = json!({ "before": before, "after": model_id, "keys": saved });
         if by_text.contains(&id) {
             data[SAME_AS] = json!(unit_id);
+        }
+        if picked && only {
+            data[ONLY] = json!(true);
         }
         record(
             tx,

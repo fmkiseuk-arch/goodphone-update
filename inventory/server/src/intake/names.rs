@@ -1977,6 +1977,21 @@ impl Row {
             && (self.extras == other.extras || bare(self) && bare(other))
     }
 
+    /// 다른 기종의 줄인지(갤럭시 코드 · 회사 · 이름). 색과 용량은 안 보고, 하나라도 기종을 모르면 아니에요.
+    fn other_phone(&self, other: &Row) -> bool {
+        if let (Some(mine), Some(theirs)) = (&self.four, &other.four) {
+            return mine != theirs;
+        }
+        let known = |row: &Row| !row.names.is_empty() && !row.vague && !row.unsure;
+        let called = |row: &Row, names: &BTreeSet<String>| {
+            let mut all = std::iter::once(&row.names).chain(&row.also);
+            all.any(|had| bare_names(had) == bare_names(names))
+        };
+        let apart = known(self) && known(other);
+        let apart = apart && !called(self, &other.names) && !called(other, &self.names);
+        self.other_maker(other.maker) || apart
+    }
+
     /// 번호의 갈래와 다른 회사의 줄인지. 갈래를 모르는 이름이면 아니에요.
     fn other_maker(&self, brand: Option<Maker>) -> bool {
         brand.is_some() && self.maker.is_some() && self.maker != brand
@@ -4193,6 +4208,12 @@ pub fn other_galaxy(hit: &ModelHit, keys: &Keys) -> Option<(&'static str, [Strin
 /// 그 모델이 번호의 회사나 상자에 적힌 기종과 달라서 이 상자의 것일 수 없는지.
 pub fn of_next_box(hit: &ModelHit, brand: &str, keys: &Keys) -> bool {
     other_kind(hit, brand) || other_galaxy(hit, keys).is_some()
+}
+
+/// 두 모델이 서로 다른 기종인지. 색 · 용량 · 폰클 이름만 다르면 아니고, 하나라도 기종을 모르면 아니에요.
+pub fn other_phone(a: &ModelHit, b: &ModelHit) -> bool {
+    let row = |m: &ModelHit| Row::of(&m.model_name, m.pet_name.as_deref(), None);
+    row(a).other_phone(&row(b))
 }
 
 /// 폰클 이름만 다른 같은 폰의 같은 색인지. 이름은 거래처마다 달라서, 바코드를 다른 거래처의 이름으로 기억하고 있을 수 있어요.

@@ -5513,6 +5513,28 @@ fn a_barcode_that_fights_the_label_is_told_until_someone_answers() {
     assert_eq!(office.post(&path, &json!({ "model_id": white })).status, 200);
 }
 
+/// [이 폰만 이름 붙이기]로 붙인 폰은 [확인]해도 제 코드를 그 모델로 배우지 않아요: 그 상품 바코드가 옆 상자의 것인지, 이름을 잘못 골랐는지 몰라요.
+#[test]
+fn confirming_a_phone_named_alone_teaches_nothing() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    seed::model_key(&ts, "gtin", GTIN, black);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let unit = |number: &str| {
+        with(with(coded(galaxy(number, ""), GTIN), "code", json!("SMS942EV")), "code_one_colour", json!(true))
+    };
+    let b = parcel(&ts, vec![unit("1000001")]);
+    ok(&put(&staff, &b));
+    assert_eq!(model_of(&ts, "1000001"), Some(black));
+    let path = format!("/pc/api/units/{}/model", unit_id(&ts, "1000001"));
+    ok(&office.post(&path, &json!({ "model_id": white, "gtin": "leave" })));
+    assert_eq!(confirm(&office, &b).status, 200);
+    assert_eq!(memory(&ts), [kept(&format!("gtin:{GTIN}"), black)]);
+    assert_eq!(found(&staff, &unit("1000002")), (Some(black), "gtin".into()));
+}
+
 /// 손댈 입고가는 [확인]이 채우지 못할 것뿐이에요: 거래처가 '출고가로'이고 출고가를 알면 [확인]이 넣어요. 그 수가 [확인] 뒤의
 /// 원가 대기와 같아요.
 #[test]
