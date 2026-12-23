@@ -8,6 +8,7 @@ use goodphone_server::price::fixture::{price_book, price_chung, price_mimic, pri
 use goodphone_server::testkit::{seed, Http, Resp, TestServer};
 use goodphone_server::xlsx::{write_book, BookRows, Cell};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 const KIM: &str = "김시험";
 const PARK: &str = "박시험";
@@ -332,8 +333,13 @@ fn price_get_my_region() {
     let same = ok(&kim.get(&format!("/pc/api/price?have={tag}")));
     assert_eq!(same["same"], true);
     assert_eq!(same["my_region"], "충청", "같은 판이어도 지역은 매번");
+    // 출근을 찍기 전에 [상담]을 열어 둔 직원도, 찍고 나서 다시 열면 바로 자기 매장의 지역이에요.
+    let lee = ts.pc_staff("이시험");
+    assert_eq!(ok(&lee.get("/pc/api/price"))["my_region"], Value::Null);
+    ts.advance(Duration::from_secs(60));
     ts.work_today("이시험", "다산");
-    let lee = ok(&ts.pc_staff("이시험").get("/pc/api/price"));
+    ts.advance(Duration::from_secs(30));
+    let lee = ok(&lee.get("/pc/api/price"));
     assert_eq!(lee["my_region"], "서울", "정하지 않은 매장은 서울");
     let office = ok(&ts.pc_office(PARK).get("/pc/api/price"));
     assert_eq!(office["my_region"], Value::Null);

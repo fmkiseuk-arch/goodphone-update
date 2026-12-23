@@ -177,7 +177,8 @@ pub async fn get(g: SalesGet, State(st): State<St>, q: Q) -> ApiResult {
     let have = have_of(q)?;
     // 상담 지역 처음 값(계획 B Task 1): 직원은 오늘 일하는 매장, 그 밖(개통실·관리자·매장 없음)은 null.
     let place = if g.s.role == Role::Staff {
-        let w = work::current(&st, &g.s.name).await;
+        // 출근을 찍기 전에 받은 답은 믿지 않고 한 번 더 물어요(앱의 단가표와 같아요)
+        let w = work::sure(&st, &g.s.name).await;
         let v = st.db.read(move |c| Ok(work::view(c, &w)?)).await?;
         v.place_id.filter(|_| v.working == Some(true))
     } else {
