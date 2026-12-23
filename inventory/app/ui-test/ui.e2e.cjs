@@ -2715,6 +2715,30 @@ async function main() {
       check((await typedCard.locator('.title').textContent()).endsWith('자동으로 읽음') && (await typedCard.locator('.retype-box, .doubt').count()) === 0 && (await page.locator('#intake-phones .retype-box').count()) === 1, `찍은 번호를 아직 한 번 더 치라고 해요: ${await typedCard.innerText()}`);
       await clean(step);
 
+      // 글자를 조합하는 자판은 칠 때마다 치던 낱말을 통째로 다시 넣어요: 그래도 손으로 친 번호예요. 붙인 번호를 그 자판으로 고친 것도, 자판의 클립보드도 갈라요.
+      await open('intake');
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      await page.locator('#in-supplier').selectOption('4');
+      await openPaste('#btn-paste1', '7654321\n123456\n');
+      await button('글 고치기').click();
+      const keyboard = await page.context().newCDPSession(page);
+      const compose = (text, o = {}) => keyboard.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length, ...o });
+      await compose('1234567', { replacementStart: 8, replacementEnd: 14 }); // 있던 낱말 끝에 7을 쳤어요
+      await keyboard.send('Input.insertText', { text: '1234567' });
+      await box.press('Control+End');
+      for (let i = 1; i <= 10; i++) await compose('QW3RT5YU8P'.slice(0, i));
+      await keyboard.send('Input.insertText', { text: 'QW3RT5YU8P\n' });
+      await page.keyboard.insertText('3456789\n');
+      await redrawn(4);
+      check(JSON.stringify(await rows()) === JSON.stringify(['7654321 모델 모름', `1234567 모델 모름 ${TYPED}`, `QW3RT5YU8P 모델 모름 ${TYPED}`, '3456789 모델 모름']), `조합하는 자판으로 친 번호: ${JSON.stringify(await rows())} · 칸 ${JSON.stringify(await box.inputValue())}`);
+      await page.locator('#btn-paste-ok').click();
+      await visible('inv-intake2');
+      check((await sources()) === '7654321/붙임 1234567/직접 QW3RT5YU8P/직접 3456789/붙임' && (await page.locator('#intake-phones .retype-box').count()) === 2, `조합하는 자판으로 친 번호를 넣은 뒤: ${await sources()}`);
+      await keyboard.detach();
+      await clean(step);
+
       // 폰이 많으면 확인할 줄이 화면 밖이에요: 몇 줄인지 말하고, 누르면 그 첫 줄로 가요.
       await open('intake');
       await visible('inv-home');

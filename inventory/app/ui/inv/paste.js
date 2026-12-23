@@ -3,6 +3,7 @@
 // 붙인 글은 이 창이 떠 있는 동안 창에만 있어요. 닫으면 지우고, 저장소 · 기록 · 오류 글에 남기지 않아요(손님 글을 잘못 붙일 수 있어요).
 import { scanner } from './api.js';
 import { $, fill, h, sheetStep, showing } from './dom.js';
+import { pastedPiece } from './paste-rules.js';
 
 const NONE = '복사한 글이 없어요. 카톡이나 시트에서 먼저 복사한 다음 [다시 붙여넣기]를 누르거나, 아래 칸에 붙여 주세요';
 const FAILED = '복사한 글을 못 읽었어요. 아래 칸을 길게 눌러 붙여 주세요';
@@ -124,16 +125,15 @@ export function initPaste() {
     const got = await readClip();
     if (now && now === mine) put(got);
   });
-  // 붙인 글과 손으로 친 글을 갈라요(친 번호는 한 번 더 치고 라벨 사진이 있어야 해요). 자판의 클립보드는 붙이기라고 안 알려 줘서, 한 번에 두 글자가 넘게
-  // 들어오면 붙인 것으로 봐요: 치는 글은 한 글자씩 늘어요.
-  let was = { from: 0, rest: 0 };
+  // 붙인 글과 손으로 친 글을 갈라요(친 번호는 한 번 더 치고 라벨 사진이 있어야 해요).
+  let was = { text: '', from: 0, to: 0 };
   $('in-paste').addEventListener('beforeinput', ({ target: t }) => {
-    was = { from: t.selectionStart, rest: t.value.length - t.selectionEnd };
+    was = { text: t.value, from: t.selectionStart, to: t.selectionEnd };
   });
-  $('in-paste').addEventListener('input', ({ target: t }) => {
+  $('in-paste').addEventListener('input', ({ target: t, inputType }) => {
     if (!now) return;
-    const got = t.value.slice(was.from, t.value.length - was.rest);
-    if (got.length > 1) now.pasted += `\n${got}`;
+    const got = pastedPiece(was, t.value, inputType);
+    if (got) now.pasted += `\n${got}`;
     $('btn-paste-ok').disabled = true; // 다시 읽기 전의 셈을 넣지 않게요
     clearTimeout(now.timer);
     now.timer = setTimeout(draw, REDO_MS);

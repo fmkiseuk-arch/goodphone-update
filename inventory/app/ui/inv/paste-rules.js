@@ -332,6 +332,22 @@ function withSpaced(bad, lines, rows) {
 // ---- 붙인 번호와 친 번호 ----
 
 /**
+ * 창의 칸에 이번에 들어온 글 가운데 붙인 글(손으로 친 것이면 ''). `was`는 들어오기 전의 글과 바뀔 자리 `{text, from, to}`, `text`는 들어온 뒤의 글,
+ * `type`은 들어온 방법(inputType)이에요. 자판의 클립보드는 붙이기라고 안 알려 줘서, 한 번에 두 글자 이상 들어오면 붙인 것으로 봐요: 치는 글은 한 글자씩
+ * 늘어요. 글자를 조합하는 자판은 칠 때마다 치던 낱말을 통째로 다시 넣어서, 그 낱말에서 늘어난 글만 봐요.
+ */
+export function pastedPiece(was, text, type) {
+  const got = text.slice(was.from, text.length - (was.text.length - was.to));
+  const had = type === 'insertCompositionText' ? was.text.slice(was.from, was.to) : '';
+  let a = 0; // 앞이 같은 만큼
+  while (a < had.length && had[a] === got[a]) a++;
+  let b = 0; // 뒤가 같은 만큼
+  while (a + b < had.length && had.at(-1 - b) === got.at(-1 - b)) b++;
+  const grown = got.slice(a, Math.max(a, got.length - b));
+  return grown.length > 1 ? grown : '';
+}
+
+/**
  * 창의 칸에 손으로 친 번호인가요(번호를 주면 참 · 거짓이에요). `pasted`는 붙인 글, `read`는 거기서 읽힌 번호예요. 읽혔거나 그대로 적혀 있으면(번호 안의
  * 빈칸 · 줄표만 다른 것도) 붙인 번호이고, 나머지는 치거나 고친 번호예요.
  */

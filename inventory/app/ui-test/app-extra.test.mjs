@@ -10,7 +10,7 @@ import {
 } from '../ui/inv/app-extra.js';
 import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import {
-  applyPaste, askNumbers, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastePlan, pastedText, pastedUnits, planRows, undoPaste, unscannedText, usualText,
+  applyPaste, askNumbers, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastedPiece, pastedText, pastedUnits, pastePlan, planRows, undoPaste, unscannedText, usualText,
 } from '../ui/inv/paste-rules.js';
 import { customerBack, customerNotice, customerPaste, customerSwitch } from '../ui/inv/customer-split.js';
 import { SLIP_FIELDS } from '../ui/inv/slip-fields.js';
@@ -720,6 +720,31 @@ test('pastePlan: 송장 번호는 비어 있을 때만 넣고, 다른 번호가 
   // 번호 없이 송장만 붙여도 들어가요.
   const only = plan(`송장 ${one}`);
   assert.deepEqual([only.title, only.canPut, only.fills], ['송장 번호를 읽었어요', true, { tracking_no: one }]);
+});
+
+test('pastedPiece: 한 번에 들어온 글만 붙인 글이에요. 조합하는 자판이 치던 낱말을 통째로 다시 넣는 것은 손으로 친 글이에요', () => {
+  /** 칸에 일이 차례로 왔을 때 붙인 글로 본 것들. `steps`: [바뀔 자리 앞, 바뀔 자리 뒤, 들어온 글, inputType]. */
+  const run = (text, steps) => steps.map(([from, to, data, type = 'insertText']) => {
+    const was = { text, from, to };
+    text = text.slice(0, from) + data + text.slice(to);
+    return pastedPiece(was, text, type);
+  }).filter(Boolean);
+  const COMPOSE = 'insertCompositionText';
+  const typing = (word, type) => [...word].map((c, i) => (type === COMPOSE ? [0, i, word.slice(0, i + 1), type] : [i, i, c, type]));
+  // 한 글자씩 쳤어요: 보통 자판과 조합하는 자판(글자마다 낱말 전체가 와요). 확정하면서 빈칸이 붙어도, 지웠다 다시 쳐도 같아요.
+  assert.deepEqual(run('', typing('QW3RT5YU8P')), []);
+  assert.deepEqual(run('', [...typing('QW3RT5YU8P', COMPOSE), [0, 10, 'QW3RT5YU8P', COMPOSE], [0, 10, 'QW3RT5YU8P ', COMPOSE]]), []);
+  assert.deepEqual(run('', [...typing('1111111', COMPOSE), [0, 7, '111111', COMPOSE], [0, 6, '11111', COMPOSE], [0, 5, '111112', COMPOSE], [6, 6, '', 'deleteContentBackward']]), []);
+  // 붙인 번호의 뒤나 가운데를 조합하는 자판으로 고쳤어요: 자판이 그 낱말을 통째로 다시 넣어도 친 것은 한 글자예요.
+  assert.deepEqual(run('123456', [[0, 6, '1234567', COMPOSE]]), []);
+  assert.deepEqual(run('SM-S942N\n1234576', [[9, 16, '1234X576', COMPOSE], [9, 17, '1234576', COMPOSE]]), []);
+  // 길게 눌러 붙인 것, 자판의 클립보드(붙이기라고 안 알려 줘요), 고른 번호를 붙여서 바꾼 것은 붙인 글이에요.
+  assert.deepEqual(run('', [[0, 0, 'QW3RT5YU8P', 'insertFromPaste']]), ['QW3RT5YU8P']);
+  assert.deepEqual(run('1234567\n', [[8, 8, '7654321\n3456789']]), ['7654321\n3456789']);
+  assert.deepEqual(run('1234576', [[0, 7, '1234567']]), ['1234567']);
+  assert.deepEqual(run('', [[0, 0, '1234567', COMPOSE]]), ['1234567']);
+  // 치던 낱말이 한 번에 길어졌으면(자판이 골라 준 낱말) 늘어난 글만이에요: 앞은 손으로 친 것이라, 그 번호는 여전히 한 번 더 쳐요.
+  assert.deepEqual(run('', [...typing('QW3', COMPOSE), [0, 3, 'QW3RT5YU8P', COMPOSE]]), ['RT5YU8P']);
 });
 
 test('pastePlan: 온 대수는 글에 적힌 대수로 채우고(안 적혔으면 읽은 대수), 더 많이 적혔으면 노란 글, 모르겠으면 비우고 물어봐요', () => {
