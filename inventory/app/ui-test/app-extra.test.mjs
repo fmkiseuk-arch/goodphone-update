@@ -924,8 +924,8 @@ test('화면에 없는 칸의 값은 말없이 버리지 않고, 구분은 저�
   assert.deepEqual([corpNow.kind, noticeOf(corp).button], ['개인', '법인으로 바꾸고 넣기']);
   const corpPressed = customerSwitch(corp.split, corpNow, seen(corpNow));
   write(corpNow, corpPressed);
-  assert.deepEqual(corpNow, slipNow({ kind: '법인', name: '(주)가상상사', rrn: '110111-1234567', agent: '김가상', agent_phone: '010-1234-5678' }));
-  assert.deepEqual(noticeOf(corpPressed, '법인').lines, ['구분을 법인으로 바꿨어요', '이름 · 법인번호 · 대리인 · 대리인 연락처를 나눠 넣었어요']);
+  assert.deepEqual(corpNow, slipNow({ kind: '법인', name: '(주)가상상사', rrn: '110111-1234567', agent: '김가상', agent_rel: '대표', agent_phone: '010-1234-5678' }));
+  assert.deepEqual(noticeOf(corpPressed, '법인').lines, ['구분을 법인으로 바꿨어요', '이름 · 법인번호 · 대리인 · 관계 · 대리인 연락처를 나눠 넣었어요']);
   assert.equal(noticeOf(split(corpText, slipNow({ kind: '미성년자' })), '미성년자').button, '');
   // 이름표가 붙은 틀린 주민번호는 적힌 그대로 넣어요([접수] 때 검사가 알려요). 법인으로 보지 않아요.
   const typo = split('김가상 010-1234-5678 주민번호 901301-1234567');
