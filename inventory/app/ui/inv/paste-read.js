@@ -719,24 +719,40 @@ const SENDER = /보내는|보낸|출발|발송|출고/; // 매장 이름 곁에 
 
 const NAME_NEXT = /^(?:출고|발송|입고|물건|물량)|^(?:건|분|도매|대리점|통신|본사|택배|퀵)$/; // 거래처 이름 뒤에 올 만한 말
 const NO_NAMES = new Set();
+// 거래처 이름 뒤에 붙여 쓴 말: '…예요'와 '…물건이에요'(시험도매예요 · 시험도매꺼예요)
+const IS_IT = '이에요|예요|에요|이요|이?고요|요|임', ITS = `(?:물건|물량|물품|제품|상품|폰|꺼|거|것|건)(?:입니다|${IS_IT})|껍니다|겁니다|물건|물량|건`;
+const IS_TAIL = new RegExp(`^(?:${IS_IT})$`);
+
+/** 등록한 이름에서 회사 말을 뗀 이름((주)새벽텔레콤 → 새벽텔레콤)도 그 거래처예요. 떼고 나서 다른 곳과 같아지거나, 두 글자뿐이거나, 모델 · 통신사 말이면 안 봐요. */
+function plainNames({ supplier, place }) {
+  const all = [...new Set([...(supplier || []), ...(place || [])].map(String))], count = new Map();
+  for (const n of all) for (const k of new Set([squeeze(n), squeeze(bareFirm(n))])) count.set(k, (count.get(k) || 0) + 1);
+  return [...new Set((supplier || []).map(String))].map((name) => ({ key: 'supplier', name, said: bareFirm(name), short: false })).filter(({ name, said }) => {
+    const k = squeeze(said);
+    return k !== squeeze(name) && k.length > 2 && count.get(k) === 1 && said.replace(STORE, '') && wordsOf(said, NO_NAMES).every((w) => w.k === 'name' && w.c === 'O');
+  });
+}
 
 /** 아는 이름들(입고처 · 매장) → 글에서 찾는 규칙 `{items, mark, has}`. 띄어쓰기가 달라도, 말투(…에서 · …꺼)가 붙어도 같은 이름이에요.
  *  세 글자까지의 거래처 이름(제일 · 오늘폰)은 말 속의 낱말일 수 있어서(제일 급한 거 · 오늘 폰 두 대), 적힌 그대로이고 말투(…에서 · …입니다)가 붙었거나 뒤에 처음 보는
  *  우리말이 안 올 때만이에요. `anywhere`(사람 이름 속에서 찾을 때)면 그것도 안 가려요. */
-function knownIn(lists, end = '(에서|으?로|꺼|님|이고|입니다|은|는|이|가)?(?=$|[^가-힣A-Za-z0-9])', anywhere = false) {
-  const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name, short: !anywhere && key === 'supplier' && squeeze(name).length < 4 })));
+function knownIn(lists, end = `(에서|으?로|꺼|님|이고|입니다|은|는|이|가|${IS_IT}|${ITS})?(?=$|[^가-힣A-Za-z0-9])`, anywhere = false) {
+  const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name, said: name, short: !anywhere && key === 'supplier' && squeeze(name).length < 4 })));
   if (!items.length) return null;
-  items.sort((a, b) => b.name.length - a.name.length);
-  const one = ({ name, short }) => `(${(short ? name.split(/[\s()._·-]+/).filter(Boolean) : [...name.replace(/[\s()._·-]+/g, '')]).map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}')})`;
+  if (!anywhere) items.push(...plainNames(lists));
+  items.sort((a, b) => b.said.length - a.said.length);
+  const one = ({ said: name, short }) => `(${(short ? name.split(/[\s()._·-]+/).filter(Boolean) : [...name.replace(/[\s()._·-]+/g, '')]).map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}')})`;
   const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map(one).join('|')})${end}`, 'gi'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
   const real = (m, rest) => {
-    if (!items[which(m)].short || /^(?:에서|꺼|님|이고|입니다)$/.test(m[items.length + 1] || '')) return true;
+    const tail = m[items.length + 1] || '';
+    if (!items[which(m)].short) return true;
+    if (tail && !/^(?:으?로|은|는|이|가)$/.test(tail)) return !IS_TAIL.test(tail); // 블랙 하나예요
     const next = (rest.match(/^[^\S\n]+([가-힣][^\s,/]*)/) || [])[1];
-    return !next || NAME_NEXT.test(next) || items.some((x) => squeeze(next).startsWith(squeeze(x.name))) || bitsOf(next, NO_NAMES).every((x) => x.c !== 'O' && x.c !== 'W');
+    return !next || NAME_NEXT.test(next) || items.some((x) => squeeze(next).startsWith(squeeze(x.said))) || bitsOf(next, NO_NAMES).every((x) => x.c !== 'O' && x.c !== 'W');
   };
   return {
     items,
-    has: (s) => items.some((x) => squeeze(x.name) === squeeze(s)),
+    has: (s) => items.some((x) => squeeze(x.said) === squeeze(s)),
     mark: (s) => s.replace(re, (...m) => {
       if (!real(m, s.slice(m[items.length + 2] + m[0].length))) return m[0];
       const tail = m[items.length + 1] || '';
@@ -2294,6 +2310,8 @@ const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입
 // 회사 이름의 앞뒤에 붙는 말. 등록한 이름과 카톡 이름의 한쪽에만 적기도 해요
 const FIRM = /\(\s?[주유]\s?\)|[㈜㈲]|(?:주식|유한)\s?(?:책임\s?)?회사/g;
 const bareFirm = (s) => s.replace(FIRM, ' ').replace(/\([^()]*\)\s*$/, ' ').trim();
+// 뒤에 붙은 말을 다 몰라도 이 폰들이 그 거래처 것이라는 말일 수 있어요(시험도매껀데요 · 시험도매한테 받은 거라서요)
+const ITS_LIKE = '(?=(?:한테서?|에게서?|에서)\\s?(?:받|온|산|가져)|[꺼껀거것건]|물건|물량|물품|폰|제품|상품)()';
 // '시험도매 물건이에요'처럼 다른 말 없이 이 폰들이 그 거래처 것이라고만 적은 글(거래처 이름을 빼고 남은 말)과, 폰 이야기일 수도 있는 말
 const ITS_OWN = /^(?:[이그저요](?:거|건|것)들?|여기|위|아래|밑|오늘|금일|전부|모두|다|는|은|도|의|에|에서|한테서?|온|받은|산|보낸|가져온|물건|물량|물품|폰|핸드폰|휴대폰|단말기?|기기|제품|상품|꺼|거|것|건|껍니다|겁니다|입고|매입|분|들|\d{1,3}대|총|합계|으?로|입니다|이에요|예요|에요|이요|이고요?|임|요|부탁|드립니다|드려요|합니다|해요?|주세요|할게요|잡아|넣어|올려)*$/;
 const MAYBE_OWN = /물건|물량|물품|폰|단말|기기|제품|상품|[꺼껀껍]|(?<![가-힣])[거건것](?![가-힣])|입고|매입|출고|\d\s?대(?![가-힣])|로\s?(?:잡|넣|올|해|처리)/;
@@ -2310,7 +2328,7 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     if (k.length > 2 && !ours.has(squeeze(s)) && !ours.has(k)) { firms.set(k, (firms.get(k) || new Set()).add(s)); nicks.push(n); }
   }
   const real = (v) => { const s = firms.get(v); return s && s.size === 1 ? squeeze([...s][0]) : v; };
-  const find = knownIn({ supplier: nicks, place: opt.places }, SENDER_END, true);
+  const find = knownIn({ supplier: nicks, place: opt.places }, SENDER_END, true), like = knownIn({ supplier: nicks }, ITS_LIKE, true), vague = new Set();
   const shopOf = (who) => {
     const [hits] = [who, who.replace(FIRM, ' ')].map((w) => new Set(find.all(w).filter((x) => x.key === 'supplier').flatMap((x) => [...firms.get(squeeze(x.name))]))).filter((x) => x.size);
     return hits && hits.size === 1 ? [...hits][0] : '';
@@ -2332,6 +2350,7 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
   lines.forEach((l, i) => {
     const shop = shopAt(i + 1), hits = known.all(l).filter((x) => x.key === 'supplier'), rest = hits.length ? squeeze(alone(known.mark(l).replace(KNOWN_MARK, ' '))) : '';
     for (const x of hits) hear(shop, squeeze(x.name), ITS_OWN.test(rest) ? 2 : MAYBE_OWN.test(rest) ? 1 : 0);
+    if (!hits.length && like && /한테|에게|에서|[꺼껀거것건폰]|물량|물품|제품|상품/.test(l)) for (const x of like.all(l)) { const v = real(squeeze(x.name)); hear(shop, v, 1); if (shop === '') vague.add(v); }
     texts.get(shop).push(l);
   });
   for (const [shop, ls] of texts) for (const m of ls.join('\n').matchAll(SHOP_SAID)) {
@@ -2339,7 +2358,8 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     if (firms.has(v) || known.all(x).some((k) => k.key === 'supplier' && squeeze(k.name) === v)) hear(shop, real(v), 3); else if (strange(x)) said.get(shop).add('?');
   }
   for (const l of labels) if (l.key === 'supplier' && squeeze(l.value) && !NOTHING.test(l.value)) hear(shopAt(l.line), real(squeeze(l.value)), l.talk ? 0 : 3);
-  for (const r of rows) if (r.supplier && [(l) => l, alone].some((f) => squeeze(f(lines[r.line - 1])).includes(squeeze(r.supplier)))) hear(shopAt(r.line), real(squeeze(r.supplier)), 2);
+  const wrote = (r, l) => [r.supplier, bareFirm(r.supplier)].map(squeeze).some((v) => v && squeeze(l).includes(v));
+  for (const r of rows) if (r.supplier && [(l) => l, alone].some((f) => wrote(r, f(lines[r.line - 1])))) hear(shopAt(r.line), real(squeeze(r.supplier)), 2);
   const titled = (v) => said.has(undefined) && said.get(undefined).has(v) && ![...said].some(([shop, s]) => shop !== undefined && s.has(v)); // 대화 제목에만 있는 이름
   for (const r of rows) {
     const shop = shopAt(r.line), v = real(squeeze(r.supplier)), mine = [said.get(shop), said.get(null)], at = (who) => (how.has(`${who}|${v}`) ? how.get(`${who}|${v}`) : -1);
@@ -2347,7 +2367,7 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     if (shop && v === squeeze(shop)) r.supplier = shop;
     // 아무도 말로 적지 않은 거래처는 그 폰의 칸(칸마다 한 줄씩 붙은 표)에 적힌 것이에요
     else if (shop && (v ? at(shop) < 2 && at(null) < 2 && at('') < 3 && [...said.values()].some((x) => x.has(v)) : !mine.some((s) => [...s].some((x) => x !== squeeze(shop))))) {
-      const ask = v && (at(shop) >= 0 || at(null) >= 0 || at('') > 0) && !r.doubt.includes('ask');
+      const ask = (v ? at(shop) >= 0 || at(null) >= 0 || at('') > 0 : [...vague].some((x) => x !== squeeze(shop))) && !r.doubt.includes('ask');
       Object.assign(r, { supplier: shop, sender: true, doubt: ask ? [...r.doubt, 'ask'] : r.doubt });
     }
     lost(r);

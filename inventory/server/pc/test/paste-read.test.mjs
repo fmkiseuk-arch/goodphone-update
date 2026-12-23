@@ -3211,6 +3211,31 @@ test('C39 다른 거래처를 지나가며 말해도 폰은 보낸 사람의 거
   assert.deepEqual(at(talk), [['가상통신', true, '']]);
 });
 
+test("C39 다른 거래처 물건이라는 말을 붙여 쓰거나(시험도매꺼예요) '(주)'를 빼고 적어도 알아봐요. 못 알아보면 묻지도 않고 보낸 사람의 거래처로 들어가요", () => {
+  const at = (t, opt = CHAT) => P.readStock(t, opt).rows.map((u) => [u.supplier, u.sender, u.stranger, u.doubt.join()]), kim = (l) => chat('가상통신 김과장', '오후 3:12', l), phone = kim(`${N} ${S1}`);
+  const own = (shop) => [[shop, undefined, undefined, '']], ask = [['가상통신', true, undefined, 'ask']];
+  const GLUED = ['꺼예요', '꺼에요', '거예요', '꺼입니다', '껍니다', '물건이에요', '물건입니다', '폰이에요', '건입니다', '예요', '에요', '이에요', '임', '이요', '고요', '물건'];
+  for (const l of [...GLUED.map((x) => `시험도매${x}`), '이건 시험도매꺼에요', '전부 시험도매물건이에요']) {
+    for (const t of [`${kim(l)}\n${phone}`, `${phone}\n${kim(l)}`, `${l}\n${phone}`]) assert.deepEqual(at(t), own('시험도매'), t);
+    assert.deepEqual(at(`${chat('김직원', '오후 3:11', l)}\n${phone}`), ask, l); // 다른 사람의 말이면 물어요
+  }
+  assert.equal(say(P.readStock(kim(`시험도매물건 ${N} ${S1}`), CHAT)), say(P.readStock(kim(`시험도매 물건 ${N} ${S1}`), CHAT)));
+  for (const l of ['한결유통 물건이에요', '한결유통꺼예요', '한결유통입니다', '한결유통에서 받은 거예요', '거래처는 한결유통입니다']) {
+    for (const t of [`${kim(l)}\n${phone}`, `${phone}\n${kim(l)}`]) assert.deepEqual(at(t), own('(주)한결유통'), t);
+    if (!l.startsWith('거래처')) assert.deepEqual(at(`${chat('김직원', '오후 3:11', l)}\n${phone}`), ask, l);
+  }
+  assert.deepEqual([at(kim(`한결유통 ${N} ${S1}`)), at(`한결유통 ${N} ${S1}`)], [own('(주)한결유통'), own('(주)한결유통')]);
+  // 뒤에 붙은 말을 모르겠으면 비워 두고 물어요
+  for (const l of ['시험도매한테 받은거예요', '시험도매껀데요', '시험도매에서받은거예요', '한결유통한테 받은거예요']) assert.deepEqual(at(`${kim(l)}\n${phone}`), [['', undefined, true, '']], l);
+  // 지나가는 말이나 이름이 비슷한 다른 말은 아니에요
+  for (const l of ['시험도매상가 앞이에요', '시험도매사랑 통화했어요', '블랙 가온예요']) assert.deepEqual(at(`${kim(l)}\n${phone}`), [['가상통신', true, undefined, '']], l);
+  // 떼고 나서 다른 곳과 같거나, 모델 · 통신사 말이거나, 두 글자뿐이면 안 봐요
+  const plain = (suppliers, t) => P.readStock(t, { suppliers, places: ['시험점'] }).rows.map((u) => [u.supplier, u.name]);
+  for (const two of [['(주)한결유통', '한결유통(유)'], ['한결유통(강남)', '한결유통(서초)']]) assert.deepEqual(plain(two, `한결유통 ${N} ${S1}`)[0][0], '', two.join());
+  assert.deepEqual(plain(['(주)한결유통', '한결유통'], `한결유통 ${N} ${S1}`)[0][0], '한결유통');
+  for (const s of ['(주)갤럭시', '갤럭시(강남)', '(주)텔레콤', '(주)가온', '(주)시험점']) assert.deepEqual(plain([s], `${s.replace(/\(.*?\)/, '')} ${N} ${S1}`)[0][0], '', s);
+});
+
 test('C39 (주) · 주식회사 · 이름 끝의 괄호가 등록한 이름이나 카톡 이름의 한쪽에만 있어도 같은 거래처예요. 떼고 나서 같은 곳이 둘이면 비워 둬요', () => {
   const at = (suppliers, who, first = '') => P.readStock(`${first}${chat(who, '오후 3:12', `${N} ${S1}`)}`, { suppliers, places: ['시험점'] }).rows.map((u) => [u.supplier, u.sender, u.stranger]);
   const WHO = ['가상통신 김과장', '가상통신김과장', '(주)가상통신 김과장', '㈜가상통신', '주식회사 가상통신', '주식회사가상통신 김과장', '가상통신(주) 김과장', '김가상(가상통신)'];
