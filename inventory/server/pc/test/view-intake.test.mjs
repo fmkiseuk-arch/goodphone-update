@@ -4498,6 +4498,18 @@ test('send: 묻는 말에 답하기 전에 더 찍거나 붙이거나 통신사�
   });
 });
 
+test('send: 넣기 전에 물을 때, [골라 주세요]가 떠서 목록이 아래 띠 밑으로 내려가 있어도 물은 폰이 보여요', async () => {
+  for (const high of [768, 1080]) {
+    await withPage(server({ see: () => ({ candidates: [M.s26] }) }), async page => {
+      const visible = screen(page, high);
+      await page.paste(['가상거래처', ...Array.from({ length: 40 }, (_, i) => `퀀텀1 블랙 ${4400001 + i}${i === 24 ? ' 취소' : ''}`)].join('\n'));
+      assert.equal(visible('4400025'), false, '붙인 뒤에는 위의 줄부터 보여요');
+      await page.click(page.go());
+      assert.deepEqual([page.status(), flashed(page), visible('4400025')], [askSaid(1), ['4400025'], true], `${high}: 물은 폰이 가려졌어요`);
+    });
+  }
+});
+
 test('send: 물음이 뜨자마자 이어 누른 Ctrl+Enter는 답이 아니에요. 보고 나서 다시 누르면 같이 넣어요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(CANCELLED);
