@@ -5245,6 +5245,9 @@ async function main() {
       check(!/\[object/.test(text) && !/(^|\n)(null)+(\n|$)/.test(text), `${where} 상세에 [object …]나 null 글이 보여요: ${text.split('\n').filter(l => /\[object|null/.test(l)).join(' / ').slice(0, 160)}`);
       check(text.includes('장부 이름이 없어서') && (await d.locator('p.cs-warn').count()) === want,
         `${where} 상세의 경고 줄이 ${await d.locator('p.cs-warn').count()}개예요(${want}개여야 해요)`);
+      // 목록의 경고 칸도 상세의 줄 수와 같아요(FLOWALL-3).
+      const cell = await p.locator('table.slips tbody tr').filter({ has: p.getByRole('button', { name: no, exact: true, includeHidden: true }) }).locator('td').nth(8).textContent();
+      check(cell === `${want}건`, `${where} 목록의 경고 칸이 '${cell}'인데 상세의 경고는 ${want}줄이에요`);
     };
     // my_slips_lists_mine_only: 직원은 자기가 누른 접수만(개통실이 직원가 이름으로 낸 것은 아니에요).
     await sp.goto(`${base}/pc/#myslips`);

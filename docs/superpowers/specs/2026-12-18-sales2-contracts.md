@@ -258,7 +258,7 @@
 | `GET /slips/serial?n=` | `SalesGet` | 2-4와 같음(관리자·개통실은 `here: false`) |
 | `GET /slips/lists` | `SalesGet` | 2-5와 같음(관리자·개통실은 `as`가 있어요) |
 | `GET /slips/{no}` | `SalesGet` | 2-6과 같음 |
-| `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…], "more": bool}`(`more`: 500줄에서 잘려 더 있어요 **[전체 점검 SLIP-4]**). 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저 |
+| `GET /slips?days=&store=` | `OfficeGet` | `{"rows": [SlipView…], "more": bool}`(`more`: 500줄에서 잘려 더 있어요 **[전체 점검 SLIP-4]**). 모든 매장(`store` = 위치 번호면 그 매장만). 차례: `stuck` → `wait` → 빠진 칸이나 경고가 있는 것(`dup_of`가 있는 것도 **[셋째 점검 FLOWALL-3]**) → 나머지, 그 안에서는 새것 먼저 |
 | `POST /slips/{no}/resend` | `AdminWrite` | 몸 `{}` → `{"slip": SlipView}`. 기록 `slip_resend` |
 | `GET /ledger` | `AdminGet` | `{"set": bool, "tab": "굳폰", "title": "…", "set_at", "missing": [...], "lists_at", "wait": n, "stuck": n, "last_ok_at", "last_err", "key": "ok" | "missing" | "wrong" | "unescrowed", "escrow_failed": bool, "escrow_clash": bool}`. `escrow_clash`: 마지막 맡기기 실패가 입구에 다른 열쇠가 있어서(`vault_exists`)예요(잠깐 안 닿은 것은 아니에요) **[새 눈 I2]**. `wrong`: 열쇠 파일이 가장 최근 접수를 못 풀어요 **[마지막 점검에서 더함]**. `escrow_failed`: 열쇠 맡기기가 실패한 채예요(메모리, 다음 시도 전까지) **[전체 점검에서 더함]** |
 | `PUT /ledger` | `AdminWrite` | 몸 `{"link": "<장부 링크>", "tab": "굳폰", "admin_pin": "…"}` → 입구 `ledger_set`(4-1) → 200 `GET /ledger`의 답. 링크에서 `/spreadsheets/d/<번호>`를 꺼내요(번호 25~80자 `[A-Za-z0-9_-]`, 아니면 400 `field: "link"`). **서버는 번호를 저장하지 않아요**(입구가 들고 있어요). 설정에는 `{tab, title, set_at, missing}`만. 기록 `ledger_set`. 성공하면 장부 탓(`ledger_unset`·`ledger_access`·`ledger_no_tab`·`ledger_shape`)으로 기다리던 접수의 `slip_out.next_try_at`을 0으로(바로 보낼 차례, **[전체 점검에서 더함]**), 장부 목록 받기를 바로 시작해요 |

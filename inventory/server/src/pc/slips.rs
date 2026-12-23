@@ -99,8 +99,8 @@ pub async fn form(g: SalesGet, State(st): State<St>, Path(no): Path<String>) -> 
 }
 
 /// `GET /pc/api/slips?days=&store=`(개통실·관리자): 모든 매장(또는 그 위치)의 접수. 차례는 멈춤 → 넣는 중 →
-/// 빠진 칸이나 경고가 있는 것 → 나머지, 그 안에서는 새것 먼저. 500줄까지이고, 더 있어서 잘랐으면
-/// `more: true`예요(화면이 '500줄까지만 보여요'를 알려요, 전체 점검 SLIP-4).
+/// 빠진 칸이나 경고가 있는 것(겹친 일련번호를 알고 넣은 것도, 점검 FLOWALL-3) → 나머지, 그 안에서는 새것 먼저.
+/// 500줄까지이고, 더 있어서 잘랐으면 `more: true`예요(화면이 '500줄까지만 보여요'를 알려요, 전체 점검 SLIP-4).
 pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
     let q = q.map(|Query(m)| m).map_err(|_| bad("days"))?;
     let days = match q.get("days") {
@@ -132,7 +132,8 @@ pub async fn list(_: OfficeGet, State(st): State<St>, q: Q) -> ApiResult {
                  ORDER BY CASE
                      WHEN ledger_state = 'wait' AND created_at <= ?3 THEN 0
                      WHEN ledger_state = 'wait' THEN 1
-                     WHEN ledger_missing NOT IN ('', '[]') OR warn NOT IN ('', '[]') THEN 2
+                     WHEN ledger_missing NOT IN ('', '[]') OR warn NOT IN ('', '[]')
+                         OR dup_of IS NOT NULL THEN 2
                      ELSE 3 END,
                    created_at DESC, slip_id DESC
                  LIMIT ?4",

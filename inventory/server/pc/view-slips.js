@@ -43,9 +43,9 @@ function serialCell(s) {
   return str(s.serial);
 }
 
-/** 경고 수: 서버 경고와 장부에 없던 칸. */
+/** 목록의 경고 수: 늘 상세의 노란 줄 수예요(겹친 일련번호를 알고 넣은 것도 한 줄이에요, FLOWALL-3). */
 function warnCount(s) {
-  return list(s.warn).length + list(s.ledger && s.ledger.missing).length;
+  return warnLines(s).length;
 }
 
 /** 경고 줄들(노란 줄). */

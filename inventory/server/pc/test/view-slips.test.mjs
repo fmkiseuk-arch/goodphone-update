@@ -56,6 +56,8 @@ class FakeNode {
     this.append(String(value));
   }
   focus() { globalThis.document.activeElement = this; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   all() { return this.kids.flatMap(k => [k, ...k.all()]); }
   matches(sel) { return matchOne(this, sel); }
   closest(sel) {
@@ -212,5 +214,36 @@ test('resend_answer_after_logout_reads_nothing', async () => {
     answer({ slip: { ledger: { state: 'sent', err: null } } });
     await page.settle();
     assert.deepEqual(page.calls.slice(before), [], '로그아웃한 뒤에 앞 사람의 목록을 다시 읽었어요');
+  });
+});
+
+test('list_warning_count_is_the_detail_lines', async () => {
+  // FLOWALL-3: 같은 일련번호를 알고 또 넣은 접수는 상세에만 노란 줄이 있고 목록의 경고 칸은 비어 있었어요. 목록의 수는 늘 상세의 경고 줄 수예요.
+  const row = (no, warn, missing, dup_of) => ({
+    no, at: 0, store: '가상매장', seller: '가상직원', goods: '가상폰 A', serial: 'T0000001', warn, dup_of, ledger: { state: 'sent', missing },
+  });
+  const rows = [
+    row('T-1', [], [], null),
+    row('T-2', [], [], 'T-1'),
+    row('T-3', ['재고에 없는 번호예요', '이미 나간 번호예요(판매)'], ['가상칸 1'], 'T-1'),
+    row('T-4', ['재고에 없는 번호예요'], ['가상칸 1', '가상칸 2'], null), // 없는 칸은 몇 개든 한 줄이에요
+  ];
+  const route = (method, path) => {
+    if (path === '/slips/lists') return { as: { places: [] } };
+    const one = rows.find(r => path === `/slips/${r.no}`);
+    return one ? { slip: { ...one, first: [] } } : { rows };
+  };
+  await withPage(route, async page => {
+    const shown = await page.open(root => renderSlips(root, { session: { role: 'office' } }));
+    const cells = shown.querySelectorAll('tr').slice(1).map(tr => tr.querySelectorAll('td')[8].textContent);
+    const lines = [];
+    for (const link of shown.querySelectorAll('button.link')) {
+      link.handlers.click[0]();
+      await page.settle();
+      lines.push(globalThis.document.querySelectorAll('p.cs-warn').length);
+      closeSlipDetails();
+    }
+    assert.deepEqual(cells, ['', '1건', '4건', '2건']);
+    assert.deepEqual(lines, [0, 1, 4, 2], '목록의 경고 수와 상세의 경고 줄 수가 달라요');
   });
 });

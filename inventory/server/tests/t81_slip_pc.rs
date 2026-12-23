@@ -219,6 +219,39 @@ fn office_list_order() {
     }
 }
 
+/// 셋째 점검 FLOWALL-3: 같은 일련번호를 알고 또 넣은 접수(`dup_of`)도 경고예요. 다른 경고가 하나도 없어도 그 뒤에 낸
+/// 말끔한 접수보다 앞에 와요.
+#[test]
+fn office_list_puts_a_known_duplicate_up() {
+    let ts = server();
+    let office = ts.pc_office(PARK);
+    let first = no_of(&post_slip(&ts, &office, "4812431"));
+    ts.advance(SEC);
+    let mut b = office_body(&ts, "4812431");
+    b["dup_ok"] = json!(true);
+    let again = no_of(&ok(&office.post("/pc/api/slips", &b))["slip"]);
+    ts.advance(SEC);
+    let clean = no_of(&post_slip(&ts, &office, "4812432"));
+    // 장부 이름표를 다 채운 매장처럼 다른 경고는 없어요.
+    ts.write(|tx| {
+        tx.execute(
+            "UPDATE slips SET ledger_state = 'sent', ledger_row = 5, warn = '[]', ledger_missing = '[]'",
+            [],
+        )
+    })
+    .unwrap();
+    let rows = ok(&office.get("/pc/api/slips"))["rows"].clone();
+    let got: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["no"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, [&again, &clean, &first]);
+    assert_eq!(rows[0]["dup_of"], first.as_str());
+    assert_eq!(rows[1]["dup_of"], Value::Null);
+}
+
 /// 전체 점검 SLIP-4: 500줄에서 잘렸으면 `more: true`로 알려요. 줄 수(500)와 차례는 그대로예요.
 #[test]
 fn office_list_says_more() {
