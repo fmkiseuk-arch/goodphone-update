@@ -411,6 +411,7 @@ GET /api/v1/lists →
 | `code` · `code_one_colour` | 글 또는 `null` · 참·거짓 | 모델 코드. `code_one_colour`가 참일 때만 열쇠로 써요(6-3) |
 | `app_model` | `{model, colour, capacity}` 또는 `null` | 앱이 화면에 보여 준 이름(라벨 글씨·이름표·같은 모델 박스). 개통실에 힌트로 보여요(6-3) |
 | `photos` | `[{sha256, kind}]` | 그 폰의 사진 0~4장. 사진 하나가 여러 폰에 붙어도 돼요(5-5) |
+| `via` · `name_text` | `"paste"` 또는 `null` · 글(120자까지) 또는 `null` | 앱의 [붙여넣기]로 넣은 폰과 그 줄에 적힌 이름(2026-12-23 붙여넣기 입고 3-9). 모델을 찾는 데 써요. 없어도 되고, 내용 해시(4-4)에는 안 들어가요 |
 
 앱이 `photos`를 만드는 법 **[정함]**: 스캐너 결과에서 그 폰의 `photo` 파일 하나만 써요. 파일 이름이 `label-`로 시작하면 `label`, `marked-`로 시작하면 `marked`예요. 스캐너가 따로 남기는 진단 사진(`frame-…`)과 원본(`photo-…`, `import-…`), JPEG가 아닌 파일은 절대 올리지 않아요. `photo`가 없으면 `photos`는 빈 목록이에요. 4장은 서버의 한도일 뿐이에요. 손으로 넣은 번호(`manual`·`corrected`)에 사진이 없으면 [등록]을 막는 것은 앱이에요(5-1).
 
@@ -534,6 +535,8 @@ GET /api/v1/batches/recent
 | `POST units/{unit_id}/remove` | `office`·`admin` | [빼기] `{reason}` → 그 폰만 `rejected`(`pending`일 때만) | 6-2 |
 | `PATCH units/{unit_id}` | `office`·`admin` | 한 대 고치기: `carrier`·`defect`·`note`·`cost`·`payment`. `pending`·`stock`일 때 돼요(확인한 뒤에도, 6-3·7장). `cost`에 숫자를 넣으면 사람이 넣은 값이 되고(`cost_auto: false`), `null`을 넣으면 입고가를 지워요(재고면 원가 대기). `payment`에 값을 넣으면 그 폰만의 결제가 되고(`payment_own: true`), `null`을 넣으면 다시 묶음의 결제를 따라가요(2-9) | 6-2, 6-3, 7 |
 | `POST units/{unit_id}/model` | `office`·`admin` | [이름 붙이기](2-11) | 6-3 |
+| `GET units/{unit_id}/model` · `POST model-keys/forget` | `office`·`admin` | [이름 붙이기] 창을 채울 후보 · 잘못 기억한 바코드나 글 잊기 | 2026-12-23 붙여넣기 입고 3-8·4-6 |
+| `GET intake/lists` · `POST intake/read` · `GET intake/models` · `POST intake/photo` · `POST intake` | `staff`·`office`·`admin` | PC [입고하기]: 고르기 목록 · 붙이거나 찍은 줄 미리 보기 · 모델 찾기 · 사진의 바코드 · 넣기 | 2026-12-23 붙여넣기 입고 3-3~3-7 |
 | `GET models?q=` | `office`·`admin` | 모델 표·찾기(모델명·펫네임·색상 일부. `q`가 없으면 전부. **[화면 U3]** 빈칸으로 나눈 낱말 모두(앞 8개)가 모델명·펫네임·용량·색상 어딘가에 들어 있어야 해요) → `{model_names[{model_name_id, model_name, pet_name, capacity, kind, release_price, colours[{model_id, colour}]}]}` | 6-3 |
 | `POST model-names` · `PATCH model-names/{id}` | `office`·`admin` | 모델명 줄 `{model_name, pet_name, capacity, kind, release_price}`(`model_name`·`kind`는 꼭 있어야 하고 `pet_name`·`capacity`·`release_price`는 값이 없어도 돼요). 출고가를 넣은 응답에는 `cost_wait_fill`(채울 수 있는 대수)이 와요 | 6-3, 7 |
 | `POST model-names/{id}/fill-cost` | `office`·`admin` | 그 모델의 원가 대기 폰(거래처가 `release_price`인 것)에 출고가를 넣어요 → `{updated}` | 7 |
@@ -608,6 +611,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 
 - `supplier`가 `null`이고 `supplier_name`이 있으면 매장이 [목록에 없어요]로 적은 이름이에요. `unit_count`는 찍은 대수, `declared_count`는 넣은 대수예요.
 - `confirm_blockers`가 비어 있어야 [확인]이 눌려요. 여기에는 다섯 값이 다 올 수 있어요(`own_batch`·`not_pending`·`supplier_missing`·`model_missing`·`carrier_unknown`. 단추를 흐리게 하는 데 써요). [번호 복사]는 화면이 `units`로 만들어요.
+- 폰의 `via` · `name_text`(어떻게 넣었는지 · 그 줄에 적힌 이름), 묶음 보기의 `to_name`(이름 붙일 폰을 같은 글끼리) · `text_differs`(글과 다른 모델이 붙은 폰), `marks`의 `name_kinds` · `text_differs` · `cost_left`(확인해도 비어 있을 입고가 수)는 2026-12-23 붙여넣기 입고 3-8·4-6에 있어요.
 - 폰의 `payment`는 **지금 값**이에요. 그 폰에 따로 넣은 결제가 있으면 그것이고(`payment_own: true`), 없으면 묶음의 결제예요(`payment_own: false`. 묶음에 결제가 아직 없으면 `null`). 폰은 묶음의 결제를 복사하지 않아요. 그래서 묶음의 결제를 바꾸면 따로 넣지 않은 폰이 모두 같이 바뀌어요(확인한 뒤에도, 6장 21번).
 - 묶음의 `payment_own`은 묶음의 결제를 사람이 넣었는지예요. 거짓이면 거래처의 기본 결제에서 온 값이라(거래처가 없으면 `null`) 거래처를 바꿀 때 같이 바뀌고, 참이면 거래처를 바꿔도 그대로예요(2-7의 '묶음의 결제').
 - `payment_set` 기록의 `data`는 `{before, after, auto}`예요. 폰의 기록이면 그 폰에 따로 넣은 값이고(`null` = 묶음을 따라감. `auto`는 늘 거짓), 묶음의 기록이면(`unit_id` 없이 `batch_id`만) 묶음의 결제예요(`auto`는 새 값이 거래처의 기본 결제에서 왔으면 참, 사람이 넣었으면 거짓). 묶음의 결제가 바뀔 때 폰마다의 기록은 남기지 않아요(2-7의 '바뀐 폰마다 하나씩'의 예외예요). 묶음의 기록은 그 묶음 폰들의 기록에 같이 보여요.
@@ -633,6 +637,7 @@ POST /pc/api/units/101/model  {"model_id":7,"rebind":false}
 - 그 폰이 가진 열쇠(2-3)를 표에 저장하고, 같은 묶음에서 같은 열쇠를 가진 폰에도 한꺼번에 붙여요. 열쇠가 하나도 없는 폰(손입력 등)은 그 폰에만 붙어요.
 - 이름은 `pending`·`stock` 폰과 확인 전에 팔린 폰(`out`인데 확인 표시가 없는 폰)에 붙여요. [확인]이 그 폰의 모델도 보기 때문이에요. 한꺼번에 붙는 같은 열쇠의 폰도 같은 범위예요. 그 밖의 상태는 409 `bad_state`예요 **[점검 STOCK-1]**.
 - 열쇠가 이미 다른 모델에 붙어 있으면 아무것도 바꾸지 않고 409 `key_bound`예요. 사람이 "바꿀까요?"에 답하면 `rebind:true`로 다시 보내요. `POST model-keys`도 같아요.
+- 2026-12-23 붙여넣기 입고 3-8에서 더한 것: 붙인 글도 열쇠예요(`kind` `text`). 몸의 `was`(화면이 알던 모델과 상태)가 지금과 다르면 409 `changed`예요(`PATCH units`도 `was`를 받아요). 답의 `same_text_unit_ids`는 글이 같은데 아직 이름 없는 폰이고, `same`을 참으로 다시 보내면 그 폰에도 붙여요.
 
 ### 2-12. 붙여넣기 · 원가 대기 · PC 번호 찾기
 

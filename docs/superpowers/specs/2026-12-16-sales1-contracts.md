@@ -232,7 +232,7 @@
 | `GET sales/source` · `PUT sales/source` | 관리자 | 이 문서 0-5 |
 
 - 2-2~2-4와 같은 답이에요. PC의 쿠키·`Origin`·CSRF 규칙은 1약속 그대로예요.
-- **직원 세션은 위 표의 '직원'이 있는 주소만** 돼요. 지금 있는 PC 주소(재고 등)는 모두 403 `forbidden`이에요(이 문서 4-2).
+- **직원 세션은 위 표의 '직원'이 있는 주소만** 돼요. 지금 있는 PC 주소(재고 등)는 모두 403 `forbidden`이에요(이 문서 4-2). 뒤에 생긴 접수(판매 ②)와 [입고하기]의 `intake` 주소(2026-12-23 붙여넣기 입고 3장)도 직원을 받아요.
 
 ### 3-2. `sales/runs`
 ```jsonc
@@ -271,7 +271,7 @@
 
 ### 3-7. 1단계 PC 주소의 바뀜 **[정함]**
 - `POST /pc/api/login`의 `as`에 `"staff"`를 더해요(이 문서 4-1).
-- `GET /pc/api/session`의 `role`에 `"staff"`가 올 수 있어요. 화면은 `staff`면 [상담] 탭만 보여요.
+- `GET /pc/api/session`의 `role`에 `"staff"`가 올 수 있어요. 화면은 `staff`면 [상담] 탭만 보여요(뒤에 [내 접수]와 [입고하기]가 더해졌어요: 판매 ② 5-8, 2026-12-23 붙여넣기 입고 4-1).
 - 기기 승인 목록(관리자)의 줄에 `as` 칸을 더해요: 그 기기의 가장 최근 PC 세션·대기표의 역할(`office`·`staff`·`admin`), 없거나 앱 줄이면 `null`. 승인하는 사람이 '직원으로 들어오려는 짝'인지 알게요.
 
 ## 4. 매장 PC 직원 로그인 (설계 5-5) **[정함]**
@@ -285,7 +285,7 @@
 
 ### 4-2. 세션과 문지기
 - 세션 시간·쿠키·`Origin` 규칙은 개통실 세션과 같아요(12시간).
-- 지금 PC 주소의 문지기(`OfficeGet`·`OfficeRead`·`OfficeWrite`·`AdminGet`·`AdminWrite`)는 `staff` 세션을 **받지 않아요**(403 `forbidden`). `staff`를 받는 문지기는 판매 읽기 주소(3-1)와 아래 둘의 것뿐이에요.
+- 지금 PC 주소의 문지기(`OfficeGet`·`OfficeRead`·`OfficeWrite`·`AdminGet`·`AdminWrite`)는 `staff` 세션을 **받지 않아요**(403 `forbidden`). `staff`를 받는 문지기는 판매 읽기 주소(3-1)와 아래 둘의 것뿐이에요(뒤에 생긴 접수와 `intake` 주소는 판매 읽기 · 쓰기 문지기를 써서 직원도 돼요: 2026-12-23 붙여넣기 입고 3장).
 - `GET /pc/api/session`·`POST /pc/api/logout`은 직원도 돼요.
 
 ## 5. 계산 파일 `sales-calc.js` **[정함]**

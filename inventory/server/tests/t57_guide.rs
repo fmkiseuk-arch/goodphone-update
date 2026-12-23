@@ -2896,6 +2896,133 @@ fn sales_guides_follow_paste_intake() {
     m.done();
 }
 
+/// PASTESPEC: 붙여넣기 입고 설계(2026-12-23)가 합쳐진 코드와 같은 말을 해요: 주소의 칸과 한도 · 올리는 파일 · 단추와 화면 글 · 앱.
+#[test]
+fn paste_design_follows_the_code() {
+    let design = read(&format!("{SPECS}/2026-12-23-paste-intake-design.md"));
+    let mut m = Missing::default();
+    // 2장: 용량으로 끝나는 열 글자의 보기는 진짜로 묻는 글이에요. 색과 용량을 붙여 쓴 `BLACK128GB`는 이름이라 안 물어요.
+    assert!(pc_has("// 용량으로 끝나는 열 글자는 모르는 모델명(OPPOX8P256)일 수 있어서 물어요"));
+    m.want("2장", section(&design, "\n## 2. "), &["끝이 용량인 열 글자(`OPPOX8P256`)"]);
+
+    // 3-4 · 3-5 · 3-6: 꼭 있어야 하는 칸, 답의 `split`, 못 찾았을 때의 찾기, 긴 원문.
+    let rows = part_of(&design, "3-4. ");
+    assert!(code_has("pc/intake.rs", "\"split\": name.map(|name| {"));
+    m.want("3-4", rows, &["`brand` · `number` 말고는 없어도 돼요"]);
+    m.want("3-4", line_in(rows, "- `split`"), &["`{model, colour, capacity}`", "`split_name`", "[새 모델 만들기]"]);
+    assert!(code_has("pc/intake.rs", "_ if found.kind_warn => None,"));
+    m.want("3-4", rows, &["`kind_warn`이 참이거나 번호가 규칙에 안 맞으면 `group`은 `null`이에요"]);
+    assert!(code_has("pc/intake.rs", "if !hits.is_empty() || !names::rememberable(q) {"));
+    m.want("3-5", part_of(&design, "3-5. "), &["붙여 친 말(`17프로`)", "3-2처럼 읽어서"]);
+    assert!(code_has("pc/intake.rs", "const RAW_MAX: usize = 200;") && code_has("pc/intake.rs", "r.raw.chars().count() <= RAW_MAX"));
+    m.want("3-6", part_of(&design, "3-6. "), &["`raw`가 200자를 넘는 것은 `other`로만 세요"]);
+
+    // 3-10: 이 설계로 더한 화면 파일은 모두 적혀 있어요.
+    let files = part_of(&design, "3-10. ");
+    for file in [
+        "paste-read.js",
+        "paste-everywhere.js",
+        "view-intake.js",
+        "intake-list.js",
+        "intake-pick.js",
+        "cost-paste.js",
+        "lookup-many.js",
+        "slip-paste.js",
+        "barcode.js",
+        "barcode-worker.js",
+        "barcode-math.js",
+        "zxing-reader.js",
+        "zxing-share.js",
+        "zxing_reader.wasm",
+        "zxing-LICENSE.txt",
+    ] {
+        assert!(code_has("pc/files.rs", &format!("pc_file!(\"{file}\", ")), "{file}");
+        m.want("3-10", files, &[&format!("`{file}`")]);
+    }
+
+    // 4-1: 큰 칸 옆의 단추, 못 읽은 줄의 단추, 물어볼 것의 노란 글, 한도, 모델 고정과 짝.
+    let intake = part_of(&design, "4-1. ");
+    assert!(pc_has("button('사진으로 입고', ") && pc_has("button('모델 고정', ") && pc_has("button('비우기', ") && pc_has("button('고치기', "));
+    m.want("4-1", intake, &["[사진으로 입고] · [모델 고정] · [비우기]", "[고치기] · [지우기]"]);
+    let ask = "입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요";
+    assert!(pc_has(&format!("ask: '{ask}',")) && repo_has("inventory/app/ui/inv/paste-rules.js", &format!("ask: '{ask}',")));
+    m.want("4-1", intake, &[&format!("물어볼 것(`ask`) \"{ask}\"")]);
+    assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("export const MAX_UNITS = LINE_MAX;") && pc_has("export const LINE_MAX = 500;"));
+    m.want("4-1", intake, &["목록은 1,000대까지", "500대씩 나눠요"]);
+    let twice = "맞으면 Enter를 한 번 더 눌러 주세요";
+    assert!(pc_has(twice) && pc_has("상자마다 어느 것을 먼저 찍어요?"));
+    m.want("4-1", intake, &[&format!("\"{twice}\""), "찍은 차례만으로 짝을 모르면"]);
+
+    // 4-2 · 4-3: 안 옮기는 자리에서는 까닭을 말해요. 번호 칸마다 쓰는 것.
+    let anywhere = part_of(&design, "4-2. ");
+    assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요"));
+    m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요\"", "주민번호가 든 글"]);
+    let boxes = part_of(&design, "4-3. ");
+    assert!(pc_has("번호라서 [번호 찾기]에서 찾았어요") && pc_has("입고가인지 출고가인지 알 수 없어서 넣지 않았어요."));
+    m.want("4-3", boxes, &["`cost-paste.js`", "\"번호라서 [번호 찾기]에서 찾았어요\"", "머리줄까지 같이 붙이라고"]);
+    m.hold("4-3", !boxes.contains("`readStock`"), "번호 칸은 `readStock`을 안 써요");
+
+    // 5장: 카톡의 [공유], 박스를 안 찍은 번호를 붙이는 단추, 창에서 손으로 친 번호.
+    let app = section(&design, "\n## 5. 앱");
+    let share = "굳폰 재고: 붙여넣기로 입고";
+    assert!(repo_has("inventory/app/plugins/boxscan/android/src/main/AndroidManifest.xml", &format!("android:label=\"{share}\"")));
+    assert!(repo_has("inventory/app/ui/inv/share-in.js", "const KEEP_MS = 30 * 60_000;"));
+    assert!(repo_has("inventory/app/ui/index.html", ">번호 붙여넣기</button>"));
+    m.want("5장", app, &["[공유]", &format!("\"{share}\""), "30분", "[번호 붙여넣기]", "손으로 친 번호"]);
+    // 7장: 쓰는 법이 있는 안내서예요.
+    assert!(read(STAGE2_GUIDE).contains("\n## PC에서 입고하기 (붙여넣기 · 찍개 · 사진)"));
+    m.want("7장", line_in(section(&design, "\n## 7. "), "- 안내서: "), &["2단계 안내의 'PC에서 입고하기'", "1단계 앱 안내 3절"]);
+    m.done();
+}
+
+/// PASTESPEC: 앞서 굳은 약속 · 설계 문서들도 붙여넣기 입고로 더해진 표 · 칸 · 주소 · 직원 메뉴를 한 줄씩 알아요.
+#[test]
+fn contracts_know_the_paste_intake() {
+    const FROM: &str = "2026-12-23 붙여넣기 입고";
+    let server = read(SPEC_STAGE1);
+    let contracts = read(&format!("{SPECS}/2026-12-04-inventory-stage1-contracts.md"));
+    let mut m = Missing::default();
+    // 표와 칸: DB 판 9(1단계 설계 9-3). 앱이 보내는 칸(1단계 약속 2-3)은 내용 해시에 안 들어가요(4-4의 칸은 굳었어요).
+    assert!(code_has("db/schema.rs", "pub const SCHEMA_VERSION: i64 = 9;"));
+    let tables = part_of(&server, "9-3. ");
+    for column in ["via", "name_text", "name_key"] {
+        assert!(code_has("db/schema_v9.sql", &format!("ALTER TABLE units ADD COLUMN {column} TEXT;")));
+        m.want("9-3 units", line_in(tables, "  - 판 9("), &[&format!("`{column}`")]);
+    }
+    assert!(code_has("db/schema_v9.sql", "CREATE TABLE model_texts ("));
+    m.want("9-3 model_texts", line_in(tables, "- `model_texts`("), &["판 9", FROM]);
+    assert!(code_has("intake/body.rs", "via: Option<String>,") && !code_has("intake/receipt.rs", "name_text"));
+    m.want("2-3", line_in(part_of(&contracts, "2-3. "), "| `via` · `name_text` |"), &["`\"paste\"`", "120자", "내용 해시(4-4)에는 안 들어가요", FROM]);
+
+    // 주소: [입고하기] 다섯(직원도), [이름 붙이기] 창의 후보, 기억 잊기.
+    let pc = part_of(&contracts, "2-7. ");
+    for path in ["/intake/lists", "/intake/read", "/intake/models", "/intake/photo", "/intake\""] {
+        assert!(code_has("pc/mod.rs", &format!("(\"{path}")), "{path}");
+    }
+    m.want("2-7", line_in(pc, "`GET intake/lists`"), &["`POST intake/read`", "`GET intake/models`", "`POST intake/photo`", "`POST intake`", "`staff`·`office`·`admin`", FROM]);
+    assert!(code_has("pc/mod.rs", ".get(\"/units/{unit_id}/model\", naming::name_hints)") && code_has("pc/mod.rs", ".post(\"/model-keys/forget\", "));
+    m.want("2-7", line_in(pc, "`GET units/{unit_id}/model`"), &["`POST model-keys/forget`", FROM]);
+    assert!(code_has("pc/view.rs", "\"name_text\": ") && code_has("pc/view.rs", "\"to_name\".to_string(),") && code_has("pc/view.rs", "[\"name_kinds\"]"));
+    m.want("2-9", line_in(part_of(&contracts, "2-9. "), "폰의 `via` · `name_text`"), &["`to_name`", "`text_differs`", "`name_kinds`", "`cost_left`", FROM]);
+    assert!(code_has("pc/naming.rs", "\"same_text_unit_ids\": left,") && code_has("pc/naming.rs", "ApiError::of(Code::Changed)"));
+    m.want("2-11", line_in(part_of(&contracts, "2-11. "), "`same_text_unit_ids`"), &["`same`", "`was`", "409 `changed`", "`text`", FROM]);
+
+    // 직원 메뉴와 문지기: [상담] · [내 접수]만이던 옛 말에 [입고하기]를 붙여요.
+    assert!(pc_has("{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }"));
+    assert!(code_has("pc/intake.rs", "pub async fn lists(g: SalesGet,") && code_has("pc/intake.rs", "g: Result<SalesWrite, ApiError>"));
+    let sales1 = read(&format!("{SPECS}/2026-12-16-sales1-contracts.md"));
+    m.want("판매 ① 약속 3-1", line_in(&sales1, "- **직원 세션은 위 표의 '직원'이 있는 주소만**"), &["`intake`", FROM]);
+    m.want("판매 ① 약속 3-7", line_in(&sales1, "화면은 `staff`면"), &["[입고하기]", FROM]);
+    m.want("판매 ① 약속 4-2", line_in(&sales1, "- 지금 PC 주소의 문지기("), &["`intake`", FROM]);
+    let consult = read(&format!("{SPECS}/2026-12-16-sales1-consult-design.md"));
+    m.want("판매 ① 설계 5-5", line_in(&consult, "- 직원 PC 세션은"), &["[입고하기]", FROM]);
+    let slips = read(&format!("{SPECS}/2026-12-18-sales2-intake-design.md"));
+    m.want("판매 ② 설계 5-8", line_in(&slips, "- 직원 PC 세션은"), &["[입고하기]", FROM]);
+    let ui = read(&format!("{SPECS}/2026-12-17-ui-redesign-design.md"));
+    m.want("화면 설계 직원", line_in(&ui, "  - 직원: "), &["[입고하기]", FROM]);
+    m.done();
+}
+
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,
 /// 터미널 말·진짜 주소·긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
 #[test]
