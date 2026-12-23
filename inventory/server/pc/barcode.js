@@ -30,7 +30,7 @@ const WHY = {
 const seats = () => Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1, navigator.deviceMemory <= 4 ? 2 : 4));
 
 /**
- * 띄운 Worker들: { worker, ready: 엔진을 열었는지, now: 읽고 있는 사진 { id, file, signal, end, share: 함께 읽은 Worker 수 } 아니면 null, timer }.
+ * 띄운 Worker들: { worker, ready: 엔진을 열었는지, now: 읽고 있는 사진 { id, file, signal, end, share: 시간을 늘릴 배수 } 아니면 null, timer }.
  * timer는 저마다 지금 재는 시간 하나예요: 엔진을 기다리는 시간, 사진 한 장, 쉬는 시간 가운데 하나예요.
  */
 let crew = [];
@@ -159,7 +159,8 @@ const read = (file, signal) => new Promise(end => {
     return;
   }
   lastId += 1;
-  waiting.push({ id: lastId, file, signal, end, share: 1 });
+  // 아주 큰 사진은 펼치는 데만 여러 초가 걸려서 처음부터 가장 긴 시간을 줘요.
+  waiting.push({ id: lastId, file, signal, end, share: file.size > BIG ? SHARE : 1 });
   go();
 });
 

@@ -635,6 +635,13 @@ test('아주 큰 사진(12MB를 넘는 파일)은 한 번에 한 장만 읽고, 
   made.find(w => names(w).at(-1) === '큰3').answer({ codes: code('큰3') });
   await flush();
   assert.deepEqual([got.value.names, got.value.failed.map(f => f.name), made.length], [['큰2', '작은1', '큰3', '작은2'], ['큰1'], 3]);
+  // 펼치는 데만 여러 초가 걸려서, 혼자 읽어도 처음부터 가장 긴 시간을 줘요.
+  const alone = watch(readPhotos([sized('큰4', 40)]));
+  await flush();
+  await pass(59);
+  assert.equal(alone.done, false);
+  await pass(1);
+  assert.match(alone.value.failed[0].why, /오래 걸려서/);
 });
 
 test('여럿 중 하나가 못 떠도 뜬 Worker로 다 읽고, 못 뜬 것을 되풀이해 띄우지 않아요', async () => {
