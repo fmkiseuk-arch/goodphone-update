@@ -1279,6 +1279,16 @@ const stripView = ({ cx, cy, w, h, deg }) => thin({ cx, cy, w: w + 60, h: h + 6,
 const AGAIN_MAX = 12;
 /** 다시 볼 때의 [더 돌리는 도, 배율]들. 앞의 것에서 읽히면 뒤의 것은 안 봐요. */
 const AGAIN = [[0, 2], [0, 1], [1, 2], [-1, 2], [0, 3], [2, 1], [-2, 1]];
+/** 다시 볼 네모의 넓이(픽셀) 한도. 가까이서 찍은 큰 바코드의 둘레는 이만큼으로 줄여서, 안 키우는 것만 봐요(막대가 이미 굵어요). */
+const AGAIN_AREA = 4e6;
+/** 볼 자리에서 사진 밖을 잘라 내요. 사진을 그 자리의 기울기로 감싼 네모보다 커지지 않아요. */
+export function clipTo(view, { w, h }) {
+  const [c, s] = [Math.cos(view.deg * RAD), Math.sin(view.deg * RAD)];
+  const corners = [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y]) => [(x - view.cx) * c + (y - view.cy) * s, (y - view.cy) * c - (x - view.cx) * s]);
+  const [[u0, u1], [v0, v1]] = [view.w / 2, view.h / 2].map((half, i) => [Math.max(-half, Math.min(...corners.map(p => p[i]))), Math.min(half, Math.max(...corners.map(p => p[i])))]);
+  const [u, v] = [(u0 + u1) / 2, (v0 + v1) / 2];
+  return { ...view, cx: view.cx + u * c - v * s, cy: view.cy + u * s + v * c, w: u1 - u0, h: v1 - v0 };
+}
 
 /** 사진 한 장에서 바코드를 모두 읽어요: { codes, unsure }(settle의 답). decode는 엔진(engineOf의 답)이에요. */
 export async function readLuma(img, decode) {
@@ -1355,12 +1365,23 @@ export async function readLuma(img, decode) {
   }
 
   // 라벨은 보이는데 번호나 상품 바코드 가운데 한쪽만 읽혔으면, 읽힌 것이 누운 대로 그 둘레만 조금씩 달리 세워 한 번 더 봐요. 네모도 거기서는
-  // 또렷하게 해서 다시 찾아요.
-  for (const { half: long, x: cx, y: cy, ux, uy, product } of loneCodes(sure(reads, check)).slice(0, AGAIN_MAX)) {
-    const view = { cx, cy, w: 9 * long, h: 9 * long, deg: Math.atan2(uy, ux) / RAD };
-    const found = list => list.some(r => isProduct(r) !== product && (TWO_D.includes(r.format) || check(r).ok));
-    if (product && found(await look(even, [{ ...view, scale: Math.min(2, 2000 / view.w) }], ['squares'], { crisp: true }))) continue;
-    for (const [turn, scale] of AGAIN) if (found(await look(even, [thin({ ...view, deg: view.deg + turn, turn }, scale)], ['level'], { crisp: true, level: 1 }))) break;
+  // 또렷하게 해서 다시 찾아요. 라벨마다 한 번씩 돌아가며 봐서, 넓이의 한도에 닿아도 한 번도 못 본 라벨이 없게 해요.
+  const lone = loneCodes(sure(reads, check)).slice(0, AGAIN_MAX).map(({ half: long, x: cx, y: cy, ux, uy, product }) => {
+    const view = clipTo({ cx, cy, w: 9 * long, h: 9 * long, deg: Math.atan2(uy, ux) / RAD }, img);
+    const fit = Math.sqrt(AGAIN_AREA / (view.w * view.h));
+    const turns = fit < 1 ? AGAIN.filter(([, scale]) => scale === 1).map(([turn]) => [turn, fit]) : AGAIN;
+    const bars = turns.map(([turn, scale]) => ['level', thin({ ...view, deg: view.deg + turn, turn }, scale)]);
+    return { product, looks: product ? [['squares', { ...view, scale: Math.min(2, fit) }], ...bars] : bars };
+  });
+  let room = ZOOM_MAX;
+  for (let i = 0; i <= AGAIN.length; i += 1) {
+    for (const one of lone.filter(one => !one.found && one.looks[i])) {
+      const [what, view] = one.looks[i];
+      room -= view.w * view.scale * view.h * (view.tall ?? view.scale);
+      if (room < 0) break;
+      const got = await look(even, [view], [what], { crisp: true, level: 1 });
+      one.found = got.some(r => isProduct(r) !== one.product && (TWO_D.includes(r.format) || check(r).ok));
+    }
   }
   return settle(reads, img.w, img.h, check);
 }

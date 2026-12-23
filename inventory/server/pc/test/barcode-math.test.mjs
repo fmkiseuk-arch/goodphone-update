@@ -624,6 +624,14 @@ test('뺀 막대 바코드가 몇 개인지도 말해요: 한 바코드에서 �
   assert.deepEqual(M.settle([], 10, 10), { codes: [], unsure: 0 });
 });
 
+test('높은 상품 바코드의 윗줄과 아랫줄이 저마다 틀린 값으로 읽혀도 뺀 바코드는 하나예요. 번호 바코드만 한 거리는 서로 다른 바코드예요', () => {
+  const never = () => ({ ok: false, like: 0.95 });
+  const [top, low] = ['8806097679431', '0195951419190'].map((raw, i) => read(raw, 'EAN_13', quad(300, 200 + i * 66, 200, 3))); // 길이의 3분의 1만큼 떨어진 두 줄
+  assert.deepEqual(M.settle([top, low], 900, 900, never), { codes: [], unsure: 1 });
+  const lines = ['SQW3RT5YU8P', '490154203237518'].map((raw, i) => read(raw, 'CODE_128', quad(300, 200 + i * 66, 200, 3)));
+  assert.equal(M.settle(lines, 900, 900, never).unsure, 2);
+});
+
 // ───────── 읽힌 값을 사진과 견주기 ─────────
 
 const [SERIAL, IMEI, EID, MODEL] = ['SQW3RT5YU8P', '490154203237518', '89049032000000000000000000000012', 'SMA175AA1234567Z'];
@@ -930,6 +938,72 @@ test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 �
   assert.deepEqual(await squares(marks), [true], '다 읽힌 사진은 통째로 한 번뿐이에요');
   assert.deepEqual(await squares([]), [true, true]);
   assert.deepEqual(await squares(marks.filter(m => m.raw.length === 13)), [true, true, false]);
+});
+
+test('바코드 하나만 가까이서 크게 찍은 사진은 그 짝을 찾느라 오래 보지 않아요: 엔진에 주는 그림을 다 더해도 사진의 몇 배뿐이에요', async () => {
+  // 짝을 찾는 네모는 바코드 길이의 4.5배씩이라 가까이 찍을수록 사진보다 훨씬 커져요. 그대로 일곱 번 보면 사진의 마흔 배가 넘어서, 읽은 번호까지 시간에 걸려 못 줬어요.
+  for (const [w, h, value, unit] of [[1600, 1200, 'SQW3RT5YU8P', 6], [3200, 2400, 'SQW3RT5YU8P', 13], [2400, 3200, 'SQW3RT5YU8P', 10], [3200, 2400, '8806097679431', 21]]) {
+    const img = D.paper(w, h);
+    const bits = value.length === 13 ? D.ean13(value) : D.code128(value);
+    const marks = D.paste(img, D.label(bits.length + 30, 60).bars(value, bits, 15, 12, value.length === 13 ? 40 : 14), { cx: w / 2, cy: h / 2, unit, n: 1 });
+    const { codes, asked } = await readWith(img, marks);
+    assert.deepEqual(values(codes), [value]);
+    const areas = asked.map(a => (a.w * a.h) / (w * h));
+    const all = areas.reduce((sum, n) => sum + n, 0);
+    assert.ok(all < 9, `${w}x${h} ${value}: 다 더해 사진의 ${all.toFixed(1)}배`);
+    assert.ok(Math.max(...areas) <= 1.01, `가장 큰 그림이 사진의 ${Math.max(...areas).toFixed(1)}배`);
+  }
+});
+
+test('짝을 찾아볼 네모는 사진 안에 드는 곳만 남겨요: 사진 안의 점은 하나도 안 빠지고, 다 사진 안이면 그대로예요', () => {
+  const img = { w: 1000, h: 700 };
+  const holdsPoint = ({ cx, cy, w, h, deg }, x, y) => {
+    const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
+    return Math.abs((x - cx) * c + (y - cy) * s) <= w / 2 + 1e-6 && Math.abs((y - cy) * c - (x - cx) * s) <= h / 2 + 1e-6;
+  };
+  for (const deg of [0, 3, -20, 90, 137, 180]) {
+    for (const [cx, cy, size] of [[500, 350, 4000], [80, 60, 900], [990, 690, 1500], [500, 10, 600], [500, 350, 300]]) {
+      const view = { cx, cy, w: size, h: size, deg };
+      const got = M.clipTo(view, img);
+      const [kept, before] = [got, view].map(v => {
+        let n = 0;
+        for (let y = 0; y <= img.h; y += 25) for (let x = 0; x <= img.w; x += 25) n += holdsPoint(v, x, y);
+        return n;
+      });
+      assert.equal(kept, before, `${deg}도 ${cx},${cy} ${size}`);
+      const [c, s] = [Math.abs(Math.cos((deg * Math.PI) / 180)), Math.abs(Math.sin((deg * Math.PI) / 180))];
+      assert.ok(got.w <= img.w * c + img.h * s + 1e-6 && got.h <= img.w * s + img.h * c + 1e-6, '사진을 감싼 네모보다 크지 않아요');
+      assert.equal(got.deg, deg);
+    }
+  }
+  const inside = { cx: 500, cy: 350, w: 300, h: 200, deg: 10 };
+  const same = M.clipTo(inside, img);
+  for (const key of ['cx', 'cy', 'w', 'h', 'deg']) near(same[key], inside[key], 1e-6, key);
+});
+
+/** 상품 바코드 스티커만 스무 장 붙은 종이. 라벨이 아니라서 번호가 없어요. 돌려주는 것은 짝을 찾느라 엔진에 시킨 것들이에요. */
+const stickers = async (w, h, unit) => {
+  const upc = '8806097679431';
+  const img = D.paper(w, h);
+  const one = D.label(115, 50).bars(upc, D.ean13(upc), 10, 10, 30);
+  const marks = Array.from({ length: 20 }, (_, i) => D.paste(img, one, { cx: (w / 4) * ((i % 4) + 0.5), cy: (h / 5) * (Math.floor(i / 4) + 0.5), unit, n: 2 })[0]);
+  const { codes, asked } = await readWith(img, marks);
+  assert.equal(codes.length, 20);
+  // 바코드마다 그 둘레에서 네모를 먼저 찾고(통째로 본 것보다 작은 그림이에요), 그 뒤로 막대를 봐요.
+  return asked.slice(asked.findIndex(a => a.what === 'squares' && a.w < w));
+};
+
+test('짝이 없는 바코드가 아주 많아도 열둘까지만, 하나에 일곱 번까지만 다시 봐요', async () => {
+  const again = await stickers(1600, 1400, 1.2);
+  assert.equal(again.filter(a => a.what === 'squares').length, 12);
+  assert.equal(again.filter(a => a.what === 'level').length, 12 * 7);
+});
+
+test('짝이 없는 큰 바코드가 많으면 다시 보는 그림을 다 더해 3천만 픽셀까지만 봐요. 하나를 끝까지 보기 전에 모두 한 번씩 봐요', async () => {
+  const again = await stickers(3600, 3000, 3);
+  const all = again.reduce((sum, a) => sum + a.w * a.h, 0);
+  assert.ok(all <= 30e6 && all > 24e6, `${(all / 1e6).toFixed(1)}MP`);
+  assert.deepEqual([...new Set(again.slice(0, 7).map(a => a.what))], ['squares']);
 });
 
 test('덜 읽힌 라벨을 세워 보는 자리: 막대 줄이 가리키는 쪽을 가로로 보고, 막대 줄이 없으면 안 보고, 작은 라벨부터예요', () => {
