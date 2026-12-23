@@ -600,13 +600,13 @@ const isRound = (u) => !u.raw && u.brand === 'samsung' && u.number.endsWith('00'
 const isName = (x) => x.k === 'name';
 const hasCap = (x) => x.c === 'D' && CAPACITY.test(x.text);
 const isModel = (xs) => xs.some((x) => x.c === 'M') || (xs.some(hasCap) && xs.filter((x) => x.c === 'D').length > 1);
-const isPart = (xs) => xs.length > 0 && xs.length <= 6 && xs.every((x) => x.c === 'C' || x.c === 'D') && xs.some((x) => x.c === 'C' || hasCap(x));
+const isPart = (xs) => xs.length > 0 && xs.length <= 6 && xs.every((x) => x.c === 'C' || x.c === 'D') && xs.some((x) => x.c === 'C' || hasCap(x) || x.dial);
 /** 조각들 → 이름 글. 붙여 쓴 것은 붙여 쓴 대로예요. */
 const textOf = (xs, max = NAME_MAX) => xs.reduce((s, x, i) => s + (i ? (x.at && x.of === xs[i - 1].of && x.at === xs[i - 1].at + 1 ? x.pre : ' ') : '') + x.text, '').slice(0, max).trim();
 /** 모델 줄의 낱말에서 새로 적힌 것(색이면 색, 용량이면 용량)만 바꿔요. */
 const recolour = (base, part) => {
-  const hue = part.some((y) => y.c === 'C'), size = part.some(hasCap);
-  return [...base.filter((x) => !(hue && x.c === 'C') && !(size && hasCap(x))).map((x) => {
+  const hue = part.some((y) => y.c === 'C'), size = part.some(hasCap), dial = part.some((y) => y.dial);
+  return [...base.filter((x) => !(hue && x.c === 'C') && !(size && hasCap(x)) && !(dial && x.dial)).map((x) => {
     const bare = size && x.c === 'M' ? x.text.replace(/[-_]?(?:64|128|256|512|1TB?|2TB?)(?:GB?)?$/i, '') : x.text;
     return bare === x.text || bare.length < 3 ? x : { ...x, text: bare };
   }), ...part];
@@ -618,10 +618,29 @@ const aged = (x) => x.c === 'M' && /\d/.test(x.text); // 제 세대 숫자가 �
 const grown = (xs) => xs.some((x, i) => aged(x) || (x.c === 'D' && /^\d{1,2}$/.test(x.text) && [xs[i - 1], xs[i + 1]].some((y) => y && y.c === 'M')));
 const NEEDS_AGE = /^(?:아이폰|애플|프로|프맥|맥스|플러스|미니|IPHONE|APPLE|PRO|MAX|PLUS|MINI)/i; // 세대가 있어야 모델이 되는 말
 const AFTER_AGE = /^(?:프로|프맥|맥스|플러스|미니|울트라|엣지|일반$|기본$|노[멀말]$|PRO|MAX|PLUS|MINI|ULTRA|EDGE|FE|P[MLR]$)/i; // 세대 바로 뒤에 오는 말. 폴드 · 워치 · 에어 앞의 작은 숫자는 대수예요
-const WATCH = /워치|WATCH/i, DIAL = /^(?:3[89]|4\d)$/; // 워치의 크기(40 · 44)
+const WATCH = /워치|WATCH/i, DIAL = /^(?:3[89]|4\d)(?:mm)?$/i; // 워치의 크기(40 · 44)
+
+/** 워치의 크기에 `dial`을 적어요. 모델 없이 크기만 다시 적은 말(40 블랙 번호)은 앞 폰의 모델이나 윗줄의 모델(`watch`)이 워치일 때만이에요. */
+function dialsOf(ws, watch) {
+  const out = [];
+  let seg = []; // 앞 번호 다음부터 이 번호까지의 말
+  const flush = (unit) => {
+    const named = seg.some((x) => x.c === 'M');
+    if (named) watch = seg.some((x) => WATCH.test(x.text));
+    // 맨 끝 번호 뒤의 숫자나 덩그러니 적힌 숫자는 대수 · 금액일 수 있어요
+    const sure = watch && (named || !!unit || (!out.length && seg.length > 1));
+    for (const x of seg) out.push(sure && isName(x) && DIAL.test(x.text) ? { ...x, c: 'D', dial: true } : x);
+    if (unit) out.push(unit);
+    seg = [];
+  };
+  for (const x of ws) if (x.k === 'unit') flush(x); else seg.push(x);
+  flush();
+  return out;
+}
 
 /** 이름이 될 수 없는 작은 숫자(대수 · 만원)를 빼요: 색 뒤의 숫자, 제 세대 숫자가 있는 모델 뒤의 숫자. '배터리효율 87'처럼 모르는 말 뒤의 숫자는 그 말의 것이에요. */
-function trimCounts(ws) {
+function trimCounts(ws, watch) {
+  ws = dialsOf(ws, watch);
   // 세대 뒤에서만 모델 말인 것(17 일반 · 17 PM). 11 · 12 PM은 시각일 수 있어요
   ws = ws.map((x, i) => (i && x.c === 'O' && (/^P[MLR]$/i.test(x.text) ? /^1[3-9]$/ : /^(?:일반|기본|노[멀말])$/.test(x.text) ? AGE : /^(?!)/).test(ws[i - 1].text) ? { ...x, c: 'M' } : x));
   const out = [];
@@ -643,25 +662,23 @@ function trimCounts(ws) {
   ws.forEach((x, i) => {
     if (x.k === 'unit') seen = {};
     if (x.k === 'unit' || x.k === 'cut') gen = false;
-    if (!isName(x) || x.c !== 'D' || CAPACITY.test(x.text) || !DIGITS.test(x.text)) {
+    if (!isName(x) || x.c !== 'D' || CAPACITY.test(x.text) || !DIGITS.test(x.text) || x.dial) {
       if (aged(x)) gen = true;
-      if (aged(x) || (x.c === 'M' && !NEEDS_AGE.test(x.text))) seen = { ...seen, model: true, open: !/(?:64|128|256|512|1T)/i.test(x.text), watch: seen.watch || WATCH.test(x.text) };
+      if (aged(x) || (x.c === 'M' && !NEEDS_AGE.test(x.text))) seen = { ...seen, model: true, open: !/(?:64|128|256|512|1T)/i.test(x.text) };
       if (hasCap(x)) seen = { ...seen, open: false, caps: (seen.caps || 0) + 1 };
-      if (x.k === 'count') seen.few = true;
       out.push(x);
       return;
     }
     const next = ws[i + 1], prev = out[out.length - 1], age = AGE.test(x.text) && !gen;
     const after = !!prev && isName(prev) && prev.c === 'C' && !!next && next.k === 'cut'; // 실버 12, …
     const what = age && !after ? ahead(i) : 'model';
-    if (seen.watch && DIAL.test(x.text)) { out.push(x); return; }
     // 17 프로 · 26 울트라 · 폴드 7 · S 26 · 17 256 · 17 / 블랙 / 256
     if ((next && next.c === 'M' && (AFTER_AGE.test(next.text) || (age && /^(?:에어|AIR)/i.test(next.text)))) || (!gen && prev && isName(prev) && (prev.c === 'M' || (prev.c === 'D' && /^[A-Z]$/i.test(prev.text)))) || (what === 'cap' && !seen.open)) { gen = true; seen = { ...seen, model: true, open: true }; out.push(x); return; }
     // 256 17 블랙 · 256 블랙 17: 다른 모델이 없으면 이 숫자가 모델이에요. 맨 끝이면 대수일 수도 있어서 물어요(guess)
-    if (what !== 'model' && !seen.model && !seen.few && seen.caps === 1) { gen = true; seen.model = true; out.push(what ? x : { ...x, guess: true }); return; }
+    if (what !== 'model' && !seen.model && seen.caps === 1) { gen = true; seen.model = true; out.push(what ? x : { ...x, guess: true }); return; }
     if (prev && isName(prev) && prev.c === 'O' && !(x.text.length < 2 && next && aged(next))) out.push({ ...x, c: 'O' });
     else if (ws.length === 1) out.push(x);
-    else { seen.few = true; out.push({ k: 'count', n: Number(x.text), bare: true }); }
+    else out.push({ k: 'count', n: Number(x.text), bare: true });
   });
   return out;
 }
@@ -691,8 +708,8 @@ function huesOf(xs) {
 }
 
 /** 낱말들 → 이름과 번호의 짝들. 한 줄에 여러 대면 말마다 자기 번호를 찾아 줘요: 쉼표 · 빗금이 끊는 자리고, 괄호 속 말은 바로 앞 번호의 것이에요(괄호를 번호 앞에 적는 글이면 뒤 번호의 것). */
-function groupsOf(ws) {
-  ws = fillZeros(trimCounts(ws));
+function groupsOf(ws, watch) {
+  ws = fillZeros(trimCounts(ws, watch));
   const runs = []; // 이어진 번호들(사이에 끊는 자리만 있어도)
   const gaps = [[]]; // gaps[i]: runs[i] 앞의 말, 맨 끝은 마지막 번호 뒤의 말
   for (const w of ws) {
@@ -918,10 +935,9 @@ const NEWLINE = '\uE00A'; // 칸 안의 줄바꿈
 
 /** 쉼표나 세로줄로 나눈 표(CSV · 글로 적은 표)를 탭으로 나눈 시트로 바꿔요. 번호 칸이 있는 머리줄부터 그 기호가 이어지는 줄까지예요. */
 function sheeted(all) {
-  if (!/[,|]/.test(all)) return all;
   const lines = all.split('\n');
   for (let i = 0; i < lines.length; i += 1) {
-    if (lines[i].length > 2000 || lines[i].includes('\t')) continue;
+    if (lines[i].length > 2000) continue;
     const bar = /^\s*\|/.test(lines[i]), cut = {
       '|': (l) => (bar ? l.replace(/^\s*\||\|\s*$/g, '') : l).replace(/\|/g, '\t'),
       ',': (l, money) => l.replace(money ? /"(?:[^"]|"")*"|(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)|,/g : /"(?:[^"]|"")*"|,/g, (m) => (m === ',' ? '\t' : m)),
@@ -1076,9 +1092,13 @@ function readAll(text, opt, box) {
   }
 
   /** 위에 모델이 적힌 줄이 있는지. 줄마다 묻는 것이라 이미 본 곳은 다시 안 봐요. */
-  let looked = 0, modelled = false;
+  let looked = 0, modelled = false, watch = false; // watch: 바로 위의 모델이 워치인지
   function modelAbove() {
-    for (; !modelled && looked < seq.length; looked += 1) modelled = !!(seq[looked].own && seq[looked].own.length);
+    for (; looked < seq.length; looked += 1) {
+      const own = seq[looked].own || [];
+      modelled = modelled || own.length > 0;
+      if (own.some((x) => x.c === 'M')) watch = own.some((x) => WATCH.test(x.text));
+    }
     return modelled;
   }
 
@@ -1113,7 +1133,7 @@ function readAll(text, opt, box) {
     // 이름표가 붙은 값은 모르는 말이어도 그 칸의 말이에요
     if (key) words = words.map((w) => (w.k === 'name' && (w.c === 'O' || w.c === 'W') ? { ...w, c: key } : w));
     const under = words.some((w) => w.c === 'W' && SPOT.test(w.text)) && below;
-    const groups = groupsOf(words).map((g) => finish({ ...g, sheet: !!box, under }));
+    const groups = groupsOf(words, watch).map((g) => finish({ ...g, sheet: !!box, under }));
     if (box) loosen(no, words);
     if (place(no, groups, line, order || undefined)) return;
     // 모델이 적힌 줄이나 모델 아래 줄이면, 같은 모델이 다른 줄에 있어도 못 읽었다고 알려요
@@ -1444,7 +1464,7 @@ function readAll(text, opt, box) {
     // 숫자만 적은 칸은 줄 글처럼 읽어서(17 / 256 / 블랙 · 워치8 / 44) 세대나 워치의 크기일 때만 이름이에요
     const bare = rest.filter((i) => ages.has(i) || DIAL.test(cells[i] || ''));
     if (bare.length) {
-      const read = trimCounts([...inName, ...rest.flatMap((i) => [{ k: 'cut' }, ...(words[i] || [])])]).filter((w) => isName(w) && w.c === 'D');
+      const read = trimCounts([...inName, ...rest.flatMap((i) => [{ k: 'cut' }, ...(words[i] || [])])], !!state.above && state.above.some((w) => WATCH.test(w.text))).filter((w) => isName(w) && w.c === 'D');
       words = words.map((ws, i) => (bare.includes(i) ? ws.flatMap((w) => read.filter((v) => v.text === w.text).slice(0, 1).map((v) => ({ ...v, age: true }))) : ws));
     }
     const kinds = rest.map((i) => { const ws = words[i] || []; return ws.some((w) => w.age || w.c === 'M' || w.c === 'C' || hasCap(w)) ? 'name' : ws.length && ws.every((w) => w.k === 'carrier') ? 'carrier' : ''; });
@@ -1885,12 +1905,14 @@ function settle(seq, miss, labels, box, forms, gapped) {
       if (k >= 0 && (one || !(below && has[k].line < x.line))) mine[k].push(x);
     }
     has.forEach((l, i) => {
-      // 번호 없이 이어진 대수 줄(SKT 3대 · KT 2대)은 아래 번호들의 요약이에요. 대수의 합이 맞으면 차례대로 보고 물어요, 안 맞으면 어느 것인지 몰라요
-      const us = mine[i], run = [l], step = below ? 1 : -1;
-      if (us.length && l.told && (l.told !== us.length || has.some((r) => r !== l && r.line === l.line))) for (let j = i + step; has[j] && has[j].told && !mine[j].length; j += step) if (below) run.push(has[j]); else run.unshift(has[j]);
-      const many = new Set(run.map((r) => r.value)).size > 1, turns = run.flatMap((r) => Array(Math.min(r.told || 0, LINE_MAX)).fill(r.value));
+      // 번호 없이 이어진 대수 줄(SKT 3대 · KT 2대)은 아래 번호들의 요약이에요. 한 줄에 둘을 적은 것(통신사: SKT / KT)은 한 대씩이고요. 대수의 합이 맞으면 차례대로
+      // 보고 물어요, 안 맞으면 어느 것인지 몰라요
+      const us = mine[i], run = [l], step = below ? 1 : -1, joins = (r) => r && (l.told ? r.told : r.line === l.line);
+      if (us.length && (!l.told || l.told !== us.length || has.some((r) => r !== l && r.line === l.line))) for (let j = i + step; joins(has[j]) && !mine[j].length; j += step) if (below) run.push(has[j]); else run.unshift(has[j]);
+      const many = new Set(run.map((r) => r.value)).size > 1, turns = run.flatMap((r) => Array(Math.min(l.told ? r.told : 1, LINE_MAX)).fill(r.value));
       us.forEach((x, n) => {
-        if (x[key] || (many && turns.length !== us.length)) return;
+        if (x[key]) return;
+        if (many && turns.length !== us.length) { if (!l.told) doubt(x, 'ask'); return; }
         x[key] = many ? turns[n] : l.value;
         // 첫 폰에 이름표가 없으면 위의 것인지 아래의 것인지 몰라요. 통신사는 폰마다 달라서, 다른 폰에 붙여 적은 것이면 물어요
         const stray = key === 'carrier' && phones.has(l.card) && x.card !== l.card && (below || !l.edge);
