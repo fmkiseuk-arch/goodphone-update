@@ -121,9 +121,23 @@ settle_phone() { # 시험하기 좋게: 움직임 없음, 화면 안 꺼짐, 위
   echo "안드로이드 $(phone getprop ro.build.version.release)($(phone getprop ro.build.id)) · 남은 자리 $(phone df -h /data | awk 'NR==2{print $4}')"
 }
 
+wait_play() { # 웹뷰 116보다 옛것은 구글 글꼴 파일을 열어 둔 채라, 플레이 서비스가 다시 켜지면 안드로이드가 앱까지 꺼요(크로미움이 116에서 고쳤어요).
+  # 안드로이드 14 그림(웹뷰 113)의 플레이 서비스는 처음 켜고 1분쯤에 한 번 다시 켜져요. 시험하는 중에 그러지 않게 먼저 기다려요(길어야 110초).
+  local web t0=$SECONDS
+  web="$(phone dumpsys package com.google.android.webview | sed -n 's/^ *versionName=\([0-9]*\)\..*/\1/p' | head -n 1)"
+  [ "$GP_API" = 34 ] && [ "${web:-999}" -lt 116 ] || return 0
+  until phone logcat -d -s ActivityManager:I | grep -q 'com\.google\.android\.gms\.persistent (pid [0-9]*) has died'; do
+    [ "$((SECONDS - t0))" -lt 110 ] || { echo "플레이 서비스가 110초 안에 다시 켜지지 않았어요. 그대로 가요(웹뷰 $web)"; return 0; }
+    sleep 2
+  done
+  echo "플레이 서비스가 한 번 다시 켜졌어요(웹뷰 $web, $((SECONDS - t0))초 기다림)"
+  sleep 5
+}
+
 make_phone || { echo "가상 폰을 못 만들었어요" >&2; exit 3; }
 start_phone emulated 1 || { echo "가상 폰을 못 켰어요. 위의 기록을 봐 주세요" >&2; exit 3; }
 settle_phone
+wait_play
 node app.e2e.cjs main
 code=$?
 kill -0 "$EMU" 2>/dev/null || { echo "시험하는 동안 가상 폰이 꺼졌어요"; tail -n 40 "$GP_OUT"/가상폰-1-*.log; }
