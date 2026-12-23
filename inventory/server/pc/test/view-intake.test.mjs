@@ -6130,9 +6130,14 @@ test('fill: 여러 묶음의 폰이면 [묶음 보기]가 [확인 대기] 목록
     await page.paste(COSTS(APPLE1, APPLE2));
     assert.match(fillBox(page).textContent, /폰 2대예요\(다산 · 창동\)/);
     assert.equal(fillBox(page).querySelector('a').attrs.href, '#pending');
+    await page.click(page.button('더 적기'));
+    await page.write(page.$('#intake-note'), '박스 눌림 확인');
     await page.click(fillGo(page));
     await page.click(page.button('묶음 보기'));
     assert.deepEqual(page.went, ['#pending']);
+    // 손으로 적은 비고의 알림도 어느 묶음에 적을지 몰라서 목록으로 가요
+    assert.match(page.text('#intake-bad'), /위에 적은 비고\(박스 눌림 확인\)는 안 넣었어요/);
+    assert.equal(page.$('#intake-bad').querySelector('a').attrs.href, '#pending');
   });
 });
 

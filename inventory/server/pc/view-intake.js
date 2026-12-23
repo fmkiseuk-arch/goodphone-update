@@ -1249,7 +1249,7 @@ function drawBad() {
           button('다시', { class: 'link', 'data-act': 'kept' }, askKept), ' ', button('지우기', { class: 'link', 'data-act': 'unkept' }, dropKept)) : null,
         asks.map((a, i) => h('li', {}, h('span', {}, a.text), a.acts.flatMap(([text, run], k) => [' ', button(text, { class: 'link', 'data-act': `pair${i}${k}` }, run)]))),
         tips.map((t, i) => h('li', {}, h('span', {}, t.file ? `${t.file}: ${t.text}` : t.text), ' ',
-          t.batch && [h('a', { class: 'link', href: batchHref([t.batch]), 'data-act': `tip${i}` }, '묶음 보기'), ' '], drop(t.id, i, '알림'))),
+          t.batch && [h('a', { class: 'link', href: batchHref([t.batch].flat()), 'data-act': `tip${i}` }, '묶음 보기'), ' '], drop(t.id, i, '알림'))),
         bad.map((b, i) => h('li', {}, h('span', { class: 'it-line' }, b.text), h('b', {}, BAD_TEXT[b.why] || BAD_TEXT.none), ' ',
           !NO_FIX.includes(b.why) && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
             L.fixBad(S.list, b.id);
