@@ -420,26 +420,31 @@ const MONEY = new RegExp(`(?<![\\dA-Za-z,.])(?:[₩\\\\]\\s?\\d{4,9}|[₩\\\\]?\
 
 // 주민번호 모양의 날짜 여섯 자리 + 일곱 자리. 태어난 해와 뒷자리 첫 숫자가 맞지 않으면(261222 1234567) 날짜와 번호예요. 줄표로 바로 이은 것은
 // 요즘 날짜여도 아이의 주민번호일 수 있어서 번호로 안 읽어요
-const RRN_LIKE = /(?<!\d)((\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))([^\S\t]?-[^\S\t]?|[^\S\t]?)([1-8])\d{6}(?!\d)/g; // 탭(시트의 칸)은 안 넘어요
+// 앞뒤를 끊는 말. 줄표나 빈칸이 아니라 점 · 밑줄 · 빗금 · 물결로 끊거나 태어난 해를 네 자리(19900101)로 적은 것도 주민번호예요. 탭(시트의 칸)은 안 넘어요
+const ID_GAP = '[^\\S\\t]?(?:--?|[._/~\\u00B7\\u3161:])[^\\S\\t]?|[^\\S\\t]?';
+const RRN_LIKE = new RegExp(`(?<!\\d)(?:19(?=\\d{6}\\D))?((\\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01]))(${ID_GAP})([1-8])\\d{6}(?!\\d)`, 'g');
 const BIRTH = /^\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
 const isRrn = (all, day, yy, gap, sex) => {
   if (/^8806/.test(all) && eanOf(all)) return false; // 삼성 상품 바코드
   if (gap === '-' || (/-/.test(gap) && !SHORT_DATE.test(day))) return true;
   return '3478'.includes(sex) ? Number(yy) < 30 && !(gap && SHORT_DATE.test(day)) : Number(yy) > 29;
 };
-/** 주민번호일 수도, 폰이 들어온 날에 줄표로 이은 번호일 수도 있는 것(261223-1234567)이 든 글인지. 옛 날짜(900101-1…)나 태어난 해와 뒷자리가 맞는 몇 해 전
- * 날짜(231223-4…)는 틀림없는 주민번호예요. */
-const isVague = (line) => [...line.matchAll(RRN_LIKE)].some(([all, day, yy, gap, sex]) => /-/.test(gap) && isRrn(all, day, yy, gap, sex) && (SHORT_DATE.test(day) || (yy[0] === '2' && !'3478'.includes(sex))));
+/** 주민번호일 수도, 폰이 들어온 날에 이은 번호일 수도 있는 것(261223-1234567)이 든 글인지. 줄표로 이은 옛 날짜(900101-1…)나 태어난 해와 뒷자리가 맞는 몇 해 전
+ * 날짜(231223-4…)는 틀림없는 주민번호예요. 빗금 · 점으로 끊은 것(900101/1…)은 옛 날짜여도 말해요. */
+const isVague = (line) => [...line.matchAll(RRN_LIKE)].some(([all, day, yy, gap, sex]) => isRrn(all, day, yy, gap, sex)
+  && (/-/.test(gap) ? SHORT_DATE.test(day) || (yy[0] === '2' && !'3478'.includes(sex)) : /\S/.test(gap)));
 const LINKS = /(?:https?:\/\/|www\.)\S+|(?<!\S)\S{1,120}\.(?:jpe?g|png|gif|heic|webp|pdf|xlsx?|csv|docx?|pptx?|hwpx?|zip|mp4|mov|txt)(?![A-Za-z])/gi;
 const MAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){0,5}\.[A-Za-z]{2,}/g;
 // 지운 자리 · 끊는 자리 표시(글에 쓰이지 않는 글자)
 const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009', PLUS = '\uE00B';
 
+const BESIDE_ID = new RegExp(`(?<![가-힣])([가-힣]{2,4})?( {0,3})((?:주민(?:등록)?\\s?(?:번호)?\\s?:?\\s?)?)((?<!\\d)(?:19(?=\\d{6}\\D))?\\d{6}(?:${ID_GAP})[1-8]\\d{6}(?!\\d))`, 'g');
+
 /** 손님 값(주민번호 · 계좌 · 전화 · 메일)과 링크 · 파일 이름을 맨 먼저 지워요. 그 속의 일곱 자리가 번호가 되거나, 비고 · 못 읽은 줄에 남으면 안 돼요. */
 function hide(line) {
   let s = line.replace(LINKS, LINK).replace(MAIL, GONE)
     // 주민번호 곁에 적힌 손님 이름도 같이요
-    .replace(/(?<![가-힣])([가-힣]{2,4})?( {0,3})((?:주민(?:등록)?\s?(?:번호)?\s?:?\s?)?)((?<!\d)\d{6}[^\S\t]?-?[^\S\t]?[1-8]\d{6}(?!\d))/g, (m, name, gap, label, no) => {
+    .replace(BESIDE_ID, (m, name, gap, label, no) => {
       const gone = no.replace(RRN_LIKE, (all, day, yy, mid, sex) => (isRrn(all, day, yy, mid, sex) ? '' : all));
       return gone ? m : `${name && !isGuest(name) ? name : ''}${gap}${GONE}`;
     })

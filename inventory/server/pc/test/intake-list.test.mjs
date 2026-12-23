@@ -3288,6 +3288,19 @@ test('keep: 망가진 글이나 다른 판은 버리고 새로 시작해요', ()
   for (const t of [null, '', '{', '[]', 'null', '{"v":1,"who":"a"}', '{"v":99,"who":"a","list":{"rows":[]}}', '{"v":1,"who":"a","list":{"v":1,"rows":[{"id":1}]}}', '{"v":1,"who":"a","list":{"v":1,"rows":"x"}}', '{"v":1,"who":"a","list":{"v":1,"rows":[{"id":1}],"bad":[],"tips":[],"rebind":[],"sends":[],"head":{},"picks":{}}}']) assert.equal(L.unpack(t, 'a'), null, String(t));
 });
 
+test('keep: 주민번호를 점 · 밑줄 · 빗금으로 끊어 적은 줄도 적어 두지 않아요', () => {
+  for (const gap of ['.', '_', '/', '~', '\u00B7', '\u3161', ' . ', '--', '-', ' ']) for (const born of ['900101', '19900101']) {
+    const no = `${born}${gap}1234567`, text = `UIP17PR-256 실버 ${APPLE1}\nS26 256 블랙 76543 김가상 ${no}`;
+    const list = L.newList();
+    L.addRead(list, L.readLong(text, {}), 'paste', ENV);
+    // 자릿수가 틀린 번호는 못 읽은 줄로 글 그대로 보여요. 다시 열 때 남아 있으면 안 돼요
+    for (const kept of [JSON.stringify(L.keepable(text, false)), L.pack(list, 'gaeti')]) assert.ok(kept.includes(APPLE1) && !kept.includes('1234567') && !kept.includes(born), `${no} ${kept}`);
+    // 못 읽은 줄의 글이 가려지지 않은 채 와도 적어 두지 않아요
+    list.bad = [{ line: 1, text: `김가상 ${no}`, why: 'length' }, { line: 2, text: '76543', why: 'length' }];
+    assert.deepEqual(JSON.parse(L.pack(list, 'gaeti')).list.bad.map(b => b.text), ['76543'], no);
+  }
+});
+
 test('keep: 목록을 받기 전에 붙인 글에 폰이 없으면 손님 줄일 수 있어서 아무것도 안 적어 둬요', () => {
   assert.equal(L.keepable('이름\t모델명\t일련번호\n김가상\tUIP17PR-256 실버\t', false), null);
   assert.equal(L.keepable('김가상 900101-1234567 010-1234-5678', false), null);

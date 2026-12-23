@@ -3022,6 +3022,24 @@ each('C45 날짜에 줄표로 이었어도 주민번호와 꼴이 다르면 번�
   ...['110-12-1234567', '3333-01-1234567', '국민은행 12-23-1234567', '계좌 26-12-23-1234567', '12-45-1234567', '99-12-23-1234567', '12-23-12345678', '26-12-23-1234567-12'].flatMap((v) => [[`${v}\n${N} ${S2}`, `${S2}[${N}]`], ...(/^\d/.test(v) ? [[`${N} ${S2} ${v}`, `${S2}[${N}]`]] : [])]),
 ]);
 
+test('S16 주민번호를 점 · 밑줄 · 빗금 · 물결로 끊거나 태어난 해를 네 자리로 적어도, 비고에 안 남고 폰도 되지 않아요', () => {
+  const [day, back] = ['900101', '1234567'];
+  for (const gap of ['.', '_', '/', '~', '\u00B7', '\u3161', ':', '--', ' . ', ' / ', ' ~ ', '-', ' ', '']) {
+    for (const born of [day, `19${day}`].slice(0, gap ? 2 : 1)) { // 붙여 쓴 열다섯 자리는 폰의 IMEI와 가를 수 없어요
+      const no = born + gap + back;
+      for (const [text, want] of [[`S26 256 블랙 ${S2} 김가상 ${no}`, `${S2}[S26 256 블랙]`], [`김가상 ${no}\nS26 256 블랙 ${S2}`, `${S2}[S26 256 블랙]`], [`S26 256 블랙\n${S2}\n김가상 ${no}`, `${S2}[S26 256 블랙]`]]) {
+        const r = P.readStock(text), all = JSON.stringify(r);
+        assert.equal(say({ rows: r.rows, bad: [] }), want, JSON.stringify(text));
+        assert.ok(!all.includes(back) && !all.includes(day) && !all.includes('김가상'), all);
+      }
+    }
+  }
+  // 줄표도 빈칸도 아닌 것으로 끊은 것은 뺐다고 말해요. 날짜 뒤에 빗금으로 적은 번호일 수도 있어서요
+  assert.deepEqual(P.readStock(`${day}/${back}\n${N} ${S2}`).bad, [{ line: 1, text: '1번째 줄(글은 가렸어요)', why: 'rrn' }]);
+  // 폰이 들어온 날 뒤에 적은 번호는 그대로 폰이에요
+  for (const gap of ['.', '/', '_', '~', '\u00B7', ' / ', ':']) for (const at of ['261222', '251103', '20261222']) assert.equal(say(P.readStock(`${N} ${at}${gap}${S2}`)), `${S2}[${N}]`, at + gap);
+});
+
 test('C44 메일 주소는 번호도 이름도 비고도 아니에요', () => {
   for (const m of ['abcdefghij@example.com', 'kim1234567@example.com', '1234567@example.co.kr', 'ga.sang_01+gp@mail.example.net', 'GPTEST0009@EXAMPLE.COM']) {
     for (const [text, want] of [[m, '없음'], [`메일 ${m}`, '없음'], [`${N} ${S1} ${m}`, `${S1}[${N}]`], [`${m} ${N} ${S1}`, `${S1}[${N}]`], [`${N}\n${m}\n${S1}`, `${S1}[${N}]`], [`김가상 ${m} 010-1234-5678\n${N} ${S1}`, `${S1}[${N}]`], [T([N, S1, m], [W, S2, m]), `${S1}[${N}] | ${S2}[${W}]`]]) assert.equal(say(P.readStock(text)), want, JSON.stringify(text));

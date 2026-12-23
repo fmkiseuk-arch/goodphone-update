@@ -21,7 +21,7 @@ const squeeze = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9\uAC00-\uD7A
 /** 서버가 받는 글: 보이지 않는 글자는 빈칸으로, 길이는 max까지. */
 const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim();
 // 손님 줄을 잘못 붙였을 때 주민번호 · 전화가 모델 글이나 비고로 서버와 저장소에 가지 않게 빼요.
-const PRIVATE = /(?<!\d)(?:\d{6}\s?-?\s?[1-8]\d{6}|01[016789][-. ]?\d{3,4}[-. ]?\d{4})(?!\d)/g;
+const PRIVATE = /(?<!\d)(?:(?:19)?\d{6}\s?(?:--?|[._/~·ㅡ:])?\s?[1-8]\d{6}|01[016789][-. ]?\d{3,4}[-. ]?\d{4})(?!\d)/g;
 const plain = (s, max) => clean(String(s ?? '').replace(PRIVATE, ' ').replace(/ {2,}/g, ' '), max);
 /** 모델 이름일 리 없는 글: 긴 숫자나 끊어 적은 전화 · 주민번호 · 계좌가 들었어요. 손님 글일 수 있어서 모델 찾기로 보내지 않아요. */
 export const personal = text => /\d{5}|\d{4}[-. ]\d{4}|\d{2,4}[-.]\d{2,4}[-.]\d{2}|\b0\d{1,2}[-. ]\d{3}/.test(text);
