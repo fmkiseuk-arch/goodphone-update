@@ -953,7 +953,7 @@ export function lookAll(list) {
 const lookAgain = row => Object.assign(row, { look: 'wait', ask: 0 });
 
 /** 다시 붙인 글과 견줄 칸들. */
-const CHANGED = { name: '모델', supplier: '거래처', carrier: '통신사', place: '매장', cost: '입고가' };
+const CHANGED = { name: '모델', gtin: '상품 바코드', supplier: '거래처', carrier: '통신사', place: '매장', cost: '입고가' };
 /** 빈 칸. 맞는지 묻고 있는 지난번 거래처(guess)도 아직 안 정해진 것이라, 새 글이 답이에요. */
 const blank = v => v === null || v === '' || Boolean(v && v.guess);
 /** 정해진 값: 줄의 것, 없으면 위 칸에서 고른 것. 지난번 것이나 기본으로 보이던 것은 null이에요(글이 먼저예요). */
@@ -996,8 +996,11 @@ function sameName(list, row, said) {
   return judged.get(key);
 }
 const agreed = (list, row, key, value) => (key === 'name' ? sameName(list, row, value) : same(setValue(list, row, key), value));
-/** 새로 붙인 글의 이 칸이 다르면 말할지. 확인 대기에 있는 폰은 모델과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는 폰도 모델을 고치면 같이 넣어요. */
-const tells = (row, k) => !thereOf(row) || k === 'name' || thereOf(row).left.includes(k);
+/**
+ * 새로 붙인 글의 이 칸이 다르면 새 값으로 바꿀지 물을지. 확인 대기에 있는 폰은 모델(글 · 상품 바코드)과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는
+ * 폰도 모델을 고치면 같이 넣어요. 상자에서 직접 찍은 상품 바코드는 글로 못 바꿔서 안 물어요(pairNotes가 말해요).
+ */
+const tells = (row, k) => (k === 'gtin' ? !row.paired : !thereOf(row) || k === 'name' || thereOf(row).left.includes(k));
 /** 새로 붙인 글(next)이 다르게 적은 칸들. */
 const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next[k])) : []);
 const changedRows = list => loose(list).filter(r => (canSend(r) || thereOf(r)) && changedOf(list, r).length);
@@ -1021,7 +1024,7 @@ export function takeChanged(list) {
     row.next = null;
     // 찍은 상품 바코드를 보고 사람이 고른 모델은 새 글이 못 이겨요: 그대로 두고 다르다고 말해요
     if (keys.includes('name')) Object.assign(row, { unlike: row.paired && from === 'group' && !held });
-    if (keys.includes('name')) renamed(row, next.why);
+    if (keys.includes('name')) renamed(row, next.why); else if (keys.includes('gtin')) recoded(row);
   }
   return rows.length;
 }
@@ -1037,6 +1040,15 @@ function renamed(row, { doubt, asks, gtin, gtin_doubt, code, code_one_colour }) 
     doubt: uniq([...row.doubt.filter(d => d !== 'above' && (ask || d !== 'ask')), ...doubt]),
     ...(row.paired ? {} : { gtin: gtin || row.gtin, gtin_doubt: gtin ? gtin_doubt : Boolean(row.gtin) || gtin_doubt, slipped: false, share: null }), ...(code ? { code, code_one_colour } : {}),
   });
+  unsee(row);
+}
+/** 상품 바코드만 새 글의 것으로 바꾼 줄. 앞의 바코드를 보고 고른 모델은 그 바코드의 것이라 안 따라가고, 이 번호만 골라 둔 것은 그대로예요(late가 맞는지 물어요). */
+function recoded(row) {
+  Object.assign(row, { gtin_doubt: false, slipped: false, share: null, held: row.held && row.held.startsWith('gtin:') ? null : row.held });
+  unsee(row);
+}
+/** 서버가 앞의 글 · 바코드로 찾은 것을 비우고 다시 물어요: 못 물어봐도 앞의 모델로 안 들어가요. */
+function unsee(row) {
   if (row.seen) Object.assign(row.seen, { group: null, model: null, how: null, candidates: [], suggest: null, split: null, late: false });
   lookAgain(row);
 }
@@ -1059,7 +1071,8 @@ function fill(list, row, u, via, env) {
   // 모델이 다르게 적힌 글이면 그 글의 상품 바코드 · 모델 코드도 안 채워요: 바코드가 먼저라, 바꾸겠다고 누르기 전에 모델이 바뀌어요
   const other = Boolean(row.name && more.name) && !sameName(list, row, more.name);
   for (const [key, side] of [['name', []], ['gtin', ['gtin_doubt']], ['code', ['code_one_colour']]]) {
-    if (row[key] || !more[key] || other) continue;
+    // 못 믿게 된 상품 바코드(gtin_doubt)는 빈 칸과 같아요
+    if ((row[key] && !(key === 'gtin' && row.gtin_doubt)) || !more[key] || other) continue;
     for (const k of [key, ...side]) row[k] = more[k];
     if (key === 'name' && more.doubt.includes('above')) row.doubt.push('above');
     if (key === 'name' && more.asks) Object.assign(row, { asks: row.doubt.includes('ask') ? uniq([...more.asks, 'ask']) : more.asks, doubt: uniq([...row.doubt, ...more.doubt.filter(d => d === 'ask')]), queried: row.queried && !more.doubt.includes('ask') });
@@ -1074,10 +1087,14 @@ function fill(list, row, u, via, env) {
   else if (more.heard.length && !same([row.heard, Boolean(row.among)], [more.heard, more.among])) { Object.assign(row, { heard: more.heard, among: more.among }); any = true; }
   if (more.tracking && !tracksOf(row).includes(more.tracking)) { addTo(row, more.tracking); any = true; }
   const next = { ...row.next };
-  for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]))) {
+  if (other) delete next.gtin; // 새 글의 상품 바코드는 모델과 같이 적어 둬요(why)
+  for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]) && !(k === 'gtin' && (other || more.gtin_doubt)))) {
     const own = setValue(list, row, key);
     for (const k of [key, { supplier: 'sender', name: 'why' }[key]]) delete next[k];
-    if (own !== null && !agreed(list, row, key, more[key])) Object.assign(next, { [key]: more[key] }, key === 'name' ? { why: whyOf(more) } : {});
+    // 빈 입고가에 적어 둔 것은 다른 모델로 적힌 글의 것이에요
+    if (key === 'name' && row.cost === null) delete next.cost;
+    // 입고가는 모델의 값이에요. 모델이 다르게 적힌 글의 것은, 앞의 모델에 붙지 않게 비어 있어도 안 채우고 같이 물어요
+    if (own === null ? key === 'cost' && other : !agreed(list, row, key, more[key])) Object.assign(next, { [key]: more[key] }, key === 'name' ? { why: whyOf(more) } : {});
     else if (blank(row[key])) { row[key] = more[key]; any = true; }
   }
   row.next = Object.keys(next).length ? next : null;
@@ -2052,10 +2069,14 @@ function boxModel(row) {
 /** 상품 바코드 때문에 이 줄의 모델(m, 없으면 null)이 비었거나 틀릴 수 있다는 노란 글들. */
 const pairNotes = (list, row, m) => [
   !m && boxModel(row) && `${row.paired ? '상자에서 찍은 ' : ''}상품 바코드는 ${modelLine(boxModel(row))}${iga(modelLine(boxModel(row))) === '이' ? '이에요' : '예요'}. 글과 다르니 상자를 보고 모델을 골라 주세요`,
+  row.paired && row.next && row.next.gtin && row.next.gtin !== row.gtin && '새로 붙인 글의 상품 바코드가 상자에서 찍은 것과 달라요. 상자를 봐 주세요',
   row.unlike && m && m.from === 'group' && '상자에서 찍은 상품 바코드로 고른 모델이라 새 글과 달라요. 상자를 봐 주세요',
   unpaired(list, row) && (m ? '상품 바코드 짝을 모르겠어요. 모델이 맞나요?' : '어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요'),
   row.share && !byHand(m) && '상품 바코드 하나로 함께 정한 모델이에요',
 ].filter(Boolean);
+
+/** 새로 붙인 글이 다르게 적은 것들 ['모델 17프로 256 딥블루', '입고가 1,170,000원']. */
+const newWords = (list, row, env) => changedOf(list, row).map(k => `${CHANGED[k]} ${({ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v) }[k] || ((_, v) => v))(env, row.next[k])}`);
 
 /** 한 줄의 알림 [{tone: 'bad' | 'warn' | 'info', text}]. of는 carriersOf가 준 것이에요. */
 export function notesOf(list, row, env, of = carriersOf(list, env)) {
@@ -2084,7 +2105,7 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   if (odd) warn.push(odd);
   const strange = oddCarrier(list, row, env, of);
   if (strange) warn.push(strange);
-  const next = changedOf(list, row).map(k => `${CHANGED[k]} ${{ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v), carrier: (_, v) => v, name: (_, v) => v }[k](env, row.next[k])}`);
+  const next = newWords(list, row, env);
   if (next.length) warn.push(`새로 붙인 글: ${next.join(' · ')}`);
   if (row.defect) info.push('불량');
   if (row.note) info.push(`비고: ${row.note}`);
@@ -2473,7 +2494,7 @@ export function fillText({ puts, asks, model, carrier, cost, head, blank: lost, 
 function fillNotes(list, row, env, of) {
   const at = thereOf(row);
   if (!at || row.look !== 'ok') return [];
-  const next = changedOf(list, row).map(k => `${CHANGED[k]} ${k === 'cost' ? fmtWon(row.next.cost) : row.next[k]}`);
+  const next = newWords(list, row, env);
   const fresh = next.length > 0 && `새로 붙인 글: ${next.join(' · ')}`;
   if (at.warn) return [at.warn, fresh].filter(Boolean).map(text => ({ tone: 'warn', text }));
   const put = fillOf(list, row, of);

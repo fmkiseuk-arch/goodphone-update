@@ -352,6 +352,92 @@ test('fill: 글과 상품 바코드가 달라서 비워 둔 폰의 모델을 골
   assert.equal(texts(fresh, APPLE2).includes(SAID), false);
 });
 
+test('fill: 상품 바코드만 고쳐 보낸 표도 다르다고 말하고, 새 값으로 바꾸면 그 바코드로 다시 물어요. 직접 찍은 바코드는 글이 못 바꿔요', () => {
+  const see = r => ({ ...hued(r), ...(r.gtin && !r.gtin_doubt ? { model: { [EAN]: SILVER, [EAN2]: ORANGE }[r.gtin], how: 'gtin' } : {}) });
+  const sheet = ean => `모델명\t상품바코드\t일련번호\n아이폰 17 프로 256\t${EAN}\t${APPLE1}\n아이폰 17 프로 256\t${ean}\t${APPLE2}`;
+  const now = list => [row(list, APPLE2).gtin, (L.modelOf(list, row(list, APPLE2)) || { model: {} }).model.model_id ?? null];
+  const list = L.newList();
+  paste(list, sheet(EAN));
+  look(list, see);
+  paste(list, sheet(EAN));
+  assert.equal(L.changedText(list), '', '같은 표를 또 붙였는데 다르다고 했어요');
+  assert.equal(paste(list, sheet(EAN2)).differ.length, 1);
+  assert.equal(L.changedText(list), `${APPLE2}이(가) 새로 붙인 글과 달라요: 상품 바코드`);
+  assert.match(texts(list, APPLE2), new RegExp(`새로 붙인 글: 상품 바코드 ${EAN2}`));
+  assert.deepEqual(now(list), [EAN, 7], '묻지도 않고 바꿨어요');
+  const { token } = L.track(list, () => L.takeChanged(list));
+  assert.deepEqual([now(list), L.changedText(list)], [[EAN2, null], ''], '답이 오기 전에 앞의 모델이면 안 돼요');
+  assert.deepEqual(look(list, see).body.rows.map(r => [r.gtin, r.gtin_doubt]), [[EAN2, false]]);
+  assert.deepEqual(now(list), [EAN2, 8]);
+  L.undo(list, token);
+  look(list, see);
+  assert.deepEqual([now(list), L.changedText(list)], [[EAN, 7], `${APPLE2}이(가) 새로 붙인 글과 달라요: 상품 바코드`]);
+  L.keepChanged(list);
+  assert.deepEqual([now(list), L.changedText(list)], [[EAN, 7], '']);
+  // 앞의 바코드를 보고 고른 모델은 그 바코드의 것이에요. 이 번호만 골라 둔 것은 그대로 두고 맞는지 물어요
+  for (const scope of ['group', 'row']) {
+    const mine = L.newList();
+    paste(mine, sheet(EAN));
+    look(mine);
+    L.pickRow(mine, row(mine, APPLE2).id, { model: SILVER }, scope);
+    paste(mine, sheet(EAN2));
+    L.takeChanged(mine);
+    look(mine, see);
+    assert.deepEqual([now(mine), texts(mine, APPLE2).includes('바코드로 찾은 모델은 달라요')], scope === 'row' ? [[EAN2, 7], true] : [[EAN2, 8], false], scope);
+  }
+  // 확인 대기의 폰도요. 이미 못 믿게 된 바코드(gtin_doubt)는 묻지 않고 새것으로 채워요
+  const there = L.newList();
+  paste(there, sheet(EAN));
+  look(there, r => ({ ...see(r), ...waits(11, ['model']) }));
+  paste(there, sheet(EAN2));
+  assert.match(texts(there, APPLE2), new RegExp(`새로 붙인 글: 상품 바코드 ${EAN2}`));
+  L.takeChanged(there);
+  assert.deepEqual(L.fillsOf(there, ENV).puts.map(([r]) => r.number), [APPLE1], '답이 오기 전에 앞의 모델을 넣으려고 해요');
+  look(there, r => ({ ...see(r), ...waits(11, ['model']) }));
+  assert.deepEqual(puts(there), [[APPLE1, { model: SILVER }], [APPLE2, { model: ORANGE }]]);
+  const doubted = L.newList();
+  paste(doubted, sheet(EAN));
+  Object.assign(row(doubted, APPLE2), { gtin_doubt: true });
+  look(doubted, see);
+  paste(doubted, sheet(EAN2));
+  assert.deepEqual([L.changedText(doubted), row(doubted, APPLE2).gtin, row(doubted, APPLE2).gtin_doubt], ['', EAN2, false]);
+  // 상자에서 직접 찍은 것은 안 바꾸고 노란 글로만 말해요. 찍은 것과 같은 표를 다시 붙이면 없어져요
+  const SAID = '새로 붙인 글의 상품 바코드가 상자에서 찍은 것과 달라요. 상자를 봐 주세요';
+  const shot = L.newList();
+  for (const line of [APPLE2, EAN]) shoot(shot, line);
+  look(shot, see);
+  assert.equal(paste(shot, sheet(EAN2)).differ.length, 0);
+  look(shot, see);
+  assert.deepEqual([L.changedText(shot), now(shot), texts(shot, APPLE2).includes(SAID), L.takeChanged(shot)], ['', [EAN, 7], true, 0]);
+  paste(shot, sheet(EAN));
+  assert.equal(texts(shot, APPLE2).includes(SAID), false);
+});
+
+test('fill: 모델이 다르게 적힌 글의 입고가는 그 모델의 값이라, 새 값으로 바꿀 때만 넣어요', () => {
+  const said = (list, x = APPLE1) => [row(list, x).name, row(list, x).cost];
+  const start = () => {
+    const list = L.newList();
+    paste(list, `17프로 256 실버 ${APPLE1} SKT`);
+    look(list, hued);
+    L.addRead(list, L.readLong(`17프로맥스 256 실버 ${APPLE1} SKT 입고가 135만`, OPT), 'paste', ENV);
+    return list;
+  };
+  let list = start();
+  assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', null], `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델 · 입고가`]);
+  assert.match(texts(list, APPLE1), /새로 붙인 글: 모델 17프로맥스 256 실버 · 입고가 1,350,000원/);
+  L.keepChanged(list);
+  assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', null], ''], '앞의 값 그대로 뒀는데 다른 모델의 입고가가 남았어요');
+  list = start();
+  L.takeChanged(list);
+  assert.deepEqual(said(list), ['17프로맥스 256 실버', 1350000]);
+  // 앞의 모델로 다시 보낸 글이면 앞에 적어 둔 다른 모델의 입고가도 같이 잊어요
+  list = start();
+  paste(list, `17프로 256 실버 ${APPLE1} SKT`);
+  assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', null], '']);
+  L.addRead(list, L.readLong(`17프로 256 실버 ${APPLE1} SKT 입고가 117만`, OPT), 'paste', ENV);
+  assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', 1170000], '']);
+});
+
 test('fill: 새 값으로 바꾸면 모델을 의심하던 까닭도 새 글의 것이에요. 취소 · 반품 이야기는 그대로 남아요', () => {
   const PLUS = '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?';
   const ABOVE = '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?';
