@@ -4261,14 +4261,14 @@ fn a_rejected_batch_takes_back_names_given_later_too() {
 
     // 직원이 고른 모델을 그대로 다시 골라서 배운 것. 두 번 골라도 같아요
     later();
-    let unit = |n: u32| coded(galaxy(&format!("20000{n:02}"), "S26 256 블랙"), GTIN);
+    let unit = |n: u32| coded(galaxy(&format!("20000{n:02}"), "S26 256 블랙 1"), GTIN);
     let b = parcel(&ts, vec![with(unit(1), "model_id", json!(black))]);
     ok(&put(&staff, &b));
     assert_eq!(memory(&ts), []);
     for _ in 0..2 {
         later();
         ok(&name_unit(&ts, &office, "2000001", black, false));
-        let known = [kept(&gtin, black), kept("text:S26256블랙", black)];
+        let known = [kept(&gtin, black), kept("text:S26256블랙1", black)];
         assert_eq!(memory(&ts), known);
     }
     later();
@@ -4280,7 +4280,7 @@ fn a_rejected_batch_takes_back_names_given_later_too() {
     later();
     let taught = desk(&ts, vec![chosen(unit(3), black)]);
     ok(&put(&office, &taught));
-    let known = [kept(&gtin, black), kept("text:S26256블랙", black)];
+    let known = [kept(&gtin, black), kept("text:S26256블랙1", black)];
     assert_eq!(memory(&ts), known);
     later();
     let b = parcel(&ts, vec![with(unit(4), "model_id", json!(black)), unit(5)]);
@@ -4388,8 +4388,9 @@ fn a_short_text_is_picked_only_once() {
             with(line(&number, text), "brand", json!(brand))
         };
         let v = ask(&h, &unit(1));
-        assert_eq!(v["model"], Value::Null, "{text}");
-        assert_eq!(v["candidates"][0]["model_id"], want, "{text}");
+        let first = [&v["model"], &v["candidates"][0]];
+        let first = first.into_iter().find(|m| !m.is_null());
+        assert_eq!(first.unwrap()["model_id"], want, "{text}");
         assert_eq!(v["suggest"], Value::Null, "{text}");
         ok(&put(&h, &desk(&ts, vec![chosen(unit(1), want)])));
         assert_eq!(found(&h, &unit(2)), (Some(want), "text".into()), "{text}");

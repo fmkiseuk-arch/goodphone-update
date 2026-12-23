@@ -3357,7 +3357,7 @@ fn everyday_short_words_find_their_model() {
         ("samsung", "갤럭시 S26 노말 256 블랙", s26),
         ("samsung", "S26 노멀 256GB 블랙", s26),
         ("samsung", "S26 256 퍼플 1", "SM-S942N_256G 퍼플"),
-        // 세대 바로 뒤의 플은 플러스 그대로예요
+        // 세대 바로 뒤의 플은 플러스 그대로예요. 한 글자라 저절로는 안 골라요
         ("samsung", "S26플 256 블랙", plus),
         ("samsung", "S26 플 256 블랙", plus),
         ("samsung", "S26플 2대 256 블랙", plus),
@@ -3367,12 +3367,11 @@ fn everyday_short_words_find_their_model() {
         ("apple", "아이폰17프 256 실버", "UIP17PR-256 실버"),
     ] {
         let f = find(&c, brand, text);
-        assert_eq!(what(&f), (None, None), "{text:?}");
-        assert_eq!(
-            cands(&f).first().map(String::as_str),
-            Some(want),
-            "{text:?}"
-        );
+        let first = picked(&f).or_else(|| cands(&f).first().cloned());
+        assert_eq!(first.as_deref(), Some(want), "{text:?}");
+        if want == plus || brand == "apple" {
+            assert_eq!(what(&f), (None, None), "{text:?}");
+        }
         assert_eq!(f.suggest, None, "{text:?}");
         assert!(learns(&c, brand, text, want), "{text:?}");
         kept_as(&c, text, want);

@@ -2647,23 +2647,23 @@ fn is_crossed(code: &[Word], said: &[Word]) -> bool {
     beside.retain(|w| !matches!(w, Word::Name(n) if n == "5G" || n == "LTE"));
     let beside = spelt(beside);
     let (g, mine) = (Gist::of(&beside), Gist::of(code));
-    let own = match mine.four {
-        Some(four) => galaxy_names(four).unwrap_or_default(),
-        None => owned(&mine),
-    };
     if g.four.is_some_and(|four| mine.four != Some(four)) {
         return true;
     }
-    if !g.named() || g.near_names(&own) {
+    let own: Vec<BTreeSet<String>> = match mine.four {
+        Some(four) => galaxy_names(four).into_iter().collect(),
+        None => vec![owned(&mine)],
+    };
+    if !g.named() || own.iter().any(|own| g.near_names(own)) {
         return false;
     }
     let mut names = owned(&g);
     if !names.iter().any(|n| is_gen(n)) {
-        names.extend(own.into_iter().filter(|n| is_gen(n)));
+        names.extend(own.into_iter().flatten().filter(|n| is_gen(n)));
     }
     let other = |(four, _): &(&str, &str)| {
-        let its = galaxy_names(four).filter(|_| mine.four != Some(four));
-        its.is_some_and(|its| bare_names(&its) == bare_names(&names))
+        let mut its = galaxy_names(four).into_iter();
+        mine.four != Some(four) && its.any(|its| bare_names(&its) == bare_names(&names))
     };
     mine.four.is_none() || GALAXY_NAMES.iter().any(other)
 }
