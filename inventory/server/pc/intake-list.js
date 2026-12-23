@@ -1248,9 +1248,11 @@ export function keyMeter() {
     // 앞의 조각이 번호가 아니고 합쳐도 숫자뿐이면 어디서 잘린 것인지 몰라요: 뒤의 7자리만 넣지 않게 통째로 돌려줘요. 검사 글자가 없는 갤럭시의
     // 일곱 자리와 아이폰의 열 자는, 앞의 것이 혼자서는 바코드가 못 되는 조각이거나 글자가 섞인 것이어도 그래요
     const bare = [FAST_LEN, 10].includes(all.n);
+    // 한두 글자뿐이면 사람이 친 것일 수 있어요. 둘이 찍개 빠르기로 왔으면 찍개예요
+    const shotBit = r => r.n > 2 || (r.n === 2 && r.gaps[0] < FAST_MS);
     const cut = seams.find(r => {
       const head = ok(r.start, r.end);
-      return r.n > 2 && head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
+      return shotBit(r) && head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
     });
     if (cut) return cut;
     if (sure) return all;

@@ -302,7 +302,7 @@ test('찍개: 0.3초 넘게 멈칫해서 갈라진 조각도 합치면 바코드
     assert.equal(slip(wait, 'SQW3RT5YU8', 'P').text, `S${APPLE}`);
     assert.equal(slip(wait, 'SMA1', '75AA12', '34567Z').text, 'SMA175AA1234567Z');
     // 합쳐도 아는 바코드가 아니고 숫자뿐이면 어디서 잘렸는지 몰라요: 뒤의 7자리를 번호로 넣지 않게 통째로예요
-    assert.equal(slip(wait, '99', '9609', '7679431').text, '96097679431');
+    assert.equal(slip(wait, '99', '9609', '7679431').text, '9996097679431');
     // 앞의 것도 뒤의 것도 저마다 바코드면 끝 글쇠 없이 따로 찍은 둘이에요. 송장처럼 숫자뿐이라 모르는 긴 것도요
     for (const [one, other] of [[APPLE, EAN], ['123456789013', APPLE], ['12345678901', `S${APPLE}`]]) {
       const two = slip(wait, one, other);
@@ -2935,13 +2935,13 @@ test('찍기: 한글을 조합하던 손님 이름 칸에 찍으면, 되돌린 �
   }
 });
 
-test('찍기: 긴 바코드가 어디에서 0.35 ~ 0.95초 멈칫해도 앞부분 · 뒷부분이 다른 번호로 들어가지 않아요(옛 아이폰, 모르는 열네 자, 갤럭시 원문)', async () => {
+test('찍기: 긴 바코드가 어디에서 0.35 ~ 0.95초 멈칫해도 앞부분 · 뒷부분이 다른 번호로 들어가지 않아요(옛 아이폰, 모르는 열네 자와 아홉 자리, 갤럭시 원문)', async () => {
   await withEar(async ears => {
     const bad = [];
     for (const at of ['#intake-text', '#intake-supplier', null]) {
-      for (const [text, number, gaps] of [['SC8PTESTSN012', 'C8PTESTSN012', [5, 40]], ['C8PTESTSN012AB', null, [5, 80]], ['SMA175AA43754951', '4375495', [5, 80]], ['SMA175AA55023585', null, [5]]]) {
+      for (const [text, number, gaps] of [['SC8PTESTSN012', 'C8PTESTSN012', [5, 40]], ['C8PTESTSN012', 'C8PTESTSN012', [5, 40]], ['881234567', null, [5, 40]], ['C8PTESTSN012AB', null, [5, 80]], ['SMA175AA43754951', '4375495', [5, 80]], ['SMA175AA55023585', null, [5]]]) {
         for (const gap of gaps) {
-          for (let cut = 3; cut < text.length; cut += 1) {
+          for (let cut = gap > 50 ? 3 : 2; cut < text.length; cut += 1) {
             for (const wait of [350, 700, 950]) {
               for (const end of [null, 'Enter']) {
                 await openBox();
