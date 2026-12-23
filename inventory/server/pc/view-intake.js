@@ -800,14 +800,15 @@ function afterPick(byKey) {
 /** 모델을 모르던 글 · 바코드의 모델을 골랐어요. 따라 바뀐 통신사도 말해요(text는 그 앞에 할 말). 고르기만 해서는 서버가 기억하지 않는 것이면(keeps: false) 다음부터도 할지 그 줄(id) 아래에서 물어요. */
 function pickedGroup(id, key, choice, byKey, text = '') {
   const { list } = S;
-  L.pickGroup(list, key, choice);
+  const all = L.pickGroup(list, key, choice);
   if (text) say([text, followedText()].filter(Boolean).join(' · ')); else sayFollowed();
   const teach = () => {
-    if (!office() || !choice.model || choice.model.keeps !== false) { afterPick(byKey); return; }
+    // 상품 바코드와 글이 달라서 그 폰들만 고른 것이면 가르칠 것이 없어요
+    if (!all || !office() || !choice.model || choice.model.keeps !== false) { afterPick(byKey); return; }
     askMore(id, '다음부터도 이 모델로 할까요?', [['이번만', null], ['다음부터도', () => L.teach(list, key)]], () => afterPick(byKey));
   };
   // 잊을 때 그대로 둔 같은 글의 폰은 고른 대수에 안 들어 있어요. 말없이 안 바꾸고 물어요
-  const left = L.leftAs(list, key).length;
+  const left = all ? L.leftAs(list, key).length : 0;
   if (left) askMore(id, `이 ${key.startsWith('gtin:') ? '바코드를' : '글을'} 잊을 때 그대로 둔 ${left}대도 이 모델로 할까요?`, [['그대로 두기', null], [`${left}대도 바꾸기`, () => L.takeAlong(list, key)]], teach);
   else teach();
 }

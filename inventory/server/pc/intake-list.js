@@ -965,6 +965,12 @@ function setValue(list, row, key) {
 // 모델 글에 적은 용량(256 · 256GB · 256기가 · 1TB)과, 번호의 갈래로 이미 아는 제조사 이름
 const SIZES = /(?<![\dA-Z])(?:(?:32|64|128|256|512|1024)\s?(?:GB?|기가)?|[12]\s?(?:TB?|테라))(?![\dA-Z])/gi;
 const MAKERS = /아이폰|애플|갤럭시|삼성|IPHONE|APPLE|GALAXY|SAMSUNG/gi;
+/** 글(said)이 이 모델을 적은 것인지: 다른 표기여도, 용량 · 색을 덜 적었어도요. 견주는 글에서는 A16 5G와 A165(LTE)가 같은 글이 될 수 있어서 5G는 따로 봐요. */
+function speltAs(said, m) {
+  if (!m || /5G/i.test(said) !== /5G/i.test(modelLine(m))) return false;
+  const [all, cap] = [spellings(m), capacityOf(m)];
+  return ['', m.colour, cap, `${cap} ${m.colour}`].some(rest => all.has(modelKey(`${said} ${rest}`)));
+}
 /**
  * 모델 글 둘(앞의 것 name · 새 것 said)이 같은 폰을 말하는지: 띄어쓰기 · 제조사 이름만 다르거나, 용량 · 색을 덜 적었거나, 이 줄의 모델(m)을 다르게 적은
  * 것이에요. 빠지면 다른 폰이 되는 말(프로맥스 → 프로 · S26 울트라 → S26)을 덜 적은 것은 고친 글일 수 있어서 아니에요. 색은 서버가 앞의 글에서 찾은 것이에요.
@@ -974,11 +980,7 @@ function samePhone(name, said, colour, m) {
   const bare = text => squeeze(hues.reduce((t, w) => t.split(w).join(' '), text.replace(SIZES, ' ').replace(MAKERS, ' ')));
   const sizes = text => (text.match(SIZES) || []).map(modelKey);
   const had = sizes(name);
-  if (['', bare(name)].includes(bare(said)) && sizes(said).every(x => had.includes(x))) return true;
-  // 견주는 글에서는 A16 5G와 A165(LTE)가 같은 글이 될 수 있어요
-  if (!m || /5G/i.test(said) !== /5G/i.test(modelLine(m))) return false;
-  const [all, cap] = [spellings(m), capacityOf(m)];
-  return ['', m.colour, cap, `${cap} ${m.colour}`].some(rest => all.has(modelKey(`${said} ${rest}`)));
+  return (['', bare(name)].includes(bare(said)) && sizes(said).every(x => had.includes(x))) || speltAs(said, m);
 }
 // 견준 답. 표는 같은 글 몇 가지가 되풀이돼요: 1000대를 고쳐 보낸 표를 그릴 때마다 줄마다 다시 견주면 찍기가 밀려요
 const judged = new Map();
@@ -1012,22 +1014,26 @@ export function takeChanged(list) {
   for (const row of rows) {
     const { next } = row;
     const keys = changedOf(list, row);
+    const { from, held } = modelOf(list, row) || {};
     for (const k of keys) row[k] = next[k];
     row.next = null;
+    // 찍은 상품 바코드를 보고 사람이 고른 모델은 새 글이 못 이겨요: 그대로 두고 다르다고 말해요
+    if (keys.includes('name')) Object.assign(row, { unlike: row.paired && from === 'group' && !held });
     if (keys.includes('name')) renamed(row, next.why);
   }
   return rows.length;
 }
 /**
  * 모델 글을 새 글의 것으로 바꾼 줄. 고른 모델과 서버가 찾은 것은 앞의 글의 것이라 비우고 다시 물어요: 못 물어봐도 앞의 모델로 안 들어가요. 모델을 의심한 까닭도 새
- * 글의 것이에요. 서버는 글보다 상품 바코드를 먼저 봐서, 새 글의 바코드로 바꾸고 없으면 앞의 것은 짝을 모르는 것으로 둬요. 찍은 짝으로도 안 돌아가요(paired).
+ * 글의 것이에요. 서버는 글보다 상품 바코드를 먼저 봐서, 글에 있던 바코드는 새 글의 것으로 바꾸고 없으면 앞의 것은 짝을 모르는 것으로 둬요. 상자에서 직접 찍은
+ * 짝(paired)은 글이 고칠 수 없는 것이라 그대로 둬요: 새 글과 다르면 서버가 모델을 비우고, 까닭은 pairNotes가 말해요.
  */
 function renamed(row, { doubt, asks, gtin, gtin_doubt, code, code_one_colour }) {
   const ask = whysOf(row).includes('ask');
   Object.assign(row, {
     pick: null, held: null, queried: row.queried && !doubt.includes('ask'), asks: asks && ask ? uniq([...asks, 'ask']) : asks,
     doubt: uniq([...row.doubt.filter(d => d !== 'above' && (ask || d !== 'ask')), ...doubt]),
-    gtin: gtin || row.gtin, gtin_doubt: gtin ? gtin_doubt : Boolean(row.gtin) || gtin_doubt, paired: false, slipped: false, share: null, ...(code ? { code, code_one_colour } : {}),
+    ...(row.paired ? {} : { gtin: gtin || row.gtin, gtin_doubt: gtin ? gtin_doubt : Boolean(row.gtin) || gtin_doubt, slipped: false, share: null }), ...(code ? { code, code_one_colour } : {}),
   });
   if (row.seen) Object.assign(row.seen, { group: null, model: null, how: null, candidates: [], suggest: null, split: null, late: false });
   lookAgain(row);
@@ -1777,6 +1783,21 @@ export function askMoved(list, env) {
   }
 }
 
+/**
+ * 새 답(a)으로 아는, 이 줄의 상품 바코드가 말하는 모델 {gtin, model}. 모르면 null. 바코드와 글이 다른 모델이면 서버는 까닭 없이 모델을 비우고 바코드의 것을 후보의 맨
+ * 앞에 둬요: 앞의 답이 바코드로 찾은 것이었거나, 글로 찾았던 모델이 바코드가 붙자 비었거나, 글과 딱 맞는 후보보다 용량 · 색이 다른 것이 앞에 있으면 그런 줄이에요.
+ */
+function boxOf(row, a) {
+  const { gtin, seen } = row;
+  if (!gtin || row.gtin_doubt) return null;
+  if (a.model) return toldBy(a) === 'gtin' ? { gtin, model: a.model } : null;
+  if (seen && seen.box && seen.box.gtin === gtin) return seen.box;
+  const [first] = a.candidates || [];
+  if (!first) return null;
+  const exact = exactModel(row.name, a.candidates), kind = m => `${capacityOf(m)} ${modelKey(m.colour)}`;
+  return (exact && kind(exact) !== kind(first)) || (seen && seen.model && !FROM_CODE.has(toldBy(seen))) ? { gtin, model: first } : null;
+}
+
 const asked = (list, ask) => ask.ids.map((id, i) => [byId(list, id), i]).filter(([r]) => r && r.ask === ask.token);
 
 /** 답을 줄에 적어요. 이번에 못 넣는 것으로 밝혀진 줄들을 돌려줘요. */
@@ -1800,6 +1821,7 @@ export function putSeen(list, ask, answer) {
       verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
       candidates: a.model && a.how !== 'supplier' ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
       by_supplier: Boolean(a.by_supplier), told_by: a.told_by || null, supplier_id: supplier_id ?? ask.body.rows[i].supplier_id, carrier: ask.body.rows[i].carrier, there,
+      box: boxOf(row, a),
       // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요. 같은 폰의 다른 폰클 이름은 바코드가 다르다고 한 것이 아니에요
       late: byHand(m) && Boolean(a.model) && FROM_CODE.has(toldBy(a)) && (late || !sameModel({ model: old }, a))
         && ![a.model, ...(a.how === 'supplier' ? a.candidates || [] : [])].some(model => agrees(m, { model })),
@@ -1867,10 +1889,18 @@ export function openGroups(list, env = {}) {
   return [...out.values()];
 }
 
-/** 한 번 고르면 같은 묶음이 모두(뒤에 들어올 것도) 그 모델이에요. choice는 {model} 또는 {new_model}. */
+/**
+ * 한 번 고르면 같은 묶음이 모두(뒤에 들어올 것도) 그 모델이에요. choice는 {model} 또는 {new_model}. 아는 상품 바코드인데 글과 달라서 비워 둔 폰이면 그 폰들만
+ * 바꾸고 false를 돌려줘요: 같은 바코드의 다른 폰까지 말없이 바꾸거나, 그 바코드를 새로 가르치면 안 돼요.
+ */
 export function pickGroup(list, key, choice, bind = true) {
+  const mine = loose(list).filter(r => groupOf(r) === key);
+  const odd = mine.filter(r => !modelOf(list, r) && boxModel(r));
+  for (const r of odd) r.pick = choice;
+  if (odd.length) return false;
   list.picks[key] = { ...choice, bind };
-  for (const r of loose(list)) if (groupOf(r) === key) r.seen.late = false;
+  for (const r of mine) { r.seen.late = false; r.unlike = false; }
+  return true;
 }
 /** 고른 모델을 다음부터도 그 글 · 바코드의 것으로 하라고 서버에 알려요. */
 export function teach(list, key) {
@@ -2010,8 +2040,17 @@ const DOUBT_TEXT = {
 /** 지금 말할 의심들. 모델을 손으로 골랐거나(hand) 입고가를 채웠으면 그것의 의심은 빼요. */
 const doubtsOf = (row, hand) => whysOf(row).filter(d => !(hand && ['above', 'plus'].includes(d)) && !(d === 'costs' && row.cost !== null));
 
-/** 상품 바코드의 짝을 몰라서 이 줄의 모델(m, 없으면 null)이 틀릴 수 있다는 노란 글들. */
+/** 상품 바코드와 글이 서로 다른 모델이라 서버가 모델을 비워 둔 줄이면, 그 바코드의 모델. 아니면 null. 폰클 이름만 모르는 폰은 후보가 모두 같은 폰이라 아니에요. */
+function boxModel(row) {
+  const { box, candidates } = (row.look === 'ok' && row.seen) || {};
+  if (!box || box.gtin !== row.gtin || !row.name || speltAs(row.name, box.model)) return null;
+  const phone = m => modelKey(`${m.pet_name || (/\((.+)\)/.exec(m.model_name) || [])[1] || m.model_name} ${capacityOf(m)} ${m.colour}`);
+  return candidates.some(m => phone(m) !== phone(box.model)) ? box.model : null;
+}
+/** 상품 바코드 때문에 이 줄의 모델(m, 없으면 null)이 비었거나 틀릴 수 있다는 노란 글들. */
 const pairNotes = (list, row, m) => [
+  !m && boxModel(row) && `${row.paired ? '상자에서 찍은 ' : ''}상품 바코드는 ${modelLine(boxModel(row))}${iga(modelLine(boxModel(row))) === '이' ? '이에요' : '예요'}. 글과 다르니 상자를 보고 모델을 골라 주세요`,
+  row.unlike && m && m.from === 'group' && '상자에서 찍은 상품 바코드로 고른 모델이라 새 글과 달라요. 상자를 봐 주세요',
   unpaired(list, row) && (m ? '상품 바코드 짝을 모르겠어요. 모델이 맞나요?' : '어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요'),
   row.share && !byHand(m) && '상품 바코드 하나로 함께 정한 모델이에요',
 ].filter(Boolean);
@@ -2585,9 +2624,9 @@ export function clearAll(list, env, locked = r => Boolean(r.send)) {
 
 /** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 보낸 것은 안 되돌려요. 고른 모델은 그 일이 푼 것만 되돌려요(track). */
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
-const CELLS = [...READ_CELLS, 'via', 'doubt', 'asks', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'asks', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next', 'unlike'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
-const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', carrierAt: 'carrier', placeSure: 'place', trackingHand: 'tracking' };
+const WITH = { unlike: 'name', format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', carrierAt: 'carrier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));
 const cellsOf = row => copy(Object.fromEntries(CELLS.map(k => [k, row[k] ?? null])));
 

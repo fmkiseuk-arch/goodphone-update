@@ -246,20 +246,6 @@ test('fill: 상품 바코드가 붙은 폰도 새 값으로 바꾸면 새 글의
     look(list, see);
     assert.deepEqual([now(list), row(list, APPLE2).gtin], take ? [['UIP17PR-256 코스믹 오렌지', 8, false], EAN2] : [['UIP17PR-256 실버', 7, false], null]);
   }
-  // 찍은 짝도 뒤에 또 찍거나 다시 물었다고 돌아오지 않아요
-  list = L.newList();
-  for (const line of [APPLE1, EAN, APPLE2, EAN]) shoot(list, line);
-  look(list, see);
-  paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
-  look(list, see);
-  paste(list, `UIP17PR-256 코스믹 오렌지 ${APPLE2}`);
-  assert.equal(L.changedText(list), `${APPLE2}이(가) 새로 붙인 글과 달라요: 모델`);
-  L.takeChanged(list);
-  look(list, see);
-  for (const line of [APPLE3, EAN]) shoot(list, line);
-  L.lookAll(list);
-  look(list, see);
-  assert.deepEqual([now(list), L.modelOf(list, row(list, APPLE1)).model.model_id, L.modelOf(list, row(list, APPLE3)).model.model_id], [['UIP17PR-256 코스믹 오렌지', 8, false], 7, 7]);
   // 번호가 같이 적힌 제 라벨이 말한 모델은 글이 못 바꿔요: 바꿀 수 없는 것을 바꾸겠냐고 묻지 않아요
   for (const how of ['label_key', 'code']) {
     list = L.newList();
@@ -268,6 +254,102 @@ test('fill: 상품 바코드가 붙은 폰도 새 값으로 바꾸면 새 글의
     paste(list, `UIP17PR-256 코스믹 오렌지 ${APPLE2}`);
     assert.equal(L.changedText(list), '', how);
   }
+});
+
+test('fill: 상자에서 직접 찍은 상품 바코드는 새 값으로 바꿔도 그대로예요. 글과 다르면 모델을 비우고, 바코드가 말하는 모델을 까닭으로 말해요', () => {
+  // 진짜 서버처럼 상품 바코드와 글이 다르면 모델을 비우고, 바코드의 모델을 후보의 맨 앞에 둬요. 까닭은 말해 주지 않아요
+  const see = r => {
+    const said = hued(r), box = r.gtin && !r.gtin_doubt ? { [EAN]: SILVER, [EAN2]: ORANGE }[r.gtin] : null;
+    if (!box) return said;
+    return said.model && said.model.model_id !== box.model_id ? { ...said, model: null, how: null, candidates: [box, said.model] } : { ...said, model: box, how: 'gtin' };
+  };
+  const WHY = '상자에서 찍은 상품 바코드는 UIP17PR-256 (아이폰 17 프로 256G) · 실버예요. 글과 다르니 상자를 보고 모델을 골라 주세요';
+  const now = (list, n) => { const r = row(list, n); return [r.gtin, r.gtin_doubt, r.paired, (L.modelOf(list, r) || {}).model || null, texts(list, n).includes(WHY)]; };
+  const list = L.newList();
+  for (const line of [APPLE1, EAN, APPLE2, EAN]) shoot(list, line);
+  look(list, see);
+  paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 코스믹 오렌지 ${APPLE2}`);
+  look(list, see);
+  // 처음 붙인 글이 바코드와 다른 폰
+  assert.deepEqual([now(list, APPLE1), now(list, APPLE2)], [[EAN, false, true, SILVER, false], [EAN, false, true, null, true]]);
+  // 고쳐 보낸 글로 바꾼 폰도 똑같아요. 글에 상품 바코드가 적혀 있어도 직접 찍은 것이 먼저예요
+  for (const text of [`UIP17PR-256 코스믹 오렌지 ${APPLE1}`, `모델명\t색상\t상품바코드\t일련번호\nUIP17PR-256\t코스믹 오렌지\t${EAN2}\t${APPLE1}`]) {
+    paste(list, text);
+    assert.equal(L.changedText(list), `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델`);
+    const { token } = L.track(list, () => L.takeChanged(list));
+    assert.deepEqual(look(list, see).body.rows.map(r => [r.name, r.gtin, r.gtin_doubt]), [['UIP17PR-256 코스믹 오렌지', EAN, false]]);
+    assert.deepEqual(now(list, APPLE1), [EAN, false, true, null, true]);
+    // 다시 묻거나 이어 찍거나 새로 고쳐도 까닭이 남아요. 고르면 없어져요
+    const kept = L.unpack(L.pack(list, 'a'), 'a');
+    L.lookAll(kept);
+    look(kept, see);
+    for (const line of [APPLE3, EAN]) shoot(kept, line);
+    look(kept, see);
+    assert.deepEqual([now(kept, APPLE1), now(kept, APPLE3)], [[EAN, false, true, null, true], [EAN, false, true, SILVER, false]]);
+    L.pickRow(kept, row(kept, APPLE1).id, { model: ORANGE }, 'row');
+    assert.deepEqual(now(kept, APPLE1), [EAN, false, true, ORANGE, false]);
+    L.undo(list, token);
+    look(list, see);
+    assert.deepEqual([row(list, APPLE1).name, now(list, APPLE1)], ['UIP17PR-256 실버', [EAN, false, true, SILVER, false]]);
+    L.keepChanged(list);
+  }
+  // 글을 먼저 붙이고 찍어도 같아요. 확인 대기에 있는 폰도 말해요
+  for (const where of [{}, { verdict: 'blocked', state: 'pending', message: '확인 대기에 있어요', where: { unit_id: 'u1', batch_id: 'b1', left: ['model'] } }]) {
+    const late = L.newList();
+    paste(late, `UIP17PR-256 코스믹 오렌지 ${APPLE1}`);
+    look(late, r => ({ ...see(r), ...where }));
+    shoot(late, APPLE1);
+    shoot(late, EAN);
+    look(late, r => ({ ...see(r), ...where }));
+    assert.deepEqual(now(late, APPLE1), [EAN, false, true, null, true]);
+  }
+  // 모르는 상품 바코드이거나 글과 바코드가 같은 폰이면(폰클 이름만 모르는 폰) 다르다고 하지 않아요
+  const OTHER = { ...SILVER, model_id: 17, model_name: 'AIP17PR-256 (아이폰 17 프로 256G)' };
+  for (const [first, then] of [[{ model: null, candidates: [SILVER, ORANGE] }, { model: null, candidates: [SILVER, ORANGE] }], [{ model: SILVER, how: 'gtin' }, { model: null, by_supplier: true, candidates: [SILVER, OTHER] }]]) {
+    for (const text of ['UIP17PR-256 실버', '17 pro 256 silver']) {
+      const calm = L.newList();
+      for (const line of [APPLE1, EAN]) shoot(calm, line);
+      look(calm, () => first);
+      paste(calm, `${text} ${APPLE1}`);
+      look(calm, () => then);
+      assert.deepEqual([row(calm, APPLE1).name, L.modelOf(calm, row(calm, APPLE1)), texts(calm, APPLE1).includes('상자에서 찍은')], [text, null, false]);
+    }
+  }
+});
+
+test('fill: 글과 상품 바코드가 달라서 비워 둔 폰의 모델을 골라도, 같은 바코드의 다른 폰까지 말없이 바뀌지 않아요', () => {
+  const see = r => ({ ...hued(r), ...(r.gtin !== EAN ? {} : /오렌지/.test(r.name || '') ? { model: null, how: null, candidates: [SILVER, ORANGE] } : { model: SILVER, how: 'gtin' }) });
+  const models = list => list.rows.map(r => (L.modelOf(list, r) || { model: {} }).model.model_id ?? null);
+  const list = L.newList();
+  for (const line of [APPLE1, EAN, APPLE2, EAN, APPLE3, EAN]) shoot(list, line);
+  paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 코스믹 오렌지 ${APPLE2}\nUIP17PR-256 코스믹 오렌지 ${APPLE3}`);
+  look(list, see);
+  const [g] = L.openGroups(list, ENV);
+  assert.deepEqual([models(list), g.key, g.count], [[7, null, null], `gtin:${EAN}`, 2]);
+  assert.equal(L.pickGroup(list, g.key, { model: ORANGE }), false, '같은 바코드를 모두 바꾸는 것이 아니에요');
+  assert.deepEqual([models(list), list.picks, L.openGroups(list, ENV)], [[7, 8, 8], {}, []]);
+  // 뒤에 찍은 같은 상자도 그 바코드의 모델이에요. 바코드를 새로 가르치지도 않아요
+  for (const line of ['GPTEST0003', EAN]) shoot(list, line);
+  look(list, see);
+  assert.deepEqual([models(list), L.startSends(list, ENV, uuid)[0].body.units.map(u => u.picked)], [[7, 8, 8, 7], [false, false, false, false]]);
+  // 서버가 모르는 바코드는 전처럼 한 번 고르면 같은 바코드가 모두 그 모델이에요
+  const fresh = L.newList();
+  for (const line of [APPLE1, EAN2, APPLE2, EAN2]) shoot(fresh, line);
+  look(fresh, see);
+  assert.equal(L.pickGroup(fresh, `gtin:${EAN2}`, { model: SILVER }), true);
+  assert.deepEqual(models(fresh), [7, 7]);
+  // 그 바코드로 사람이 고른 모델도 새 글이 말없이 못 이겨요: 고른 모델 그대로 두고 다르다고 말해요. 다시 고르면 없어져요
+  paste(fresh, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+  look(fresh, see);
+  paste(fresh, `UIP17PR-256 코스믹 오렌지 ${APPLE2}`);
+  const { token } = L.track(fresh, () => L.takeChanged(fresh));
+  look(fresh, see);
+  const SAID = '상자에서 찍은 상품 바코드로 고른 모델이라 새 글과 달라요. 상자를 봐 주세요';
+  assert.deepEqual([models(fresh), texts(fresh, APPLE1).includes(SAID), texts(fresh, APPLE2).includes(SAID)], [[7, 7], false, true]);
+  L.pickRow(fresh, row(fresh, APPLE2).id, { model: ORANGE }, 'row');
+  assert.deepEqual([models(fresh), texts(fresh, APPLE2).includes(SAID)], [[7, 8], false]);
+  L.undo(fresh, token);
+  assert.equal(texts(fresh, APPLE2).includes(SAID), false);
 });
 
 test('fill: 새 값으로 바꾸면 모델을 의심하던 까닭도 새 글의 것이에요. 취소 · 반품 이야기는 그대로 남아요', () => {
