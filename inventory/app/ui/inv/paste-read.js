@@ -972,7 +972,8 @@ function groupsOf(ws, watch) {
     const [sure, maybe] = [sort, kind].map((of) => xs.slice(0, n).findIndex((x) => boxFirst.has(of(x)))), box = openAt(xs, sure < 0 ? maybe : sure);
     if (box >= 0 && !xs.slice(n).some((x) => x.k === 'cut')) return [words(xs.slice(0, box)), words(xs.slice(box))];
     let rest = xs.slice(n);
-    const left = xs.slice(0, n), right = [], fresh = toNext('C') ? newHues(rest) : [];
+    const closed = isCut[isCut.length - 1] && !isCut[0]; // 뒤에만 쉼표가 있으면(번호 노박, 번호) 그 앞의 말은 앞 번호의 것
+    const left = xs.slice(0, n), right = [], fresh = toNext('C') && !closed ? newHues(rest) : [];
     if (fresh.length) { let keep = names(xs).length - fresh.length; const [a, b] = share(xs.filter((x) => !isName(x) || keep-- > 0)); return [a, [...b, ...fresh]]; }
     if (left.some((x) => toNext(sort(x)))) unsure = true; // 색을 번호보다 먼저 적는 줄의 번호 뒤 괄호 색(실버 번호 (블랙) 번호)
     // 갈래로 가를 수 있는 자리까지 먼저 갈라요. 남은 말(비고)은 끊는 자리를 보고요
@@ -988,14 +989,14 @@ function groupsOf(ws, watch) {
     if (mid.some((x) => (isName(x) || x.k === 'carrier') && sided(sort(x)) && !left.some((y) => sort(y) === sort(x)))) unsure = true;
     if (!cuts.length) right.push(...mid.filter((x) => x.k === 'ask'));
     // 남은 말은 갈래로 못 가른 것이에요. 모델부터는 뒤 번호에, 모델이 없으면 색 · 용량만 뒤 번호에 줘요
-    const at = numberFirst ? -1 : openAt(mid, mid.findIndex((x) => sort(x) === 'M')), own = !numberFirst && (isPart(names(mid)) || (odd && !names(tail).length && names(mid).every(strange)));
+    const at = numberFirst ? -1 : openAt(mid, mid.findIndex((x) => sort(x) === 'M')), own = !numberFirst && (isPart(names(mid)) || (odd && !names(tail).some(strange) && !far.some((x) => sort(x) === 'M') && names(mid).every(strange)));
     left.push(...mid.filter((x, i) => !(at < 0 ? own && isName(x) : i >= at)));
     right.unshift(...mid.filter((x, i) => (at < 0 ? own && isName(x) : i >= at)));
     return [left, [...right, ...far]];
   };
 
   const groups = [];
-  let base = names(head), next = words(head);
+  let base = names(head), next = words(head), seenHue = false; // seenHue: 앞에 아는 색을 적은 폰이 있었는지
   const shared = head.filter((x) => (x.k === 'known' ? !toNext(x.key) || !between.has(x.key) : x.k === 'carrier' && toNext('carrier') && !between.has('carrier'))); // 맨 앞에만 적은 입고처 · 매장 · 통신사는 줄 모두의 것
   runs.forEach((run, i) => {
     const before = next;
@@ -1004,11 +1005,13 @@ function groupsOf(ws, watch) {
     // 번호 뒤에 적은 모르는 말은 이름이 아니라 비고예요
     const after = behind.map((x) => (isName(x) && x.c === 'O' && !numberFirst ? { ...x, c: 'N' } : x));
     const own = [...names(before), ...names(after)];
-    const hued = i > 0 && has(base, 'C') && newHues(before).length > 0, from = known(base).filter((x) => !hued || x.c !== 'C');
+    seenHue = seenHue || has(base, 'C');
+    const news = i > 0 ? newHues(before).filter(maybeHue) : [], hued = news.length > 0 && (seenHue || news.length > 1 || (toNext('C') && names(tail).some(strange))), from = known(base).filter((x) => !hued || x.c !== 'C');
     const units = askOn(unitsIn(run), hued || hueLast || clash(before, behind, unitsIn(run).length > 1) || mixed(before) || mixed(behind));
     const mine = isModel(own) || !base.length ? own : isPart(known(own)) ? [...recolour(from, known(own)), ...own.filter((x) => !known([x]).length)] : [...from, ...own];
     if (isModel(names(before))) base = names(before);
-    else if (isPart(known(names(before)))) base = recolour(base, known(names(before)));
+    else if (isPart(known(names(before)))) base = recolour(from, known(names(before)));
+    else if (hued) base = from;
     else if (!base.length && isModel(names(after)) && !numberFirst) base = names(after);
     const other = [...before, ...after].filter((x) => !isName(x));
     const extra = mixedUp.length ? ws.filter((x) => x.k === 'known' && mixedUp.includes(x.key)) : [];
