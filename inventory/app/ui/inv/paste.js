@@ -38,6 +38,7 @@ function draw() {
   const text = $('in-paste').value;
   const got = text.trim() ? now.look(text, now.pasted) : null;
   now.shown = got;
+  $('paste-infos').style.paddingBottom = '';
   $('paste-title').textContent = got ? got.title : '복사한 글을 붙여 주세요';
   lines($('paste-warns'), got ? got.warns : now.why ? [now.why] : [], 'notice');
   lines($('paste-infos'), got ? got.infos : [], 'small');
@@ -83,9 +84,13 @@ function close(v) {
   done(v);
 }
 
-/** 창이 떠 있으면 다시 읽어요(그 사이에 거래처 목록이 왔을 때). */
+/** 창이 떠 있으면 다시 읽어요(그 사이에 거래처 목록이 왔을 때). 사람이 누른 것이 아니라서, 알림이 줄어도 단추는 그 자리에 둬요: 누르려던 [넣기]가 달아나요. */
 export function redrawPaste() {
-  if (now) draw();
+  if (!now) return;
+  const row = $('btn-paste-ok').parentElement;
+  const was = row.offsetTop;
+  draw();
+  $('paste-infos').style.paddingBottom = `${Math.max(0, was - row.offsetTop)}px`;
 }
 
 /**

@@ -3087,6 +3087,28 @@ async function main() {
       check(both.startsWith('1대를 넣었어요 · 못 넣은 줄 1개: R58N12345(자릿수가 달라요) · 거래처를 골라 주세요') && both.endsWith(' · 목록을 받지 못했어요: 서버에 닿지 않아요'), `늦은 목록 오류가 붙인 다음의 글을 덮었어요: ${both}`);
       await clean(step);
 
+      // 창이 뜬 뒤에 목록이 와서 노란 글이 없어져도 단추는 그 자리예요: 누르려던 [넣기]가 손가락 밑에서 달아나면 엉뚱한 곳이 눌려요.
+      await open('intake');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const real = window.__fake.inv_lists;
+        window.__fake.inv_lists = () => new Promise((ok) => { window.__listsCome = () => ok(real()); });
+      });
+      await arrive('UIP17PR-256 실버 GPTEST0021\nUIP17PR-256 실버 GPTEST0022');
+      await sheet.waitFor({ state: 'visible' });
+      const okTop = () => page.locator('#btn-paste-ok').evaluate((b) => Math.round(b.getBoundingClientRect().top));
+      check((await page.locator('#paste-warns').innerText()) !== '', '목록이 오기 전의 노란 글이 없어요');
+      const okWas = await okTop();
+      await page.evaluate(() => window.__listsCome());
+      await page.waitForFunction(() => document.querySelector('#paste-warns').textContent === '');
+      check((await okTop()) === okWas, `목록이 온 뒤 [넣기]가 ${(await okTop()) - okWas}px 움직였어요`);
+      await press('#btn-paste-cancel');
+      await arrive('UIP17PR-256 실버 GPTEST0021');
+      await sheet.waitFor({ state: 'visible' });
+      check((await okTop()) < okWas, '다음에 연 창에 앞 창의 빈 자리가 남았어요');
+      await press('#btn-paste-cancel');
+      await clean(step);
+
       // 폰에 저장하지 못해 새 입고를 못 만들면, 말없이 버리지 않고 첫 화면에서 까닭과 다시 할 일을 말해요.
       await open('intake');
       await visible('inv-home');
