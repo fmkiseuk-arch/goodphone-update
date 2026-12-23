@@ -178,7 +178,7 @@ function classOf(word, names) {
 const PHONE_NAME = /(?:폴드|플립|키즈폰|(?:스타일|갤럭시|LG)폴더|스타일폰)\d{0,2}$|폴더\d$|^(?:폴드|플립)(?:스페셜|칠|육)$|^(?:갤럭시|갤)(?:링|핏)\d{0,2}$|^(?:갤럭시|갤|낫싱|샤오미|레드미|홍미|포코|모토)[가-힣A-Z]{1,6}\d{1,2}$/i;
 // 모델 말에 붙여 쓰는 말투 · 폰이 아닌 것(17프로케이스 · S26단가)
 const HABIT = /^(?:건|용|꺼|거|것|짜리|폰|쪽)(?:입니다|이에요|예요|이요|요)?$/;
-const NOT_PHONE = /케이스|필름|충전기|커버|이어폰|사은품|악세|액세서리|스트랩|키링|거치대|어댑터|케이블|젠더|단가|시세|가격|정책|요금|고객|손님|문의/;
+const NOT_PHONE = /케이스|필름|충전기|(?<!엑스)커버|이어폰|사은품|악세|액세서리|스트랩|키링|거치대|어댑터|케이블|젠더|단가|시세|가격|정책|요금|고객|손님|문의/;
 const ALL_KNOWN = new RegExp(`^(?:${COLOURS}|${MODELS})+(?:색상?)?$`);
 
 /** 모델 말에 붙여 쓴 모르는 말(S26일반의 '일반') → 조각들. 통신사 · 상태 · 말투는 이름이 아니에요. 폰을 적은 말이 아니면 null.
@@ -627,9 +627,9 @@ function dialsOf(ws, watch) {
   const flush = (unit) => {
     const named = seg.some((x) => x.c === 'M');
     if (named) watch = seg.some((x) => WATCH.test(x.text));
-    // 맨 끝 번호 뒤의 숫자나 덩그러니 적힌 숫자는 대수 · 금액일 수 있어요
-    const sure = watch && (named || !!unit || (!out.length && seg.length > 1));
-    for (const x of seg) out.push(sure && isName(x) && DIAL.test(x.text) ? { ...x, c: 'D', dial: true } : x);
+    // 맨 끝 번호 뒤의 숫자는 대수나 금액이에요. 한 줄에 덩그러니 적힌 44도 그럴 수 있어서 물어요(guess)
+    const dial = watch && (named || !!unit || !out.length), guess = !unit && seg.length === 1;
+    for (const x of seg) out.push(dial && DIAL.test(x.text) ? { ...x, c: 'D', dial, guess: guess && DIGITS.test(x.text) } : x);
     if (unit) out.push(unit);
     seg = [];
   };
@@ -844,6 +844,7 @@ function finish({ words, units, sheet, under }) {
   // 회사 이름뿐이면(아이폰 2대) 모델이 아니에요
   const maker = known.length > 0 && known.every((x) => BRAND.test(x.text)) ? textOf(known) : '';
   const model = !maker && isModel(xs), part = !maker && !model && isPart(known);
+  const novel = part && xs.some((x) => x.c === 'O'); // 모델 없이 섞인 모르는 말. 처음 보는 색이나 다른 모델일 수 있어요(512 다크 체리)
   // 이름은 모델 말부터 색까지예요. 색을 모르면 뒷말도 이름이에요(처음 보는 색일 수 있어요). N은 이름이 될 수 없는 칸의 말
   const from = xs.indexOf(known[0]), to = xs.some((x) => x.c === 'C') ? xs.indexOf(known[known.length - 1]) : xs.length;
   // 색을 두 칸에 적었으면(모델 칸과 색 칸) 한 번만
@@ -877,7 +878,7 @@ function finish({ words, units, sheet, under }) {
   const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1));
   return {
     units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess) ? ['ask'] : [])] })),
-    name, text, model, part, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
+    name, text, model, part, novel, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
     carrier: nets.length === 1 ? nets[0] : null, nets,
     defect: bad >= 0 && !some,
     state: textOf(xs.filter((x) => x.state), NOTE_MAX),
@@ -1069,7 +1070,7 @@ function readAll(text, opt, box) {
   function place(no, groups, line, asking = ASKING.test(line)) {
     let any = false;
     for (const g of groups) {
-      for (const u of g.units) unit(no, u, { name: g.text, own: g.name, part: g.part, alien: g.alien, maker: g.maker, carrier: g.carrier, defect: g.defect, note: g.note, supplier: g.supplier, place: g.place, gtin: g.eans.length === 1 ? g.eans[0] : null, doubt: asking ? ['ask'] : [] });
+      for (const u of g.units) unit(no, u, { name: g.text, own: g.name, part: g.part, novel: g.novel && g.name.some(hasCap), alien: g.alien, maker: g.maker, carrier: g.carrier, defect: g.defect, note: g.note, supplier: g.supplier, place: g.place, gtin: g.eans.length === 1 ? g.eans[0] : null, doubt: asking ? ['ask'] : [] });
       any = any || g.units.length > 0;
     }
     if (any && groups.some((g) => g.wrong)) miss(no, line, 'length');
@@ -1600,15 +1601,16 @@ function readAll(text, opt, box) {
     if (split) for (const [value, told] of few) labels.push({ line: no, key: 'carrier', value, told });
     // 물음 · 링크 · 모르는 말이 여럿인 줄은 대화예요. 모델이나 색이 섞여 있어도 아래 번호의 것이 아니에요
     const sized = g.name.some(hasCap) || /\d{3}/.test(g.text), aside = ASKING.test(line) || words.some((w) => w.k === 'link');
-    let talk = aside || odd > (sized && g.name.some((x) => x.c === 'C') ? 3 : 1), weak = g.wrong;
+    let talk = aside || odd > (sized && g.name.some((x) => x.c === 'C') ? 3 : 1), weak = g.wrong, novel = g.novel && sized;
     // 그래도 모델을 적은 줄이면 아래 번호가 위의 다른 모델을 말없이 물려받지 않아요
-    const alone = !!g.maker && /^\s*(?:\d{7}|[A-Z0-9]{10})\s*$/i.test(lines[no] || ''); // 상표와 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
-    if (talk && !aside && (g.model || g.alien || alone) && !AWAY.test(line) && (sized || (!NOT_PHONE.test(line) && !g.defect && !g.some && (g.alien || alone || grown(g.name) || g.name.some((x) => SERIES.test(x.text)))))) {
+    const alone = (!!g.maker || g.part) && /^\s*(?:\d{7}|[A-Z0-9]{10})(?![\p{L}\d])/iu.test(lines[no] || ''); // 상표나 색과 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
+    if (talk && !aside && (g.model || g.alien || alone || novel) && !AWAY.test(line) && (sized || (!g.defect && !g.some && (g.alien || alone || grown(g.name) || g.name.some((x) => SERIES.test(x.text)))))) {
       const strange = words.filter((w) => isName(w) && (w.c === 'O' || w.c === 'W')), state = strange.findIndex((w) => STATE.test(w.text)), first = words.find((w) => isName(w) && !STATE.test(w.text));
+      const ends = (w) => /[요다죠까]$/.test(w.text) && !/(?:입니다|이에요|예요|이요)$/.test(w.text), noted = state === 0 && !strange.some(ends); // noted: 상태만 적은 줄(플립7 블랙 박스 없음)
       if (state >= 0) strange.length = state; // 상태를 적은 말(박스 훼손)부터는 비고예요
-      if (strange.some((w) => /[요다죠까]$/.test(w.text) && !/(?:입니다|이에요|예요|이요)$/.test(w.text))) heard = { line: no, own: g.name }; // 문장이면 이야기예요
-      else if (sized && strange.length < 4) { talk = false; weak = weak || strange.includes(first); } // 18프로 256 다크 체리
-      else if (!g.asked) seq.push({ t: 'name', ...at, own: [], maker: '?', lost: true, carrier: g.carrier, text: line }); // 갤럭시 A25 ZEM 에디션
+      if (strange.some(ends) || (!sized && NOT_PHONE.test(line)) || (g.novel && strange.length > 3)) heard = { line: no, own: g.name }; // 문장이거나 폰이 아닌 것(충전기)을 적은 줄이면 이야기예요
+      else if ((sized || g.novel || noted) && strange.length < 4) { talk = false; weak = weak || strange.includes(first); novel = g.novel; } // 18프로 256 다크 체리
+      else seq.push({ t: 'name', ...at, own: [], maker: '?', lost: true, carrier: g.carrier, text: line }); // 갤럭시 A25 ZEM 에디션
     }
     const undoes = (s) => /취소|정정|수정|제외|잘못|빼|아니|말고|바꿔/.test(s), undo = undoes(line);
     // 보냈다는 말(출고했습니다)과 인사(많은 판매 부탁드립니다)는 물을 일이 아니에요
@@ -1626,7 +1628,7 @@ function readAll(text, opt, box) {
       heard = null;
       for (const own of modelsIn(words, g)) seq.push({ t: 'name', ...at, own, carrier: g.carrier, defect: g.defect, state: own.state, told: own.told, weak, asked: (g.asked && !idle) || g.some || (carriers.size > 1 && !split), away: AWAY.test(line), text: line });
     } else if (g.alien) seq.push({ t: 'name', ...at, own: [], maker: '?', lost: true, carrier: g.carrier, text: line });
-    else if (g.part) seq.push({ t: 'name', part: true, ...at, own: g.name, carrier: g.carrier, defect: g.defect, state: g.state, asked: g.some, vague: huesOf(g.name).length > 1 });
+    else if (g.part) seq.push({ t: 'name', part: true, novel, ...at, own: g.name, carrier: g.carrier, defect: g.defect, state: g.state, asked: g.some, vague: huesOf(g.name).length > 1 });
     else if (g.defect || g.some) { if (flaw) seq.push(flaw); }
     else if (/^\W*(?:정상|양품)/.test(line)) seq.push({ t: 'flaw', ...at, off: true });
     // 번호 바로 아래의 모르는 말 한 줄은 처음 보는 색일 수 있어요
@@ -1771,14 +1773,16 @@ function settle(seq, miss, labels, box, forms, gapped) {
   const back = firstName >= 0 && firstUnit >= 0 && open(seq[firstUnit]) && firstUnit < firstName && lastName > lastUnit;
   const doubt = (u, d) => { if (!u.doubt.includes(d)) u.doubt.push(d); };
   const hue = (m) => m.own.some((w) => w.c === 'C');
-  const merge = (base, x) => ({ ...base, t: 'name', own: recolour(base.own, x.vague ? x.own.filter((w) => w.c !== 'C') : x.own), carrier: x.carrier || base.carrier, defect: x.defect || base.defect, asked: x.asked || base.asked, faded: false, toned: hue(x) || !!base.toned, sub: x.state, vague: x.vague || base.vague, src: [...(base.src || [base]).filter((m) => !m.part), x] });
+  // 모르는 말이 섞였으면 그 말이 색일 수 있어서, 위의 색은 물려주지 않아요
+  const onto = (base, x) => recolour(x.novel ? base.own.filter((w) => w.c !== 'C') : base.own, x.vague ? x.own.filter((w) => w.c !== 'C') : x.own);
+  const merge = (base, x) => ({ ...base, t: 'name', own: onto(base, x), novel: x.novel, carrier: x.carrier || base.carrier, defect: x.defect || base.defect, asked: x.asked || base.asked, faded: false, toned: hue(x) || !!base.toned, sub: x.state, vague: x.vague || base.vague, src: [...(base.src || [base]).filter((m) => !m.part), x] });
   const give = (u, tag, unsure) => {
     for (const m of tag.src || [tag]) m.used = true;
     if (tag.lost || u.alien) { u.carrier = u.carrier || (isUnit(tag) ? null : tag.carrier); doubt(u, 'above'); return; }
     const text = textOf(tag.own);
     if (APPLISH.test(text)) Object.assign(u, asApple(u));
     if (APPLISH.test(text) ? u.brand === 'samsung' : SAMSUNGISH.test(text) && u.brand === 'apple') return;
-    const own = u.part ? recolour(tag.own, u.own) : tag.own;
+    const own = u.part ? onto(tag, u) : tag.own;
     u.name = textOf(own);
     u.own = own;
     u.part = false;
@@ -1786,7 +1790,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
     u.defect = u.defect || (!isUnit(tag) && !!tag.defect);
     for (const s of isUnit(tag) ? [] : [tag.state, tag.sub]) if (s && !u.note.includes(s)) u.note = `${u.note} ${s}`.trim().slice(0, NOTE_MAX);
     if (tag.asked || tag.faded || own.some((w) => w.guess)) doubt(u, 'ask');
-    if (unsure || isUnit(tag) || tag.weak || tag.vague || tag.turn !== u.turn || (u.heard && u.heard.line > tag.line && u.heard.own.some((w) => (w.c === 'M' || hasCap(w)) && !tag.own.some((y) => squeeze(y.text) === squeeze(w.text))))) doubt(u, 'above');
+    if (unsure || isUnit(tag) || tag.weak || tag.vague || tag.novel || u.novel || tag.turn !== u.turn || (u.heard && u.heard.line > tag.line && u.heard.own.some((w) => (w.c === 'M' || hasCap(w)) && !tag.own.some((y) => squeeze(y.text) === squeeze(w.text))))) doubt(u, 'above');
   };
 
   if (back) {
@@ -1908,7 +1912,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
       // 번호 없이 이어진 대수 줄(SKT 3대 · KT 2대)은 아래 번호들의 요약이에요. 한 줄에 둘을 적은 것(통신사: SKT / KT)은 한 대씩이고요. 대수의 합이 맞으면 차례대로
       // 보고 물어요, 안 맞으면 어느 것인지 몰라요
       const us = mine[i], run = [l], step = below ? 1 : -1, joins = (r) => r && (l.told ? r.told : r.line === l.line);
-      if (us.length && (!l.told || l.told !== us.length || has.some((r) => r !== l && r.line === l.line))) for (let j = i + step; joins(has[j]) && !mine[j].length; j += step) if (below) run.push(has[j]); else run.unshift(has[j]);
+      if (us.length && (l.told !== us.length || has.some((r) => r !== l && r.line === l.line))) for (let j = i + step; joins(has[j]) && !mine[j].length; j += step) if (below) run.push(has[j]); else run.unshift(has[j]);
       const many = new Set(run.map((r) => r.value)).size > 1, turns = run.flatMap((r) => Array(Math.min(l.told ? r.told : 1, LINE_MAX)).fill(r.value));
       us.forEach((x, n) => {
         if (x[key]) return;
@@ -1973,7 +1977,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
   let dup = 0, cut = 0;
   for (const x of seq) {
     if (!isUnit(x)) continue;
-    const { t, own, part, alien, turn, maker, heard, card, hued, ...u } = x;
+    const { t, own, part, novel, alien, turn, maker, heard, card, hued, ...u } = x;
     if (part) { u.note = `${u.name} ${u.note}`.trim(); u.name = ''; }
     u.doubt = [...new Set(u.doubt)].sort((a, b) => DOUBTS.indexOf(a) - DOUBTS.indexOf(b));
     const key = `${u.brand}/${u.number}`;
