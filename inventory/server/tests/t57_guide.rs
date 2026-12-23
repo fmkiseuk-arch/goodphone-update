@@ -2465,7 +2465,7 @@ fn guides_follow_the_late_pc_fixes() {
     m.want("저장 안 된 값", line_in(six, &format!("'{off}'")), &["저장되지 않은 거예요", "저장된 값으로 돌아가", "다시 넣어요"]);
     // [넣기]를 안 한 입고가: 다른 메뉴를 누르면 물어요.
     assert!(pc_has("return `저장 안 한 줄 ${unsaved}개의 고친 값이 사라져요. 계속할까요?`;"));
-    assert!(pc_has("ctx.setLeave(() => [...boxes.values()].filter(b => b.value.trim()).length") && pc_has("ctx.setLeave(() => leftCosts()"));
+    assert!(pc_has("ctx.setLeave(() => [...boxes.values()].filter(b => b.value.trim()).length") && pc_has("ctx.setLeave(() => toPut + typedLeft())") && pc_has("const typedLeft = () => leftCosts()"));
     m.want(
         "안 넣은 입고가",
         line_in(six, "'저장 안 한 줄 ○개의 고친 값이 사라져요. 계속할까요?'"),
