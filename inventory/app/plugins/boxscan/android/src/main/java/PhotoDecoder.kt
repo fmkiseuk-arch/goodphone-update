@@ -37,9 +37,12 @@ internal class RawPhoto(val luma: Luma, val rotation: Int, val scale: Float)
  * 사진 한 장에서 바코드를 모두 찾아요(찍는 화면의 [사진으로 읽기], 사진 파일에서 읽기, 예전 한 장 찍기가 같이 써요).
  * 읽는 순서는 [readLabel]을 따라요.
  * - 큰 사진(긴 변 2600px 넘음, 폰으로 찍은 사진): 원래 크기(긴 변 4096px 안쪽)로 그대로, 기울었으면 곧게 세워서, 그리고 절반 크기로 한 번 더.
- * - 작은 사진(카톡으로 줄어든 사진): 그대로, 2배로 키워서, 기울었으면 곧게 세우면서 2배로. 가는 아이폰 바코드가 여기서 읽혀요.
+ * - 작은 사진(카톡으로 줄어든 사진): 그대로, 2배로 키워서, 기울었으면 곧게 세우면서 2배로. 가는 아이폰 바코드가 여기서 읽혀요. 키운 그림을 또렷하게 해서 폰 번호만 한 번 더.
  */
 object PhotoDecoder {
+    /** 바코드 엔진을 만드는 일. 시험에서는 가짜를 끼워요(진짜는 폰에서만 돌아요). */
+    internal var engineFactory: () -> ScanEngine = { ZxingEngine(ScanCrew.forPhone()) }
+
     /** 사진을 [sample]만큼 줄여서 열어요. 메모리가 모자라면 더 줄여서 다시 열어요(오래된 폰). */
     private fun open(file: File, sample: Int): Bitmap {
         var s = sample
@@ -51,16 +54,6 @@ object PhotoDecoder {
                 if (s >= 16) throw e
                 s *= 2
             }
-        }
-    }
-
-    private fun readAt(file: File, sample: Int, w: Int): List<RawRead> {
-        val bmp = open(file, sample)
-        val scale = bmp.width.toFloat() / w
-        return try {
-            photoUnscaled(ScanJson.reader(harder = true).read(bmp).mapNotNull { ScanJson.toRead(it) }, scale)
-        } finally {
-            bmp.recycle()
         }
     }
 
@@ -81,29 +74,53 @@ object PhotoDecoder {
         return Luma(w, h, out)
     }
 
-    /**
-     * [sample]만큼 줄여 연 그림을 [readLabel] 순서로 읽어요([maxUp] = 2면 키워서도, 1이면 키우지 않고).
-     * 읽은 자리는 원래 사진 좌표로 돌려줘요. 키운 그림이 이 폰 메모리에 안 들어가면 키우지 않고 다시 해요.
-     */
-    private fun readHard(file: File, sample: Int, w: Int, maxUp: Int): LabelRead {
+    /** 사진을 [sample]만큼 줄여 연 밝기 그림. */
+    private fun openLuma(file: File, sample: Int): Luma {
         val bmp = open(file, sample)
-        val scale = bmp.width.toFloat() / w
-        val luma = try {
+        return try {
             lumaOfBitmap(bmp)
         } finally {
             bmp.recycle()
         }
-        val engine = LumaReader(ScanJson.reader(harder = true))
+    }
+
+    private fun readAt(engine: ScanEngine, file: File, sample: Int, w: Int): List<RawRead> {
+        val luma = openLuma(file, sample)
+        return photoUnscaled(engine.read(luma), luma.w.toFloat() / w)
+    }
+
+    /**
+     * [sample]만큼 줄여 연 그림을 [readLabel] 순서로 읽어요([maxUp] = 2면 키워서도, 1이면 키우지 않고).
+     * 읽은 자리는 원래 사진 좌표로 돌려줘요. 키운 그림이 이 폰 메모리에 안 들어가면 키우지 않고 다시 해요.
+     * 키운 그림은 또렷하게 해서 폰 번호만 한 번 더 읽어요([crispNumbers], 막대가 서 있는 쪽은 EXIF 회전 [rotation]으로 알아요).
+     */
+    private fun readHard(engine: ScanEngine, file: File, sample: Int, w: Int, maxUp: Int, rotation: Int): LabelRead {
+        val luma = openLuma(file, sample)
+        val scale = luma.w.toFloat() / w
         var up = maxUp
         while (true) {
             try {
                 val r = readLabel(luma, up, all = true) { engine.read(it) }
-                return LabelRead(photoUnscaled(r.reads, scale), r.skew, r.passes, r.measured)
+                if (up < 2) return LabelRead(photoUnscaled(r.reads, scale), r.skew, r.passes, r.measured)
+                val more = crispNumbers(engine, luma, r.skew, rotation).filter { x -> r.reads.none { it.raw == x.raw && sameSpot(it.box, x.box) } }
+                return LabelRead(photoUnscaled(r.reads + more, scale), r.skew, r.passes + "또렷하게", r.measured)
             } catch (e: OutOfMemoryError) {
                 if (up <= 1) throw e
                 up--
             }
         }
+    }
+
+    /**
+     * 카톡으로 줄어든 사진의 번진 막대. 폰 번호만 받아요: 번진 상품 바코드는 가끔 틀리게 나오는데, 사진은 한 장으로 모델을 정해요([PHOTO_WEIGHT]).
+     * 덤으로 하는 읽기라 메모리가 모자라면 그만두고, 앞에서 읽은 것은 그대로 써요.
+     */
+    private fun crispNumbers(engine: ScanEngine, luma: Luma, deg: Float, rotation: Int): List<RawRead> = try {
+        val big = labelPicture(luma, deg, 2)
+        engine.bars(big.luma.sharpened(CRISP_REACH, upDown = rotation % 180 != 0), sure = true)
+            .filter { phoneNumberOf(it.raw, it.format) != null }.map { it.moved(big.back) }
+    } catch (e: OutOfMemoryError) {
+        emptyList()
     }
 
     /**
@@ -141,17 +158,20 @@ object PhotoDecoder {
         val rotation = ExifInterface(file.absolutePath).rotationDegrees
         var sample = 1
         while (max(w, h) / sample > 4096) sample *= 2
-        val bmp = open(file, sample)
-        val scale = bmp.width.toFloat() / w
-        val luma = try {
-            lumaOfBitmap(bmp)
-        } finally {
-            bmp.recycle()
-        }
-        return RawPhoto(luma, rotation, scale)
+        val luma = openLuma(file, sample)
+        return RawPhoto(luma, rotation, luma.w.toFloat() / w)
     }
 
     fun decode(file: File): PhotoResult {
+        val engine = engineFactory()
+        return try {
+            decode(engine, file)
+        } finally {
+            engine.close()
+        }
+    }
+
+    private fun decode(engine: ScanEngine, file: File): PhotoResult {
         val started = SystemClock.elapsedRealtime()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
@@ -167,13 +187,17 @@ object PhotoDecoder {
         // 작은 사진(카톡으로 줄어든 사진, 긴 변 2600px까지)은 2배로 키워서도 읽어요.
         val maxUp = if (long > 2600) 1 else photoScales(long, long).max().toInt().coerceAtLeast(1)
         val hard = try {
-            readHard(file, sample, w, maxUp)
+            readHard(engine, file, sample, w, maxUp, rotation)
         } catch (e: OutOfMemoryError) {
             // 이 폰 메모리에 원래 크기가 안 들어가면 절반으로 줄여서 읽어요
-            readHard(file, sample * 2, w, 1)
+            readHard(engine, file, sample * 2, w, 1, rotation)
         }
         // 큰 사진만: 절반으로 줄인 그림도 한 번(흐리거나 아주 큰 바코드는 작게 볼 때 더 잘 읽혀요)
-        val half = if (long > 2600) readAt(file, sample * 2, w) else emptyList()
+        val half = try {
+            if (long > 2600) readAt(engine, file, sample * 2, w) else emptyList()
+        } catch (e: OutOfMemoryError) {
+            emptyList() // 덤으로 하는 읽기예요. 앞에서 읽은 것은 그대로 써요
+        }
 
         val upW = if (rotation % 180 == 0) w else h
         val upH = if (rotation % 180 == 0) h else w

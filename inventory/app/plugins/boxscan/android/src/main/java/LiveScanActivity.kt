@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -22,6 +23,7 @@ import android.os.Vibrator
 import android.provider.MediaStore
 import android.text.InputType
 import android.text.TextUtils
+import android.util.Log
 import android.util.Size
 import android.util.TypedValue
 import android.view.ContextThemeWrapper
@@ -68,9 +70,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
-import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.max
 
 /**
  * 찍는 화면(0.0.11에서 다시 짰어요: 사장님이 정한 방식 + 유명 바코드 앱의 뷰파인더).
@@ -90,9 +89,6 @@ class LiveScanActivity : AppCompatActivity() {
         const val DEFAULT_ZOOM = 2f
         val ANALYSIS_SIZE = Size(2560, 1920)
         private val ZOOMS = floatArrayOf(1f, 2f, 3f)
-
-        /** 이보다 밋밋하면(빈 벽·책상) 무거운 읽기를 건너뛰어요. */
-        private const val MIN_CONTRAST = 12f
 
         /** [사진으로 읽기] 뒤에 찍힌 사진(읽힌 박스에 음영)을 보여 주는 시간. 화면을 누르면 바로 닫혀요. */
         private const val FREEZE_MS = 6000L
@@ -163,7 +159,7 @@ class LiveScanActivity : AppCompatActivity() {
 
         /** 바코드 엔진을 만드는 일. 시험에서는 가짜 엔진을 끼워요(진짜는 폰에서만 돌아요). */
         @JvmStatic
-        internal var engineFactory: () -> ScanEngine = { ZxingEngine() }
+        internal var engineFactory: () -> ScanEngine = { ZxingEngine(ScanCrew.forPhone()) }
 
         /** 카메라를 켤지. 시험에서는 꺼요(카메라 없이 화면 흐름만 확인해요). */
         @JvmStatic
@@ -343,15 +339,14 @@ class LiveScanActivity : AppCompatActivity() {
     @Volatile private var grabManualAt = 0L // 그 표시를 한 때
 
     // 작업 스레드에서만 쓰는 것
-    private var hardNextAt = 0L
     private var lastDiag = 0L
-    private var lastHard = ""
     private var lastState = -1
     private var hadFound = false
 
     private var pauseCount = 0
     private var beep: ToneGenerator? = null
     private var engine: ScanEngine? = null
+    private var frames: FrameReader? = null // 작업 스레드에서만 써요
     private var provider: ProcessCameraProvider? = null
     private var analysisCase: ImageAnalysis? = null
     private var capture: ImageCapture? = null // [사진으로 읽기] 하는 동안만 있어요
@@ -467,8 +462,9 @@ class LiveScanActivity : AppCompatActivity() {
         session = ScanJson.draftSession() // 이제부터 임시 목록은 이 화면 차례예요
         // 손을 안 대고 비추니 화면이 꺼지지 않게 해요.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ScanCrew.look(this)
         engine = try {
-            engineFactory()
+            engineFactory().also { frames = FrameReader(it) }
         } catch (e: Throwable) {
             finished = true
             setResult(RESULT_OK, Intent().putExtra(ScanJson.EXTRA_ERROR, "바코드 읽는 기능을 시작하지 못했어요: ${e.message}"))
@@ -752,9 +748,10 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
     internal fun analyze(proxy: ImageProxy) {
+        val frames = frames
         try {
             val engine = engine ?: return
-            if (finished) return
+            if (finished || frames == null) return
             val now = SystemClock.elapsedRealtime() - started
             val t0 = SystemClock.elapsedRealtime()
             val w = proxy.width
@@ -764,48 +761,13 @@ class LiveScanActivity : AppCompatActivity() {
             val uprightW = if (sideways) h else w
             val uprightH = if (sideways) w else h
 
-            // ① 영상 전체를 빠르게(읽은 자리는 바로 선 영상 좌표로 나와요)
-            var found = engine.read(proxy, now)
-            var sawNumber = hasPhoneNumber(found)
-            val fastMs = SystemClock.elapsedRealtime() - t0
-
-            // ② 번호가 없으면 가이드 네모 안을 2배로 키워서(기울었으면 곧게 세우면서)
+            // ① 영상 전체를, 번호가 없으면 ② 가이드 네모 안을 2배로 키워서([FrameReader], 읽은 자리는 바로 선 영상 좌표로 나와요).
+            // 새 폰을 넣고 1초 쉬는 동안에도 읽기는 계속해요(음영이 꺼지지 않게). 창이 떠 있거나 사진을 찍는 동안만 ②를 쉬어요.
             val guide = guideView
             val vw = viewWidth
-            // 새 폰을 넣고 1초 쉬는 동안에도 읽기는 계속해요(음영이 꺼지지 않게). 창이 떠 있거나 사진을 찍는 동안만 쉬어요.
-            if (!sawNumber && !paused && guide != null && vw > 0f && t0 >= hardNextAt) {
-                try {
-                    val crop = guideToSensor(guide, vw, w, h, rot)
-                    val l = floor(crop.l).toInt().coerceIn(0, w)
-                    val t = floor(crop.t).toInt().coerceIn(0, h)
-                    val cw = ceil(crop.r).toInt().coerceIn(0, w) - l
-                    val ch = ceil(crop.b).toInt().coerceIn(0, h) - t
-                    if (cw >= 64 && ch >= 64) {
-                        val plane = proxy.planes[0]
-                        val luma = packRegion(plane.buffer, plane.rowStride, l, t, cw, ch)
-                        if (luma.contrast() >= MIN_CONTRAST) {
-                            val r = readLabel(luma, maxUp = 2, all = false) { engine.read(it) }
-                            // 조각의 점 → 카메라 영상의 점 → 바로 선 영상의 점(자리와 읽는 방향을 같이 옮겨요)
-                            val toFrame = uprightPoint(rot, w, h)
-                            val extra = r.reads.filter { x -> found.none { it.raw == x.raw } }.map { x ->
-                                x.moved { px, py -> toFrame(px + l, py + t) }.copy(tMs = now)
-                            }
-                            found = found + extra
-                            sawNumber = hasPhoneNumber(found)
-                            val hardMs = SystemClock.elapsedRealtime() - t0 - fastMs
-                            val tilt = if (abs(r.measured) >= 0.3f) " 기울기 ${"%.1f".format(r.measured)}°" else ""
-                            lastHard = " · 세워 읽기 ${hardMs}ms(${r.passes.joinToString("·")}$tilt·${engine.mode})"
-                            // 무거운 읽기가 영상 읽기를 다 차지하지 않게, 걸린 시간만큼은 쉬어요.
-                            // 번호를 읽었으면 쉬지 않아요: 그 라벨이 보이는 동안 계속 읽어야 음영과 "이미 목록에 있어요"가 깜빡이지 않아요.
-                            hardNextAt = if (sawNumber) 0L else SystemClock.elapsedRealtime() + max(150L, hardMs)
-                        }
-                    }
-                } catch (e: Throwable) {
-                    // ②가 실패해도 ①에서 읽은 것은 그대로 써요. 1초 쉬었다가 다시 해 보고, 이유는 시험용 줄에 보여 줘요.
-                    lastHard = " · 세워 읽기 실패(${e.javaClass.simpleName})"
-                    hardNextAt = SystemClock.elapsedRealtime() + 1000
-                }
-            }
+            val spot = if (!paused && guide != null && vw > 0f) guideSpot(guide, vw, w, h, rot) else null
+            var found = frames.read(proxy, now, spot)
+            val sawNumber = hasPhoneNumber(found)
 
             // ③ 네모 코드로만 읽힌 갤럭시 번호(완성본): 그 옆 줄 바코드 자리를 키워서 한 번 더 읽어요. 읽히면 그 번호의 모델 코드(앞 글자)를 알아요.
             //    번호가 같고 검사 글자까지 맞는 줄 바코드만 받아서 번호를 새로 만들지 않아요([rescued]). 영상 한 장에 한 번호만 해요([LineRescue]).
@@ -817,7 +779,11 @@ class LiveScanActivity : AppCompatActivity() {
                         val plane = proxy.planes[0]
                         val pxPerL = rescuePxPerL(axis.length)
                         val crop = labelCrop(LumaSource(plane.buffer, plane.rowStride, w, h, rot), axis, RESCUE_WINDOW, pxPerL, fixDark = false)
-                        extra = rescued(engine.read(crop), axis, number, pxPerL, now)
+                        extra = rescued(engine.bars(crop), axis, number, pxPerL, now)
+                        if (extra.isEmpty()) for ((_, picture) in retouched(crop, upDown = false)) {
+                            extra = rescued(engine.bars(picture, sure = true), axis, number, pxPerL, now)
+                            if (extra.isNotEmpty()) break
+                        }
                     } catch (e: Throwable) {
                         // 다시 읽기가 안 돼도 읽은 번호는 그대로 써요
                     }
@@ -893,7 +859,9 @@ class LiveScanActivity : AppCompatActivity() {
             if (t0 - lastDiag > 1000) {
                 lastDiag = t0
                 val again = if (rescue.totalTries > 0) " · 줄 다시 읽기 ${rescue.totalFound}/${rescue.totalTries}" else ""
-                val text = "영상 ${w}×${h} · 바코드 ${found.size}개 · 읽기 ${fastMs}ms$lastHard$again"
+                val text = "영상 ${w}×${h} · 바코드 ${found.size}개 · ${frames.note}$again"
+                // 시험용으로 만든 앱은 기록에도 남겨요(번호는 없어요): 가상 폰 시험이 읽는 데 걸린 시간을 적어요
+                if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.i("boxscan", text)
                 // 글씨 읽기 부품이 아직 없으면 가끔 다시 봐요(엔진이 10초 간격으로 봐요). 내려받기가 끝나면 아래 칸이 바뀌어요.
                 textQueue?.let { if (it.state != TextState.READY) it.prepare() }
                 runOnUiThread {
@@ -915,6 +883,7 @@ class LiveScanActivity : AppCompatActivity() {
         } catch (e: Throwable) {
             // 프레임 하나를 못 읽어도(메모리가 모자라도) 다음 프레임을 봐요.
         } finally {
+            frames?.release() // 돕는 스레드가 이 영상을 다 읽은 뒤에 닫아요
             proxy.close()
         }
     }
@@ -2088,6 +2057,7 @@ class LiveScanActivity : AppCompatActivity() {
         ui.removeCallbacks(draftChecked)
         textQueue?.close() // 늦게 끝난 라벨 글씨 읽기는 버리고 엔진을 닫아요
         worker.shutdown()
+        engine?.close()
         photoWorker.shutdown()
         draftWorker.shutdown()
         textWorker.shutdown()

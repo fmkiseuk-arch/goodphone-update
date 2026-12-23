@@ -324,6 +324,26 @@ class LiveFinalTest {
         assertEquals(242.0, scale.getDouble(1), 1.5)
     }
 
+    @Test fun faintLineBesideASquareCodeIsReadAfterSharpening() {
+        // 네모 코드 옆 줄 바코드가 번져서 안 읽히면 같은 자리를 또렷하게 해서 한 번 더 봐요(다시 읽기 한 번으로 쳐요). 손본 그림이라 여러 줄에서 나온 값만 받아요
+        val plain = ArrayList<Luma>()
+        LiveScanActivity.engineFactory = {
+            object : ScanEngine by engine {
+                override fun bars(luma: Luma, sure: Boolean): List<RawRead> {
+                    if (!sure) plain += luma
+                    if (!sure || !luma.px.contentEquals(plain.last().sharpened(CRISP_REACH, upDown = false).px)) return emptyList()
+                    return listOf(labelBar(FakeLabel.galaxy("CTKSM1112223"), "CODE_128", luma.w / 2f, luma.h / 2f, len = 1.1f * luma.w / (RESCUE_SPAN.u1 - RESCUE_SPAN.u0)))
+                }
+            }
+        }
+        val activity = launch()
+        frame(activity, listOf(square("AYE1112223")))
+        val rescue = done(activity).getJSONObject("text").getJSONObject("rescue")
+        assertEquals(1, plain.size)
+        assertEquals(1, rescue.getInt("tries"))
+        assertEquals(1, rescue.getInt("found"))
+    }
+
     @Test fun marksStayGreenWhenTextReadingIsUnavailable() {
         // 글씨 읽기를 못 쓰는 폰: 기다려도 소용없어서 0.1.0처럼 모두 초록이에요
         reader = FakeTextReader(TextState.UNAVAILABLE, emptyList())

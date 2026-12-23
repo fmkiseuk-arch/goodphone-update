@@ -35,6 +35,21 @@ class LumaTest {
         assertArrayEquals(l.px, l.upscaled(1).px)
     }
 
+    // 번진 막대: 양옆보다 어두운 곳은 더 어둡게, 밝은 곳은 더 밝게. 고른 곳은 그대로예요(PC의 사진 읽기와 같은 식).
+    @Test fun blurred_bars_become_crisp_only_across_the_bars() {
+        val row = luma(5, 1, 100, 100, 60, 100, 100)
+        assertEquals(listOf(100, 120, 20, 120, 100), ints(row.sharpened(1, upDown = false)))
+        assertEquals("위아래로는 고른 그림", ints(row), ints(row.sharpened(1, upDown = true)))
+        val column = luma(1, 5, 100, 100, 60, 100, 100)
+        assertEquals(listOf(100, 120, 20, 120, 100), ints(column.sharpened(1, upDown = true)))
+        assertEquals(ints(column), ints(column.sharpened(1, upDown = false)))
+        // 더 먼 양옆을 볼 수도 있고, 그림 끝에서는 끝 픽셀을 봐요. 밝기는 0~255를 넘지 않아요
+        assertEquals(listOf(255, 0, 135, 145), ints(luma(4, 1, 200, 0, 100, 130).sharpened(1, upDown = false)))
+        assertEquals(listOf(110, 90, 50, 130), ints(luma(4, 1, 100, 100, 80, 120).sharpened(2, upDown = false)))
+    }
+
+    @Test fun inverting_swaps_dark_and_light() = assertEquals(listOf(255, 0, 155), ints(luma(3, 1, 0, 255, 100).inverted()))
+
     @Test fun crop_takes_a_rectangle_and_clamps_to_the_picture() {
         val l = luma(3, 3, 1, 2, 3, 4, 5, 6, 7, 8, 9)
         val c = l.cropped(1, 1, 5, 5)

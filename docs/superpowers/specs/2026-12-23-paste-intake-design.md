@@ -744,7 +744,7 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 화면은 `barcode.js`의 `readPhotos(files, { onProgress(done, total), signal }) → { photos: [[{raw, format, bbox, axis}]], names, failed: [{ name, why }],
 unsure: [{ name, count }] }`만 불러요(`photos`는 읽은 사진마다 한 목록, 바코드가 없으면 빈 목록. `names`는 그 사진들의 이름). zxing-wasm 3.1.7(MIT) 읽기 전용. 모듈 Worker 하나를 처음 쓸 때 띄워요. 사진마다: 전체 → 짧은 변이 1,200보다 작으면 2배로 키워 한 번 더 →
 긴 변이 3,000보다 크면 겹치는 조각으로 나눠 한 번 더 → 막대나 글씨가 기운 곳을 찾아 곧게 세워 한 번 더(검은 라벨의 흰 칸에 찍힌
-바코드도요. 표가 찍힌 종이 위에 놓인 라벨은 종이가 아니라 라벨의 기울기로 세워요). 검은 바탕에 흰 막대로 찍힌 줄 바코드는 이 엔진도 앱의 엔진도 못 읽어요(네모 코드는 읽어요). 같은 값 · 같은 자리는 한 번만 남겨요. 결과는 `{raw, format, bbox, axis}`(사진 좌표)이고
+바코드도요. 표가 찍힌 종이 위에 놓인 라벨은 종이가 아니라 라벨의 기울기로 세워요). 검은 바탕에 흰 막대로 찍힌 줄 바코드는 이 엔진이 못 읽어요(네모 코드는 읽어요. 폰 앱은 뒤집은 그림을 한 번 더 넘겨서 읽어요). 같은 값 · 같은 자리는 한 번만 남겨요. 결과는 `{raw, format, bbox, axis}`(사진 좌표)이고
 그대로 3-6으로 보내요. 한 장에 20초를 넘으면 그 장은 그만두고 까닭을 말해요.
 
 `signal`은 `AbortController`의 신호예요. 멈추면 읽던 사진도 기다리던 사진도 바로 끝나고(안 읽은 것은 `failed`), 같은 때 다른 데서 부른 사진은

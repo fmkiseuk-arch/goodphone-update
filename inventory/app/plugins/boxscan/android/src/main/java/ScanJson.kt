@@ -41,25 +41,29 @@ object ScanJson {
     const val EXTRA_RESULT_HELD = "kr.goodphone.boxscan.RESULT_HELD"
     const val CAMERA_DENIED = "카메라를 허용해 주세요. 설정 → 앱 → 굳폰 재고(시험) → 권한"
 
-    /** 읽을 바코드 형식: 줄 바코드(Code128·39), EAN·UPC, 데이터매트릭스(갤럭시 7자리), QR. */
-    val FORMATS = setOf(
-        BarcodeReader.Format.CODE_128, BarcodeReader.Format.CODE_39, BarcodeReader.Format.EAN_13,
-        BarcodeReader.Format.UPC_A, BarcodeReader.Format.DATA_MATRIX, BarcodeReader.Format.QR_CODE,
-    )
+    /** 읽을 바코드 형식: 줄 바코드(Code128·39, EAN·UPC). */
+    val BARS = setOf(BarcodeReader.Format.CODE_128, BarcodeReader.Format.CODE_39, BarcodeReader.Format.EAN_13, BarcodeReader.Format.UPC_A)
+
+    /** 네모 코드: 데이터매트릭스(갤럭시 7자리), QR. */
+    val SQUARES = setOf(BarcodeReader.Format.DATA_MATRIX, BarcodeReader.Format.QR_CODE)
+
+    /** 손본 그림(또렷하게 · 뒤집어)에서는 이만큼의 줄이 같은 값이어야 받아요. 틀리게 읽힌 값은 거의 두세 줄에서만 나와요(지어낸 라벨 그림으로 잰 것). */
+    const val SURE_LINES = 4
 
     /**
-     * 바코드 엔진(zxing-cpp) 설정. 돌아간 라벨(tryRotate), 검은 바탕 흰 바코드(tryInvert, 갤럭시 S947N),
-     * 큰 사진의 작은 바코드(tryDownscale)까지 찾아요. 사진은 [harder]로 더 꼼꼼히 봐요.
-     * [downscaleFactor]: 줄인 층을 몇 배씩 줄일지(엔진 기본 3 → 1/3, 1/9). 2로 하면 절반·4분의 1 층을 봐요.
+     * 바코드 엔진(zxing-cpp) 설정. 꼼꼼히(tryHarder), 돌아간 라벨(tryRotate), 큰 사진의 작은 바코드(tryDownscale)까지 찾아요.
+     * [invert]는 검은 바탕 흰 코드인데, 엔진은 네모 코드만 그렇게 봐요. 흰 막대(갤럭시 S947N)는 밝기를 뒤집은 그림을 넘겨야 읽어요([SplitEngine]).
+     * [minLines]는 막대를 가로지르며 읽은 줄 가운데 몇 줄이 같은 값이어야 받는지예요(엔진의 처음 값 2).
      */
-    fun reader(harder: Boolean, downscaleFactor: Int = 3): BarcodeReader = BarcodeReader(
+    fun reader(formats: Set<BarcodeReader.Format>, invert: Boolean = false, minLines: Int = 2): BarcodeReader = BarcodeReader(
         BarcodeReader.Options(
-            formats = FORMATS,
-            tryHarder = harder,
+            formats = formats,
+            tryHarder = true,
             tryRotate = true,
-            tryInvert = true,
+            tryInvert = invert,
             tryDownscale = true,
-            downscaleFactor = downscaleFactor,
+            downscaleFactor = 3,
+            minLineCount = minLines,
         ),
     )
 

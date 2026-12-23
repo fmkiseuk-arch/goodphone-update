@@ -11,6 +11,15 @@ import kotlin.math.sin
  */
 class LabelRead(val reads: List<RawRead>, val skew: Float, val passes: List<String>, val measured: Float = 0f)
 
+/** 엔진에 보여 줄 그림 하나. [back]은 그 그림의 점을 원래 그림의 점으로. */
+class LabelPicture(val luma: Luma, val back: (Float, Float) -> Pair<Float, Float>)
+
+/** [src]를 [deg]도 곧게 세우면서 [n]배로 키운 그림(한 번의 표본으로. 두 번 하면 흐려져요). */
+fun labelPicture(src: Luma, deg: Float, n: Int): LabelPicture {
+    val back = unrotatePoint(deg, src.w, src.h)
+    return LabelPicture(src.rotated(deg, n)) { x, y -> back(x / n, y / n) }
+}
+
 fun hasPhoneNumber(reads: List<RawRead>): Boolean = reads.any { phoneNumberOf(it.raw, it.format) != null }
 
 /** 사진: 세울 각도가 이 각도(도) 안쪽이면 헷갈리는 범위라, 세운 것과 세우지 않은 것을 둘 다 읽어요. */
@@ -26,22 +35,25 @@ const val BOTH_DEG = 4f
  * (실제 라벨 그림으로 잰 것: 곧은 아이폰 라벨 120장 86 → 106~109장, 카톡 크기 사진 48장 37 → 44장, 기울인 88장 87 → 88장.)
  * [decode]는 엔진(그림 → 읽은 바코드, 그 그림의 좌표). 읽은 자리는 원래 그림 좌표로 되돌려요.
  * 같은 값이 같은 자리에서 또 읽히면 한 번만 넣어요(자리가 다르면 따로: 같은 모델 박스들의 상품 바코드).
+ * [shown]에는 보여 준 그림들을 담아요: 막대만 먼저 읽고 같은 그림에서 네모 코드를 이어서 읽을 때 다시 만들지 않게요.
  */
-fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRead>): LabelRead {
+fun readLabel(src: Luma, maxUp: Int, all: Boolean, shown: MutableList<LabelPicture>? = null, decode: (Luma) -> List<RawRead>): LabelRead {
     val merged = mutableListOf<RawRead>()
     val passes = mutableListOf<String>()
 
-    /** 한 번 읽은 것을 보태고, 이제 멈춰도 되는지 돌려줘요. [back]은 읽은 그림의 점을 원래 그림의 점으로(자리와 읽는 방향을 같이 옮겨요). */
-    fun add(name: String, found: List<RawRead>, back: (Float, Float) -> Pair<Float, Float>): Boolean {
+    /** 그림을 읽어서 보태고(자리와 읽는 방향은 원래 그림으로), 이제 멈춰도 되는지 돌려줘요. */
+    fun add(name: String, picture: LabelPicture): Boolean {
+        val found = decode(picture.luma)
+        shown?.add(picture)
         passes += name
         for (r in found) {
-            val mapped = r.moved(back)
+            val mapped = r.moved(picture.back)
             if (merged.none { it.raw == r.raw && sameSpot(it.box, mapped.box) }) merged += mapped
         }
         return !all && hasPhoneNumber(merged)
     }
 
-    if (add("그대로", decode(src)) { x, y -> Pair(x, y) }) return LabelRead(merged, 0f, passes)
+    if (add("그대로", labelPicture(src, 0f, 1))) return LabelRead(merged, 0f, passes)
     val first = src.skewDegrees()
     val straight = abs(first) < STRAIGHT_DEG
     val enlarge = maxUp >= 2
@@ -49,15 +61,12 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, decode: (Luma) -> List<RawRea
     val angle = if (straight && !(all && enlarge)) 0f else src.refineSkew(first)
     val canTurn = abs(angle) >= 0.3f
     var used = 0f
-    val half: (Float, Float) -> Pair<Float, Float> = { x, y -> Pair(x / 2f, y / 2f) }
 
-    fun plain(): Boolean = add("2배", decode(src.upscaled(2)), half)
+    fun plain(): Boolean = add("2배", labelPicture(src, 0f, 2))
 
     fun turned(): Boolean {
         used = angle
-        val back = unrotatePoint(angle, src.w, src.h)
-        return if (enlarge) add("곧게 2배", decode(src.rotated(angle, 2))) { x, y -> half(x, y).let { (a, b) -> back(a, b) } }
-        else add("곧게", decode(src.rotated(angle)), back)
+        return if (enlarge) add("곧게 2배", labelPicture(src, angle, 2)) else add("곧게", labelPicture(src, angle, 1))
     }
 
     if (!straight && canTurn) {

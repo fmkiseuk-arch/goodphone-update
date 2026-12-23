@@ -3,6 +3,7 @@ package kr.goodphone.boxscan
 import android.app.Dialog
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -42,11 +43,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 찍는 화면의 흐름을 폰 없이 돌려 봐요(Robolectric): 화면이 뜨고, 읽힌 번호가 들어가고, 1초 쉬고, 고치고 지우고,
@@ -1091,6 +1094,58 @@ class LiveScanActivityTest {
         }
     }
 
+    // 영상 한 장을 여러 스레드가 같이 읽어도, 영상은 모두 읽은 뒤에 딱 한 번만 닫혀요(엔진이 보는 중에 닫으면 앱이 꺼져요). 화면을 닫으면 돕는 스레드도 사라져요.
+    @Test fun a_shared_frame_is_closed_once_after_everyone_is_done_and_no_thread_stays() {
+        for (what in listOf("번호가 막대에서", "번호가 네모에서", "번호가 키운 막대에서 먼저", "아무것도 없음", "모두 실패")) {
+            val reading = AtomicInteger() // 지금 영상을 읽는 중인 스레드들
+            val parts = WorldParts(emptyList()) { part ->
+                reading.incrementAndGet()
+                if (!part.startsWith("조각") && part != "막대") Thread.sleep(120) // 네모 코드는 늦게 끝나요
+                reading.decrementAndGet()
+                if (what == "모두 실패") throw IllegalStateException("가짜")
+            }
+            LiveScanActivity.engineFactory = { SplitEngine(parts, ScanCrew()) }
+            val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+            val view = overlay(controller.get())
+            parts.spot = guideSpot(view.shownGuide!!, shownPreviewWidth(view.width.toFloat(), view.height.toFloat(), 4f / 3f), 640, 480, 90)!!
+            parts.world = when (what) {
+                "번호가 막대에서" -> listOf(Code(labelBar(FakeLabel.A17, "CODE_128", 200f, 100f)))
+                "번호가 키운 막대에서 먼저" -> parts.spot.run { listOf(Code(labelBar(FakeLabel.IPHONE_A, "CODE_128", l + w / 2f, t + h / 2f, len = 60f), needs = 2)) }
+                "아무것도 없음" -> emptyList()
+                else -> listOf(Code(labelBar(FakeLabel.DM, "DATA_MATRIX", 400f, 110f, len = 30f)))
+            }
+            repeat(2) {
+                val frame = TestFrame(rotation = 90)
+                controller.get().analyze(frame)
+                assertEquals("$what: 읽는 중에 닫았어요", 0, reading.get())
+                assertEquals(what, 1, frame.closed.get())
+            }
+            idle()
+            val shown = texts(root(controller.get()))
+            assertEquals("$what: $shown", what.startsWith("번호가"), shown.contains(if ("키운" in what) "아이폰 QW3RT5YU8P" else "갤럭시 1112223"))
+            controller.pause().stop().destroy()
+            assertTrue("$what: 화면을 닫으면 돕는 스레드가 남지 않아요", crewGone())
+        }
+    }
+
+    // 화면이 닫히는 순간 읽던 영상도 끝까지 읽고 닫아요.
+    @Test fun a_frame_being_read_while_the_screen_closes_is_still_closed() {
+        val begun = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        LiveScanActivity.engineFactory = { SplitEngine(WorldParts(emptyList()) { if (it == "네모") { begun.countDown(); gate.await() } }, ScanCrew()) }
+        val controller = Robolectric.buildActivity(LiveScanActivity::class.java).setup()
+        val frame = TestFrame()
+        val worker = Thread { controller.get().analyze(frame) }
+        worker.start()
+        begun.await()
+        controller.pause().stop().destroy()
+        assertEquals("아직 읽는 중", 0, frame.closed.get())
+        gate.countDown()
+        worker.join(20_000)
+        assertEquals(1, frame.closed.get())
+        assertTrue(crewGone())
+    }
+
     /** 가짜 엔진: 영상 전체에서는 못 읽고, 가이드 네모 조각(카메라 센서 방향 그대로)에서만 번호를 읽어요. */
     private class CropEngine : ScanEngine {
         override fun read(proxy: ImageProxy, tMs: Long): List<RawRead> = emptyList()
@@ -1206,6 +1261,26 @@ class LiveScanActivityTest {
         assertEquals(activity.savedFrames.get(), frameFiles(activity))
         assertEquals("누른 것만 사진첩에", 1, galleryInserts(activity))
         assertTrue("시험 줄이 보여요", diagShown(activity))
+    }
+
+    // 읽는 데 걸린 시간(막대 · 네모 · 뒤집힌 색 · 세워 읽기)은 시험 줄에 보이고, 시험용으로 만든 앱에서만 기록(logcat)에도 남아요. 읽은 번호는 적지 않아요.
+    @Test fun reading_times_go_to_the_log_only_in_a_debug_build() {
+        for (debug in listOf(true, false)) {
+            ShadowLog.clear()
+            LiveScanActivity.engineFactory = { SplitEngine(WorldParts(listOf(Code(labelBar(FakeLabel.A17, "CODE_128", 200f, 100f)))), null) }
+            val controller = Robolectric.buildActivity(LiveScanActivity::class.java)
+            controller.get().applicationInfo.run { flags = if (debug) flags or ApplicationInfo.FLAG_DEBUGGABLE else flags and ApplicationInfo.FLAG_DEBUGGABLE.inv() }
+            val activity = controller.setup().get()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
+            activity.analyze(TestFrame())
+            val lines = ShadowLog.getLogsForTag("boxscan").map { it.msg }.filter { it.startsWith("영상 ") }
+            assertEquals("$lines", if (debug) 1 else 0, lines.size)
+            for (line in lines) {
+                assertTrue(line, Regex("""영상 640×480 · 바코드 1개 · 읽기 \d+ms\(막대 \d+ · 네모 \d+\)""").containsMatchIn(line))
+                assertFalse(line, "1112223" in line)
+            }
+            controller.pause().stop().destroy()
+        }
     }
 
     // --- 찍던 목록을 잃지 않게: 목록이 바뀔 때마다, 그리고 화면을 떠나는 순간에 임시로 적어 둬요 ---

@@ -121,6 +121,10 @@ LUMA_IN=/tmp/pics ./gradlew :tauri-plugin-boxscan:cleanTestDebugUnitTest :tauri-
 
 3배로 키우는 읽기는 뺐어요. 시간은 가장 많이 쓰는데(27MP) 위 그림들에서 2배보다 더 읽힌 것이 거의 없었어요.
 
+2026-12-23부터는 한 장을 막대 · 네모 코드 · 뒤집힌 색으로 나눠 같이 읽고(`ScanSplit.kt`), 번호는 막대에서 먼저 꺼내요(`FrameReader.kt`). 키워도 번호가 없으면
+또렷하게 해서 막대만 한 번 더 읽어요. 재 본 전과 후는 설계 문서(`docs/superpowers/specs/2026-12-02-inventory-design.md`의 '한 장을 나눠서 같이 읽어요')에 있어요.
+폰에서 걸린 시간은 0단계 시험 화면으로 찍을 때 맨 윗줄에, 시험용으로 만든 앱이면 기록에도(`adb logcat -s boxscan`) 1초에 한 번 나와요.
+
 ### 앱이 저장한 "안 읽힌 화면"을 같은 엔진(C++)으로 읽어 보기
 
 파이썬 패키지는 `downscaleFactor` 같은 옵션을 못 바꿔서, 앱과 같은 C++ 엔진을 빌드해 옵션별로 비교해요(0.0.10부터 앱이 안 읽힌 영상을 사진첩 "굳폰재고 시험"에 저장해요).

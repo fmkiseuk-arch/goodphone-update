@@ -6,6 +6,7 @@ import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -58,6 +59,28 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
             }
         }
         return Luma(ow, oh, out)
+    }
+
+    /** 밝기를 뒤집은 그림(검은 바탕의 흰 막대를 엔진이 읽을 수 있게). */
+    fun inverted(): Luma = Luma(w, h, ByteArray(px.size) { (px[it].toInt() xor 0xFF).toByte() })
+
+    /**
+     * 번진 막대를 또렷하게: 제 밝기의 두 배에서 [reach]픽셀 떨어진 양옆의 평균을 빼요(PC 사진 읽기 `barcode-math.js`의 `sharpen`과 같은 식).
+     * 막대를 가로지르는 쪽의 양옆이어야 해서, 누워서 온 카메라 영상이면 [upDown]으로 위아래를 봐요.
+     */
+    fun sharpened(reach: Int, upDown: Boolean): Luma {
+        val out = ByteArray(px.size)
+        for (y in 0 until h) {
+            val row = y * w
+            val up = max(0, y - reach) * w
+            val down = min(h - 1, y + reach) * w
+            for (x in 0 until w) {
+                val a = px[if (upDown) up + x else row + max(0, x - reach)].toInt() and 0xFF
+                val b = px[if (upDown) down + x else row + min(w - 1, x + reach)].toInt() and 0xFF
+                out[row + x] = ((4 * (px[row + x].toInt() and 0xFF) - a - b) shr 1).coerceIn(0, 255).toByte()
+            }
+        }
+        return Luma(w, h, out)
     }
 
     /** 그림에 무늬가 얼마나 있는지(밝기의 표준편차). 빈 벽·책상이면 0에 가깝고, 라벨이 있으면 수십이에요. */

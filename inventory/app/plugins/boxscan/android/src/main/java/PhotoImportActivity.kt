@@ -149,6 +149,7 @@ class PhotoImportActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ScanCrew.look(this)
         HideRecents.apply(this, HideRecents.wantedFor(this)) // 관리자 [설정] 최근 앱 화면 가리기(2차 점검 SCAN-4)
         returnsResult = callingActivity?.packageName == packageName
         summary = label("", 18f, INK, bold = true)

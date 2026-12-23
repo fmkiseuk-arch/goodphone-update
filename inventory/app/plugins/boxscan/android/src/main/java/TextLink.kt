@@ -114,7 +114,7 @@ private fun darkByHistogram(hist: IntArray, n: Int): Boolean {
 /**
  * 번호 줄 바코드의 방향([axis], 바로 선 좌표)으로 라벨 글씨 칸([win]의 crop)을 바로 세워 잘라요(1 L = [pxPerL]px, 회색조).
  * 영상 밖은 흰색(255). 바탕이 어두우면(영상 안의 칸으로 봐요) 밝기를 뒤집어 흰 바탕 검은 글씨로 넘겨요.
- * 바코드 엔진에 넘길 그림은 뒤집지 않아요([fixDark] = false. 검은 바탕 흰 바코드는 엔진이 스스로 뒤집어 읽어요).
+ * 바코드 엔진에 넘길 그림은 뒤집지 않아요([fixDark] = false. 그대로 먼저 읽고, 안 읽히면 부른 쪽이 뒤집어서 한 번 더 읽어요).
  */
 fun labelCrop(src: LumaSource, axis: Axis, win: TextWindow, pxPerL: Float = TEXT_PX_PER_L, fixDark: Boolean = true): Luma {
     val c = win.crop

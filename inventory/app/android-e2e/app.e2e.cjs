@@ -1167,6 +1167,10 @@ async function cameraStage() {
       await read(45_000);
     });
     await phone.shot('스스로 읽은 라벨');
+    // 시험 판은 읽는 데 걸린 시간을 1초에 한 번 적어요. 가상 폰은 빠르기가 그때그때라 견주지 않고 적어만 둬요
+    const times = logcat.since(from, / boxscan *: 영상 /);
+    for (const l of times.slice(-3)) say(`  ${l.replace(/^.* boxscan *: /, '')}`);
+    if (!times.length) say('  읽는 데 걸린 시간이 안 적혔어요');
     await scanDone();
     await until('앱 목록에 GPTEST0009', async () => (await textOf('#act-rows')).includes('GPTEST0009'), 30_000);
   });
