@@ -196,8 +196,9 @@ input.money { width: 110px; text-align: right; }
 table.units input.money { width: 170px; } /* 빈 칸의 '확인하면 1,319,000원'이 다 보이는 너비예요. */
 table.units td input[type="text"] { min-width: 90px; }
 /* 1280 화면: 입고가 칸을 넓힌 만큼 비고 칸을 줄여서 표가 옆으로 밀리지 않아요. */
-@media (max-width: 1440px) { table.units input[id$="-note"] { width: 180px; } }
-/* 붙인 글이 있는 표에서는 비고 칸을 더 줄여서, 그 글의 끝(색)이 잘리지 않게 모델 칸에 자리를 줘요. */
+@media (max-width: 1340px) { table.units input[id$="-note"] { width: 180px; } }
+/* 붙인 글이 있는 표에서만 비고 칸을 더 줄여서, 그 글의 끝(색)이 잘리지 않게 모델 칸에 자리를 줘요. */
+@media (max-width: 1440px) { table.units:has(.unit-paste) input[id$="-note"] { width: 180px; } }
 @media (max-width: 1340px) { table.units:has(.unit-paste) input[id$="-note"] { width: 120px; } }
 .number { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 600; }
 /* 붙인 글은 색이 끝에 와서 세 줄까지 보여요. 더 길면 줄이고(마우스를 올리면 다 보여요) 칸은 넓어지지 않아요. */

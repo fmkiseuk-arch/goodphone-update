@@ -1568,9 +1568,15 @@ test('batch_table_shows_what_was_pasted', async () => {
     assert.deepEqual([said.attrs.title, said.textContent], [`붙인 글: ${long}`, `붙인 글: ${long}`]);
     assert.deepEqual([1, 2, 3, 4, 5].map(n => lines(n, 7)), [['붙여넣음'], ['사진'], ['찍음'], ['손입력'], ['손입력', '처음 읽힘: T0000009']]);
   });
-  // 붙인 글이 없는 표의 비고 칸까지 줄이면 안 돼요: 앱으로 찍은 묶음의 비고가 180에서 120으로 좁아졌어요.
+  // 붙인 글이 없는 표의 비고 칸까지 줄이면 안 돼요: 앱으로 찍은 묶음의 비고가 180에서 120으로, 폭 1366에서는 240에서 180으로 좁아졌어요.
   const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
-  assert.ok(css.includes('table.units:has(.unit-paste) input'), css.match(/table\.units:has.*/)?.[0]);
+  const rules = [...css.matchAll(/@media \(max-width: (\d+)px\) \{ table\.units(:has\(\.unit-paste\))? input\[id\$="-note"\] \{ width: (\d+)px; \} \}/g)];
+  const note = (screen, pasted) => {
+    const on = rules.filter(([, max, has]) => screen <= max && (pasted || !has));
+    return (on.filter(([, , has]) => has).at(-1) || on.at(-1))?.[3] ?? '그대로';
+  };
+  assert.deepEqual([1280, 1340, 1341, 1366, 1440].map(w => note(w, false)), ['180', '180', '그대로', '그대로', '그대로']);
+  assert.deepEqual([1280, 1340, 1366, 1440, 1441].map(w => note(w, true)), ['120', '120', '180', '180', '그대로']);
   assert.ok(!css.includes(':has(.unit-said)'));
 });
 
