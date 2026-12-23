@@ -1379,6 +1379,43 @@ fn naming_tells_how_many_phones_of_the_barcode_were_kept() {
     assert_eq!(kept(one, json!({ "model_id": grey, "rebind": true })), None);
 }
 
+/// 라벨이 서로 다른 상품이라고 하면 옆 상자의 바코드가 붙어 온 것이 틀림없어요: 그 바코드를 옮겨도 먼저 온 폰의 라벨과 코드는 안 잊어요.
+#[test]
+fn moving_a_barcode_keeps_the_label_of_another_colour() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let theirs = labelled("0000002", "SMA175AA", "SM-A175NZAA");
+    let batch = ts.app_batch("김시험", "0420", vec![labelled("0000001", "SMA175AK", "SM-A175NZKA"), theirs]);
+    let [one, two] = ["0000001", "0000002"].map(|n| unit_id(&ts, n));
+    let h = ts.pc_office("박시험");
+    assert_eq!(name(&h, one, &json!({ "model_id": black })).json()["applied_unit_ids"], json!([one]));
+    let r = name(&h, two, &json!({ "model_id": grey, "gtin": "move" }));
+    assert_eq!((r.status, &r.json()["applied_unit_ids"]), (200, &json!([two])), "{}", r.code());
+    let taught = [("label_key", "SM-A175NZKA"), ("code", "SMA175AK")].map(|(kind, key)| key_model(&ts, kind, key));
+    assert_eq!((taught, unsure(&ts)), ([Some(black); 2], 0));
+    assert_eq!(differs(&h, &batch), json!([one]));
+}
+
+/// 반려한 폰은 되돌린 바코드로도 제 라벨을 다시 가르치지 못해요.
+#[test]
+fn a_rejected_phone_does_not_bring_its_label_back() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let units = vec![labelled("0000001", "SMA175AK", "SM-A175NZKA"), boxed("0000002", Value::Null)];
+    let batch = ts.app_batch("김시험", "0420", units);
+    ts.app_batch("이시험", "1357", vec![boxed("0000003", Value::Null)]);
+    let h = ts.pc_office("박시험");
+    for (number, model) in [("0000001", black), ("0000002", grey), ("0000003", black)] {
+        if number == "0000003" {
+            let r = h.post(&format!("/pc/api/batches/{batch}/reject"), &json!({ "reason": "잘못 온 목록" }));
+            assert_eq!(r.status, 200, "{}", r.code());
+        }
+        let r = name(&h, unit_id(&ts, number), &json!({ "model_id": model, "gtin": "move" }));
+        assert_eq!(r.status, 200, "{}", r.code());
+    }
+    assert_eq!(key_model(&ts, "label_key", "SM-A175NZKA"), None);
+}
+
 /// 라벨은 못 읽고 코드만 있는 폰도 같아요: 바코드를 옮기며 그 코드를 잊은 뒤에 이름을 또 붙여도 안 따라가요.
 #[test]
 fn a_phone_with_only_a_code_is_left_by_a_moved_barcode() {

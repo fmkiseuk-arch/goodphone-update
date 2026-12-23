@@ -618,19 +618,19 @@ fn take_back(
 }
 
 /// 이름을 붙인 폰(`unit`)의 상품 바코드가 그 모델(`model`)의 것이에요. 그 바코드로 온 폰 가운데 다른 상품으로 보이는 폰(`Held::kin`)은 안 따라가게 남겨요(`LEFT`).
-/// 제 라벨 · 코드를 기억하는 폰은 그것이 지켜 줘서(`Finder::by_box`) 그대로 둬요. 전부터 이 모델의 것이던 바코드면 그 묶음(`only`)의 폰만 봐요: 따라 바뀌는 것은 그 폰들뿐이에요.
+/// 제 라벨 · 코드를 기억하는 폰은 그것이 지켜 줘서(`Finder::by_box`) 그대로 둬요. 전부터 이 모델의 것이던 바코드면 그 묶음(`here`)의 폰만 봐요: 따라 바뀌는 것은 그 폰들뿐이에요.
 fn part_gtin(
     tx: &Transaction,
     finder: &mut Finder,
     (unit, gtin): (&Held, &str),
     model: &ModelHit,
-    only: Option<&str>,
+    here: Option<&str>,
 ) -> rusqlite::Result<()> {
     let others = held(
         tx,
         "gtin = ?1 AND gtin_doubt = 0 AND unit_id <> ?2 AND model_id IS NOT ?3
          AND (?4 IS NULL OR batch_id = ?4)",
-        params![gtin, unit.unit_id, model.model_id, only],
+        params![gtin, unit.unit_id, model.model_id, here],
     )?;
     for u in others {
         let own = Keys { gtin_doubt: true, ..u.barcodes() };
