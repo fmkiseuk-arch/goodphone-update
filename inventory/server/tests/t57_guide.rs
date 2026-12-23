@@ -2819,7 +2819,9 @@ fn guides_teach_paste_anywhere() {
     assert!(pc_has("return `창을 닫은 뒤 ${"));
     m.want("안 바뀔 때", line_in(any, "'창을 닫은 뒤 붙여 주세요'"), &["창이 떠 있거나", "상담 · 접수를 적는 중", "저장 안 한 것"]);
     assert!(pc_has("const MANY_MAX = 500;") && pc_has("}, '표 복사')"));
-    m.want("번호 찾기", line_in(any, "- **[번호 찾기]**:"), &["여러 줄을", "바로 찾아", "표로", "한꺼번에", "500대까지", "**[표 복사]**"]);
+    m.want("번호 찾기", line_in(any, "- **[번호 찾기]**:"), &["여러 줄을", "바로 찾아", "표로"]);
+    m.want("여러 대", any, &["[불량으로] · [위치 고치기]", "한꺼번에 500대까지"]);
+    m.want("표 복사", line_in(any, "**[표 복사]**"), &["시트"]);
     assert!(pc_has("머리줄(일련번호 · 입고가)까지 복사해 주세요"));
     m.want("원가 대기", line_in(any, "- **[원가 대기]**:"), &["일련번호와 입고가", "미리", "**[넣기]**"]);
     m.want("접수", line_in(any, "- **접수**:"), &["손님", "나눠 들어가요", "[판매 ② 안내](판매2-안내.md) 2절"]);
@@ -2893,6 +2895,35 @@ fn sales_guides_follow_paste_intake() {
     assert!(pc_has("한 대만 붙여 주세요`") && repo_has(app, "팔 폰의 번호 하나만 붙여 주세요"));
     m.want("앱 일련번호", line_in(two, "일련번호 칸에 그대로 붙여도"), &["번호만", "두 대"]);
     m.want("PC 일련번호", line_in(two, "매장 카운터 PC에 직원으로 로그인하면"), &["찍개로 찍거나", "붙이거나", "손으로 적어요(갤럭시 7자리 숫자, 아이폰 10자리)"]);
+    m.done();
+}
+
+/// 노트에서-빠진-것: 붙여넣기 묶음들이 적어 준 말 가운데 안내서에 없던 것. [번호 찾기]의 글쇠와 여러 대 바꾸기(PX), [원가 대기]의
+/// 머리줄(PX), 뒤 카메라(PB2), 자동 로그아웃과 답을 못 받은 묶음(PW), 개발 안내의 [공유] 시험(PA).
+#[test]
+fn guides_carry_the_notes_of_the_paste_bundles() {
+    let two = read(STAGE2_GUIDE);
+    let part = pc_intake(&two);
+    let any = part_of(part, "다른 화면에서");
+    let mut m = Missing::default();
+    assert!(pc_has("Ctrl+Enter는 [찾기]예요. 사람이 친 Enter는 지금처럼 새 줄이고"));
+    m.want("PX-3", line_in(any, "- **[번호 찾기]**:"), &["[찾기]를 안 눌러도", "**Enter**가 새 줄", "**Ctrl+Enter**가 [찾기]"]);
+    assert!(pc_has("같이 할 수 있는 일이 없어요. 상태가 같은 폰만 골라 주세요") && pc_has("중간에 멈췄어요. "));
+    // 찾은 폰은 모두 체크된 채로 나와요(체크를 뺀 번호만 기억해요). 모르고 누르면 다 바뀌어요.
+    assert!(pc_has("off: 체크를 뺀 번호들"));
+    m.want("PX-6", line_in(any, "처음부터 다 체크돼 있어요"), &["안 바꿀 폰은 체크를 빼고", "다 같이 할 수 있는 단추만"]);
+    m.want("PX-6", line_in(any, "한꺼번에 500대까지"), &["바꾸는 중에 다른 메뉴로 가면 거기서 멈춰요"]);
+    assert!(pc_has("머리줄(일련번호 · 입고가)까지 같이 복사해 붙여 주세요"));
+    m.want("PX-4", line_in(any, "- **[원가 대기]**:"), &["줄을 통째로 복사할 때는", "머리줄까지 같이"]);
+    // 앞 카메라 사진은 거울처럼 뒤집혀서 어느 상자의 상품 바코드인지 몰라요.
+    assert!(repo_has("inventory/core/src/label.rs", "fn mirrored(reads: &[Read]) -> bool {"));
+    m.want("PB2-1", line_in(part_of(part, "상자 사진"), "여섯 개까지"), &["뒤 카메라로"]);
+    assert!(pc_has("오래 손대지 않아 자동으로 로그아웃됐어요") && pc_has("에 안 넣은 폰 ${left.n}대가 지워졌어요`"));
+    m.want("PW-6", line_in(part_of(part, "잘못 붙였을 때"), "다른 메뉴에 다녀와도"), &["자동으로 로그아웃되면 묻지 않고 지워지니"]);
+    assert!(pc_has("back: s.tries > 1 && s.batch_id") && pc_has("button('목록으로 돌려놓기', "));
+    m.want("PW", row_in(part_of(part, "빨간 글"), "답을 못 받았어요"), &["다시 보내도 그대로면 **[목록으로 돌려놓기]**"]);
+    assert!(repo_has("inventory/app/plugins/boxscan/android/src/test/java/TextShareActivityTest.kt", "class TextShareActivityTest"));
+    m.want("PA-5", &read(concat!(env!("CARGO_MANIFEST_DIR"), "/../README.md")), &["`TextShareActivityTest`"]);
     m.done();
 }
 
