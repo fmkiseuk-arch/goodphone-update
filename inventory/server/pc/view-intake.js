@@ -288,7 +288,7 @@ function build(root, ctx) {
     groups: h('section', { id: 'intake-groups', class: 'it-groups', 'aria-label': '골라 주세요' }),
     groupRows: h('div', {}),
     groupsMore: h('p', { class: 'it-groups-more' }, button('', { class: 'link' }, () => { cur.allGroups = true; draw(); })),
-    allGroups: false, one: false, shot: null,
+    allGroups: false, most: GROUPS_MAX, shot: null,
     rows: h('tbody', {}),
     open: null, pinBox: null, choosing: null,
     bad: h('section', { id: 'intake-bad', class: 'it-bad', 'aria-label': '못 읽은 줄' }),
@@ -667,12 +667,12 @@ function afterPick(byKey) {
 function drawGroups() {
   const groups = L.openGroups(S.list);
   cur.groups.hidden = !groups.length;
-  if (groups.length < 2) cur.one = false;
-  const most = cur.one ? 1 : GROUPS_MAX;
+  if (groups.length <= cur.most) cur.most = GROUPS_MAX;
+  const { most } = cur;
   const more = groups.length - most;
   if (more <= 0) cur.allGroups = false;
   cur.groupsMore.hidden = more <= 0 || cur.allGroups;
-  cur.groupsMore.children[0].textContent = `나머지 ${more}가지 더 보기`;
+  cur.groupsMore.children[0].textContent = most ? `나머지 ${more}가지 더 보기` : `${more}가지 보기`;
   keyed(cur.groupRows, cur.allGroups ? groups : groups.slice(0, most), g => g.key, makeGroup, (el, g) => {
     el.querySelector('.it-group-n').textContent = `${g.count}대`;
     el.pick.update(g.candidates, g.suggest, g.split);
@@ -1091,7 +1091,8 @@ function show(id) {
 
 /**
  * 방금 찍은 줄이 보이게 해요. [골라 주세요]가 길면 목록이 아래 띠 밑으로 내려가 있어요. 화면을 굴리면 찍을 때마다 큰 칸이 오르내려서, 목록을 띠 위까지로
- * 줄여요. 세 줄도 안 남으면 고를 것을 한 가지만 펴요(고르면 다음 것이 올라와요). 답이 와서 고를 것이 생기면 또 밀려서, 그때 한 번 더 불러요(cur.shot).
+ * 줄여요. 세 줄도 안 남으면 고를 것을 한 가지만 펴고(고르면 다음 것이 올라와요), 그래도 한 줄이 안 남으면 모두 접어요. 답이 와서 고를 것이 생기면 또 밀려서,
+ * 그때 한 번 더 불러요(cur.shot).
  */
 function showShot(id) {
   show(id);
@@ -1102,8 +1103,9 @@ function showShot(id) {
   if (tr.getBoundingClientRect().bottom <= top(cur.bar)) return;
   const room = () => Math.floor(top(cur.bar) - top(cur.scroll)) - BAR_GAP;
   const rows = n => cur.rows.offsetTop + n * tr.offsetHeight;
-  if (room() < rows(3)) {
-    Object.assign(cur, { one: true, allGroups: false });
+  for (const [most, need] of [[1, 3], [0, 1]]) {
+    if (room() >= rows(need)) break;
+    Object.assign(cur, { most, allGroups: false });
     drawGroups();
   }
   if (room() < rows(1)) return;

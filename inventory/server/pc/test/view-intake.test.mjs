@@ -1802,15 +1802,15 @@ test('pick: 모르는 모델이 여러 가지면 앞의 셋만 펴서 목록이 
 });
 
 /**
- * 화면의 자리를 흉내 내요(진짜 화면에서 잰 것): 창의 높이는 high, 목록 위 236, [골라 주세요] 65 + 한 가지 79 + 더 보기 36, 머리줄 33, 줄 35, 아래 띠 61.
- * 돌려주는 것은 그 번호가 목록 칸 안에, 아래 띠 위에 보이는지예요.
+ * 화면의 자리를 흉내 내요(진짜 화면에서 잰 것): 창의 높이는 high, 목록 위 236(운송장 칸 · 다음 번호 줄이 열렸으면 그 높이 more만큼 더), [골라 주세요] 65 + 한 가지 79 +
+ * 더 보기 36, 머리줄 33, 줄 35, 아래 띠 61. 돌려주는 것은 그 번호가 목록 칸 안에, 아래 띠 위에 보이는지예요.
  */
-function screen(page, high) {
+function screen(page, high, more = 0) {
   const scroll = page.$('.it-scroll');
   const trs = () => page.$$('tr[data-row]');
   const top = () => {
     const n = page.$$('.it-group').length;
-    return 236 + (n ? 65 + 79 * n + (page.$('.it-groups-more').hiddenUp() ? 0 : 36) : 0);
+    return 236 + more + (page.$('#intake-groups').hidden ? 0 : 65 + 79 * n + (page.$('.it-groups-more').hiddenUp() ? 0 : 36));
   };
   const tall = () => Math.min(33 + 35 * trs().length, parseInt(scroll.style.maxHeight, 10) || Math.max(240, high - 332));
   const bar = () => Math.min(high - 61, top() + tall() + 10);
@@ -1856,6 +1856,21 @@ test('show: [골라 주세요]가 길어 목록이 아래 띠 밑으로 내려�
       assert.deepEqual([open(page), fit(page)], [3, '']);
     });
   }
+  // 작은 노트북에서 운송장 칸까지 열려 한 줄도 안 남으면, 고를 것을 모두 접어 둬요
+  await withPage(server({ see: () => ({ candidates: [M.s26] }) }), async page => {
+    const visible = screen(page, 625, 89);
+    await page.paste(four('퀀텀'));
+    for (const x of some(5)) {
+      await scan(page, x);
+      assert.ok(visible(x), `625: ${x}이(가) 가려졌어요`);
+    }
+    assert.deepEqual([open(page), page.$('.it-groups-more').textContent], [0, '4가지 보기']);
+    await page.click(page.button('4가지 보기'));
+    assert.deepEqual([open(page), page.$('.it-groups-more').hiddenUp()], [4, true]);
+    while (open(page)) await page.click(page.$('.it-group').querySelector('.it-cand'));
+    await page.paste(four('버디'));
+    assert.equal(open(page), 3);
+  });
   // 찍은 번호의 답이 와서 고를 것이 새로 생겨도, 밀려난 줄이 다시 보여요
   await withPage(server({ see: r => (r.gtin ? {} : { model: M.silver, how: 'name' }) }), async page => {
     const visible = screen(page, 768);
@@ -1863,6 +1878,12 @@ test('show: [골라 주세요]가 길어 목록이 아래 띠 밑으로 내려�
     assert.equal(open(page), 1);
     assert.ok(visible('GPTEST0121'));
   });
+});
+
+test('show: 모델 찾기 칸에 커서가 가면, 그 밑에 열리는 찾은 모델까지 아래 띠 위로 오게 굴러요', () => {
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const px = (rule, key) => Number((new RegExp(`\\n${rule} \\{[^}]* ${key}: (\\d+)px`).exec(css) || [])[1]);
+  assert.ok(px('\\.it-find \\.it-q', 'scroll-margin-bottom') >= px('\\.it-opts', 'max-height') + 61);
 });
 
 test('pick: 두 번 딸깍해도 한 번만 눌려요: 같은 자리로 올라온 다음 묶음의 색 · 다음 줄의 [빼기]는 안 눌리고, 연 칸도 안 닫혀요', async () => {

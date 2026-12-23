@@ -312,7 +312,8 @@ button.it-unpin { padding: 0 8px; border: none; background: none; color: inherit
 .it-cand-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; }
 .it-cand-name { font-size: 13px; color: var(--muted); }
 .it-find { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
-.it-find .it-q { flex: 0 1 320px; min-width: 0; padding: 4px 10px; }
+/* 커서가 가면 밑에 열리는 찾은 모델(.it-opts)까지 아래 띠(.it-bar) 위로 오게 굴러요 */
+.it-find .it-q { flex: 0 1 320px; min-width: 0; padding: 4px 10px; scroll-margin-bottom: 300px; }
 .it-found { max-width: 620px; }
 .it-opts { max-height: 216px; margin: 4px 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
 .it-opt { padding: 5px 10px; cursor: pointer; overflow-wrap: anywhere; }
