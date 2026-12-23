@@ -4236,14 +4236,15 @@ pub fn other_read(hit: &ModelHit, keys: &Keys, read: Option<&str>) -> bool {
     read.is_some_and(|name| Row::of(name, None, None).other_phone(&model()))
 }
 
-/// 상품 바코드가 같은 두 상자에 적힌 코드나 라벨이 서로 다른 상품이라고 하는지. 둘 다 읽혔을 때만 견줘요. 이통사 코드(`SMA175AA`)와 자가유통 코드(`CT85M`)는
-/// 말이 달라서 못 견줘요.
-pub fn other_goods(a: &Keys, b: &Keys) -> bool {
-    let differ = |a: Option<&str>, b: Option<&str>, part: fn(&str) -> Option<String>| {
-        let of = |text: Option<&str>| part(&key_of(text?)?);
-        of(a).zip(of(b)).is_some_and(|(a, b)| a.len() == b.len() && a != b)
-    };
-    differ(a.code, b.code, |code| Some(code.to_string())) || differ(a.label_key, b.label_key, label_goods)
+/// 상품 바코드가 같은 두 상자에 적힌 코드와 라벨이 같은 상품이라고 하는지. 둘 다 읽혔을 때만 견주고, 알 수 없으면 없어요. 이통사 코드(`SMA175AA`)와 자가유통
+/// 코드(`CT85M`)는 말이 달라서 못 견주고, 두 색이 같이 쓰는 코드도 있어서 코드가 같은 것만으로는 몰라요.
+pub fn same_goods(a: &Keys, b: &Keys) -> Option<bool> {
+    let code = |keys: &Keys| key_of(keys.code?);
+    if code(a).zip(code(b)).is_some_and(|(a, b)| a.len() == b.len() && a != b) {
+        return Some(false);
+    }
+    let label = |keys: &Keys| label_goods(&key_of(keys.label_key?)?);
+    label(a).zip(label(b)).map(|(a, b)| a == b)
 }
 
 /// 라벨 열쇠에서 어느 상품인지 말하는 자리: 갤럭시 `SM-A175NZKA`는 기종 `A175`와 색 · 용량 `ZKA`, 아이폰 부품 번호 `MG8J4KH/A`는 앞의 다섯 자. 글씨를 읽은 것이라 같은

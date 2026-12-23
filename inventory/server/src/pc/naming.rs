@@ -164,36 +164,40 @@ impl Held {
         self.read_name().and_then(|_| self.words())
     }
 
-    /// 상품 바코드가 같은 두 폰에 코드나 라벨이나 앱이 읽은 이름까지 같게 적혔는지: 같은 상품이에요.
-    fn twin(&self, other: &Held) -> bool {
-        let same = |a: Option<String>, b: Option<String>| a.is_some() && a == b;
-        same(self.code.clone(), other.code.clone())
-            || same(self.label_key.clone(), other.label_key.clone())
-            || same(self.read_words(), other.read_words())
-    }
-
-    /// 상품 바코드가 같은 `other`가 다른 상품으로 보이는지: 적힌 코드나 라벨이 서로 다르거나, 그 코드를 다른 모델로 기억하고 있거나(한 색뿐인 코드만 배우니, 이 폰의 것이 그런지
-    /// 몰라도 믿어요), 앱이 그 라벨에서 다른 모델을 읽었어요. `model`은 이 폰의 모델이에요.
-    fn unlike(
+    /// 상품 바코드가 같은 `other`가 이 폰(`model`)과 같은 상품인지, 알 수 없으면 없어요. 적힌 코드 · 라벨을 견주고, 그것으로 모르면 그 코드를 어느 모델로 기억하는지(한 색뿐인
+    /// 코드만 배우니, 이 폰의 것이 그런지 몰라도 믿어요)와 앱이 그 라벨에서 읽은 이름을 봐요. 이 폰에도 똑같이 적힌 것은 이 폰의 모델을 말해요.
+    fn kin(
         &self,
         conn: &Connection,
         finder: &mut Finder,
         other: &Held,
         model: &ModelHit,
-    ) -> rusqlite::Result<bool> {
-        if names::other_goods(&self.barcodes(), &other.barcodes()) {
-            return Ok(true);
+    ) -> rusqlite::Result<Option<bool>> {
+        let written = names::same_goods(&self.barcodes(), &other.barcodes());
+        if written.is_some() {
+            return Ok(written);
         }
-        let code = other.code.as_deref().filter(|_| other.code != self.code);
-        let code = code.map(|code| bound_to(conn, "code", code)).transpose()?.flatten();
-        let read = other.read_words().filter(|read| self.read_words().as_ref() != Some(read));
-        let read = read.map(|read| other.told(conn, finder, &read)).transpose()?.flatten();
-        for on in code.map(|(on, ..)| on).into_iter().chain(read) {
+        let mut told = Vec::new();
+        if let Some(code) = &other.code {
+            told.push(match self.code == other.code {
+                true => Some(model.model_id),
+                false => bound_to(conn, "code", code)?.map(|(on, ..)| on),
+            });
+        }
+        if let Some(read) = other.read_words() {
+            told.push(match self.read_words().as_ref() == Some(&read) {
+                true => Some(model.model_id),
+                false => other.told(conn, finder, &read)?,
+            });
+        }
+        let mut kin = None;
+        for on in told.into_iter().flatten() {
             if on != model.model_id && !finder.only_named_apart(conn, on, model.model_id)? {
-                return Ok(true);
+                return Ok(Some(false));
             }
+            kin = Some(true);
         }
-        Ok(false)
+        Ok(kin)
     }
 
     /// 붙은 열쇠로 찾은 모델과, 옆 상자의 것으로 보이는 상품 바코드의 모델(`Finder::by_box`).
@@ -613,7 +617,7 @@ fn take_back(
     Ok(())
 }
 
-/// 이름을 붙인 폰(`unit`)의 상품 바코드가 그 모델(`model`)의 것이에요. 그 바코드로 온 폰 가운데 다른 상품으로 보이는 폰(`Held::unlike`)은 안 따라가게 남겨요(`LEFT`).
+/// 이름을 붙인 폰(`unit`)의 상품 바코드가 그 모델(`model`)의 것이에요. 그 바코드로 온 폰 가운데 다른 상품으로 보이는 폰(`Held::kin`)은 안 따라가게 남겨요(`LEFT`).
 /// 제 라벨 · 코드를 기억하는 폰은 그것이 지켜 줘서(`Finder::by_box`) 그대로 둬요. 전부터 이 모델의 것이던 바코드면 그 묶음(`only`)의 폰만 봐요: 따라 바뀌는 것은 그 폰들뿐이에요.
 fn part_gtin(
     tx: &Transaction,
@@ -633,7 +637,7 @@ fn part_gtin(
         let named = u.model_id.map(|id| finder.only_named_apart(tx, id, model.model_id));
         if named.transpose()? != Some(true)
             && models::find_by_keys(tx, &own)?.is_none()
-            && unit.unlike(tx, finder, &u, model)?
+            && unit.kin(tx, finder, &u, model)? == Some(false)
         {
             tx.execute("UPDATE units SET gtin_doubt = ?2 WHERE unit_id = ?1", params![u.unit_id, LEFT])?;
         }
@@ -672,7 +676,7 @@ fn settle_gtin(
         let (box_keys, read) = (u.barcodes(), u.read_name());
         if names::of_next_box(model, &u.brand, &box_keys)
             || names::other_read(model, &box_keys, read.as_deref())
-            || names::other_goods(&unit.barcodes(), &box_keys)
+            || names::same_goods(&unit.barcodes(), &box_keys) == Some(false)
         {
             continue;
         }
@@ -1783,12 +1787,12 @@ fn name_in(
         let mut same = other.unit_keys();
         same.retain(|k| like.contains(k));
         // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요. 들어올 때 서버가 의심했으면 그 라벨을 그사이 잊었을
-        // 수도 있어서, 벌써 이름이 있는 폰은 제 라벨이 그 모델이라고 할 때만 따라가요. 다른 상품으로 보여서 남긴 폰은 이 폰과 같은 상품일 때도 따라가요
+        // 수도 있어서, 벌써 이름이 있는 폰은 제 라벨이 그 모델이라고 할 때만 따라가요. 다른 상품으로 보여서 남긴 폰은 이 폰과 같은 상품인 줄 알 때도 따라가요
         let next = other.by_box(tx, &mut finder)?.1;
         let own = Keys { gtin_doubt: true, ..other.barcodes() };
-        let strange = match other.left {
-            true => !me.twin(&other),
-            false => other.unsettled && other.model_id.is_some(),
+        let strange = match &model {
+            Some(model) if other.left => me.kin(tx, &mut finder, &other, model)? != Some(true),
+            _ => other.unsettled && other.model_id.is_some(),
         };
         let unsure = strange && models::find_by_keys(tx, &own)?.is_none();
         same.retain(|(kind, _)| kind != "gtin" || next.is_none() && !unsure);
