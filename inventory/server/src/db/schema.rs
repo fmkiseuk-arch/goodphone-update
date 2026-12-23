@@ -4,7 +4,7 @@ use super::{settings, DbOpenError};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// 이 서버가 아는 표 버전.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// 바뀜 번호(`chg`)와 지우기 금지 트리거를 다는 표(버전 1). `meta`·`local_kv`·`backup_runs`는
 /// 바뀜 번호가 없는 표이고, `events`는 `schema_v1.sql`에 자기 트리거가 따로 있어요.
@@ -45,7 +45,10 @@ pub const TRACKED_V7: [&str; 1] = ["stock_imports"];
 /// 판 8에서 더한 바뀜 번호 표(판매 ④ 단가표 판 · 설정).
 pub const TRACKED_V8: [&str; 2] = ["price_tables", "price_conf"];
 
-/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 → 7 차례). 10분 백업이 이 차례로 모아요.
+/// 판 9에서 더한 바뀜 번호 표(붙여넣기 입고: 사람이 골라 준 모델 글).
+pub const TRACKED_V9: [&str; 1] = ["model_texts"];
+
+/// 바뀜 번호를 다는 표 전부(버전 1 → 2 → 3 → 5 → 6 → 7 → 8 → 9 차례). 10분 백업이 이 차례로 모아요.
 pub fn tracked() -> impl Iterator<Item = &'static str> {
     TRACKED_V1
         .iter()
@@ -55,6 +58,7 @@ pub fn tracked() -> impl Iterator<Item = &'static str> {
         .chain(TRACKED_V6.iter())
         .chain(TRACKED_V7.iter())
         .chain(TRACKED_V8.iter())
+        .chain(TRACKED_V9.iter())
         .copied()
 }
 
@@ -74,6 +78,8 @@ const V6_SQL: &str = include_str!("schema_v6.sql");
 const V7_SQL: &str = include_str!("schema_v7.sql");
 /// 판 7 → 8: 단가표 판 · 설정 표, `slips.price`.
 const V8_SQL: &str = include_str!("schema_v8.sql");
+/// 판 8 → 9: 폰의 `via` · `name_text` · `name_key`, 기억한 모델 글 표.
+const V9_SQL: &str = include_str!("schema_v9.sql");
 /// 처음 관리 값(지어낸 최소 값, 약속 1-2). 가게 값은 PC [자료] → [파일로 넣기]로 넣어요.
 const SALES_SEED: &str = include_str!("../sales/seed.json");
 
@@ -102,8 +108,9 @@ BEGIN SELECT RAISE(ABORT, 'rows are never deleted'); END;
 ";
 
 /// 버전마다 올리는 일. `STEPS[n]`이 버전 n을 n + 1로 올려요. 뒤 버전은 더하기만 해요.
-const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] =
-    [to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8];
+const STEPS: [fn(&Transaction) -> rusqlite::Result<()>; SCHEMA_VERSION as usize] = [
+    to_v1, to_v2, to_v3, to_v4, to_v5, to_v6, to_v7, to_v8, to_v9,
+];
 
 /// 표 버전을 이 서버의 버전까지 올려요. 더 새 버전이면 아무것도 건드리지 않고 `SchemaNewer`예요.
 /// 올리는 일은 모두 한 트랜잭션이에요(중간에 멈추면 아무것도 안 바뀌어요).
@@ -256,6 +263,21 @@ fn to_v8(tx: &Transaction) -> rusqlite::Result<()> {
     }
     tx.execute(
         "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '8', 0)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [FULL_AFTER_SCHEMA],
+    )?;
+    Ok(())
+}
+
+/// 8 → 9: 폰의 들어온 길 · 모델 글 칸과 찾아보기, 기억한 모델 글 `model_texts`와 그 트리거.
+/// 끝에 전체 백업 표시를 남겨요.
+fn to_v9(tx: &Transaction) -> rusqlite::Result<()> {
+    tx.execute_batch(V9_SQL)?;
+    for table in TRACKED_V9 {
+        tx.execute_batch(&chg_triggers_sql(table))?;
+    }
+    tx.execute(
+        "INSERT INTO local_kv(key, value, updated_at) VALUES (?1, '9', 0)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         [FULL_AFTER_SCHEMA],
     )?;

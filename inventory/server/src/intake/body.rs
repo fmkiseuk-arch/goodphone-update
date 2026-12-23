@@ -3,7 +3,8 @@
 
 use crate::error::{ApiError, Code};
 use crate::ids;
-use crate::limits::{NAME_MAX, PHOTOS_PER_UNIT, TEXT_MAX, TRACKING_MAX, UNITS_MAX};
+use crate::limits::{NAME_MAX, NAME_TEXT_MAX, PHOTOS_PER_UNIT, TEXT_MAX, TRACKING_MAX, UNITS_MAX};
+use crate::models::Keys;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -40,6 +41,27 @@ pub struct UnitIn {
     pub code_one_colour: bool,
     pub app_model: Option<Value>,
     pub photos: Vec<PhotoIn>,
+    /// 들어온 길(붙여넣기 입고 설계 3-1): 앱은 `paste`만, PC [입고하기]는 `paste`·`scan`·`photo`·`typed`.
+    pub via: Option<String>,
+    /// 같이 온 모델 글(앞뒤 빈칸은 뺐어요. 빈칸뿐이면 없는 것이에요).
+    pub name_text: Option<String>,
+}
+
+impl UnitIn {
+    pub fn keys(&self) -> Keys<'_> {
+        Keys {
+            gtin: self.gtin.as_deref(),
+            gtin_doubt: self.gtin_doubt,
+            label_key: self.label_key.as_deref(),
+            code: self.code.as_deref(),
+            code_one_colour: self.code_one_colour,
+        }
+    }
+
+    /// 붙여넣기 입고로 온 폰인지. 이런 폰만 모델 글과 최근에 들어온 폰까지 보고 모델을 찾아요(옛 앱은 지금 그대로).
+    pub fn pasted(&self) -> bool {
+        self.via.is_some() || self.name_text.is_some()
+    }
 }
 
 /// 등록 묶음 하나(약속 2-5). 글은 받은 그대로이고 `supplier_name`만 앞뒤 빈칸을 뺐어요.
@@ -167,7 +189,7 @@ pub fn uuid(v: Option<&Value>, field: &str) -> Result<String, ApiError> {
     }
 }
 
-fn flag(v: Option<&Value>, field: &str) -> Result<bool, ApiError> {
+pub fn flag(v: Option<&Value>, field: &str) -> Result<bool, ApiError> {
     match v {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),
@@ -184,7 +206,7 @@ pub fn parse_units(v: Option<&Value>) -> Result<Vec<UnitIn>, ApiError> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut out = Vec::with_capacity(list.len());
     for (i, item) in list.iter().enumerate() {
-        let u = parse_unit(i, item)?;
+        let u = parse_unit(&format!("units[{i}]"), item)?;
         if !seen.insert((u.brand.clone(), u.number.clone())) {
             return Err(bad("units"));
         }
@@ -193,10 +215,11 @@ pub fn parse_units(v: Option<&Value>) -> Result<Vec<UnitIn>, ApiError> {
     Ok(out)
 }
 
-fn parse_unit(i: usize, item: &Value) -> Result<UnitIn, ApiError> {
-    let at = |name: &str| format!("units[{i}].{name}");
+/// 폰 한 대. `place`는 오류의 `field`에 적을 자리예요(`units[0]`).
+pub fn parse_unit(place: &str, item: &Value) -> Result<UnitIn, ApiError> {
+    let at = |name: &str| format!("{place}.{name}");
     let Value::Object(o) = item else {
-        return Err(bad(&format!("units[{i}]")));
+        return Err(bad(place));
     };
     let brand = match o.get("brand") {
         Some(Value::String(s)) if s == "apple" || s == "samsung" => s.clone(),
@@ -235,6 +258,11 @@ fn parse_unit(i: usize, item: &Value) -> Result<UnitIn, ApiError> {
         }
         g => g,
     };
+    let via = match o.get("via") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "paste" => Some(s.clone()),
+        Some(_) => return Err(bad(&at("via"))),
+    };
     let app_model = match o.get("app_model") {
         None | Some(Value::Null) => None,
         Some(Value::Object(m)) => {
@@ -264,7 +292,16 @@ fn parse_unit(i: usize, item: &Value) -> Result<UnitIn, ApiError> {
         code_one_colour: flag(o.get("code_one_colour"), &at("code_one_colour"))?,
         app_model,
         photos: parse_photos(o.get("photos"), &at("photos"))?,
+        via,
+        name_text: name_text(o.get("name_text"), &at("name_text"))?,
     })
+}
+
+/// 모델 글(`NAME_TEXT_MAX`자까지). 앞뒤 빈칸을 빼고, 빈칸뿐이면 없는 것이에요.
+pub fn name_text(v: Option<&Value>, field: &str) -> Result<Option<String>, ApiError> {
+    Ok(text(v, field, NAME_TEXT_MAX)?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
 }
 
 fn parse_photos(v: Option<&Value>, field: &str) -> Result<Vec<PhotoIn>, ApiError> {

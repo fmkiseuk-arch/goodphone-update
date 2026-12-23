@@ -213,7 +213,7 @@ async fn kept_working(st: &St, name: &str, t: i64) -> Result<Option<Seen>, ApiEr
 
 /// 입구의 답으로 근무(`Att`)를 만들고, 본문의 `seen_place_id`가 아는·사용 중인 위치인지 봐요(모르거나 안 쓰는
 /// 값은 없는 것으로 봐요. 400이 아니에요). 매장 → 위치는 짝이 있고 사용 중인 위치일 때만이에요.
-async fn read_att(
+pub(crate) async fn read_att(
     st: &St,
     seen: Option<&Seen>,
     seen_place_id: Option<i64>,

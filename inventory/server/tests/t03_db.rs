@@ -154,8 +154,8 @@ async fn fresh_db_is_wal_version_2() {
 
     // 쓰기 연결, 읽기 연결, 그리고 런타임 안에서 부른 동기 판의 연결이 모두 같아요.
     // 화면 U1 마지막 점검에서 판 4(기기 번호 찾아보기), 판매 ②에서 판 5(접수 표), 판매 ③에서 판 6(서식지 표),
-    // 폰클 들여오기에서 판 7(들여오기 기록), 판매 ④에서 판 8(단가표)이 됐어요.
-    let want: Pragmas = (8, "wal".to_string(), 2, 1, 1, 5000);
+    // 폰클 들여오기에서 판 7(들여오기 기록), 판매 ④에서 판 8(단가표), 붙여넣기 입고에서 판 9(모델 글)가 됐어요.
+    let want: Pragmas = (9, "wal".to_string(), 2, 1, 1, 5000);
     assert_eq!(db.write(|tx| Ok(pragmas(tx)?)).await.unwrap(), want);
     assert_eq!(db.read(|c| Ok(pragmas(c)?)).await.unwrap(), want);
     assert_eq!(db.write_sync(|tx| Ok(pragmas(tx)?)).unwrap(), want);
@@ -386,7 +386,7 @@ fn reopen_keeps_epoch_and_data() {
     db.close();
 }
 
-/// 표 판이 4가 돼서(화면 U1 마지막 점검) '더 새 판'을 5로, 판매 ③에서 판 6이 돼서 7로, 폰클 들여오기에서 판 7이 돼서 8로 고쳤어요.
+/// 표 판이 4가 돼서(화면 U1 마지막 점검) '더 새 판'을 5로, 판매 ③에서 판 6이 돼서 7로, 폰클 들여오기에서 판 7이 돼서 8로, 붙여넣기 입고에서 판 9가 돼서 10으로 고쳤어요.
 #[test]
 fn refuses_newer_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -394,19 +394,22 @@ fn refuses_newer_schema() {
     Db::open(&path, Log::memory()).unwrap().close();
     Connection::open(&path)
         .unwrap()
-        .pragma_update(None, "user_version", 9)
+        .pragma_update(None, "user_version", 10)
         .unwrap();
 
     assert_eq!(
         Db::open(&path, Log::memory()).err(),
-        Some(DbOpenError::SchemaNewer { found: 9, known: 8 })
+        Some(DbOpenError::SchemaNewer {
+            found: 10,
+            known: 9
+        })
     );
 
     let raw = Connection::open(&path).unwrap();
     let version: i64 = raw
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let meta: i64 = raw
         .query_row("SELECT chg FROM meta WHERE id = 1", [], |r| r.get(0))
         .unwrap();

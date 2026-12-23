@@ -135,6 +135,9 @@ fn model_search_words() {
     assert!(find("갤럭시 화이트").is_empty());
     assert_eq!(find("uip17  화이트"), ["UIP17-256-NP"]);
     assert_eq!(find("256gb"), ["UIP17-256-NP"]);
+    // 잘못 붙인 아주 긴 글은 없는 이름이에요
+    let long = h.get(&format!("/pc/api/models?q={}", "a".repeat(60_000)));
+    assert_eq!((long.status, &long.json()["model_names"]), (200, &json!([])));
 }
 
 #[test]

@@ -106,11 +106,13 @@ pub fn device_row(conn: &Connection, device_id: i64) -> rusqlite::Result<Option<
     // 마지막 앱 판(화면 U1, 점검 MFLOWADMIN-6): 앱이 요청에 보낸 판(판이 바뀐 때)과 그 기기가 등록한 묶음·한 일의 판
     // 가운데 늦게 받은 것(같은 때면 요청의 판). 요청의 판이 그 기기를 처음 본 때보다 먼저 적혔으면(예전에 같은 번호를
     // 쓴 기기의 것) 보지 않아요. 없으면 null.
+    // PC [입고하기]의 묶음에는 앱 판 대신 `pc`가 적혀 있어서 앱 줄만 봐요.
     let work = conn
         .query_row(APP_VERSION_SQL, [device_id], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })
-        .optional()?;
+        .optional()?
+        .filter(|_| row["kind"] == "app");
     let first_seen_at = row["first_seen_at"].as_i64().unwrap_or(i64::MAX);
     let seen = key::seen_app_version(conn, device_id)?.filter(|(_, at)| *at >= first_seen_at);
     let app_version = match (seen, work) {

@@ -64,7 +64,7 @@ const VIEW_EXTRA: [&str; 11] = [
     "last_costs",
 ];
 
-const UNIT_KEYS: [&str; 23] = [
+const UNIT_KEYS: [&str; 25] = [
     "unit_id",
     "brand",
     "number",
@@ -89,6 +89,9 @@ const UNIT_KEYS: [&str; 23] = [
     "out_kind",
     "confirmed",
     "to_place_name",
+    // 붙여넣기 입고: 들어온 길 · 붙여 넣은 모델 글.
+    "via",
+    "name_text",
 ];
 
 /// 모델 표의 갤럭시 A17 그레이와 그 바코드.
@@ -433,6 +436,8 @@ fn batch_view_shape() {
     assert_eq!(first["payment_own"], false);
     assert_eq!(first["removed_reason"], Value::Null);
     assert_eq!(first["photos"], json!([]));
+    assert_eq!(first["via"], Value::Null);
+    assert_eq!(first["name_text"], Value::Null);
     assert_eq!(units[1]["model_source"], "new");
     assert_eq!(units[1]["model"], Value::Null);
     assert_eq!(units[1]["read"], "manual");

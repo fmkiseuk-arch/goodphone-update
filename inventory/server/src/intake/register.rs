@@ -4,6 +4,7 @@
 
 use super::body::{self, BatchIn, UnitIn};
 use super::judge::{self, Judged, Verdict};
+use super::names::{self, Finder};
 use super::place;
 use super::receipt::{self, ReceiptFields};
 use crate::auth::key::{self, Key, Scope};
@@ -14,6 +15,7 @@ use crate::events::{self, Actor, NewEvent, Role};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::limits::DRAIN_MAX;
+use crate::models::ModelHit;
 use crate::work;
 use crate::St;
 use axum::body::Body;
@@ -95,6 +97,8 @@ pub struct NewBatch<'a> {
     pub app_version: Option<String>,
     /// 서명이 맞는 영수증으로 다시 넣을 때만 참이에요(번호 규칙과 통신사 목록을 다시 보지 않아요).
     pub trusted: bool,
+    /// 폰마다 이미 정한 모델(PC [입고하기]는 사람이 고른 것이 있어서 먼저 정해요). `None`이면 여기서 찾아요.
+    pub models: Option<Vec<Option<ModelHit>>>,
 }
 
 /// `insert`의 결과.
@@ -203,10 +207,33 @@ fn supplier_of(
 }
 
 fn judge_all(conn: &Connection, n: &NewBatch) -> rusqlite::Result<Vec<Judged>> {
+    if let Some(models) = &n.models {
+        let units = n.b.units.iter().zip(models);
+        return units
+            .map(|(u, m)| judge::judge_with(conn, u, n.test, !n.trusted, || Ok(m.clone())))
+            .collect();
+    }
+    let mut finder = Finder::new(n.received_at);
     n.b.units
         .iter()
-        .map(|u| judge::judge(conn, u, n.test, !n.trusted))
+        .map(|u| judge::judge(conn, &mut finder, u, n.test, !n.trusted))
         .collect()
+}
+
+/// 폰의 `app_model` 칸. 라벨에서 읽은 것이 없고 붙여 넣은 글이 있으면 그 글을 모델 · 색 · 용량으로 나눠 넣어요(묶음
+/// 화면과 [이름 붙이기]가 지금 모양 그대로 써요).
+fn app_model_of(u: &UnitIn) -> Option<String> {
+    let told = |m: &Value| {
+        m.as_object()
+            .is_some_and(|o| o.values().any(|v| !v.is_null()))
+    };
+    let read = u.app_model.as_ref().filter(|m| told(m));
+    let said = u.name_text.as_deref().map(names::split_name);
+    let said =
+        said.map(|s| json!({ "model": s.model, "colour": s.colour, "capacity": s.capacity }));
+    read.or(said.as_ref().filter(|m| told(m)))
+        .or(u.app_model.as_ref())
+        .map(Value::to_string)
 }
 
 /// 번호 규칙(400 `bad_number`) → 통신사(400 `bad_carrier`). 통신사는 설정의 목록에 있거나 `unknown`이어야 해요.
@@ -420,9 +447,9 @@ fn write_rows(
         tx.execute(
             "INSERT INTO units(batch_id, brand, number, state, place_id, test, defect, carrier,
                  model_id, app_model, gtin, gtin_doubt, label_key, code, code_one_colour, read_how,
-                 original_number, raw, format, note, state_at)
+                 original_number, raw, format, note, state_at, via, name_text, name_key)
              VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19, ?20)",
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 b.batch_id,
                 u.brand,
@@ -432,7 +459,7 @@ fn write_rows(
                 u.defect,
                 u.carrier.as_deref().unwrap_or("unknown"),
                 j.model.as_ref().map(|m| m.model_id),
-                u.app_model.as_ref().map(Value::to_string),
+                app_model_of(u),
                 u.gtin,
                 u.gtin_doubt,
                 u.label_key,
@@ -445,6 +472,9 @@ fn write_rows(
                 u.note,
                 // 첫 변화 전에도 '바뀐 때'가 있게 받은 때로(재고조사 '조사 중 바뀜', 전체 점검 2A-1).
                 n.received_at,
+                u.via,
+                u.name_text,
+                u.name_text.as_deref().and_then(names::key_of),
             ],
         )?;
         let unit_id = tx.last_insert_rowid();
@@ -490,7 +520,7 @@ fn shape_for_role(role: Role, b: &BatchIn) -> Result<(), ApiError> {
 }
 
 /// 쓰기 트랜잭션 하나에서 `write`(`insert`)를 돌려 답을 만들어요: 넣었거나 이미 있던 묶음은 200, 막힌 번호는 409.
-async fn finish<F>(st: &St, write: F) -> ApiResult
+pub(crate) async fn finish<F>(st: &St, write: F) -> ApiResult
 where
     F: FnOnce(&Transaction, &SettingsCache) -> Result<Outcome, ApiError> + Send + 'static,
 {
@@ -528,6 +558,7 @@ async fn register_again(
                 test,
                 app_version,
                 trusted: true,
+                models: None,
             },
         )
     })
@@ -610,6 +641,7 @@ pub async fn batches(
                 test,
                 app_version,
                 trusted: false,
+                models: None,
             },
         )
     })

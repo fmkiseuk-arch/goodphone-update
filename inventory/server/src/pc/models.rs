@@ -7,7 +7,7 @@ use super::record::{record, setting};
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, COST_SET, PRICE_SET};
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
-use crate::limits::{DRAIN_MAX, MONEY_MAX, NAME_MAX, UNITS_MAX};
+use crate::limits::{DRAIN_MAX, MONEY_MAX, NAME_MAX, NAME_TEXT_MAX, UNITS_MAX};
 use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
@@ -121,14 +121,18 @@ fn like_escape(q: &str) -> String {
 /// 모델 찾기에서 보는 낱말 수(앞에서부터, 화면 U3).
 const SEARCH_WORDS: usize = 8;
 
+/// 찾는 글의 낱말들을 `LIKE`에 넣을 모양으로. 이름보다 긴 낱말은 어차피 없는 이름이라 잘라요(아주 긴 글은 SQLite가 안 받아요).
+pub fn search_words(q: &str) -> Vec<String> {
+    q.split_whitespace()
+        .take(SEARCH_WORDS)
+        .map(|w| like_escape(&w.chars().take(NAME_TEXT_MAX).collect::<String>()))
+        .collect()
+}
+
 /// `q`를 빈칸으로 나눈 낱말(앞 `SEARCH_WORDS`개)이 모두 모델명·펫네임·용량·(어느) 색상 가운데 하나에 든
 /// 모델명 줄. 낱말이 없으면 전부예요.
 fn search(conn: &Connection, q: &str) -> rusqlite::Result<Vec<Value>> {
-    let words: Vec<String> = q
-        .split_whitespace()
-        .take(SEARCH_WORDS)
-        .map(like_escape)
-        .collect();
+    let words = search_words(q);
     let mut sql = String::from("SELECT n.model_name_id FROM model_names n WHERE n.deleted = 0");
     for _ in &words {
         sql.push_str(

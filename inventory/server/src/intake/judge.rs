@@ -3,9 +3,10 @@
 //! 판정은 읽기 연결로 해요. 관찰 기록(`observe`)만 쓰기 트랜잭션 안에서 불러요.
 
 use super::body::UnitIn;
+use super::names::{Ask, Finder};
 use crate::clock::kst_md;
 use crate::events::{self, Actor, NewEvent};
-use crate::models::{self, Keys, ModelHit};
+use crate::models::{self, ModelHit};
 use crate::numbers::{self, LiveUnit};
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
@@ -111,12 +112,35 @@ pub fn blocked_message(live: &LiveUnit) -> String {
     }
 }
 
-/// 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14).
+/// 앱에서 온 폰의 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14). 모델은 붙은
+/// 열쇠로만 찾고, 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰도 봐요(붙여넣기 입고 설계 3-9).
 pub fn judge(
+    conn: &Connection,
+    finder: &mut Finder,
+    u: &UnitIn,
+    sender_test: bool,
+    check_rules: bool,
+) -> rusqlite::Result<Judged> {
+    judge_with(conn, u, sender_test, check_rules, || {
+        if !u.pasted() {
+            return models::find_by_keys(conn, &u.keys());
+        }
+        let ask = Ask {
+            brand: &u.brand,
+            keys: u.keys(),
+            name: u.name_text.as_deref(),
+        };
+        Ok(finder.resolve(conn, &ask)?.model)
+    })
+}
+
+/// 판정. 모델은 `find`가 찾아요(번호 규칙에 안 맞는 폰은 찾지 않아요).
+pub fn judge_with(
     conn: &Connection,
     u: &UnitIn,
     sender_test: bool,
     check_rules: bool,
+    find: impl FnOnce() -> rusqlite::Result<Option<ModelHit>>,
 ) -> rusqlite::Result<Judged> {
     let brand = numbers::brand_of(&u.brand);
     let valid = match &brand {
@@ -131,16 +155,7 @@ pub fn judge(
             model: None,
         });
     }
-    let model = models::find_by_keys(
-        conn,
-        &Keys {
-            gtin: u.gtin.as_deref(),
-            gtin_doubt: u.gtin_doubt,
-            label_key: u.label_key.as_deref(),
-            code: u.code.as_deref(),
-            code_one_colour: u.code_one_colour,
-        },
-    )?;
+    let model = find()?;
     let judged = |verdict, message, have| Judged {
         verdict,
         message,

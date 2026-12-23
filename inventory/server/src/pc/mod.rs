@@ -9,6 +9,7 @@ pub mod edit;
 pub mod files;
 pub mod gate;
 pub mod input;
+pub mod intake;
 pub mod login;
 pub mod lookup;
 pub mod models;
@@ -125,6 +126,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/units/{unit_id}/model", naming::name_unit)
         .get("/models/{model_id}/keys", naming::model_keys)
         .post("/model-keys", naming::add_model_key)
+        .post("/model-keys/forget", naming::forget_model_key)
         .get("/observations", naming::observations)
         .get("/models", models::list)
         .post("/model-names", models::create_name)
@@ -218,6 +220,11 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/price", crate::price::api::get)
         .get("/price/conf", crate::price::api::conf_get)
         .put("/price/conf", crate::price::api::conf_put)
+        .get("/intake/lists", intake::lists)
+        .post("/intake/read", intake::read)
+        .get("/intake/models", intake::models)
+        .post("/intake/photo", intake::photo)
+        .post("/intake", intake::post)
         .into_parts()
 }
 

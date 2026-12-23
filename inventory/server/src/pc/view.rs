@@ -127,7 +127,7 @@ pub fn unit_json(
                     u.model_id, u.app_model, u.gtin, u.label_key, u.code, u.carrier, u.defect,
                     u.cost, u.cost_auto, u.payment, b.payment, u.note, u.rejected_reason,
                     CASE WHEN u.state = 'out' THEN u.out_kind END, u.confirmed_at IS NOT NULL,
-                    CASE WHEN u.state = 'transit' THEN tp.name END
+                    CASE WHEN u.state = 'transit' THEN tp.name END, u.via, u.name_text
              FROM units u JOIN batches b ON b.batch_id = u.batch_id
              LEFT JOIN places tp ON tp.place_id = u.to_place_id
              WHERE u.unit_id = ?1 AND u.deleted = 0",
@@ -177,6 +177,8 @@ pub fn unit_json(
                     "out_kind": r.get::<_, Option<String>>(20)?,
                     "confirmed": r.get::<_, bool>(21)?,
                     "to_place_name": r.get::<_, Option<String>>(22)?,
+                    "via": r.get::<_, Option<String>>(23)?,
+                    "name_text": r.get::<_, Option<String>>(24)?,
                 });
                 Ok((v, model_id))
             },

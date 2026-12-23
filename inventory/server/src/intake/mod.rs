@@ -5,6 +5,7 @@ pub mod arrows;
 pub mod body;
 pub mod check;
 pub mod judge;
+pub mod names;
 pub mod place;
 pub mod receipt;
 pub mod register;

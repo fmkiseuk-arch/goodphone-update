@@ -500,8 +500,8 @@ fn status_has_not_yet_defaults() {
     assert_eq!(v["mode"], "normal");
     assert_eq!(v["sent_at"], ts.state.clock.now_ms());
     assert_eq!(v["server_version"], goodphone_server::server_version());
-    // 표 판이 8이 됐어요(단가표 판·설정, 판매 ④).
-    assert_eq!(v["schema_version"], 8);
+    // 표 판이 9가 됐어요(기억한 모델 글, 붙여넣기 입고).
+    assert_eq!(v["schema_version"], 9);
     assert_eq!(v["started_at"], ts.state.ops.started_at());
     assert_eq!(v["disk_free_mb"], 102_400);
     assert!(v["db_size_mb"].as_i64().unwrap() >= 0);

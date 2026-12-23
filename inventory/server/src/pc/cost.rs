@@ -103,8 +103,8 @@ pub async fn list(_g: OfficeGet, State(st): State<St>) -> ApiResult {
     Ok(Out(v))
 }
 
-/// 원가 대기인 폰 한 대에 사람이 넣은 입고가를 넣고 `cost_set` 기록을 남겨요.
-fn put_cost(
+/// 입고가가 없는 폰 한 대에 사람이 넣은 입고가를 넣고 `cost_set` 기록을 남겨요.
+pub(crate) fn put_cost(
     tx: &Transaction,
     actor: &Actor,
     unit_id: i64,

@@ -41,6 +41,8 @@ pub struct PcSession {
     pub name: String,
     pub gen: Option<String>,
     pub home_store: Option<String>,
+    /// 시험하는 사람의 로그인인지(관리자는 늘 거짓). 시험 폰은 진짜 재고와 섞이지 않아요.
+    pub test: bool,
     /// 기록과 화면의 표시 이름(`사무실(왕) 박시험`, 관리자는 `관리자`).
     pub display: String,
     pub expires_at: i64,
@@ -149,7 +151,7 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
     let row = conn
         .query_row(
             "SELECT s.session_id, s.device_id, s.role, s.name, s.gen, s.home_store, s.expires_at,
-                    s.created_at, s.last_used_at
+                    s.created_at, s.last_used_at, s.test
              FROM sessions s JOIN devices d ON d.device_id = s.device_id
              WHERE s.token_hash = ?1 AND s.kind = 'key' AND s.scope = 'pc' AND d.kind = 'pc'
                AND d.state = 'approved' AND s.ended_at IS NULL AND s.expires_at > ?2",
@@ -165,12 +167,23 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
                     r.get::<_, i64>(6)?,
                     r.get::<_, i64>(7)?,
                     r.get::<_, i64>(8)?,
+                    r.get::<_, bool>(9)?,
                 ))
             },
         )
         .optional()?;
-    let Some((session_id, device_id, role, name, gen, home_store, expires_at, created_at, used_at)) =
-        row
+    let Some((
+        session_id,
+        device_id,
+        role,
+        name,
+        gen,
+        home_store,
+        expires_at,
+        created_at,
+        used_at,
+        test,
+    )) = row
     else {
         return Err(unauthorized());
     };
@@ -193,6 +206,7 @@ pub fn find_pc_session(conn: &Connection, token: &str, now_ms: i64) -> Result<Pc
         name,
         gen,
         home_store,
+        test,
         display,
         expires_at,
         active_at: (used_at > created_at).then_some(used_at),

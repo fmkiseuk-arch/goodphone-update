@@ -1,0 +1,3229 @@
+//! 붙여넣기 입고 묶음 PS: DB 판 9(폰의 들어온 길 · 모델 글, 기억한 모델 글 `model_texts`)와 모델 글 맞추기.
+//! 값은 모두 지어낸 것이에요.
+
+use goodphone_server::backup::{delta, full};
+use goodphone_server::db::schema::{self, SCHEMA_VERSION, TRACKED_V9};
+use goodphone_server::intake::names::{
+    keeps, key_of, pins, rememberable, split_name, Ask, Finder, Found, CANDIDATES_MAX,
+};
+use goodphone_server::models::{self, Keys, ModelHit};
+use goodphone_server::ops;
+use goodphone_server::restore;
+use goodphone_server::testkit::{seed, Opts, TestServer, T0};
+use rusqlite::{params, Connection};
+
+fn user_version(c: &Connection) -> i64 {
+    c.pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+fn cols(c: &Connection, table: &str) -> Vec<String> {
+    c.prepare(&format!("PRAGMA table_info({table})"))
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// 표의 모든 줄을 글로(칸 이름 = 값). 판을 올려도 옛 값이 그대로인지 견줘요.
+fn dump(c: &Connection, table: &str, only: &[String]) -> Vec<String> {
+    let list = only
+        .iter()
+        .map(|x| format!("\"{x}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut st = c
+        .prepare(&format!("SELECT {list} FROM {table} ORDER BY rowid"))
+        .unwrap();
+    let n = only.len();
+    let rows = st
+        .query_map([], |r| {
+            Ok((0..n)
+                .map(|i| format!("{}={:?}", only[i], r.get_ref(i).unwrap()))
+                .collect::<Vec<_>>()
+                .join(" | "))
+        })
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+fn put_text(c: &Connection, key: &str, text: &str, model_id: i64) -> rusqlite::Result<usize> {
+    c.execute(
+        "INSERT INTO model_texts(key, text, model_id, by_name, by_role, by_display, at)
+         VALUES (?1, ?2, ?3, '박시험', 'office', '박시험', 1000)",
+        params![key, text, model_id],
+    )
+}
+
+// ───────── DB 판 9 ─────────
+
+#[test]
+fn schema_v9_unit_columns_and_model_texts() {
+    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(TRACKED_V9, ["model_texts"]);
+    let ts = TestServer::start();
+    ts.read(|c| {
+        assert_eq!(user_version(c), 9);
+        let units = cols(c, "units");
+        assert_eq!(
+            units[units.len() - 3..],
+            ["via", "name_text", "name_key"],
+            "판 9의 칸은 맨 뒤예요"
+        );
+        assert_eq!(
+            cols(c, "model_texts"),
+            [
+                "key",
+                "text",
+                "model_id",
+                "by_name",
+                "by_gen",
+                "by_role",
+                "by_display",
+                "at",
+                "chg",
+                "deleted"
+            ]
+        );
+        for index in ["units_name_key", "units_gtin", "model_texts_model"] {
+            let n: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [index],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "{index}");
+        }
+    });
+    let m = seed::model(&ts, "UIP17PR-256 (아이폰 17 프로 256G)", "실버", None, None);
+    ts.write(|tx| put_text(tx, "UIP17PR256실버", "UIP17PR-256 실버", m))
+        .unwrap();
+    let chg: i64 = ts.read(|c| {
+        c.query_row("SELECT chg FROM model_texts", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert!(chg > 0, "바뀜 번호가 찍혀요");
+    let err = ts
+        .write(|tx| tx.execute("DELETE FROM model_texts", []))
+        .expect_err("지우기는 막혀요");
+    assert!(err.to_string().contains("rows are never deleted"), "{err}");
+}
+
+/// 폰과 묶음이 든 판 8 DB를 올려요: 옛 칸의 값은 한 글자도 안 바뀌고 새 칸은 비어 있어요.
+#[test]
+fn v8_db_with_units_moves_to_v9_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = Connection::open(dir.path().join("v8.sqlite")).unwrap();
+    schema::migrate_to(&mut conn, 8).expect("판 8 만들기");
+    conn.execute_batch(
+        "INSERT INTO places(place_id, name) VALUES (7, '시험점');
+         INSERT INTO model_names(model_name_id, model_name) VALUES (31, 'SM-S942N_256G');
+         INSERT INTO models(model_id, model_name_id, colour) VALUES (41, 31, '블랙');
+         INSERT INTO model_keys(kind, key, model_id, at) VALUES ('gtin', '8806097679431', 41, 1);
+         INSERT INTO batches(batch_id, state, place_id, receive_method, declared_count, unit_count,
+             reg_name, reg_gen, reg_role, reg_display, reg_label, registered_at, phone_registered_at,
+             clock_offset_ms, received_at, in_date, content_hash, first_result)
+         VALUES ('b1', 'pending', 7, 'parcel', 2, 2, '김시험', 'g', 'staff', '다산 김시험', '다산 김시험',
+             1000, 1000, 0, 1000, '2026-12-04', 'x', '{}');
+         INSERT INTO units(batch_id, brand, number, state, place_id, carrier, read_how, model_id, gtin,
+             code, note, state_at)
+         VALUES ('b1', 'samsung', '1234567', 'pending', 7, 'SKT', 'auto', 41, '8806097679431',
+             'SMS942NA', '박스 훼손', 1000);
+         INSERT INTO units(batch_id, brand, number, state, place_id, carrier, read_how, app_model, state_at)
+         VALUES ('b1', 'apple', 'GPTEST0001', 'pending', 7, 'unknown', 'manual',
+             '{\"model\":\"아이폰 17 프로\"}', 1000);",
+    )
+    .unwrap();
+    let tables = [
+        "units",
+        "batches",
+        "models",
+        "model_names",
+        "model_keys",
+        "places",
+    ];
+    let before: Vec<(Vec<String>, Vec<String>)> = tables
+        .iter()
+        .map(|t| {
+            let have = cols(&conn, t);
+            let rows = dump(&conn, t, &have);
+            (have, rows)
+        })
+        .collect();
+    assert!(!cols(&conn, "units").iter().any(|c| c == "via"));
+
+    schema::migrate(&mut conn).expect("판 9로 올리기");
+    assert_eq!(user_version(&conn), 9);
+    for (t, (have, rows)) in tables.iter().zip(&before) {
+        assert!(!rows.is_empty(), "{t}에 줄이 있어야 견줄 수 있어요");
+        assert_eq!(&dump(&conn, t, have), rows, "{t}의 옛 값이 그대로예요");
+    }
+    let empty: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM units WHERE via IS NULL AND name_text IS NULL AND name_key IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(empty, 2, "옛 폰의 새 칸은 비어 있어요");
+    let full: String = conn
+        .query_row(
+            "SELECT value FROM local_kv WHERE key = ?1",
+            [schema::FULL_AFTER_SCHEMA],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(full, "9", "판을 올리면 전체 백업 표시");
+    // 두 번 올려도 그대로예요.
+    schema::migrate(&mut conn).expect("한 번 더");
+    assert_eq!(user_version(&conn), 9);
+}
+
+/// 10분 백업 → 되살리기에 새 표와 새 칸이 가요(판 8일 때 받은 전체 백업 위에도 더해져요).
+#[test]
+fn ten_minute_backup_and_restore_carry_v9() {
+    assert!(schema::tracked().any(|t| t == "model_texts"));
+    let ts = TestServer::start_with(Opts {
+        jobs: false,
+        ..Opts::default()
+    });
+    ops::mark_setup_done(&ts.state.cfg, T0).expect("설치 끝");
+    let model = seed::model(
+        &ts,
+        "SM-S942N_256G",
+        "블랙",
+        Some("256G"),
+        Some("갤럭시 S26"),
+    );
+    seed::batch(
+        &ts,
+        "창동",
+        "stock",
+        &[("samsung", "1234567", Some(model))],
+        "2026-12-01",
+    );
+    let base = ts
+        .run(full::run_full(&ts.state))
+        .unwrap_or_else(|e| panic!("전체 백업: {}", e.code()));
+    ts.write(|tx| {
+        put_text(tx, "SMS942N256블랙", "SM-S942N 256 블랙", model)?;
+        tx.execute(
+            "UPDATE units SET via = 'paste', name_text = 'SM-S942N 256 블랙', name_key = 'SMS942N256블랙'",
+            [],
+        )
+    })
+    .unwrap();
+    let (bundle, _) =
+        ts.read(|c| delta::collect(c, base.chg_max.expect("전체의 바뀜 번호")).unwrap());
+    let table = |name: &str| {
+        bundle["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap_or_else(|| panic!("10분 백업에 {name}"))
+            .clone()
+    };
+    assert_eq!(table("model_texts")["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(table("units")["rows"].as_array().unwrap().len(), 1);
+
+    // 판 8 전체 백업을 흉내 내요: 되살릴 때 판을 먼저 올리고 바뀐 줄을 더해요.
+    let dir = tempfile::tempdir().unwrap();
+    let mut old = Connection::open(dir.path().join("restored.sqlite")).unwrap();
+    schema::migrate_to(&mut old, 8).unwrap();
+    restore::prepare_staged(&mut old).expect("되살릴 DB 판 올리기");
+    let all = ts.read(|c| delta::collect(c, 0).unwrap().0);
+    delta::apply(&mut old, &all).unwrap_or_else(|e| panic!("바뀐 줄 더하기: {}", e.code()));
+    let text: (String, String, i64) = old
+        .query_row("SELECT key, text, model_id FROM model_texts", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        text,
+        (
+            "SMS942N256블랙".to_string(),
+            "SM-S942N 256 블랙".to_string(),
+            model
+        )
+    );
+    let unit: (Option<String>, Option<String>, Option<String>) = old
+        .query_row("SELECT via, name_text, name_key FROM units", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(
+        unit,
+        (
+            Some("paste".to_string()),
+            Some("SM-S942N 256 블랙".to_string()),
+            Some("SMS942N256블랙".to_string())
+        )
+    );
+}
+
+// ───────── 모델 글 맞추기 (PS-2) ─────────
+
+type Phone = (
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+    &'static [&'static str],
+);
+
+const S26: &[&str] = &[
+    "블랙",
+    "화이트",
+    "코발트 바이올렛",
+    "스카이 블루",
+    "핑크 골드",
+    "실버 쉐도우",
+];
+
+/// 폰클 이름의 모양만 따른 모델 표(모델명 · 펫네임 · 용량 · 색). 이름이 서로 겹치는 것들을 일부러 모았어요.
+const PHONES: &[Phone] = &[
+    (
+        "UIP17-256 (아이폰 17 256G)",
+        Some("아이폰 17 256G"),
+        Some("256GB"),
+        &["블랙", "화이트", "세이지", "라벤더", "미스트 블루"],
+    ),
+    (
+        "UIP17-512 (아이폰 17 512G)",
+        Some("아이폰 17 512G"),
+        Some("512GB"),
+        &["블랙", "미스트 블루"],
+    ),
+    (
+        "UIP17E-256 (아이폰 17e 256G)",
+        Some("아이폰 17e 256G"),
+        Some("256GB"),
+        &["블랙", "화이트", "핑크"],
+    ),
+    (
+        "UIP17PR-256 (아이폰 17 프로 256G)",
+        Some("아이폰 17 프로 256G"),
+        Some("256GB"),
+        &["실버", "딥 블루", "코스믹 오렌지"],
+    ),
+    (
+        "UIP17PR-512 (아이폰 17 프로 512G)",
+        Some("아이폰 17 프로 512G"),
+        Some("512GB"),
+        &["실버", "코스믹 오렌지"],
+    ),
+    (
+        "UIP17PR-1T (아이폰 17 프로 1T)",
+        Some("아이폰 17 프로 1T"),
+        Some("1TB"),
+        &["실버"],
+    ),
+    (
+        "UIP17PM-256 (아이폰 17 프로맥스 256G)",
+        Some("아이폰 17 프로맥스 256G"),
+        Some("256GB"),
+        &["실버", "딥 블루", "코스믹 오렌지"],
+    ),
+    (
+        "UIP17PM-512 (아이폰 17 프로 맥스 512G)",
+        Some("아이폰 17 프로 맥스 512G"),
+        None,
+        &["실버", "코스믹 오렌지"],
+    ),
+    (
+        "UIPA-256 (아이폰 에어 256G)",
+        Some("아이폰 에어 256G"),
+        Some("256GB"),
+        &[
+            "스카이 블루",
+            "클라우드 화이트",
+            "스페이스 블랙",
+            "라이트 골드",
+        ],
+    ),
+    (
+        "UIP16-128 (아이폰 16 128G)",
+        Some("아이폰 16 128G"),
+        Some("128GB"),
+        &["블랙", "화이트", "핑크", "틸", "울트라마린"],
+    ),
+    (
+        "UIP16PL-128 (아이폰 16 플러스 128G)",
+        Some("아이폰 16 플러스 128G"),
+        Some("128GB"),
+        &["블랙", "화이트", "울트라마린"],
+    ),
+    (
+        "UIP16PR-128 (아이폰 16 프로 128G)",
+        Some("아이폰 16 프로 128G"),
+        Some("128GB"),
+        &[
+            "블랙 티타늄",
+            "화이트 티타늄",
+            "내추럴 티타늄",
+            "데저트 티타늄",
+        ],
+    ),
+    ("SM-S942N_256G", Some("갤럭시 S26 256G"), Some("256GB"), S26),
+    ("SM-S942N_512G", Some("갤럭시 S26 512G"), Some("512GB"), S26),
+    (
+        "SM-S947N_256G",
+        Some("갤럭시 S26+ 256G"),
+        Some("256GB"),
+        S26,
+    ),
+    (
+        "SM-S948N_256G",
+        Some("갤럭시 S26 울트라 256G"),
+        Some("256GB"),
+        S26,
+    ),
+    (
+        "SM-S948N_512G",
+        Some("갤럭시 S26 울트라 512G"),
+        Some("512GB"),
+        S26,
+    ),
+    (
+        "SM-S741N_256G",
+        Some("갤럭시 S26 FE 256G"),
+        Some("256GB"),
+        &["그라파이트", "블루베리", "피스타치오"],
+    ),
+    (
+        "SM-F776N_256G",
+        Some("갤럭시 Z 플립8 256G"),
+        Some("256GB"),
+        &["핑크", "그라파이트", "크림", "민트"],
+    ),
+    (
+        "SM-F971N_256G",
+        Some("갤럭시 Z 폴드8 256G"),
+        Some("256GB"),
+        &["라벤더", "그라파이트", "크림"],
+    ),
+    (
+        "SM-F976N_256G",
+        Some("갤럭시 Z 폴드8 울트라 256G"),
+        Some("256GB"),
+        &["바이올렛 쉐도우", "그라파이트", "크림"],
+    ),
+    (
+        "SM-A165N_128G",
+        Some("갤럭시 A16 128G"),
+        Some("128GB"),
+        &["라이트 그린", "그레이", "블랙"],
+    ),
+    (
+        "SM-A175N_128G",
+        Some("갤럭시 A17 128G"),
+        Some("128GB"),
+        &["라이트 블루", "그레이", "블랙"],
+    ),
+    ("SM-R530N", Some("갤럭시 버즈3"), None, &["화이트", "실버"]),
+];
+
+/// 모델 표만 든 메모리 DB.
+fn table(rows: &[Phone]) -> Connection {
+    let mut c = Connection::open_in_memory().unwrap();
+    schema::migrate(&mut c).unwrap();
+    for (name, pet, cap, colours) in rows {
+        c.execute(
+            "INSERT INTO model_names(model_name, pet_name, capacity) VALUES (?1, ?2, ?3)",
+            params![name, pet, cap],
+        )
+        .unwrap();
+        let id = c.last_insert_rowid();
+        for colour in *colours {
+            c.execute(
+                "INSERT INTO models(model_name_id, colour) VALUES (?1, ?2)",
+                params![id, colour],
+            )
+            .unwrap();
+        }
+    }
+    c
+}
+
+/// 글로만 찾아요(바코드 없음).
+fn find(c: &Connection, brand: &str, text: &str) -> Found {
+    find_with(&mut Finder::new(T0), c, brand, text)
+}
+
+fn find_with(f: &mut Finder, c: &Connection, brand: &str, text: &str) -> Found {
+    let ask = Ask {
+        brand,
+        keys: no_keys(),
+        name: Some(text),
+    };
+    f.resolve(c, &ask).unwrap()
+}
+
+fn no_keys() -> Keys<'static> {
+    Keys {
+        gtin: None,
+        gtin_doubt: false,
+        label_key: None,
+        code: None,
+        code_one_colour: false,
+    }
+}
+
+/// `UIP17PR-256 실버`처럼 괄호 앞 모델명과 색.
+fn short(m: &ModelHit) -> String {
+    let head = m.model_name.split('(').next().unwrap_or_default().trim();
+    format!("{head} {}", m.colour)
+}
+
+fn picked(f: &Found) -> Option<String> {
+    f.model.as_ref().map(short)
+}
+
+fn cands(f: &Found) -> Vec<String> {
+    f.candidates.iter().map(short).collect()
+}
+
+fn brand_for(want: &str) -> &'static str {
+    if want.starts_with("SM-") {
+        "samsung"
+    } else {
+        "apple"
+    }
+}
+
+#[test]
+fn key_of_folds_case_spaces_and_separators() {
+    for (text, key) in [
+        ("UIP17PR-256 실버", Some("UIP17PR256실버")),
+        ("uip17pr_256  실버", Some("UIP17PR256실버")),
+        ("UIP17PR/256·(실버),", Some("UIP17PR256실버")),
+        ("[UIP17PR] 256 실버", Some("UIP17PR256실버")),
+        ("ＵＩＰ１７ＰＲ－２５６\u{3000}실버", Some("UIP17PR256실버")),
+        ("UIP17PR\u{200B}-256\u{00A0}실버", Some("UIP17PR256실버")),
+        // 자모가 나뉜 한글(아이폰 · 맥에서 복사한 글)
+        ("\u{1109}\u{1175}\u{11AF}\u{1107}\u{1165}", Some("실버")),
+        ("S26+ 256", Some("S26+256")),
+        ("", None),
+        (" -_/ ", None),
+    ] {
+        assert_eq!(key_of(text).as_deref(), key, "{text:?}");
+    }
+}
+
+#[test]
+fn split_name_takes_colour_and_capacity_out() {
+    for (text, model, colour, capacity) in [
+        ("아이폰 17 프로 256 실버", "아이폰 17 프로", "실버", "256GB"),
+        ("아이폰17프로 실버 256GB", "아이폰 17 프로", "실버", "256GB"),
+        ("아이폰17프로256기가실버", "아이폰 17 프로", "실버", "256GB"),
+        (
+            "갤럭시 S26 울트라 1TB 코발트바이올렛",
+            "갤럭시 S26 울트라",
+            "코발트 바이올렛",
+            "1TB",
+        ),
+        // 코드에 든 용량은 이름의 한 부분이라 그대로 두고 용량 칸도 채워요
+        ("UIP17PR-256 실버", "UIP17PR-256", "실버", "256GB"),
+        ("UIP17PR-256-실버", "UIP17PR-256", "실버", "256GB"),
+        (
+            "SM-S942N_512G 스카이 블루",
+            "SM-S942N_512G",
+            "스카이 블루",
+            "512GB",
+        ),
+        ("SM-S942N 512 Sky Blue", "SM-S942N", "스카이 블루", "512GB"),
+        ("버즈3 화이트", "버즈 3", "화이트", ""),
+        ("UIP17PR-256 새벽빛", "UIP17PR-256", "새벽빛", "256GB"),
+        ("실버", "", "실버", ""),
+        ("S26 라이트 블루", "S26", "라이트 블루", ""),
+        // 숫자와 그 단위는 한 말이에요
+        ("17프로 1테라 실버", "17 프로", "실버", "1TB"),
+        ("17프맥 2 TB 실버", "17 프맥", "실버", "2TB"),
+        ("S26 256 블랙 3대", "S26", "블랙", "256GB"),
+        ("", "", "", ""),
+    ] {
+        let s = split_name(text);
+        let got = (
+            s.model.as_deref().unwrap_or(""),
+            s.colour.as_deref().unwrap_or(""),
+            s.capacity.as_deref().unwrap_or(""),
+        );
+        assert_eq!(got, (model, colour, capacity), "{text:?}");
+    }
+    // app_model의 칸은 60자까지예요(앱이 보내는 것과 같아요)
+    let long = split_name(&"가나다라마바사 ".repeat(15));
+    assert_eq!(long.model.unwrap().chars().count(), 60);
+}
+
+#[test]
+fn rememberable_needs_a_model_word_or_a_number() {
+    for text in [
+        "UIP17PR-256 실버",
+        "아이폰 17 프로 256 실버",
+        "아이폰 에어 256 실버",
+        "17 256 실버",
+        "버즈3 화이트",
+        "SM-S942NZKEKOO",
+        "MG6K4KH/A",
+        "퀀텀6 블루",
+    ] {
+        assert!(rememberable(text), "{text:?}");
+    }
+    for text in [
+        "",
+        "실버",
+        "딥 블루",
+        "실버 256",
+        "256GB",
+        "안녕하세요",
+        "입고 부탁드려요",
+        "특가 실버",
+        "아이폰 실버",
+        "갤럭시 256 블랙",
+        "3대",
+        "라이트 블루 128",
+    ] {
+        assert!(!rememberable(text), "{text:?}");
+    }
+}
+
+/// 글 → 저절로 골라야 하는 모델(괄호 앞 모델명 + 색).
+const SURE: &[(&str, &str)] = &[
+    // 코드만
+    ("UIP17PR-256 실버", "UIP17PR-256 실버"),
+    ("uip17pr-256 실버", "UIP17PR-256 실버"),
+    ("UIP17PR 256 실버", "UIP17PR-256 실버"),
+    ("UIP17PR_256 실버", "UIP17PR-256 실버"),
+    ("UIP17PR256실버", "UIP17PR-256 실버"),
+    ("UIP17PR-256-실버", "UIP17PR-256 실버"),
+    ("UIP17PR-256G 실버", "UIP17PR-256 실버"),
+    ("UIP17PR256GB실버", "UIP17PR-256 실버"),
+    ("실버 UIP17PR-256", "UIP17PR-256 실버"),
+    ("IP17PR-256 실버", "UIP17PR-256 실버"),
+    ("아이폰 UIP17PR-256 실버", "UIP17PR-256 실버"),
+    ("UIP17PRO-256 실버", "UIP17PR-256 실버"),
+    ("UIP17PROMAX-256 실버", "UIP17PM-256 실버"),
+    ("UIP17PR-1TB 실버", "UIP17PR-1T 실버"),
+    ("UIP17PR 1T 실버", "UIP17PR-1T 실버"),
+    ("UIP17PR-1024 실버", "UIP17PR-1T 실버"),
+    ("UIP17-256 블랙", "UIP17-256 블랙"),
+    ("UIP17256 블랙", "UIP17-256 블랙"),
+    ("UIP17E-256 핑크", "UIP17E-256 핑크"),
+    ("UIP17PM-256 실버", "UIP17PM-256 실버"),
+    ("UIPA-256 스카이블루", "UIPA-256 스카이 블루"),
+    ("UIP16PL-128 블랙", "UIP16PL-128 블랙"),
+    // 이름 전체
+    ("UIP17PR-256 (아이폰 17 프로 256G) 실버", "UIP17PR-256 실버"),
+    ("UIP17PR-256 아이폰 17 프로 256G 실버", "UIP17PR-256 실버"),
+    (
+        "UIP17PM-512 (아이폰 17 프로 맥스 512G) 코스믹 오렌지",
+        "UIP17PM-512 코스믹 오렌지",
+    ),
+    // 괄호 안 한글만 · 펫네임 + 용량
+    ("아이폰 17 프로 256G 실버", "UIP17PR-256 실버"),
+    ("아이폰17프로 256 실버", "UIP17PR-256 실버"),
+    ("아이폰17프로256실버", "UIP17PR-256 실버"),
+    ("아이폰 17 Pro 실버 256GB", "UIP17PR-256 실버"),
+    ("iPhone 17 Pro 256GB Silver", "UIP17PR-256 실버"),
+    ("iphone17pro256gb silver", "UIP17PR-256 실버"),
+    ("IPHONE17PR 256 실버", "UIP17PR-256 실버"),
+    ("17 프로 256 실버", "UIP17PR-256 실버"),
+    ("17프로 256기가 실버", "UIP17PR-256 실버"),
+    ("17프로 256 기가 실버", "UIP17PR-256 실버"),
+    ("17pro 256 실버", "UIP17PR-256 실버"),
+    ("17프로 1테라 실버", "UIP17PR-1T 실버"),
+    ("아이폰 17 프로 새상품 256 실버", "UIP17PR-256 실버"),
+    // 프로맥스의 여러 이름
+    ("17프로맥스 256 실버", "UIP17PM-256 실버"),
+    ("17 프로 맥스 256 실버", "UIP17PM-256 실버"),
+    ("17프맥 256 실버", "UIP17PM-256 실버"),
+    ("17PM 256 실버", "UIP17PM-256 실버"),
+    ("17 PM 256 실버", "UIP17PM-256 실버"),
+    ("17 pro max 256 실버", "UIP17PM-256 실버"),
+    ("iPhone 17 Pro Max 512GB Silver", "UIP17PM-512 실버"),
+    ("IP17PM 256 실버", "UIP17PM-256 실버"),
+    ("아이폰 17프로맥스 512G 오렌지", "UIP17PM-512 코스믹 오렌지"),
+    // 17 · 17e · 에어 · 플러스
+    ("아이폰 17 256 블랙", "UIP17-256 블랙"),
+    ("17 256G 블랙", "UIP17-256 블랙"),
+    ("아이폰17 512 미스트블루", "UIP17-512 미스트 블루"),
+    ("아이폰 17e 256 핑크", "UIP17E-256 핑크"),
+    ("17E 256 핑크", "UIP17E-256 핑크"),
+    ("17 e 256 핑크", "UIP17E-256 핑크"),
+    ("17-E256G 핑크", "UIP17E-256 핑크"),
+    ("아이폰17E 256GB 화이트", "UIP17E-256 화이트"),
+    ("아이폰 에어 256 스카이 블루", "UIPA-256 스카이 블루"),
+    ("iPhone Air 256 Sky Blue", "UIPA-256 스카이 블루"),
+    ("아이폰 16 플러스 128 울트라마린", "UIP16PL-128 울트라마린"),
+    ("16+ 128 블랙", "UIP16PL-128 블랙"),
+    ("16 plus 128 black", "UIP16PL-128 블랙"),
+    ("아이폰 16 128 울트라마린", "UIP16-128 울트라마린"),
+    // 갤럭시 코드
+    ("SM-S942N_256G 블랙", "SM-S942N_256G 블랙"),
+    ("sm-s942n_256g 블랙", "SM-S942N_256G 블랙"),
+    ("SM-S942N 256 블랙", "SM-S942N_256G 블랙"),
+    ("SMS942N256 블랙", "SM-S942N_256G 블랙"),
+    ("SM-S942N256 블랙", "SM-S942N_256G 블랙"),
+    ("S942N 256G 블랙", "SM-S942N_256G 블랙"),
+    ("갤럭시 SM-S942N_256G 블랙", "SM-S942N_256G 블랙"),
+    (
+        "갤럭시 S26 울트라 SM-S948N 256GB 블랙",
+        "SM-S948N_256G 블랙",
+    ),
+    ("SM-S942NZKEKOO 256 블랙", "SM-S942N_256G 블랙"),
+    ("SMS942NZKE 256GB 블랙", "SM-S942N_256G 블랙"),
+    ("SM-R530N 화이트", "SM-R530N 화이트"),
+    // 갤럭시 이름
+    ("갤럭시 S26 256 블랙", "SM-S942N_256G 블랙"),
+    ("S26 256 블랙", "SM-S942N_256G 블랙"),
+    ("갤럭시 S 26 256 블랙", "SM-S942N_256G 블랙"),
+    (
+        "갤S26 256GB 코발트바이올렛",
+        "SM-S942N_256G 코발트 바이올렛",
+    ),
+    ("Galaxy S26 256GB Black", "SM-S942N_256G 블랙"),
+    ("GALAXYS26 256 BLACK", "SM-S942N_256G 블랙"),
+    ("S26256 블랙", "SM-S942N_256G 블랙"),
+    ("S26+ 256 블랙", "SM-S947N_256G 블랙"),
+    ("S26 + 256 블랙", "SM-S947N_256G 블랙"),
+    ("S26 플러스 256 블랙", "SM-S947N_256G 블랙"),
+    ("S26plus 256 블랙", "SM-S947N_256G 블랙"),
+    ("S26 울트라 256 블랙", "SM-S948N_256G 블랙"),
+    ("S26울트라 512 블랙", "SM-S948N_512G 블랙"),
+    ("갤럭시 S 26 울트라 256 블랙", "SM-S948N_256G 블랙"),
+    ("갤럭시 S26 Ultra 512GB Black", "SM-S948N_512G 블랙"),
+    ("S26 FE 256 그래파이트", "SM-S741N_256G 그라파이트"),
+    ("s26fe 256 블루베리", "SM-S741N_256G 블루베리"),
+    ("Z플립8 256 핑크", "SM-F776N_256G 핑크"),
+    ("플립8 256 핑크", "SM-F776N_256G 핑크"),
+    ("8플립 256 핑크", "SM-F776N_256G 핑크"),
+    ("크림 8 폴드 256", "SM-F971N_256G 크림"),
+    ("갤럭시 Z Flip8 256 민트", "SM-F776N_256G 민트"),
+    ("ZFLIP8 256 크림", "SM-F776N_256G 크림"),
+    ("Flip8 256 크림", "SM-F776N_256G 크림"),
+    ("Z 플립 8 256 크림", "SM-F776N_256G 크림"),
+    ("Z폴드8 256 라벤더", "SM-F971N_256G 라벤더"),
+    ("폴드8 256GB 크림", "SM-F971N_256G 크림"),
+    ("폴드8 울트라 256 그라파이트", "SM-F976N_256G 그라파이트"),
+    ("A17 128 그레이", "SM-A175N_128G 그레이"),
+    ("갤럭시 A17 128G 라이트블루", "SM-A175N_128G 라이트 블루"),
+    ("갤럭시 A 17 128 블랙", "SM-A175N_128G 블랙"),
+    ("버즈3 화이트", "SM-R530N 화이트"),
+    ("갤럭시 버즈 3 실버", "SM-R530N 실버"),
+    // 색: 같은 뜻 · 하나에만 든 낱말
+    ("UIP17PR-256 오렌지", "UIP17PR-256 코스믹 오렌지"),
+    ("UIP17PR-256 ORANGE", "UIP17PR-256 코스믹 오렌지"),
+    ("UIP17PR-256 cosmic orange", "UIP17PR-256 코스믹 오렌지"),
+    ("UIP17PR-256 블루", "UIP17PR-256 딥 블루"),
+    ("UIP17PR-256 은색", "UIP17PR-256 실버"),
+    ("UIP17-256 검정", "UIP17-256 블랙"),
+    ("S26 256 흰색", "SM-S942N_256G 화이트"),
+    ("S26 256 바이올렛", "SM-S942N_256G 코발트 바이올렛"),
+    ("S26 256 실버", "SM-S942N_256G 실버 쉐도우"),
+    ("S26 256 실버섀도우", "SM-S942N_256G 실버 쉐도우"),
+    (
+        "아이폰 16 프로 128 네추럴티타늄",
+        "UIP16PR-128 내추럴 티타늄",
+    ),
+    ("16프로 128 티타늄 블랙", "UIP16PR-128 블랙 티타늄"),
+    ("16프로 128 데저트", "UIP16PR-128 데저트 티타늄"),
+];
+
+#[test]
+fn a_full_name_finds_exactly_one_model() {
+    let c = table(PHONES);
+    let mut wrong = Vec::new();
+    for (text, want) in SURE {
+        let f = find(&c, brand_for(want), text);
+        if picked(&f).as_deref() != Some(want) || f.how != Some("name") || !f.candidates.is_empty()
+        {
+            wrong.push(format!(
+                "{text:?}: 바람 {want:?}, 나옴 {:?} how={:?} 후보={:?}",
+                picked(&f),
+                f.how,
+                cands(&f)
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
+    // 자모가 나뉜 한글로 와도 같아요(맥 · 아이폰에서 복사한 글)
+    let nfd = "아이폰 17 프로 256 실버"
+        .chars()
+        .map(|ch| match u32::from(ch) {
+            code @ 0xAC00..=0xD7A3 => {
+                let k = code - 0xAC00;
+                let mut s: String = [0x1100 + k / 588, 0x1161 + k % 588 / 28]
+                    .into_iter()
+                    .filter_map(char::from_u32)
+                    .collect();
+                if k % 28 > 0 {
+                    s.extend(char::from_u32(0x11A7 + k % 28));
+                }
+                s
+            }
+            _ => ch.to_string(),
+        })
+        .collect::<String>();
+    assert_ne!(nfd, "아이폰 17 프로 256 실버");
+    assert_eq!(
+        picked(&find(&c, "apple", &nfd)).as_deref(),
+        Some("UIP17PR-256 실버")
+    );
+}
+
+/// 헷갈리는 글: 저절로 고르면 안 돼요. 셋째 칸은 맨 앞에 나와야 하는 후보(정해 두지 않은 것은 빈 글).
+const ASK: &[(&str, &str, &str)] = &[
+    // 용량이 없어요(그 이름에 용량이 하나뿐이어도)
+    ("apple", "아이폰 17 프로 딥블루", "UIP17PR-256 딥 블루"),
+    ("apple", "UIP17PR 실버", ""),
+    ("apple", "17e 핑크", "UIP17E-256 핑크"),
+    ("samsung", "SM-S948N 블랙", ""),
+    ("samsung", "SM-S942NZKEKOO", ""),
+    ("samsung", "SM-F776NZWA 크림", "SM-F776N_256G 크림"),
+    // 색이 없어요
+    ("apple", "UIP17PR-256", ""),
+    ("apple", "아이폰 17 프로 1T", "UIP17PR-1T 실버"),
+    ("samsung", "갤럭시 S26 256G", ""),
+    // 색이 둘 · 여러 색에 든 낱말
+    ("apple", "UIP17PR-256 실버 딥블루", ""),
+    ("apple", "UIP17PR-256 실버/오렌지", ""),
+    ("apple", "아이폰 16 프로 128 티타늄", ""),
+    // 용량이 둘
+    ("apple", "아이폰 17 프로 256 512 실버", ""),
+    // 표에 없는 색 · 용량 · 세대 · 갈래
+    ("apple", "UIP17PR-256 새벽빛", ""),
+    ("apple", "아이폰 17 프로 128 실버", ""),
+    ("apple", "아이폰 18 프로 256 실버", ""),
+    ("apple", "아이폰 17 플러스 256 블랙", ""),
+    ("apple", "아이폰 17 맥스 256 실버", "UIP17PM-256 실버"),
+    (
+        "apple",
+        "아이폰 17 에어 256 스카이블루",
+        "UIPA-256 스카이 블루",
+    ),
+    ("samsung", "S26 엣지 256 블랙", ""),
+    ("samsung", "S27 256 블랙", ""),
+    ("samsung", "S26 256 울트라마린", ""),
+    ("samsung", "플립 256 핑크", "SM-F776N_256G 핑크"),
+    ("samsung", "플립9 256 핑크", ""),
+    ("samsung", "플립8 울트라 256 그라파이트", ""),
+    ("samsung", "폴드8 플립8 256 그라파이트", ""),
+    ("samsung", "Z8 256 크림", ""),
+    // 하나로 못 정하는 줄임말
+    ("apple", "17P 256 실버", "UIP17PR-256 실버"),
+    ("apple", "16P 128 블랙", ""),
+    ("apple", "17 P256 실버", "UIP17PR-256 실버"),
+    ("samsung", "S26U 256 블랙", "SM-S948N_256G 블랙"),
+    // 비슷한 코드: 코드 뒤에 글자가 더 이어지거나 앞 글자가 달라요
+    ("apple", "UIP17PRX-256 실버", ""),
+    ("apple", "UIP17P-256 실버", ""),
+    ("apple", "AIP17PR-256 실버", "UIP17PR-256 실버"),
+    ("apple", "UIP17PR-256-NP 실버", "UIP17PR-256 실버"),
+    ("samsung", "SM-S942K_256G 블랙", ""),
+    ("samsung", "SMS942EV", ""),
+    ("samsung", "SM-S9421 256 블랙", ""),
+    // 이름의 A17과 코드의 A175는 다른 글이에요
+    ("samsung", "A175 128 블랙", "SM-A175N_128G 블랙"),
+    ("samsung", "A177 128 블랙", ""),
+    ("samsung", "A1 128 블랙", ""),
+    // 글 안에서 말이 서로 달라요
+    ("apple", "UIP17-256 아이폰 17 프로 256G 실버", ""),
+    ("apple", "UIP17PR-256 아이폰 17 256G 실버", ""),
+    ("apple", "UIP17PR-256 UIP17-256 실버", ""),
+    ("apple", "UIP17PR-256 512GB 실버", ""),
+    ("samsung", "SM-S942N 256 S26 울트라 블랙", ""),
+    ("samsung", "아이폰 SM-S942N 256 블랙", ""),
+    ("apple", "갤럭시 17 프로 256 실버", ""),
+    // 모르는 말이 섞였어요
+    ("apple", "아이폰 17 프로 256 리퍼 실버", "UIP17PR-256 실버"),
+    ("apple", "아이폰 17 프로 A급 256 실버", "UIP17PR-256 실버"),
+    (
+        "samsung",
+        "갤럭시 S26 울트라 12GB 256GB 블랙",
+        "SM-S948N_256G 블랙",
+    ),
+    // 램 · 대수처럼 세대가 아닌 숫자가 더 있어도 맞는 모델은 후보로 줘요
+    (
+        "samsung",
+        "갤럭시 S26 울트라 12/256 블랙",
+        "SM-S948N_256G 블랙",
+    ),
+    ("samsung", "S26 12+256 블랙", "SM-S942N_256G 블랙"),
+    ("apple", "아이폰 17 프로 256 실버 2", "UIP17PR-256 실버"),
+    ("apple", "아이폰 17 프로 2026 256 실버", "UIP17PR-256 실버"),
+    // 통신 방식은 한쪽에만 적기도 해요(A32 LTE와 A32 5G처럼 다른 모델일 때도 있어 저절로는 아니에요)
+    ("samsung", "A17 LTE 128 블랙", "SM-A175N_128G 블랙"),
+    ("samsung", "갤럭시 A17 5G 128 블랙", "SM-A175N_128G 블랙"),
+    ("samsung", "플립8 5G 256 크림", "SM-F776N_256G 크림"),
+    // 갤럭시 번호인데 숫자만 적은 이름(A17일 수도 있어요)
+    ("samsung", "17 256 블랙", ""),
+    // 다른 물건
+    ("apple", "아이패드 미니 7 128 블랙", ""),
+    ("samsung", "버즈3 프로 화이트", ""),
+    ("samsung", "갤럭시 탭 S10 256 그레이", ""),
+    // 모델 말이 없어요
+    ("apple", "실버", ""),
+    ("apple", "256", ""),
+    ("apple", "실버 256", ""),
+    ("apple", "안녕하세요", ""),
+    ("apple", "아이폰 실버", ""),
+    ("samsung", "갤럭시 256 블랙", ""),
+    ("apple", "특가 실버", ""),
+    ("apple", "( )", ""),
+];
+
+#[test]
+fn a_doubtful_name_is_never_picked_alone() {
+    let c = table(PHONES);
+    let mut wrong = Vec::new();
+    for (brand, text, first) in ASK {
+        let f = find(&c, brand, text);
+        if f.model.is_some() || f.how.is_some() {
+            wrong.push(format!("{text:?}: 골라 버림 {:?}", picked(&f)));
+        }
+        let list = cands(&f);
+        if !first.is_empty() && list.first().map(String::as_str) != Some(*first) {
+            wrong.push(format!("{text:?}: 첫 후보 바람 {first:?}, 나옴 {list:?}"));
+        }
+        if list.len() > CANDIDATES_MAX {
+            wrong.push(format!("{text:?}: 후보가 {}개", list.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}개\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// 그 모델을 적는 여러 모양. 코드와 이름 모두 용량과 색까지 다 적은 글이에요.
+fn ways(name: &str, pet: &str, colour: &str) -> Vec<String> {
+    let head = name.split('(').next().unwrap_or_default().trim();
+    let glued = |s: &str| s.replace([' ', '-', '_'], "");
+    let mut out = vec![
+        format!("{head} {colour}"),
+        format!("{} {}", glued(head), glued(colour)),
+        format!("{} {colour}", head.replace(['-', '_'], " ")),
+        format!("{}{}", glued(head).to_lowercase(), glued(colour)),
+        format!("{name} {colour}"),
+        format!("{pet} {colour}"),
+        format!("{}{}", glued(pet), glued(colour)),
+        format!("{colour} {pet}"),
+        format!("{} {colour}", pet.to_lowercase()),
+    ];
+    for (ko, en) in [
+        ("아이폰", "iPhone"),
+        ("갤럭시", "Galaxy"),
+        ("프로", "Pro"),
+        ("맥스", "Max"),
+        ("울트라", "Ultra"),
+        ("플러스", "Plus"),
+        ("폴드", "Fold"),
+        ("플립", "Flip"),
+        ("에어", "Air"),
+        ("버즈", "Buds"),
+    ] {
+        if pet.contains(ko) {
+            out.push(format!("{} {colour}", pet.replace(ko, en)));
+            out.push(format!("{} {colour}", pet.replace(ko, &en.to_uppercase())));
+        }
+    }
+    out.push(format!(
+        "{} {colour}",
+        pet.replace("아이폰 ", "").replace("갤럭시 ", "")
+    ));
+    out
+}
+
+/// 모든 모델을 여러 모양으로 적어 보면 늘 그 모델이고, 그 모델이나 그 색이 표에 없을 때 **다른 모델을 고르는 일은 없어요**.
+#[test]
+fn every_model_is_found_and_never_replaced_by_its_neighbour() {
+    let c = table(PHONES);
+    let mut all = Finder::new(T0);
+    let mut wrong = Vec::new();
+    let mut tried = 0;
+    let gone = |table: &str, id: i64, deleted: i64| {
+        let sql = format!("UPDATE {table}s SET deleted = ?2 WHERE {table}_id = ?1");
+        assert_eq!(c.execute(&sql, params![id, deleted]).unwrap(), 1);
+    };
+    for (i, (name, pet, _, colours)) in PHONES.iter().enumerate() {
+        let name_id = i as i64 + 1;
+        let brand = brand_for(name);
+        let head = name.split('(').next().unwrap().trim();
+        for colour in *colours {
+            let want = format!("{head} {colour}");
+            let texts = ways(name, pet.unwrap(), colour);
+            for text in &texts {
+                tried += 1;
+                let f = find_with(&mut all, &c, brand, text);
+                if picked(&f).as_deref() != Some(&want) {
+                    wrong.push(format!("{text:?}: 바람 {want:?}, 나옴 {:?}", picked(&f)));
+                }
+            }
+            // 그 모델명이 통째로 없을 때와 그 색만 없을 때
+            let model_id = c
+                .query_row(
+                    "SELECT model_id FROM models WHERE model_name_id = ?1 AND colour = ?2",
+                    params![name_id, colour],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            for (table, id) in [("model_name", name_id), ("model", model_id)] {
+                gone(table, id, 1);
+                let mut fresh = Finder::new(T0);
+                for text in &texts {
+                    let f = find_with(&mut fresh, &c, brand, text);
+                    if f.model.is_some() {
+                        wrong.push(format!("{text:?}({table} 없음): {:?}", picked(&f)));
+                    }
+                }
+                gone(table, id, 0);
+            }
+        }
+    }
+    assert!(tried > 700, "{tried}");
+    assert!(
+        wrong.is_empty(),
+        "{}/{tried}\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(60)].join("\n")
+    );
+}
+
+/// 늘 같은 차례로 나오는 무작위 수(xorshift).
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, list: &[&'a str]) -> &'a str {
+        list[self.roll(list.len())]
+    }
+}
+
+/// (만든 곳, 이름 토막들의 여러 말, 표의 괄호 앞 코드). 코드가 빈 것은 표에 없는 모델이에요.
+type Kind = (
+    &'static str,
+    &'static [&'static [&'static str]],
+    &'static str,
+);
+
+const PRO: &[&str] = &["프로", "Pro", "PRO", "pro"];
+const MAX: &[&str] = &["맥스", "Max", "MAX", "max"];
+const PLUS: &[&str] = &["플러스", "Plus", "PLUS", "+"];
+const ULTRA: &[&str] = &["울트라", "Ultra", "ULTRA"];
+const FLIP: &[&str] = &["Z플립", "플립", "Z Flip", "Flip", "Z 플립"];
+const FOLD: &[&str] = &["Z폴드", "폴드", "Z Fold", "FOLD", "Z 폴드"];
+
+const KINDS: &[Kind] = &[
+    ("아이폰", &[&["17"]], "UIP17"),
+    ("아이폰", &[&["17"], &["e", "E"]], "UIP17E"),
+    ("아이폰", &[&["17"], PRO], "UIP17PR"),
+    ("아이폰", &[&["17"], PRO, MAX], "UIP17PM"),
+    (
+        "아이폰",
+        &[&["17"], &["프맥", "PM", "프로맥스", "ProMax"]],
+        "UIP17PM",
+    ),
+    ("아이폰", &[&["에어", "Air", "AIR"]], "UIPA"),
+    ("아이폰", &[&["16"]], "UIP16"),
+    ("아이폰", &[&["16"], PLUS], "UIP16PL"),
+    ("아이폰", &[&["16"], PRO], "UIP16PR"),
+    ("갤럭시", &[&["S26", "s26", "S 26"]], "SM-S942N"),
+    ("갤럭시", &[&["S26", "s26"], PLUS], "SM-S947N"),
+    ("갤럭시", &[&["S26", "S 26"], ULTRA], "SM-S948N"),
+    ("갤럭시", &[&["S26"], &["FE", "fe"]], "SM-S741N"),
+    ("갤럭시", &[FLIP, &["8"]], "SM-F776N"),
+    ("갤럭시", &[FOLD, &["8"]], "SM-F971N"),
+    ("갤럭시", &[FOLD, &["8"], ULTRA], "SM-F976N"),
+    ("갤럭시", &[&["A16", "a16", "A 16"]], "SM-A165N"),
+    ("갤럭시", &[&["A17", "a17", "A 17"]], "SM-A175N"),
+    // 표에 없는 것들
+    ("아이폰", &[&["18"]], ""),
+    ("아이폰", &[&["18"], PRO], ""),
+    ("아이폰", &[&["17"], PLUS], ""),
+    ("아이폰", &[&["17"], &["미니", "mini"]], ""),
+    ("아이폰", &[&["16"], &["e", "E"]], ""),
+    ("아이폰", &[&["16"], PRO, MAX], ""),
+    ("아이폰", &[&["SE"], &["3"]], ""),
+    ("갤럭시", &[&["S25"], ULTRA], ""),
+    ("갤럭시", &[&["S26"], &["엣지", "Edge"]], ""),
+    ("갤럭시", &[&["S2"]], ""),
+    ("갤럭시", &[FLIP, &["7"]], ""),
+    ("갤럭시", &[FLIP, &["8"], &["FE"]], ""),
+    ("갤럭시", &[FLIP, &["8"], ULTRA], ""),
+    ("갤럭시", &[FOLD, &["9"]], ""),
+    ("갤럭시", &[&["A1"]], ""),
+    ("갤럭시", &[&["A36"]], ""),
+    ("갤럭시", &[&["탭", "Tab"], &["S26"]], ""),
+    ("갤럭시", &[&["버즈", "Buds"], &["3"], PRO], ""),
+];
+
+/// 색 글 → 표의 색(그 줄의 색 가운데 똑같거나, 그 낱말들이 하나에만 들었거나). 다른 색의 말이 더 든 색(골드 · 핑크 골드)은
+/// 물어야 해요.
+fn colour_in(colours: &[&str], said: &[&str]) -> Option<String> {
+    let same = |a: &str| match a {
+        "그래파이트" => "그라파이트".to_string(),
+        "섀도우" => "쉐도우".to_string(),
+        a => a.to_string(),
+    };
+    let said: Vec<String> = said.iter().map(|w| same(w)).collect();
+    let words = |c: &str| c.split(' ').map(str::to_string).collect::<Vec<_>>();
+    let mut said_sorted = said.clone();
+    said_sorted.sort();
+    for c in colours {
+        let mut w = words(c);
+        w.sort();
+        if w == said_sorted {
+            return Some((*c).to_string());
+        }
+    }
+    let part: Vec<&&str> = colours
+        .iter()
+        .filter(|c| said.iter().all(|w| words(c).contains(w)))
+        .collect();
+    let vague = |w: &String| ["티타늄", "라이트", "딥", "쉐도우"].contains(&w.as_str());
+    let other = |c: &str| {
+        let mut more = words(c).into_iter().filter(|w| !said.contains(w));
+        more.any(|w| ["핑크", "골드", "블루", "블랙", "화이트", "실버"].contains(&w.as_str()))
+    };
+    (part.len() == 1 && !said.iter().all(vague) && !other(part[0])).then(|| (*part[0]).to_string())
+}
+
+/// 무작위로 지은 글 6,000개: 표에 없는 모델 · 용량 · 색이 섞여 있어요. 고른 것은 늘 맞아야 하고, 다 적은 글은 거의 다 찾아야 해요.
+/// 사람이 맞는 모델을 고르면 글과 어긋난다고 하지 않아야 해요(그래야 기억해요). 펫네임이 없는 표에서도요.
+#[test]
+fn random_texts_never_pick_a_wrong_model() {
+    let c = table(PHONES);
+    let mut f = Finder::new(T0);
+    let bare: Vec<Phone> = PHONES.iter().map(|p| (p.0, None, p.2, p.3)).collect();
+    let bare = table(&bare);
+    let mut f_bare = Finder::new(T0);
+    let (mut told, mut others, mut kept) = (0, 0, 0);
+    let mut dice = Dice(20_261_222);
+    let caps: [(&str, &[&str]); 5] = [
+        (
+            "128",
+            &["128", "128G", "128GB", "128gb", "128기가", "128 기가"],
+        ),
+        (
+            "256",
+            &["256", "256G", "256GB", "256g", "256기가", "256 GB"],
+        ),
+        ("512", &["512", "512G", "512GB", "512기가"]),
+        ("1T", &["1T", "1TB", "1테라", "1024", "1024GB", "1 TB"]),
+        ("", &[""]),
+    ];
+    let colours: &[&[&str]] = &[
+        &["실버"],
+        &["딥", "블루"],
+        &["코스믹", "오렌지"],
+        &["오렌지"],
+        &["블랙"],
+        &["화이트"],
+        &["미스트", "블루"],
+        &["스카이", "블루"],
+        &["라이트", "블루"],
+        &["라이트", "그린"],
+        &["블루"],
+        &["핑크"],
+        &["핑크", "골드"],
+        &["골드"],
+        &["코발트", "바이올렛"],
+        &["바이올렛"],
+        &["그래파이트"],
+        &["크림"],
+        &["민트"],
+        &["티타늄"],
+        &["블랙", "티타늄"],
+        &["데저트", "티타늄"],
+        &["네이비"],
+        &["울트라마린"],
+        &["그레이"],
+        &[],
+    ];
+    let english = |w: &str| {
+        match w {
+            "실버" => "Silver",
+            "딥" => "Deep",
+            "블루" => "Blue",
+            "오렌지" => "Orange",
+            "블랙" => "BLACK",
+            "화이트" => "white",
+            "라이트" => "Light",
+            "그린" => "Green",
+            "핑크" => "Pink",
+            "골드" => "GOLD",
+            "스카이" => "Sky",
+            _ => "",
+        }
+        .to_string()
+    };
+    let (mut asked, mut full, mut wrong) = (0, 0, Vec::new());
+    for i in 0..6000 {
+        let (maker, parts, code) = KINDS[dice.roll(KINDS.len())];
+        let (cap, cap_words) = caps[[0, 1, 1, 1, 2, 2, 3, 4][dice.roll(8)]];
+        let mut said: Vec<&str> = colours[dice.roll(colours.len())].to_vec();
+        // 절반은 그 모델에 있는 색으로 지어요
+        let own: Vec<&Phone> = PHONES
+            .iter()
+            .filter(|p| {
+                p.0.split(['-', '_']).collect::<String>().starts_with(&{
+                    let glued: String = code.split('-').collect();
+                    format!("{glued}{}", if code.starts_with("SM") { "" } else { cap })
+                })
+            })
+            .filter(|_| !code.is_empty())
+            .collect();
+        if i % 2 == 0 && !own.is_empty() {
+            let row = own[dice.roll(own.len())];
+            said = row.3[dice.roll(row.3.len())].split(' ').collect();
+        }
+        let said = said.as_slice();
+        // 글 짓기
+        let glue = dice.pick(&["", "", " ", " ", " ", "-", "_"]);
+        let mut name = parts
+            .iter()
+            .map(|words| dice.pick(words).to_string())
+            .collect::<Vec<_>>()
+            .join(glue);
+        match (maker, dice.roll(4)) {
+            ("아이폰", 0) => name = format!("iPhone{glue}{name}"),
+            ("아이폰", 1) => name = format!("아이폰{glue}{name}"),
+            ("갤럭시", 0) => name = format!("Galaxy {name}"),
+            ("갤럭시", 1) => name = format!("갤럭시{glue}{name}"),
+            _ => {}
+        }
+        let mut colour: Vec<String> = said.iter().map(|w| (*w).to_string()).collect();
+        if dice.roll(3) == 0 && said.iter().all(|w| !english(w).is_empty()) {
+            colour = said.iter().map(|w| english(w)).collect();
+        }
+        let colour = colour.join(dice.pick(&["", " "]));
+        let mut out = vec![name, dice.pick(cap_words).to_string()];
+        out.insert([0, 1, 2, 2, 2][dice.roll(5)], colour);
+        if dice.roll(6) == 0 {
+            out.push(dice.pick(&["정품", "새상품", "미개봉"]).to_string());
+        }
+        out.retain(|w| !w.is_empty());
+        let text = out.join(dice.pick(&["", " ", " ", " ", "  ", " / ", "_"]));
+        // 맞는 답
+        let row = PHONES.iter().find(|p| {
+            let head = p.0.split('(').next().unwrap().trim().replace('_', "-");
+            let want = format!("{code}-{cap}");
+            !code.is_empty() && !cap.is_empty() && (head == want || head == format!("{want}G"))
+        });
+        let want = row.and_then(|row| {
+            let head = row.0.split('(').next().unwrap().trim();
+            (!said.is_empty())
+                .then(|| colour_in(row.3, said))
+                .flatten()
+                .map(|c| format!("{head} {c}"))
+        });
+        let brand = if maker == "아이폰" {
+            "apple"
+        } else {
+            "samsung"
+        };
+        let got = picked(&find_with(&mut f, &c, brand, &text));
+        if let Some(want) = &want {
+            let right = id_of(&c, want);
+            let next = right % 90 + 1;
+            for (table, f) in [(&c, &mut f), (&bare, &mut f_bare)] {
+                if f.fights(table, brand, &text, right).unwrap() {
+                    wrong.push(format!("{text:?}: {want:?}을 골랐는데 어긋난대요"));
+                }
+                let hit = models::by_id(table, right).unwrap().unwrap();
+                kept += usize::from(pins(&text, &hit));
+                told += 1;
+                others += usize::from(f.fights(table, brand, &text, next).unwrap());
+            }
+        }
+        if want.is_some() {
+            full += 1;
+            asked += usize::from(got.is_none());
+        }
+        if got.is_some() && got != want {
+            wrong.push(format!("{text:?}: 바람 {want:?}, 나옴 {got:?}"));
+        } else if got != want {
+            println!("물음: {text:?} (바람 {want:?})");
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "틀린 것 {}개\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(40)].join("\n")
+    );
+    assert!(full > 600, "{full}");
+    assert!(asked * 20 < full, "물은 것 {asked} / {full}");
+    println!("다른 모델이면 어긋난다고 함 {others} / {told}, 기억할 만함 {kept}");
+    assert!(kept * 100 >= told * 99, "기억할 만한 것 {kept} / {told}");
+}
+
+#[test]
+fn a_new_colour_is_suggested_with_the_model_name() {
+    let c = table(PHONES);
+    let suggest = |brand: &str, text: &str| {
+        find(&c, brand, text)
+            .suggest
+            .map(|s| (s.model_name, s.colour))
+    };
+    let pro = "UIP17PR-256 (아이폰 17 프로 256G)".to_string();
+    for (text, colour) in [
+        ("UIP17PR-256 새벽빛", "새벽빛"),
+        ("아이폰 17 프로 256 새벽빛", "새벽빛"),
+        ("UIP17PR-256 네이비", "네이비"),
+        ("UIP17PR-256 스페이스블랙", "스페이스 블랙"),
+        ("UIP17PR-256 Space Black", "스페이스 블랙"),
+        ("17프로 256 미스틱 실버", "미스틱 실버"),
+    ] {
+        assert_eq!(
+            suggest("apple", text),
+            Some((pro.clone(), colour.to_string())),
+            "{text:?}"
+        );
+    }
+    // 이름이 하나로 안 정해졌거나, 색이 없거나, 이미 있는 색 둘이면 권하지 않아요
+    for text in [
+        "아이폰 17 프로 새벽빛",
+        "UIP17PR-256",
+        "UIP17PR-256 실버 딥블루",
+        "UIP17PR-256 NP2 실버",
+        "아이폰 18 프로 256",
+        "아이폰 18 프로 새벽빛",
+        "새벽빛",
+    ] {
+        assert_eq!(suggest("apple", text), None, "{text:?}");
+    }
+    // 저절로 정해진 것에도 없어요
+    assert_eq!(suggest("apple", "UIP17PR-256 실버"), None);
+    // 색이 하나도 없는 모델명(모델 표에서 이름만 만든 것)
+    c.execute(
+        "INSERT INTO model_names(model_name) VALUES ('UIP18PR-256 (아이폰 18 프로 256G)')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        suggest("apple", "UIP18PR-256 버건디"),
+        Some((
+            "UIP18PR-256 (아이폰 18 프로 256G)".to_string(),
+            "버건디".to_string()
+        ))
+    );
+}
+
+/// 같은 폰이 앞 글자만 다른 두 이름으로 있으면 코드로 적었을 때만 저절로예요.
+#[test]
+fn twins_with_different_first_letters_ask_unless_the_code_is_written() {
+    let mut rows = PHONES.to_vec();
+    rows.push((
+        "AIP17PR-256 (아이폰 17 프로 256G)",
+        Some("아이폰 17 프로 256G"),
+        Some("256GB"),
+        &["실버", "딥 블루", "코스믹 오렌지"],
+    ));
+    let c = table(&rows);
+    for (text, want) in [
+        ("UIP17PR-256 실버", "UIP17PR-256 실버"),
+        ("AIP17PR-256 실버", "AIP17PR-256 실버"),
+        ("AIP17PR-256 (아이폰 17 프로 256G) 실버", "AIP17PR-256 실버"),
+    ] {
+        assert_eq!(
+            picked(&find(&c, "apple", text)).as_deref(),
+            Some(want),
+            "{text:?}"
+        );
+    }
+    for text in [
+        "아이폰 17 프로 256 실버",
+        "IP17PR-256 실버",
+        "17프로 256 실버",
+    ] {
+        let f = find(&c, "apple", text);
+        assert_eq!(picked(&f), None, "{text:?}");
+        let mut two = cands(&f)[..2].to_vec();
+        two.sort();
+        assert_eq!(two, ["AIP17PR-256 실버", "UIP17PR-256 실버"], "{text:?}");
+    }
+}
+
+/// 덧말이 붙은 모델명(`-NP` · 2026)은 글에도 그 덧말이 있어야 저절로예요.
+#[test]
+fn extra_words_in_the_table_must_be_in_the_text() {
+    let extra: Phone = (
+        "UIP17-256-NP",
+        Some("아이폰 17 2026 256G"),
+        Some("256GB"),
+        &["블랙", "화이트"],
+    );
+    let mut both = PHONES.to_vec();
+    both.push(extra);
+    let c = table(&both);
+    for (text, want) in [
+        ("UIP17-256 블랙", "UIP17-256 블랙"),
+        ("아이폰 17 256 블랙", "UIP17-256 블랙"),
+        ("UIP17-256-NP 블랙", "UIP17-256-NP 블랙"),
+        ("UIP17-256 NP 블랙", "UIP17-256-NP 블랙"),
+        ("아이폰 17 2026 256G 블랙", "UIP17-256-NP 블랙"),
+    ] {
+        assert_eq!(
+            picked(&find(&c, "apple", text)).as_deref(),
+            Some(want),
+            "{text:?}"
+        );
+    }
+    let only = table(&[extra]);
+    for text in ["UIP17-256 블랙", "아이폰 17 256 블랙"] {
+        let f = find(&only, "apple", text);
+        assert_eq!(picked(&f), None, "{text:?}");
+        assert_eq!(cands(&f)[0], "UIP17-256-NP 블랙", "{text:?}");
+    }
+}
+
+/// 펫네임이 없는 갤럭시 줄: 이름으로는 저절로 안 고르고(표가 말해 주지 않은 것), 맞는 코드를 후보 맨 앞에 줘요.
+#[test]
+fn galaxy_rows_without_a_pet_name_are_only_candidates() {
+    let rows: Vec<Phone> = PHONES
+        .iter()
+        .filter(|p| p.0.starts_with("SM-"))
+        .map(|p| (p.0, None, None, p.3))
+        .collect();
+    let c = table(&rows);
+    for (text, first) in [
+        ("S26 울트라 256 블랙", "SM-S948N_256G 블랙"),
+        ("S26+ 256 블랙", "SM-S947N_256G 블랙"),
+        ("S26 512 블랙", "SM-S942N_512G 블랙"),
+        ("Z플립8 256 크림", "SM-F776N_256G 크림"),
+        ("A17 128 그레이", "SM-A175N_128G 그레이"),
+    ] {
+        let f = find(&c, "samsung", text);
+        assert_eq!(picked(&f), None, "{text:?}");
+        assert_eq!(cands(&f)[0], first, "{text:?} {:?}", cands(&f));
+    }
+    for (text, want) in [
+        ("SM-S948N_256G 블랙", Some("SM-S948N_256G 블랙")),
+        // 코드가 적혀 있고 이름도 그 코드의 이름이에요
+        (
+            "갤럭시 S26 울트라 SM-S948N 256 블랙",
+            Some("SM-S948N_256G 블랙"),
+        ),
+        ("갤럭시 S26+ SM-S948N 256 블랙", None),
+    ] {
+        assert_eq!(
+            picked(&find(&c, "samsung", text)).as_deref(),
+            want,
+            "{text:?}"
+        );
+    }
+}
+
+/// 이름을 손으로 지은 모델 표(코드가 없거나 뜻을 모르는 말)도 글자 그대로면 맞아요.
+#[test]
+fn hand_made_names_match_by_their_own_words() {
+    let c = table(&[
+        ("아이폰 17 프로 256G", None, None, &["실버"]),
+        ("키즈폰 무너", None, None, &["블루", "핑크"]),
+        ("키즈폰", None, None, &["블루"]),
+        ("LG 폴더2 X3", None, Some("32"), &["블랙"]),
+        ("갤럭시 와이드9 128G", Some("와이드9"), None, &["실버"]),
+        ("아이폰 XR 64G", None, None, &["블랙"]),
+        ("아이폰 XS 64G", None, None, &["블랙"]),
+        ("XX18-128-KR", None, None, &["블랙"]),
+        ("UIP15-128", None, None, &["핑크"]),
+        ("AIP16P-256", None, None, &["블랙"]),
+        ("SM-S931N 256G", None, None, &["블랙"]),
+        (
+            "UIP15PR 256 (아이폰 15 프로 256G)",
+            None,
+            None,
+            &["딥 블루"],
+        ),
+        ("IPHONE 14 PRO 128", None, None, &["딥 퍼플"]),
+        ("UIP8PL-64", None, None, &["블랙"]),
+        ("UIP8-64", None, None, &["블랙"]),
+        ("REDMI NOTE 14 256", None, None, &["블랙"]),
+        ("갤럭시 A32 LTE 64G", None, None, &["블랙"]),
+        ("갤럭시 A32 5G 64G", None, None, &["블랙"]),
+    ]);
+    for (brand, text, want) in [
+        (
+            "apple",
+            "아이폰 17 프로 256 실버",
+            Some("아이폰 17 프로 256G 실버"),
+        ),
+        ("samsung", "키즈폰 무너 블루", Some("키즈폰 무너 블루")),
+        ("samsung", "키즈폰 블루", Some("키즈폰 블루")),
+        ("samsung", "키즈폰 뽀로로 블루", None),
+        ("samsung", "LG 폴더2 X3 32G 블랙", Some("LG 폴더2 X3 블랙")),
+        (
+            "samsung",
+            "와이드9 128 실버",
+            Some("갤럭시 와이드9 128G 실버"),
+        ),
+        ("apple", "아이폰 XR 64 블랙", Some("아이폰 XR 64G 블랙")),
+        ("apple", "아이폰 XS 64 블랙", Some("아이폰 XS 64G 블랙")),
+        ("apple", "아이폰 64 블랙", None),
+        ("samsung", "XX18-128-KR 블랙", Some("XX18-128-KR 블랙")),
+        ("samsung", "XX18-128 블랙", None),
+        // 펫네임이 없어도 아이폰 코드는 코드가 말해 줘요. P는 프로인지 플러스인지 몰라요
+        ("apple", "아이폰 15 128 핑크", Some("UIP15-128 핑크")),
+        ("apple", "아이폰 8 플러스 64 블랙", Some("UIP8PL-64 블랙")),
+        ("apple", "8플러스 64 블랙", Some("UIP8PL-64 블랙")),
+        ("apple", "아이폰 8 64 블랙", Some("UIP8-64 블랙")),
+        ("apple", "AIP16P-256 블랙", Some("AIP16P-256 블랙")),
+        ("apple", "아이폰 16 프로 256 블랙", None),
+        ("apple", "아이폰 16 플러스 256 블랙", None),
+        ("apple", "IP16P-256 블랙", None),
+        // 빈칸으로 지은 코드 · 영어 이름
+        ("samsung", "SM-S931N_256G 블랙", Some("SM-S931N 256G 블랙")),
+        ("samsung", "SM-S931N 256 블랙", Some("SM-S931N 256G 블랙")),
+        ("samsung", "SM-S931N_512G 블랙", None),
+        ("apple", "UIP15PR-256 블루", Some("UIP15PR 256 딥 블루")),
+        (
+            "apple",
+            "아이폰 15 프로 256 딥블루",
+            Some("UIP15PR 256 딥 블루"),
+        ),
+        (
+            "apple",
+            "아이폰 14 프로 128 퍼플",
+            Some("IPHONE 14 PRO 128 딥 퍼플"),
+        ),
+        (
+            "apple",
+            "iPhone14Pro 128GB Deep Purple",
+            Some("IPHONE 14 PRO 128 딥 퍼플"),
+        ),
+        (
+            "samsung",
+            "redmi note 14 256 블랙",
+            Some("REDMI NOTE 14 256 블랙"),
+        ),
+        ("samsung", "노트 14 256 블랙", None),
+        (
+            "samsung",
+            "A32 LTE 64 블랙",
+            Some("갤럭시 A32 LTE 64G 블랙"),
+        ),
+        ("samsung", "A32 5G 64 블랙", Some("갤럭시 A32 5G 64G 블랙")),
+        ("samsung", "A32 64 블랙 5G", Some("갤럭시 A32 5G 64G 블랙")),
+        ("samsung", "A32 64 블랙", None),
+    ] {
+        assert_eq!(picked(&find(&c, brand, text)).as_deref(), want, "{text:?}");
+    }
+    // P는 프로일 수도 플러스일 수도 있어서 묻되, 앞의 8은 대수가 아니라 세대예요
+    assert_eq!(picked(&find(&c, "apple", "8P 64 블랙")), None);
+    let hit = models::by_id(&c, id_of(&c, "UIP8PL-64 블랙"))
+        .unwrap()
+        .unwrap();
+    assert!(keeps("8P 64 블랙", &hit));
+}
+
+/// 표의 줄이 스스로 말이 안 맞으면(코드는 17, 펫네임은 17 프로) 이름으로는 안 골라요. 코드를 그대로 적으면 돼요.
+#[test]
+fn a_row_that_contradicts_itself_is_matched_by_code_only() {
+    let c = table(&[(
+        "UIP17-256 (아이폰 17 프로 256G)",
+        Some("아이폰 17 프로 256G"),
+        Some("512GB"),
+        &["실버"],
+    )]);
+    for text in ["아이폰 17 프로 256 실버", "아이폰 17 256 실버"] {
+        assert_eq!(picked(&find(&c, "apple", text)), None, "{text:?}");
+    }
+    assert_eq!(
+        picked(&find(&c, "apple", "UIP17-256 실버")).as_deref(),
+        Some("UIP17-256 실버")
+    );
+}
+
+/// 번호는 갤럭시인데 글은 아이폰이면(시트의 줄이 밀렸거나 잘못 적었어요) 고르지 않고 물어요. 그 모델은 첫 후보예요.
+#[test]
+fn kind_warn_when_the_number_and_the_name_disagree() {
+    let c = table(PHONES);
+    let (silver, black) = ("UIP17PR-256 실버", "SM-S942N_256G 블랙");
+    for (brand, text, model) in [
+        ("apple", "UIP17PR-256 실버", silver),
+        ("samsung", "S26 256 블랙", black),
+        ("apple", "17 프로 256 실버", silver),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (Some(model.to_string()), Some("name")));
+        assert!(!f.kind_warn, "{brand} {text:?}");
+    }
+    for (brand, text, model) in [
+        ("samsung", "UIP17PR-256 실버", silver),
+        ("samsung", "아이폰 17 프로 256 실버", silver),
+        ("apple", "S26 256 블랙", black),
+        ("apple", "SM-S942N_256G 블랙", black),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f), [model]);
+        assert!(f.kind_warn, "{brand} {text:?}");
+    }
+    // 표에 없는 모델이어도 글이 말하는 갈래가 번호와 다르면 알려요
+    for (brand, text) in [
+        ("samsung", "아이폰 18 프로 256 실버"),
+        ("samsung", "MG6K4KH/A"),
+        ("apple", "S27 256 블랙"),
+        ("apple", "갤럭시 256"),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!((what(&f), f.kind_warn), ((None, None), true), "{text:?}");
+    }
+    for (brand, text) in [
+        ("apple", "아이폰 18 프로 256 실버"),
+        ("apple", "MG6K4KH/A"),
+        ("samsung", "S27 256 블랙"),
+        ("samsung", "17 256 블랙"),
+        ("samsung", "새벽빛"),
+        ("", "아이폰 17 프로 256 실버"),
+        ("", "S26 256 블랙"),
+    ] {
+        assert!(!find(&c, brand, text).kind_warn, "{brand} {text:?}");
+    }
+    // 갈래를 모르는 이름이면 거짓이에요
+    let c = table(&[("키즈폰 무너", None, None, &["블루"])]);
+    for brand in ["apple", "samsung"] {
+        let f = find(&c, brand, "키즈폰 무너 블루");
+        assert!(f.model.is_some());
+        assert!(!f.kind_warn);
+    }
+}
+
+#[test]
+fn empty_table_and_odd_texts_do_not_break() {
+    let empty = table(&[]);
+    let c = table(PHONES);
+    let long = "UIP17PR-256 (아이폰 17 프로 256G) 특별판 한정 수량 골드 에디션 가나다라마바사";
+    let long: String = long.chars().take(60).collect();
+    c.execute("INSERT INTO model_names(model_name) VALUES (?1)", [&long])
+        .unwrap();
+    c.execute(
+        "INSERT INTO models(model_name_id, colour) VALUES (last_insert_rowid(), ?1)",
+        ["색".repeat(60)],
+    )
+    .unwrap();
+    let texts = [
+        "UIP17PR-256 실버".to_string(),
+        "가".repeat(120),
+        "A".repeat(120),
+        "1".repeat(120),
+        "EPUMAEPUMA".repeat(12),
+        "프로맥스".repeat(30),
+        "+".repeat(120),
+        "17PMPMPM256256".repeat(8),
+        "S26S26S26".repeat(13),
+        "\u{0000}\u{FFFF}😀 17 프로 256 실버".to_string(),
+        "İ ß ﬁ 17".to_string(),
+        "ᄀ".repeat(60),
+        "%_\\'\";--".to_string(),
+        long.clone(),
+    ];
+    for text in &texts {
+        for brand in ["apple", "samsung", ""] {
+            let f = find(&empty, brand, text);
+            assert!(f.model.is_none() && f.candidates.is_empty());
+            // 표가 비었어도 새 모델은 권해요. 이름 · 색은 칸의 한도 안이고 이상한 글자가 없어요
+            for part in f.suggest.iter().flat_map(|s| [&s.model_name, &s.colour]) {
+                assert!((1..=60).contains(&part.chars().count()), "{part:?}");
+                assert!(!part.contains(['\u{0000}', '\u{FFFF}', '😀']), "{part:?}");
+            }
+            find(&c, brand, text);
+            split_name(text);
+            rememberable(text);
+            key_of(text);
+        }
+    }
+    let f = find(&c, "apple", &format!("{long} {}", "색".repeat(60)));
+    assert_eq!(f.model.map(|m| m.model_name), Some(long));
+}
+
+// ───────── 바코드 · 기억한 글 · 최근에 들어온 것 ─────────
+
+const GTIN: &str = "8806097679431";
+const DAY: i64 = 24 * 60 * 60 * 1000;
+
+/// 표에서 `UIP17PR-256 실버`의 모델 번호.
+fn id_of(c: &Connection, want: &str) -> i64 {
+    let mut st = c
+        .prepare(
+            "SELECT m.model_id, n.model_name, m.colour FROM models m
+             JOIN model_names n ON n.model_name_id = m.model_name_id",
+        )
+        .unwrap();
+    let mut rows = st.query([]).unwrap();
+    while let Some(r) = rows.next().unwrap() {
+        let (id, name, colour): (i64, String, String) =
+            (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap());
+        if format!("{} {colour}", name.split('(').next().unwrap().trim()) == want {
+            return id;
+        }
+    }
+    panic!("{want}이(가) 표에 없어요");
+}
+
+fn bind(c: &Connection, gtin: &str, want: &str) {
+    c.execute(
+        "INSERT INTO model_keys(kind, key, model_id, at) VALUES ('gtin', ?1, ?2, 1000)
+         ON CONFLICT(kind, key) DO UPDATE SET model_id = excluded.model_id, deleted = 0",
+        params![gtin, id_of(c, want)],
+    )
+    .unwrap();
+}
+
+/// 며칠 전에 들어온 폰 한 대. `set`은 units에 더 채울 칸(SQL)이에요.
+fn arrive(c: &Connection, days_ago: i64, model: Option<&str>, set: &str) {
+    c.execute(
+        "INSERT OR IGNORE INTO places(place_id, name) VALUES (1, '다산')",
+        [],
+    )
+    .unwrap();
+    let n: i64 = c
+        .query_row("SELECT COUNT(*) FROM units", [], |r| r.get(0))
+        .unwrap();
+    c.execute(
+        "INSERT INTO batches(batch_id, place_id, receive_method, declared_count, unit_count,
+             reg_name, reg_gen, reg_role, reg_display, reg_label, registered_at,
+             phone_registered_at, clock_offset_ms, received_at, in_date, content_hash, first_result)
+         VALUES (?1, 1, 'parcel', 1, 1, '박시험', '', 'office', '박시험', '박시험', ?2, ?2, 0, ?2,
+             '2026-12-01', '', '')",
+        params![format!("B{n}"), T0 - days_ago * DAY],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO units(batch_id, brand, number, state, place_id, carrier, model_id, read_how)
+         VALUES (?1, 'apple', ?2, 'stock', 1, 'unknown', ?3, 'auto')",
+        params![
+            format!("B{n}"),
+            format!("GPTEST{n:04}"),
+            model.map(|want| id_of(c, want))
+        ],
+    )
+    .unwrap();
+    let sql = format!("UPDATE units SET {set} WHERE unit_id = last_insert_rowid()");
+    c.execute(&sql, []).unwrap();
+}
+
+fn with_gtin<'a>(gtin: &'a str, text: Option<&'a str>) -> Ask<'a> {
+    Ask {
+        brand: "apple",
+        keys: Keys {
+            gtin: Some(gtin),
+            ..no_keys()
+        },
+        name: text,
+    }
+}
+
+fn look(c: &Connection, ask: &Ask) -> Found {
+    Finder::new(T0).resolve(c, ask).unwrap()
+}
+
+/// (모델, 어떻게)
+fn what(f: &Found) -> (Option<String>, Option<&'static str>) {
+    (picked(f), f.how)
+}
+
+#[test]
+fn a_remembered_text_comes_before_the_table_names() {
+    let c = table(PHONES);
+    let text = "17프로 256 새벽빛";
+    assert_eq!(what(&find(&c, "apple", text)), (None, None));
+    let deep = id_of(&c, "UIP17PR-256 딥 블루");
+    put_text(&c, &key_of(text).unwrap(), text, deep).unwrap();
+    for same in [text, "17프로-256 (새벽빛)", "17프로  256/새벽빛"] {
+        assert_eq!(
+            what(&find(&c, "apple", same)),
+            (Some("UIP17PR-256 딥 블루".to_string()), Some("text")),
+            "{same:?}"
+        );
+    }
+    // 이름만 보면 실버인 글도 사람이 다르게 붙였으면 그 말을 들어요
+    let silver = "UIP17PR-256 실버";
+    put_text(
+        &c,
+        &key_of(silver).unwrap(),
+        silver,
+        id_of(&c, "UIP17PM-256 실버"),
+    )
+    .unwrap();
+    assert_eq!(
+        what(&find(&c, "apple", silver)),
+        (Some("UIP17PM-256 실버".to_string()), Some("text"))
+    );
+    // 지운 글 · 지워진 모델에 붙은 글은 없는 것과 같아요
+    c.execute("UPDATE model_texts SET deleted = 1", []).unwrap();
+    assert_eq!(
+        what(&find(&c, "apple", silver)),
+        (Some("UIP17PR-256 실버".to_string()), Some("name"))
+    );
+    assert_eq!(what(&find(&c, "apple", text)), (None, None));
+    c.execute("UPDATE model_texts SET deleted = 0", []).unwrap();
+    c.execute("UPDATE models SET deleted = 1 WHERE model_id = ?1", [deep])
+        .unwrap();
+    assert_eq!(what(&find(&c, "apple", text)), (None, None));
+    // 색을 말하지 않는 글은 기억해 두었어도 첫 후보로만 줘요
+    let bare = "UIP17PR-256";
+    let orange = "UIP17PR-256 코스믹 오렌지";
+    put_text(&c, &key_of(bare).unwrap(), bare, id_of(&c, orange)).unwrap();
+    let f = find(&c, "apple", bare);
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[0], orange);
+    assert_eq!(cands(&f).iter().filter(|x| *x == orange).count(), 1);
+}
+
+#[test]
+fn a_barcode_that_disagrees_with_the_text_asks() {
+    let c = table(PHONES);
+    bind(&c, GTIN, "UIP17PR-256 실버");
+    let silver = Some("UIP17PR-256 실버".to_string());
+    assert_eq!(
+        what(&look(&c, &with_gtin(GTIN, None))),
+        (silver.clone(), Some("gtin"))
+    );
+    for text in [
+        "UIP17PR-256 실버",
+        "아이폰 17 프로 256 실버",
+        "아이폰 17 프로",
+        "17P 256 실버",
+        "실버",
+        "256",
+        "안녕하세요",
+        "새벽빛",
+        "",
+    ] {
+        assert_eq!(
+            what(&look(&c, &with_gtin(GTIN, Some(text)))),
+            (silver.clone(), Some("gtin")),
+            "{text:?}"
+        );
+    }
+    for (text, second) in [
+        ("딥블루", ""),
+        ("512", ""),
+        ("UIP17PM-256", ""),
+        ("아이폰 17 256 블랙", "UIP17-256 블랙"),
+        ("UIP17PR-512 실버", "UIP17PR-512 실버"),
+        ("UIP17PR-256 딥블루", "UIP17PR-256 딥 블루"),
+        ("아이폰 17 256", ""),
+        ("UIPA-256 스카이블루", "UIPA-256 스카이 블루"),
+        ("갤럭시 S26 256 블랙", "SM-S942N_256G 블랙"),
+        ("SM-S942NZKEKOO", ""),
+    ] {
+        let f = look(&c, &with_gtin(GTIN, Some(text)));
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f)[0], "UIP17PR-256 실버", "{text:?}");
+        if !second.is_empty() {
+            assert_eq!(cands(&f)[1], second, "{text:?}");
+        }
+        assert!(f.suggest.is_none(), "{text:?}");
+    }
+    // 사람이 붙여 준 글이 바코드와 같은 모델이면 이름이 달라 보여도 돼요
+    let odd = "17 맥스 256 은색";
+    let same = id_of(&c, "UIP17PR-256 실버");
+    put_text(&c, &key_of(odd).unwrap(), odd, same).unwrap();
+    assert_eq!(
+        what(&look(&c, &with_gtin(GTIN, Some(odd)))),
+        (silver, Some("gtin"))
+    );
+    // 다른 모델이면 물어요
+    let other = id_of(&c, "UIP17PM-256 실버");
+    c.execute("UPDATE model_texts SET model_id = ?1", [other])
+        .unwrap();
+    let f = look(&c, &with_gtin(GTIN, Some(odd)));
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[..2], ["UIP17PR-256 실버", "UIP17PM-256 실버"]);
+    // 의심스러운 상품 바코드는 안 봐요
+    let mut ask = with_gtin(GTIN, Some("UIP17PM-256 실버"));
+    ask.keys.gtin_doubt = true;
+    assert_eq!(
+        what(&look(&c, &ask)),
+        (Some("UIP17PM-256 실버".to_string()), Some("name"))
+    );
+    // 갤럭시 모델에 붙은 바코드인데 번호는 아이폰이에요
+    bind(&c, GTIN, "SM-S942N_256G 블랙");
+    let f = look(&c, &with_gtin(GTIN, None));
+    assert_eq!((what(&f), f.kind_warn), ((None, None), true));
+    assert_eq!(cands(&f), ["SM-S942N_256G 블랙"]);
+}
+
+#[test]
+fn units_that_came_within_ninety_days_help() {
+    let c = table(PHONES);
+    let orange = "UIP17PR-256 코스믹 오렌지";
+    let gtin = format!("gtin = '{GTIN}'");
+    let recent = |ask: &Ask| what(&look(&c, ask));
+    let only = |model: Option<&str>, days: i64, set: &str| {
+        c.execute("UPDATE units SET deleted = 1", []).unwrap();
+        arrive(&c, days, model, set);
+    };
+    let found = (Some(orange.to_string()), Some("recent"));
+
+    only(Some(orange), 89, &gtin);
+    assert_eq!(recent(&with_gtin(GTIN, None)), found);
+    assert_eq!(recent(&with_gtin(GTIN, Some("오렌지"))), found);
+    assert_eq!(recent(&with_gtin("8800000000046", None)), (None, None));
+    // 글이 다른 색을 말하면 물어요
+    let f = look(&c, &with_gtin(GTIN, Some("실버")));
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[0], orange);
+    for (model, days, set) in [
+        (Some(orange), 91, gtin.clone()),
+        (None, 1, gtin.clone()),
+        (Some(orange), 1, format!("{gtin}, state = 'rejected'")),
+        (Some(orange), 1, format!("{gtin}, test = 1")),
+        (Some(orange), 1, format!("{gtin}, deleted = 1")),
+        (Some(orange), 1, format!("{gtin}, gtin_doubt = 1")),
+    ] {
+        only(model, days, &set);
+        assert_eq!(recent(&with_gtin(GTIN, None)), (None, None), "{set} {days}");
+    }
+    // 같은 바코드가 두 모델로 들어왔으면 둘 다 후보로 줘요(새 것 먼저)
+    only(Some(orange), 5, &gtin);
+    arrive(&c, 3, Some("UIP17PR-256 실버"), &gtin);
+    let f = look(&c, &with_gtin(GTIN, None));
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f), ["UIP17PR-256 실버", orange]);
+
+    // 한 색 코드
+    let code = |one: bool| Ask {
+        brand: "apple",
+        keys: Keys {
+            code: Some("MG6K4"),
+            code_one_colour: one,
+            ..no_keys()
+        },
+        name: None,
+    };
+    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 1");
+    assert_eq!(recent(&code(true)), found);
+    assert_eq!(recent(&code(false)), (None, None));
+    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 0");
+    assert_eq!(recent(&code(true)), (None, None));
+
+    // 같은 글(색까지 적은 것만)
+    let text = |text: &'static str| Ask {
+        brand: "apple",
+        keys: no_keys(),
+        name: Some(text),
+    };
+    for (said, want) in [
+        ("17P 256 오렌지", found.clone()),
+        ("17프로 256 새벽빛", (None, None)),
+        ("17프로 256", (None, None)),
+        ("17프로 오렌지", (None, None)),
+    ] {
+        let key = key_of(said).unwrap();
+        only(
+            Some(orange),
+            2,
+            &format!("name_text = '{said}', name_key = '{key}'"),
+        );
+        assert_eq!(recent(&text(said)), want, "{said:?}");
+    }
+}
+
+/// 펫네임이 없어 저절로는 안 고르는 갤럭시라도, 글이 이름 · 용량 · 색까지 그대로 말하는 모델이 표에 있으면 그것과 다른 모델은
+/// 어긋난 것이에요. 이름을 대충 적은 폰 한 대(S26 FE를 `S26`으로)가 바르게 적힌 다음 폰들을 끌고 가면 안 돼요.
+#[test]
+fn a_text_that_names_another_model_is_not_led_by_one_odd_phone() {
+    let c = table(&[
+        ("SM-S942N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S741N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S947N_256G", None, None, &["실버"]),
+    ]);
+    let (s26, fe) = ("SM-S942N_256G 블랙", "SM-S741N_256G 블랙");
+    let look_at = |gtin: Option<&str>, text: &str| {
+        let keys = Keys { gtin, ..no_keys() };
+        let ask = Ask {
+            brand: "samsung",
+            keys,
+            name: Some(text),
+        };
+        look(&c, &ask)
+    };
+    let arrived = |model: &str, text: &str| {
+        c.execute("UPDATE units SET deleted = 1", []).unwrap();
+        let key = key_of(text).unwrap();
+        let set = format!("brand = 'samsung', name_text = '{text}', name_key = '{key}'");
+        arrive(&c, 2, Some(model), &set);
+    };
+    let text = "S26 256 블랙";
+    assert_eq!(cands(&look_at(None, text))[0], s26);
+    // 같은 글로 들어온 폰이 FE였어도, 색이 화이트였어도 물어요. 글이 말하는 모델이 맨 앞이에요
+    for odd in [fe, "SM-S942N_256G 화이트"] {
+        arrived(odd, text);
+        let f = look_at(None, text);
+        assert_eq!(what(&f), (None, None), "{odd}");
+        assert_eq!(cands(&f)[..2], [s26, odd], "{odd}");
+    }
+    // 글이 말하는 모델로 들어왔으면 저절로예요
+    arrived(s26, text);
+    assert_eq!(
+        what(&look_at(None, text)),
+        (Some(s26.to_string()), Some("recent"))
+    );
+    // 바코드가 말하는 모델과 달라도 물어요
+    c.execute("UPDATE units SET deleted = 1", []).unwrap();
+    bind(&c, GTIN, fe);
+    let f = look_at(Some(GTIN), text);
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[..2], [fe, s26]);
+    // 그 모델의 색이 아직 표에 없어도(새 색) 다른 모델로 넘어가지 않아요
+    let new_colour = "S26 256 실버";
+    arrived("SM-S947N_256G 실버", new_colour);
+    assert_eq!(what(&look_at(None, new_colour)), (None, None));
+    // 색을 표와 다르게 부른 글은 어느 색인지 모르니 앞의 폰은 첫 후보로만 줘요. 바코드는 믿어요
+    let (white, other_word) = ("SM-S942N_256G 화이트", "S26 256 새벽빛");
+    arrived(white, other_word);
+    let f = look_at(None, other_word);
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[0], white);
+    bind(&c, GTIN, white);
+    assert_eq!(
+        what(&look_at(Some(GTIN), other_word)),
+        (Some(white.to_string()), Some("gtin"))
+    );
+}
+
+#[test]
+fn candidates_are_names_first_then_the_newest_and_at_most_eight() {
+    let c = table(PHONES);
+    // 오래된 것부터: 갤럭시도 섞여 있어요
+    for (days, want) in [
+        (40, "UIP17PR-256 실버"),
+        (30, "UIP17PR-256 딥 블루"),
+        (20, "UIP16-128 핑크"),
+        (12, "SM-S942N_256G 블랙"),
+        (10, "UIP17PR-512 실버"),
+        (5, "UIP17PM-256 딥 블루"),
+    ] {
+        arrive(&c, days, Some(want), "gtin = NULL");
+    }
+    // 이름이 맞는 것(용량을 몰라요) 가운데 최근에 들어온 것 먼저, 안 들어온 것은 뒤
+    assert_eq!(
+        cands(&find(&c, "apple", "UIP17PR 실버")),
+        ["UIP17PR-512 실버", "UIP17PR-256 실버", "UIP17PR-1T 실버"]
+    );
+    // 이름이 없으면 그 갈래의 최근 것
+    let f = look(&c, &with_gtin(GTIN, None));
+    assert_eq!(
+        cands(&f),
+        [
+            "UIP17PM-256 딥 블루",
+            "UIP17PR-512 실버",
+            "UIP16-128 핑크",
+            "UIP17PR-256 딥 블루",
+            "UIP17PR-256 실버"
+        ]
+    );
+    // 색만 적었으면 그 색만
+    assert_eq!(
+        cands(&find(&c, "apple", "딥블루")),
+        ["UIP17PM-256 딥 블루", "UIP17PR-256 딥 블루"]
+    );
+    // 용량만 적었으면 다른 용량은 빼요
+    assert_eq!(cands(&find(&c, "apple", "128")), ["UIP16-128 핑크"]);
+    // 이름이 맞는 줄에 그 색이 없으면 그 줄의 색들을 줘요(실버가 있는 17 프로를 보여 주지 않아요)
+    let f = find(&c, "apple", "아이폰 17 256 실버");
+    let all = cands(&f);
+    assert_eq!(all.len(), 5);
+    assert!(all.iter().all(|x| x.starts_with("UIP17-256 ")), "{all:?}");
+    assert_eq!(f.suggest.unwrap().colour, "실버");
+    // 많아도 여덟
+    let all = cands(&find(&c, "samsung", "S26"));
+    assert_eq!(all.len(), CANDIDATES_MAX);
+    assert_eq!(all[0], "SM-S942N_256G 블랙");
+}
+
+#[test]
+fn only_texts_that_say_colour_and_capacity_are_kept() {
+    let hit = |name: &str, pet: Option<&str>, colour: &str, capacity: Option<&str>| ModelHit {
+        model_id: 1,
+        matched_kind: "model_id",
+        model_name: name.to_string(),
+        pet_name: pet.map(str::to_string),
+        colour: colour.to_string(),
+        capacity: capacity.map(str::to_string),
+    };
+    let pro = hit(
+        "UIP17PR-256 (아이폰 17 프로 256G)",
+        Some("아이폰 17 프로 256G"),
+        "딥 블루",
+        Some("256GB"),
+    );
+    for text in [
+        "UIP17PR-256 딥블루",
+        "17프로 256 블루",
+        "17P 256G 블루",
+        "MG6K4KH/A",
+        "UIP17PR-256 리퍼 딥블루",
+        "17 프로 자급 256 파랑",
+    ] {
+        assert!(pins(text, &pro), "{text:?}");
+    }
+    for text in [
+        "UIP17PR-256",
+        "UIP17PR 딥블루",
+        "UIP17PR-512 딥블루",
+        "UIP17PR-256 리퍼",
+        "UIP17PR-256 실버 딥블루",
+        "UIP17PR-256 새벽빛",
+        "17프로 256 네이비",
+        "17 프로 자급 256 청",
+        "딥블루 256",
+        "새벽빛",
+        "안녕하세요 256 딥블루",
+        "17 프로 256/512 딥블루",
+    ] {
+        assert!(!pins(text, &pro), "{text:?}");
+    }
+    // 이름이 모르는 말뿐인 모델은 그 말을 다 적은 글만이에요
+    let mi = hit("샤오미 14T 256G", None, "블랙", None);
+    assert!(pins("샤오미 14T 256 블랙", &mi) && pins("14T 샤오미 256G 블랙", &mi));
+    for text in [
+        "14T 256 블랙",
+        "샤오미 256 블랙",
+        "샤오미 14T 프로 256 블랙",
+    ] {
+        assert!(!pins(text, &mi), "{text:?}");
+    }
+    // 용량이 안 적힌 모델명이어도 용량을 둘 말한 글은 아니에요
+    let bare = hit("아이폰 17 프로", None, "딥 블루", None);
+    assert!(pins("17 프로 256 딥블루", &bare));
+    assert!(!pins("17 프로 256/512 딥블루", &bare));
+    let galaxy = hit("SM-S942N_256G", None, "티타늄 블랙", None);
+    assert!(pins("SM-S942NZKEKOO", &galaxy));
+    assert!(pins("S26 256 블랙", &galaxy));
+    // 여러 색에 붙는 말만으로는 어느 색인지 몰라요
+    assert!(!pins("S26 256 티타늄", &galaxy));
+    assert!(!pins("SMS942EV", &galaxy));
+    // 용량이 없는 물건
+    let buds = hit("SM-R530N", Some("갤럭시 버즈3"), "화이트", None);
+    assert!(pins("버즈3 화이트", &buds));
+    assert!(!pins("버즈3", &buds));
+    // 덧말은 색이 아니에요
+    let np = hit("UIP17-256-NP", None, "블랙", None);
+    assert!(pins("UIP17-256-NP 블랙", &np));
+    assert!(!pins("UIP17-256-NP", &np));
+    // 다른 만든 곳을 말하는 글(시트의 줄이 밀렸어요)
+    let black = hit("SM-S942N_256G", None, "블랙", None);
+    for text in ["아이폰 18 프로 256 블랙", "UIP18PR-256 블랙", "MG6K4KH/A"] {
+        assert!(!pins(text, &black), "{text:?}");
+    }
+    for text in [
+        "갤럭시 S27 256 딥블루",
+        "S27 256 딥블루",
+        "SM-S942N 256 딥블루",
+        "SM-S942NZKEKOO",
+    ] {
+        assert!(!pins(text, &pro), "{text:?}");
+    }
+}
+
+/// 모델 2,000줄에 서로 다른 글 500줄. 디버그 빌드에 다른 일과 같이 도는 기계라 넉넉히 봐요(놓아 둔 빌드는 1초 안).
+#[test]
+fn two_thousand_models_and_five_hundred_texts_are_quick() {
+    let mut c = Connection::open_in_memory().unwrap();
+    schema::migrate(&mut c).unwrap();
+    let kinds = ["", "PR", "PM", "PL"];
+    let words = ["", " 프로", " 프로맥스", " 플러스"];
+    let tx = c.transaction().unwrap();
+    let mut names = 0;
+    // 32와 64는 용량으로 읽혀요
+    let gens: Vec<usize> = (10..72).filter(|gen| ![32, 64].contains(gen)).collect();
+    for gen in &gens {
+        for (kind, word) in kinds.iter().zip(words) {
+            for cap in [64, 128, 256, 512] {
+                for galaxy in [false, true] {
+                    names += 1;
+                    let (name, pet) = if galaxy {
+                        (
+                            format!("SM-X{gen}{}N_{cap}G", names % 10),
+                            format!("갤럭시 S{gen}{word} {cap}G"),
+                        )
+                    } else {
+                        (
+                            format!("UIP{gen}{kind}-{cap} (아이폰 {gen}{word} {cap}G)"),
+                            format!("아이폰 {gen}{word} {cap}G"),
+                        )
+                    };
+                    tx.execute(
+                        "INSERT OR IGNORE INTO model_names(model_name, pet_name) VALUES (?1, ?2)",
+                        params![name, pet],
+                    )
+                    .unwrap();
+                    for colour in ["실버", "딥 블루", "코스믹 오렌지"] {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO models(model_name_id, colour)
+                             SELECT model_name_id, ?2 FROM model_names WHERE model_name = ?1",
+                            params![name, colour],
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
+    }
+    tx.commit().unwrap();
+    let start = std::time::Instant::now();
+    let mut f = Finder::new(T0);
+    let mut right = 0;
+    for i in 0..500 {
+        let (gen, cap) = (gens[i % 60], [64, 128, 256, 512][i % 4]);
+        let text = format!("아이폰 {gen}{} {cap} 오렌지 {}", words[i / 60 % 4], i % 7);
+        find_with(&mut f, &c, "apple", &text);
+        let text = format!("아이폰 {gen}{} {cap} 오렌지", words[i / 60 % 4]);
+        let hit = find_with(&mut f, &c, "apple", &text).model;
+        right += usize::from(hit.is_some_and(|m| m.colour == "코스믹 오렌지"));
+    }
+    let took = start.elapsed();
+    assert_eq!(right, 500);
+    assert!(took.as_secs() < 15, "{took:?}");
+    println!("모델 {names}줄, 글 1,000번: {took:?}");
+}
+
+// ───────── 새 눈 검토에서 찾은 것 ─────────
+
+/// 사람이 `want`를 골랐을 때 그 글을 저절로 기억하는지(`naming.rs keys_for`와 같은 물음).
+fn learns(c: &Connection, brand: &str, text: &str, want: &str) -> bool {
+    let hit = models::by_id(c, id_of(c, want)).unwrap().unwrap();
+    pins(text, &hit)
+        && !Finder::new(T0)
+            .fights(c, brand, text, hit.model_id)
+            .unwrap()
+}
+
+/// 있는 모델명에 색을 더해요.
+fn add_colour(c: &Connection, name: &str, colour: &str) {
+    let sql = "INSERT INTO models(model_name_id, colour)
+               SELECT model_name_id, ?2 FROM model_names WHERE model_name = ?1";
+    assert_eq!(c.execute(sql, [name, colour]).unwrap(), 1);
+}
+
+/// 영문으로 **부르는** 이름(`S27+ 256`)은 코드가 아니에요. 코드로 보면 `+`가 사라져서 S27 글이 S27+로 저절로 들어가요.
+#[test]
+fn a_plus_in_a_hand_made_name_is_not_lost() {
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let cases: &[Case] = &[
+        (
+            "samsung",
+            "S27+ 256",
+            &[
+                "S27+ 256 블랙",
+                "S27 플러스 256G 블랙",
+                "갤럭시 S27+ 256GB 블랙",
+            ],
+            &[
+                "S27 256 블랙",
+                "S27 256G 블랙",
+                "갤럭시 S27 256 블랙",
+                "S27 울트라 256 블랙",
+            ],
+        ),
+        (
+            "samsung",
+            "S26+",
+            &["S26+ 블랙", "갤럭시 S26 플러스 블랙"],
+            &["S26 블랙", "S26 256 블랙", "갤럭시 S26 블랙"],
+        ),
+        (
+            "samsung",
+            "Galaxy S26+ 256GB",
+            &["S26+ 256 블랙", "Galaxy S26+ 256GB Black"],
+            &["S26 256 블랙", "Galaxy S26 256GB Black"],
+        ),
+        (
+            "apple",
+            "iPhone 16+ 128GB",
+            &[
+                "아이폰 16 플러스 128 블랙",
+                "16+ 128 블랙",
+                "iPhone 16+ 128GB 블랙",
+            ],
+            &[
+                "아이폰 16 128 블랙",
+                "16 128 블랙",
+                "iPhone 16 128GB 블랙",
+                "아이폰 16 프로 128 블랙",
+            ],
+        ),
+        (
+            "samsung",
+            "Tab A9+ 64",
+            &[
+                "Tab A9+ 64 블랙",
+                "탭 A9+ 64 블랙",
+                "갤럭시 탭 A9 플러스 64G 블랙",
+            ],
+            &["Tab A9 64 블랙", "탭 A9 64 블랙", "갤럭시 탭 A9 64G 블랙"],
+        ),
+        (
+            "samsung",
+            "REDMI NOTE 14+ 256",
+            &["Redmi Note 14+ 256 블랙"],
+            &["Redmi Note 14 256 블랙"],
+        ),
+    ];
+    for (brand, name, its, others) in cases {
+        let c = table(&[(name, None, None, &["블랙"])]);
+        let want = Some(format!("{name} 블랙"));
+        for text in *its {
+            assert_eq!(
+                what(&find(&c, brand, text)),
+                (want.clone(), Some("name")),
+                "{name}: {text:?}"
+            );
+        }
+        for text in *others {
+            assert_eq!(
+                what(&find(&c, brand, text)),
+                (None, None),
+                "{name}: {text:?}"
+            );
+        }
+    }
+    // 진짜 S26이 표에 있으면 그것이 첫 후보예요
+    let c = table(&[
+        ("SM-S942N_256G", None, None, &["블랙"]),
+        ("S26+ 256", None, None, &["블랙"]),
+    ]);
+    let f = find(&c, "samsung", "S26 256 블랙");
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[0], "SM-S942N_256G 블랙");
+    assert!(learns(&c, "samsung", "S26 256 블랙", "SM-S942N_256G 블랙"));
+    assert!(!learns(&c, "samsung", "S26 256 블랙", "S26+ 256 블랙"));
+}
+
+/// 손으로 만든 짧은 이름 하나(`S26 256` 민트)가 그 세대의 글을 모두 붙잡으면 안 돼요: 바른 모델을 고르면 배우고, 글과 이름이
+/// 똑같은 모델이 맨 앞이에요.
+#[test]
+fn a_short_hand_made_name_does_not_hold_its_generation() {
+    let c = table(&[
+        ("SM-S942N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S947N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S948N_256G", None, None, &["블랙", "화이트"]),
+        ("S26 256", None, None, &["민트"]),
+    ]);
+    for (text, want) in [
+        ("S26 256 블랙", "SM-S942N_256G 블랙"),
+        ("S26+ 256 블랙", "SM-S947N_256G 블랙"),
+        ("S26 울트라 256 블랙", "SM-S948N_256G 블랙"),
+    ] {
+        let f = find(&c, "samsung", text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f)[0], want, "{text:?} {:?}", cands(&f));
+        assert_eq!(f.suggest, None, "{text:?} 이미 있는 색이에요");
+        assert!(learns(&c, "samsung", text, want), "{text:?}");
+        assert!(!learns(&c, "samsung", text, "S26 256 민트"), "{text:?}");
+    }
+    assert_eq!(
+        picked(&find(&c, "samsung", "S26 256 민트")).as_deref(),
+        Some("S26 256 민트")
+    );
+    // 이름이 똑같은 줄이 있으면 짧은 이름의 줄은 후보에도 안 와요
+    let c = table(&[
+        ("S27 256", None, None, &["블랙"]),
+        ("S27 울트라 256", None, None, &["화이트"]),
+        ("iPhone 18 Pro 256", None, None, &["실버"]),
+        ("iPhone 18 Pro Max 256", None, None, &["블랙"]),
+    ]);
+    for (brand, text, want) in [
+        (
+            "samsung",
+            "갤럭시 S27 울트라 256G 블랙",
+            "S27 울트라 256 화이트",
+        ),
+        (
+            "apple",
+            "iPhone 18 Pro Max 256 실버",
+            "iPhone 18 Pro Max 256 블랙",
+        ),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f), [want], "{text:?}");
+    }
+    assert_eq!(
+        what(&find(&c, "samsung", "갤럭시 S27 256G 블랙")),
+        (Some("S27 256 블랙".to_string()), Some("name"))
+    );
+}
+
+/// 시트의 줄이 밀린 폰 한 대로 잘못 배우지 않아요. 이름 표에 `5G`가 든 기종(A36 · A37)도 같아요.
+#[test]
+fn a_shifted_row_is_not_learned_for_5g_models_either() {
+    let c = table(&[
+        ("SM-A366N_128G", None, None, &["블랙"]),
+        ("SM-A376N_128G", None, None, &["블랙"]),
+        ("SM-A165N_128G", None, None, &["블랙"]),
+        ("SM-A175N_128G", None, None, &["블랙"]),
+    ]);
+    let (a36, a37) = ("SM-A366N_128G 블랙", "SM-A376N_128G 블랙");
+    for (text, right, wrong) in [
+        ("A36 128 블랙", a36, a37),
+        ("A36 5G 128 블랙", a36, a37),
+        ("갤럭시 A37 128G 블랙", a37, a36),
+        ("A16 128 블랙", "SM-A165N_128G 블랙", "SM-A175N_128G 블랙"),
+    ] {
+        assert!(learns(&c, "samsung", text, right), "{text:?} → {right}");
+        assert!(!learns(&c, "samsung", text, wrong), "{text:?} → {wrong}");
+    }
+}
+
+/// 이름 표에 없는 새 기종도 코드 · 용량 · 색이 맞으면 저절로예요. 글에 부르는 이름이 같이 적혀 있어도요.
+#[test]
+fn a_new_code_with_its_name_beside_it_is_found() {
+    let c = table(&[
+        ("SM-S952N_256G", None, None, &["블랙"]),
+        ("SM-F731N_256G", None, None, &["민트"]),
+        ("SM-S958N_256G", Some("갤럭시 S27 울트라"), None, &["블랙"]),
+    ]);
+    let s27 = Some("SM-S952N_256G 블랙");
+    for (text, want) in [
+        ("SM-S952N_256G 블랙", s27),
+        ("SM-S952N_256G 갤럭시 S27 블랙", s27),
+        ("갤럭시 S27 SM-S952N 256 블랙", s27),
+        (
+            "SM-F731N_256G 갤럭시 Z 플립5 민트",
+            Some("SM-F731N_256G 민트"),
+        ),
+        // 다른 코드의 이름을 적었으면 둘 가운데 하나는 틀린 거예요
+        ("SM-S952N_256G 갤럭시 S26 블랙", None),
+        ("SM-S952N_256G 갤럭시 A36 블랙", None),
+        ("SM-S952N_256G 갤럭시 S27 울트라 블랙", None),
+        ("SM-S952N_256G 아이폰 17 블랙", None),
+        ("SM-S952N_512G 갤럭시 S27 블랙", None),
+        ("SM-S952N_256G 갤럭시 S27 민트", None),
+    ] {
+        assert_eq!(
+            picked(&find(&c, "samsung", text)).as_deref(),
+            want,
+            "{text:?}"
+        );
+    }
+}
+
+/// 대수 · 차례 번호로 적은 맨숫자를 세대로 읽지 않아요. 읽으면 후보도 못 주고(`1 S26 …`), 아이폰 에어는 고른 뒤에도 매번 물어요.
+/// 덧말이 붙은 글이라 처음 한 번은 물어요.
+#[test]
+fn a_count_or_a_line_number_is_not_a_generation() {
+    let c = table(PHONES);
+    for (brand, text, want) in [
+        (
+            "apple",
+            "아이폰 에어 256 스카이 블루 1",
+            "UIPA-256 스카이 블루",
+        ),
+        (
+            "apple",
+            "1 아이폰 에어 256 스카이 블루",
+            "UIPA-256 스카이 블루",
+        ),
+        ("apple", "1 에어 256 스카이 블루", "UIPA-256 스카이 블루"),
+        ("samsung", "3 S26 256 화이트", "SM-S942N_256G 화이트"),
+        ("samsung", "1 S26+ 블랙 256", "SM-S947N_256G 블랙"),
+        ("samsung", "12. S 26 울트라 256 블랙", "SM-S948N_256G 블랙"),
+        ("samsung", "블랙 12 S26 256", "SM-S942N_256G 블랙"),
+        ("samsung", "7 플립8 256 핑크", "SM-F776N_256G 핑크"),
+        ("samsung", "1 8플립 256 핑크", "SM-F776N_256G 핑크"),
+        ("samsung", "12 Z 폴드 8 256 크림", "SM-F971N_256G 크림"),
+        ("samsung", "12 SM-S942N 256 블랙", "SM-S942N_256G 블랙"),
+        ("apple", "16 아이폰17 256 블랙", "UIP17-256 블랙"),
+        ("apple", "16. 17프로 256 실버", "UIP17PR-256 실버"),
+        ("apple", "16 17PM 256 실버", "UIP17PM-256 실버"),
+        ("apple", "1 17 256 블랙", "UIP17-256 블랙"),
+        ("apple", "12 UIP17PR-256 실버", "UIP17PR-256 실버"),
+        ("apple", "12 UIP17-256 블랙", "UIP17-256 블랙"),
+        ("samsung", "12 갤럭시 S26 256 블랙", "SM-S942N_256G 블랙"),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!(
+            cands(&f).first().map(String::as_str),
+            Some(want),
+            "{text:?}"
+        );
+        assert!(learns(&c, brand, text, want), "{text:?}");
+    }
+    // 줄임말도 이름의 시작이에요. 하나로 못 정하니 물어요
+    for (brand, text, want) in [
+        ("apple", "16 17P 256 실버", "UIP17PR-256 실버"),
+        ("samsung", "12 S26U 256 블랙", "SM-S948N_256G 블랙"),
+    ] {
+        let list = cands(&find(&c, brand, text));
+        assert_eq!(list.first().map(String::as_str), Some(want), "{text:?}");
+    }
+    // 뒤의 숫자가 용량이면 앞의 숫자가 세대예요
+    let f = find(&c, "apple", "17 아이폰 256 블랙");
+    assert_eq!(picked(&f).as_deref(), Some("UIP17-256 블랙"));
+    // 어느 쪽이 세대인지 모르면 물어요
+    for (brand, text) in [
+        ("apple", "16 17 256 블랙"),
+        ("samsung", "A17 A16 128 블랙"),
+        ("samsung", "8 플립7 256 핑크"),
+    ] {
+        assert_eq!(picked(&find(&c, brand, text)), None, "{text:?}");
+    }
+}
+
+/// 색 · 용량 뒤에 떨어져 있는 갈래는 요금제(플러스)나 같이 온 다른 물건(에어팟 · 워치 울트라)의 말일 수도 있어요.
+#[test]
+fn a_variant_apart_from_its_generation_is_asked() {
+    let c = table(PHONES);
+    for (brand, text, want) in [
+        (
+            "samsung",
+            "S26 256 블랙 플러스",
+            &["SM-S947N_256G 블랙", "SM-S942N_256G 블랙"][..],
+        ),
+        (
+            "samsung",
+            "폴드8 256 울트라 크림",
+            &["SM-F976N_256G 크림", "SM-F971N_256G 크림"],
+        ),
+        (
+            "apple",
+            "17프로 256 실버 맥스",
+            &["UIP17PM-256 실버", "UIP17PR-256 실버"],
+        ),
+        (
+            "samsung",
+            "플러스 요금제 블랙 S26 256",
+            &["SM-S947N_256G 블랙", "SM-S942N_256G 블랙"],
+        ),
+        ("apple", "아이폰17 256 블랙 에어팟", &["UIP17-256 블랙"]),
+        ("samsung", "S26 256 블랙 버즈4", &["SM-S942N_256G 블랙"]),
+        (
+            "samsung",
+            "S26 256 블랙 워치 울트라",
+            &["SM-S942N_256G 블랙"],
+        ),
+    ] {
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        let first: Vec<String> = cands(&f).into_iter().take(want.len()).collect();
+        assert_eq!(first, want, "{text:?}");
+        assert_eq!(f.suggest, None, "{text:?}");
+        assert!(!learns(&c, brand, text, want[0]), "{text:?}");
+    }
+    assert_eq!(find(&c, "samsung", "S27 256 블랙 플러스").suggest, None);
+    // 사람이 [다음부터도]라고 하면 어느 쪽으로든 기억해요
+    for want in ["SM-S947N_256G 블랙", "SM-S942N_256G 블랙"] {
+        let hit = models::by_id(&c, id_of(&c, want)).unwrap().unwrap();
+        assert!(keeps("S26 256 블랙 플러스", &hit), "{want}");
+    }
+    // 이어서 적었거나, 세대부터 다시 적었거나, 코드로 적은 글은 그대로 저절로 찾아요
+    for (brand, text, want) in [
+        ("samsung", "블랙 S26 플러스 256", "SM-S947N_256G 블랙"),
+        ("samsung", "S26(울트라) 256 블랙", "SM-S948N_256G 블랙"),
+        (
+            "apple",
+            "17프로 256 실버 아이폰 17 프로",
+            "UIP17PR-256 실버",
+        ),
+        (
+            "apple",
+            "UIP17PR-256 실버 아이폰 17 프로",
+            "UIP17PR-256 실버",
+        ),
+        (
+            "samsung",
+            "SM-S948N 256 블랙 S26 울트라",
+            "SM-S948N_256G 블랙",
+        ),
+    ] {
+        assert_eq!(
+            picked(&find(&c, brand, text)).as_deref(),
+            Some(want),
+            "{text:?}"
+        );
+    }
+}
+
+/// 글의 색이 표에 없을 때, 그 말이 들어갔을 뿐인 **다른 색**(실버 → 실버블루)을 저절로 고르지 않아요. 꾸미는 말만 더 있으면
+/// (오렌지 → 코스믹 오렌지) 저절로예요.
+#[test]
+fn a_colour_inside_another_colour_is_asked() {
+    for (colour, said, sure) in [
+        ("티타늄 실버블루", "실버", false),
+        ("티타늄 실버블루", "티타늄 실버", false),
+        ("티타늄 실버블루", "블루", false),
+        ("티타늄 화이트실버", "실버", false),
+        ("티타늄 화이트실버", "화이트", false),
+        ("블루 블랙", "블랙", false),
+        ("블루블랙", "블루", false),
+        ("핑크 골드", "골드", false),
+        ("로즈 골드", "골드", false),
+        ("코스믹 오렌지", "오렌지", true),
+        ("코스믹 오렌지", "코스믹", true),
+        ("딥 블루", "블루", true),
+        ("미스트 블루", "블루", true),
+        ("티타늄 블랙", "블랙", true),
+        ("제트블랙", "블랙", true),
+        ("스페이스 블랙", "블랙", true),
+        ("클라우드 화이트", "화이트", true),
+        ("라이트 골드", "골드", true),
+        ("실버 쉐도우", "실버", true),
+        ("코발트 바이올렛", "바이올렛", true),
+        ("티타늄 제이드그린", "그린", true),
+        ("코랄레드", "레드", true),
+        ("티타늄 실버블루", "실버블루", true),
+        ("티타늄 실버블루", "실버 블루", true),
+    ] {
+        let c = table(&[("SM-S938N_256G", None, None, &[])]);
+        add_colour(&c, "SM-S938N_256G", colour);
+        let f = find(&c, "samsung", &format!("SM-S938N_256G {said}"));
+        let one = format!("SM-S938N_256G {colour}");
+        let new = f.suggest.as_ref().map(|s| s.colour.clone());
+        if sure {
+            assert_eq!(what(&f), (Some(one), Some("name")), "{said} · {colour}");
+        } else {
+            assert_eq!(what(&f), (None, None), "{said} · {colour}");
+            assert_eq!(cands(&f), [one], "{said} · {colour}");
+            assert_eq!(new.as_deref(), Some(said), "새 색일 수 있어요");
+        }
+    }
+}
+
+/// 그 글로 이틀 전에 들어온 폰 한 대만 남겨요.
+fn came_as(c: &Connection, brand: &str, text: &str, model: &str) {
+    c.execute("UPDATE units SET deleted = 1", []).unwrap();
+    c.execute("UPDATE model_texts SET deleted = 1", []).unwrap();
+    let key = key_of(text).unwrap();
+    let set = format!("brand = '{brand}', name_text = '{text}', name_key = '{key}'");
+    arrive(c, 2, Some(model), &set);
+}
+
+/// 그 글만 기억해 둬요(들어온 폰은 없어요).
+fn kept_as(c: &Connection, text: &str, model: &str) {
+    c.execute("UPDATE units SET deleted = 1", []).unwrap();
+    c.execute("UPDATE model_texts SET deleted = 1", []).unwrap();
+    let id = id_of(c, model);
+    c.execute(
+        "INSERT INTO model_texts(key, text, model_id, at) VALUES (?1, ?2, ?3, 1000)
+         ON CONFLICT(key) DO UPDATE SET model_id = excluded.model_id, deleted = 0",
+        params![key_of(text).unwrap(), text, id],
+    )
+    .unwrap();
+}
+
+/// 색을 말하지 않는 글은 덧말(수량 · 램 · 통신사 · 등급 · 매장 · 사람 이름)이 붙어도 폰마다 물어요. 한 대에 고른 색이 같은 글의 다음
+/// 폰에 저절로 들어가면 안 돼요: 고른 모델은 첫 후보로만 줘요.
+#[test]
+fn a_text_without_a_colour_is_asked_for_every_phone() {
+    let c = table(PHONES);
+    let extras = [
+        "",
+        "1",
+        "12",
+        "12GB",
+        "2대",
+        "2026",
+        "SKT",
+        "KT",
+        "LGU+",
+        "LG",
+        "A급",
+        "S급",
+        "박스",
+        "풀박스",
+        "자급",
+        "자급제",
+        "교품",
+        "리퍼",
+        "창동",
+        "김가상",
+        "BK",
+        "NP",
+    ];
+    let mut texts: Vec<(&str, String, &str)> = Vec::new();
+    for (brand, base, want) in [
+        ("apple", "17프로 256", "UIP17PR-256 코스믹 오렌지"),
+        ("apple", "UIP17PR-256", "UIP17PR-256 코스믹 오렌지"),
+        ("samsung", "S26 울트라 256", "SM-S948N_256G 핑크 골드"),
+    ] {
+        texts.extend(extras.map(|extra| (brand, format!("{base} {extra}"), want)));
+    }
+    for text in [
+        "S26 울트라 12GB 256GB",
+        "S26 울트라 12/256",
+        "S26울트라 12+256G",
+    ] {
+        texts.push(("samsung", text.to_string(), "SM-S948N_256G 핑크 골드"));
+    }
+    for (brand, text, want) in &texts {
+        assert!(!learns(&c, brand, text, want), "{text:?}");
+        came_as(&c, brand, text, want);
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "들어온 폰이 있어도: {text:?}");
+        assert_eq!(cands(&f)[0], *want, "{text:?}");
+        kept_as(&c, text, want);
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "기억해 두었어도: {text:?}");
+        assert_eq!(cands(&f)[0], *want, "{text:?}");
+    }
+}
+
+/// 세대를 말하지 않는 글(`울트라 256 블랙`)은 한 번 골랐어도 다시 둘로 물어요. 값이 다른 폰이에요.
+#[test]
+fn a_text_without_its_generation_is_asked_again() {
+    let c = table(&[
+        ("SM-S938N_256G", None, None, &["티타늄 블랙"]),
+        ("SM-S948N_256G", None, None, &["블랙"]),
+        ("SM-F766N_256G", None, None, &["핑크"]),
+        ("SM-F776N_256G", None, None, &["핑크"]),
+        (
+            "UIP17PM-256 (아이폰 17 프로맥스 256G)",
+            None,
+            None,
+            &["실버"],
+        ),
+        (
+            "UIP18PM-256 (아이폰 18 프로맥스 256G)",
+            None,
+            None,
+            &["실버"],
+        ),
+    ]);
+    let ultra = ["SM-S938N_256G 티타늄 블랙", "SM-S948N_256G 블랙"];
+    let flip = ["SM-F766N_256G 핑크", "SM-F776N_256G 핑크"];
+    let max = ["UIP17PM-256 실버", "UIP18PM-256 실버"];
+    for (brand, text, two) in [
+        ("samsung", "울트라 256 블랙", ultra),
+        ("samsung", "갤럭시 울트라 256G 블랙", ultra),
+        ("samsung", "플립 256 핑크", flip),
+        ("apple", "프맥 256 실버", max),
+        ("apple", "아이폰 맥스 256 실버", max),
+    ] {
+        for chosen in two {
+            assert!(!learns(&c, brand, text, chosen), "{text:?} → {chosen}");
+            for remember in [false, true] {
+                if remember {
+                    kept_as(&c, text, chosen);
+                } else {
+                    came_as(&c, brand, text, chosen);
+                }
+                let f = find(&c, brand, text);
+                assert_eq!(what(&f), (None, None), "{text:?} → {chosen}");
+                let mut list = cands(&f);
+                assert_eq!(list[0], chosen, "{text:?}");
+                list.sort();
+                assert_eq!(list, two, "{text:?} → {chosen}");
+            }
+        }
+    }
+}
+
+/// `S26울` · `S26플`은 S26 울트라 · S26+를 줄여 적은 것이에요. 잘못 적은 갈래(`S26울트러`)는 같은 세대를 모두 후보로 줘요: S26
+/// 하나만 보여 주면 틀린 줄 모르고 눌러요. 그런 글은 기억하지도, 새 색으로 권하지도 않아요.
+#[test]
+fn a_misspelt_variant_shows_its_whole_generation() {
+    let (s26, plus, ultra) = (
+        "SM-S942N_256G 블랙",
+        "SM-S947N_256G 블랙",
+        "SM-S948N_256G 블랙",
+    );
+    let bare = table(&[
+        ("SM-S942N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S947N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S948N_256G", None, None, &["블랙", "화이트"]),
+    ]);
+    let named = table(&[
+        (
+            "SM-S942N_256G",
+            Some("갤럭시 S26"),
+            None,
+            &["블랙", "화이트"],
+        ),
+        (
+            "SM-S947N_256G",
+            Some("갤럭시 S26+"),
+            None,
+            &["블랙", "화이트"],
+        ),
+        (
+            "SM-S948N_256G",
+            Some("갤럭시 S26 울트라"),
+            None,
+            &["블랙", "화이트"],
+        ),
+    ]);
+    for c in [&bare, &named] {
+        for (text, want) in [
+            ("S26울 256 블랙", ultra),
+            ("S26 울 256 블랙", ultra),
+            ("갤럭시 S26플 256G 블랙", plus),
+        ] {
+            let f = find(c, "samsung", text);
+            assert_eq!((what(&f), cands(&f)), ((None, None), vec![want.into()]));
+            for model in [s26, plus, ultra] {
+                assert_eq!(
+                    learns(c, "samsung", text, model),
+                    model == want,
+                    "{text:?} → {model}"
+                );
+            }
+        }
+        for text in [
+            "S26울트러 256 블랙",
+            "S26 울드라 256 블랙",
+            "갤럭시 S26 프러스 256 블랙",
+            "S26 ULTR 256 블랙",
+        ] {
+            let f = find(c, "samsung", text);
+            assert_eq!(what(&f), (None, None), "{text:?}");
+            let mut list = cands(&f);
+            list.sort();
+            assert_eq!(list, [s26, plus, ultra], "{text:?}");
+            assert_eq!(f.suggest, None, "{text:?}");
+            for model in [s26, plus, ultra] {
+                assert!(!learns(c, "samsung", text, model), "{text:?} → {model}");
+            }
+            // 바코드는 잘못 적은 이름보다 믿을 만해요
+            bind(c, GTIN, ultra);
+            let ask = Ask {
+                brand: "samsung",
+                ..with_gtin(GTIN, Some(text))
+            };
+            assert_eq!(what(&look(c, &ask)), (Some(ultra.into()), Some("gtin")));
+        }
+    }
+    let c = table(PHONES);
+    let list = cands(&find(&c, "apple", "17프로맥 256 실버"));
+    for want in ["UIP17PR-256 실버", "UIP17PM-256 실버"] {
+        assert!(list.contains(&want.to_string()), "{want} {list:?}");
+    }
+}
+
+/// 글의 색 · 이름이 표에 아직 없어서 다른 모델을 골랐으면 그 글은 기억하지 않아요: 나중에 표에 더하면 글이 말하는 대로예요. 사람이
+/// [다음부터도]라고 했어도, 그 뒤에 글과 똑같은 모델이 표에 생기면 둘 가운데 물어요.
+#[test]
+fn a_text_is_not_learned_as_another_colour_or_name() {
+    let pro = "UIP17PR-256 (아이폰 17 프로 256G)";
+    let c = table(&[
+        (pro, None, None, &["딥 블루"]),
+        ("SM-S942N_256G", None, None, &["화이트"]),
+        ("SM-S947N_256G", None, None, &["블랙"]),
+        ("SM-S938N_256G", None, None, &["티타늄 실버블루"]),
+    ]);
+    let (deep, silver) = ("UIP17PR-256 딥 블루", "UIP17PR-256 실버");
+    for (brand, text, chosen) in [
+        ("apple", "UIP17PR-256 실버", deep),
+        ("apple", "17프로 256 네이비", deep),
+        ("apple", "17프로 256 새벽빛", deep),
+        ("apple", "UIP17PR-256 실버/블루", deep),
+        ("samsung", "S26 256 블랙", "SM-S942N_256G 화이트"),
+        ("samsung", "S26 256 블랙", "SM-S947N_256G 블랙"),
+        ("samsung", "SM-S948N 256 블랙", "SM-S947N_256G 블랙"),
+        ("samsung", "S27 256 블랙", "SM-S947N_256G 블랙"),
+        (
+            "samsung",
+            "SM-S938N_256G 실버",
+            "SM-S938N_256G 티타늄 실버블루",
+        ),
+    ] {
+        assert!(!learns(&c, brand, text, chosen), "{text:?} → {chosen}");
+    }
+    let text = "UIP17PR-256 실버";
+    kept_as(&c, text, deep);
+    let kept = (Some(deep.to_string()), Some("text"));
+    assert_eq!(
+        what(&find(&c, "apple", text)),
+        kept,
+        "사람이 그러라고 했어요"
+    );
+    add_colour(&c, pro, "실버");
+    let f = find(&c, "apple", text);
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f), [silver, deep]);
+    // 실버가 있는데도 다시 그러라고 하면 그 말을 들어요
+    kept_as(&c, text, deep);
+    assert_eq!(what(&find(&c, "apple", text)), kept);
+    // 그 글로 딥 블루가 들어온 적이 있을 뿐이면 글이 말하는 실버예요
+    came_as(&c, "apple", text, deep);
+    assert_eq!(
+        what(&find(&c, "apple", text)),
+        (Some(silver.to_string()), Some("name"))
+    );
+}
+
+/// 모델과 상관없는 말(사람 이름 · 동네 · 매장 · 긴 숫자)이 남은 글은 사람이 [다음부터도]라고 해도 기억하지 않아요. 기억한 글은 지워지지
+/// 않고 백업에도 가요. 수량 · 램 · 통신사 · 등급은 괜찮아요.
+#[test]
+fn a_text_with_words_about_people_is_never_kept() {
+    let c = table(PHONES);
+    let hit = models::by_id(&c, id_of(&c, "UIP17PR-256 실버"));
+    let silver = hit.unwrap().unwrap();
+    for text in [
+        "17프로 256 실버 김가상",
+        "김가상 17프로 256 실버",
+        "17프로 256 홍가상 서울시 강남구",
+        "17프로 256 실버 1234",
+        "17프로 256 실버 창동",
+        "UIP17PR-256 실버 KIM",
+        "UIP17PR-256 MG6K4KH/A 김가상",
+        "MG6K4KH/A 김가상",
+    ] {
+        assert!(!pins(text, &silver), "{text:?}");
+        assert!(!keeps(text, &silver), "{text:?}");
+    }
+    for text in [
+        "17프로 256 실버",
+        "UIP17PR-256 실버 1",
+        "17프로 256 실버 2대",
+        "17프로 256 실버 SKT",
+        "17프로 256 실버 LGU+",
+        "17프로 256 실버 자급제",
+        "17프로 256 실버 A급 풀박스",
+        "17프로 256 실버 유플 풀박",
+        "엘지 17프로 256 실버 단품 정상",
+        "17프로 256 실버 교환 본체",
+        "17프로 12/256 실버",
+        "17프로 12GB 256GB 실버",
+        "UIP17PR-256 MG6K4KH/A",
+    ] {
+        assert!(pins(text, &silver), "{text:?}");
+        assert!(keeps(text, &silver), "{text:?}");
+    }
+}
+
+/// 사람이 [다음부터도]라고 하면 글의 색 · 이름과 다른 모델이어도 들어요(거래처마다 부르는 말이 달라요). 그래도 세대 · 용량 · 색을 다 말한
+/// 글이어야 하고, 색이 아닌 말은 색으로 치지 않아요.
+#[test]
+fn a_person_may_insist_only_on_a_full_text() {
+    let c = table(PHONES);
+    let model = |want: &str| models::by_id(&c, id_of(&c, want)).unwrap().unwrap();
+    let deep = model("UIP17PR-256 딥 블루");
+    for text in [
+        "UIP17PR-256 실버",
+        "17프로 256 네이비",
+        "17프로 256 새벽빛",
+        "17프로 256 하늘색",
+        "17프로 256 딥블",
+        "17 256 블루",
+        "17프로 256 새벽빛 1 SKT",
+    ] {
+        assert!(!pins(text, &deep), "{text:?}");
+        assert!(keeps(text, &deep), "{text:?}");
+    }
+    for text in [
+        "UIP17PR-256",
+        "17프로 256",
+        "17프로 실버",
+        "17프로 512 실버",
+        "프로 256 실버",
+        "UIP17PR-256 1",
+        "17프로 256 12",
+        "17프로 256 SKT",
+        "17프로 256 BK",
+        "17프로 256 A급",
+        "17프로 256 풀박스",
+        "17프로 256 창동",
+        "17프로 256 김가상",
+        "17프로 256 실버/블루",
+        "17프로 256 티타늄",
+        "갤럭시 S27 256 블루",
+        "새벽빛 256",
+    ] {
+        assert!(!keeps(text, &deep), "{text:?}");
+    }
+}
+
+/// 색을 바꾸는 말(다크 · 라이트 · 딥)이 더 적힌 글은 그 색이라고 배우지 않아요. 제품 줄의 말(티타늄 · 어썸 · 팬텀)은 있어도 없어도 같은
+/// 색이에요.
+#[test]
+fn a_deeper_colour_is_not_learned_as_the_plain_one() {
+    let c = table(&[("SM-S942N_256G", None, None, &["블루", "블랙"])]);
+    for (text, colour, learned) in [
+        ("S26 256 다크 블루", "블루", false),
+        ("S26 256 라이트블루", "블루", false),
+        ("S26 256 딥 블루", "블루", false),
+        ("S26 256 티타늄 블랙", "블랙", true),
+        ("S26 256 팬텀블랙", "블랙", true),
+        ("S26 256 어썸 블루", "블루", true),
+    ] {
+        let want = format!("SM-S942N_256G {colour}");
+        assert_eq!(what(&find(&c, "samsung", text)), (None, None), "{text:?}");
+        assert_eq!(learns(&c, "samsung", text, &want), learned, "{text:?}");
+    }
+}
+
+/// 이름 표의 이름에 `5G`가 든 기종도 코드로 적은 글을 손으로 만든 이름의 모델로 배워요.
+#[test]
+fn a_code_is_learned_for_a_hand_made_name() {
+    let c = table(&[
+        ("갤럭시 A36 128G", None, None, &["블랙"]),
+        ("갤럭시 S26 256G", None, None, &["블랙"]),
+    ]);
+    let (a36, s26) = ("갤럭시 A36 128G 블랙", "갤럭시 S26 256G 블랙");
+    for (text, right, wrong) in [
+        ("SM-A366N_128G 블랙", a36, s26),
+        ("SM-S942N_256G 블랙", s26, a36),
+    ] {
+        assert!(learns(&c, "samsung", text, right), "{text:?} → {right}");
+        assert!(!learns(&c, "samsung", text, wrong), "{text:?} → {wrong}");
+    }
+}
+
+/// 새 모델을 만들어요. 이름이 이미 있으면 그 이름에 색만 더해요.
+fn make(c: &Connection, name: &str, colour: &str) {
+    let sql = "INSERT OR IGNORE INTO model_names(model_name) VALUES (?1)";
+    c.execute(sql, [name]).unwrap();
+    add_colour(c, name, colour);
+}
+
+/// 새 색 · 새 기종이면 색을 뺀 모델명과 그 색을 권해요. 붙인 글을 통째로 이름으로 만들면 색마다 다른 모델명이 생겨요.
+#[test]
+fn a_new_model_is_suggested_without_the_colour_in_its_name() {
+    let pro = "UIP17PR-256 (아이폰 17 프로 256G)";
+    let rows: &[Phone] = &[
+        ("SM-S942N_256G", None, None, &["블랙", "화이트"]),
+        ("SM-S948N_256G", None, None, &["블랙"]),
+        ("SM-S948N_512G", None, None, &["블랙"]),
+        ("SM-A366N_128G", None, None, &["블랙"]),
+        (pro, None, None, &["실버"]),
+    ];
+    // 권한 대로 만든 뒤 같은 글은: 저절로(auto) · 한 번 고르면 배움(once) · 늘 물음(ask)
+    let (auto, once, ask) = (0, 1, 2);
+    for (brand, text, name, colour, then) in [
+        // 표에 코드만 있는 갤럭시의 새 색
+        ("samsung", "S26 256 민트", "SM-S942N_256G", "민트", once),
+        (
+            "samsung",
+            "갤럭시 S26 울트라 256G 네이비",
+            "SM-S948N_256G",
+            "네이비",
+            once,
+        ),
+        ("samsung", "A36 128 민트", "SM-A366N_128G", "민트", once),
+        // 있는 이름의 새 색. 색 뒤의 모르는 말(사람 이름)은 색이 아니에요
+        ("apple", "17프로 256 미스틱 실버", pro, "미스틱 실버", auto),
+        ("apple", "17프로 256 네이비 SKT", pro, "네이비", once),
+        ("apple", "17프로 256 네이비 김가상", pro, "네이비", ask),
+        // 표에 없는 기종 · 용량
+        (
+            "apple",
+            "아이폰 18 프로 256 실버",
+            "아이폰 18 프로 256G",
+            "실버",
+            auto,
+        ),
+        (
+            "apple",
+            "김가상 아이폰 18 프로 256 실버 창동",
+            "아이폰 18 프로 256G",
+            "실버",
+            ask,
+        ),
+        (
+            "apple",
+            "아이폰18프로 1T 딥블루",
+            "아이폰 18 프로 1T",
+            "딥 블루",
+            auto,
+        ),
+        ("apple", "UIP18PR-256 실버", "UIP18PR-256", "실버", auto),
+        ("apple", "uip18pr 512 실버 1", "UIP18PR-512", "실버", once),
+        ("apple", "UIP18PM1T 실버", "UIP18PM1T", "실버", auto),
+        (
+            "samsung",
+            "S27 울트라 512 블랙",
+            "S27 울트라 512G",
+            "블랙",
+            auto,
+        ),
+        ("samsung", "S26+ 256G 민트", "S26+ 256G", "민트", auto),
+        (
+            "samsung",
+            "SM-S952N 256 블랙",
+            "SM-S952N_256G",
+            "블랙",
+            auto,
+        ),
+        (
+            "samsung",
+            "SM-S952N_256G 갤럭시 S27 블랙",
+            "SM-S952N_256G",
+            "블랙",
+            auto,
+        ),
+        (
+            "samsung",
+            "SM-S942N_512G 블랙",
+            "SM-S942N_512G",
+            "블랙",
+            auto,
+        ),
+        (
+            "samsung",
+            "샤오미 14T 256 블랙",
+            "샤오미 14T 256G",
+            "블랙",
+            auto,
+        ),
+    ] {
+        let c = table(rows);
+        let f = find(&c, brand, text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        let got = f.suggest.map(|s| (s.model_name, s.colour));
+        assert_eq!(got, Some((name.into(), colour.into())), "{text:?}");
+        make(&c, name, colour);
+        let one = format!("{} {colour}", name.split('(').next().unwrap().trim());
+        let f = find(&c, brand, text);
+        assert_eq!(picked(&f), (then == auto).then(|| one.clone()), "{text:?}");
+        assert!(then == auto || cands(&f)[0] == one, "{text:?}");
+        assert_eq!(learns(&c, brand, text, &one), then != ask, "{text:?}");
+    }
+    let c = table(rows);
+    for (brand, text) in [
+        ("samsung", "S26 울트라 민트"),
+        ("samsung", "S27 울트라 256"),
+        ("samsung", "S27 울트라 256/512 블랙"),
+        ("samsung", "S27울트러 256 블랙"),
+        ("samsung", "S26 256 민트 울트라"),
+        ("samsung", "256 민트"),
+        // 번호와 갈래가 다르면 시트의 줄이 밀린 거예요
+        ("apple", "S27 울트라 256 블랙"),
+        ("samsung", "아이폰 18 프로 256 실버"),
+        ("apple", "S26 256 민트"),
+    ] {
+        assert_eq!(find(&c, brand, text).suggest, None, "{brand} {text:?}");
+    }
+}
+
+/// 표에 있는 모델을 새로 만들라고 하지 않아요. 네 글자 코드에 다른 말이 붙으면 이름이 안 맞아 찾은 것이 없는데, 권하려던 이름이 표의
+/// 모델이면 그 모델이 후보예요.
+#[test]
+fn a_model_in_the_table_is_never_suggested_as_new() {
+    let c = table(PHONES);
+    for text in ["S942 256 블랙 5G", "S942 256 블랙 울트라워치"] {
+        let f = find(&c, "samsung", text);
+        assert_eq!(picked(&f), None, "{text:?}");
+        assert_eq!(
+            cands(&f).first().map(String::as_str),
+            Some("SM-S942N_256G 블랙"),
+            "{text:?}"
+        );
+        assert!(f.suggest.is_none(), "{text:?}: {:?}", f.suggest);
+    }
+    // 그 모델의 새 색과 새 용량은 그대로 권해요
+    for (text, name, colour) in [
+        ("S942 256 네이비 5G", "SM-S942N_256G", "네이비"),
+        ("S942 1T 블랙 5G", "SM-S942N_1T", "블랙"),
+    ] {
+        let f = find(&c, "samsung", text);
+        let new = f.suggest.as_ref();
+        let new = new.map(|s| (s.model_name.as_str(), s.colour.as_str()));
+        assert_eq!(new, Some((name, colour)), "{text:?}");
+    }
+}
+
+/// 권한 이름이 글과 다른 기종을 말하면 안 돼요: `S27 U`를 S27로 만들면 울트라가 S27로 들어가요.
+#[test]
+fn a_suggested_name_says_the_same_model() {
+    let c = table(PHONES);
+    let name = |brand: &str, text: &str| find(&c, brand, text).suggest.map(|s| s.model_name);
+    for (brand, text, want) in [
+        // 띄어 쓴 갈래 · 세대
+        ("samsung", "S27 U 256 블랙", "S27 U 256G"),
+        ("samsung", "S27 + 256 블랙", "S27 + 256G"),
+        ("samsung", "S 27 울트라 256 블랙", "S 27 울트라 256G"),
+        ("samsung", "A 18 128 블랙", "A 18 128G"),
+        ("samsung", "폴드 9 U 256 블랙", "폴드 9 U 256G"),
+        ("samsung", "S27 F E 256 블랙", "S27 F E 256G"),
+        ("apple", "아이폰 18 E 128 블랙", "아이폰 18 E 128G"),
+        ("apple", "18 P 256 블랙", "18 P 256G"),
+        // 램 · 수량 · 등급은 이름이 아니에요
+        ("samsung", "S27 울트라 12/256 블랙", "S27 울트라 256G"),
+        ("samsung", "S27 울트라 256 블랙 1", "S27 울트라 256G"),
+        ("samsung", "S27 울트라 2대 256 블랙", "S27 울트라 256G"),
+        ("samsung", "S27 울트라 A급 256 블랙", "S27 울트라 256G"),
+        ("samsung", "S27 256 블랙 + 케이스", "S27 256G"),
+        ("samsung", "S27 256 + 케이스 블랙", "S27 256G"),
+        (
+            "samsung",
+            "S27 울트라 (S27 울트라) 256 블랙",
+            "S27 울트라 256G",
+        ),
+        // 용량
+        ("apple", "아이폰 18 프로 1테라 실버", "아이폰 18 프로 1T"),
+        ("apple", "17프맥 2 TB 실버", "17 프맥 2T"),
+        ("apple", "UIP18PR 2TB 실버", "UIP18PR-2T"),
+        ("samsung", "SM-S958N 2TB 블랙", "SM-S958N_2T"),
+        // 국내 코드는 N으로 끝나요
+        ("samsung", "S952 256 블랙", "SM-S952N_256G"),
+        ("samsung", "SM-S952N 256 블랙 울트라", "SM-S952N_256G"),
+        // 앞의 차례 번호
+        ("apple", "1. 아이폰18 256 블랙", "아이폰 18 256G"),
+        ("apple", "16 18프로 1T 블랙", "18 프로 1T"),
+        ("samsung", "7 플립9 256 핑크", "플립 9 256G"),
+        ("samsung", "7 폴드 9 256 핑크", "폴드 9 256G"),
+        ("samsung", "12 SM-S952N 256 블랙", "SM-S952N_256G"),
+        ("apple", "12 UIP18PR-256 실버", "UIP18PR-256"),
+        ("apple", "12 UIP18-256 블랙", "UIP18-256"),
+        ("apple", "IP18PR-256 실버", "IP18PR-256"),
+    ] {
+        assert_eq!(name(brand, text).as_deref(), Some(want), "{text:?}");
+    }
+    // 모델을 둘 적은 글, 색을 빼면 뜻이 달라지는 글
+    for (brand, text) in [
+        ("samsung", "A17 128 그레이 A18 128 블랙"),
+        ("apple", "S27 아이폰 18 256 블랙"),
+        ("apple", "18 블랙 P 256"),
+    ] {
+        assert_eq!(name(brand, text), None, "{text:?}");
+    }
+}
+
+/// 색까지 적힌 이름으로 이미 만든 모델(`S26 울트라 256 블랙` / 블랙)도 같은 글이면 저절로예요. 색만 다른 글은 아니에요.
+#[test]
+fn a_model_named_with_its_colour_is_found_by_its_own_text() {
+    for (brand, name, colour, other) in [
+        (
+            "samsung",
+            "S26 울트라 256 블랙",
+            "블랙",
+            "S26 울트라 256 화이트",
+        ),
+        (
+            "samsung",
+            "SM-S948N 256 블랙",
+            "블랙",
+            "SM-S948N 256 화이트",
+        ),
+        (
+            "samsung",
+            "SM-S948N_256G BLACK",
+            "블랙",
+            "S26 울트라 256 화이트",
+        ),
+        (
+            "apple",
+            "아이폰 18 프로 256 실버",
+            "실버",
+            "아이폰 18 프로 256 블랙",
+        ),
+        ("samsung", "플립8 256 네이비", "네이비", "플립8 256 핑크"),
+        ("apple", "UIP17PR-256 딥블루", "딥 블루", "UIP17PR-256 실버"),
+    ] {
+        let c = table(&[]);
+        make(&c, name, colour);
+        let one = format!("{name} {colour}");
+        let f = find(&c, brand, name);
+        assert_eq!(what(&f), (Some(one.clone()), Some("name")), "{name:?}");
+        assert!(learns(&c, brand, name, &one), "{name:?}");
+        let f = find(&c, brand, other);
+        assert_eq!(what(&f), (None, None), "{name:?}: {other:?}");
+        assert!(!learns(&c, brand, other, &one), "{name:?}: {other:?}");
+    }
+}

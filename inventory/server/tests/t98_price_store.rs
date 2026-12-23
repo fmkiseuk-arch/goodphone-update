@@ -58,11 +58,12 @@ fn field(e: &ApiError) -> String {
 
 #[test]
 fn schema_v8_tables_and_slips_price() {
-    assert_eq!(SCHEMA_VERSION, 8);
+    // 붙여넣기 입고에서 판 9(모델 글)가 됐어요. 단가표 표는 판 8 그대로예요.
+    assert!(SCHEMA_VERSION >= 8);
     assert_eq!(TRACKED_V8, ["price_tables", "price_conf"]);
     let ts = TestServer::start();
     ts.read(|c| {
-        assert_eq!(user_version(c), 8);
+        assert_eq!(user_version(c), SCHEMA_VERSION);
         assert_eq!(
             cols(c, "price_tables"),
             [
@@ -111,7 +112,7 @@ fn v7_db_migrates_to_v8() {
     )
     .unwrap();
     assert!(!cols(&conn, "slips").iter().any(|c| c == "price"));
-    schema::migrate(&mut conn).expect("판 8로 올리기");
+    schema::migrate_to(&mut conn, 8).expect("판 8로 올리기");
     assert_eq!(user_version(&conn), 8);
     assert!(cols(&conn, "slips").iter().any(|c| c == "price"));
     let n: i64 = conn

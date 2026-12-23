@@ -3,6 +3,7 @@
 
 use super::body::{self, UnitIn};
 use super::judge::{self, Judged, Verdict};
+use super::names::Finder;
 use crate::auth::key::{Key, Scope};
 use crate::error::{ApiError, Code};
 use crate::http::gate::GateRead;
@@ -54,8 +55,9 @@ pub async fn check(
         .db
         .read(move |c| {
             let mut judged = Vec::with_capacity(read_units.len());
+            let mut finder = Finder::new(now);
             for u in read_units {
-                let j = judge::judge(c, &u, person.test, true)?;
+                let j = judge::judge(c, &mut finder, &u, person.test, true)?;
                 judged.push((u, j));
             }
             let seen = work::stored(c, &person.name, now)?;

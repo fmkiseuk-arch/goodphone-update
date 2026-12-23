@@ -32,6 +32,8 @@ const WRONG_PIN: &str = "86420975";
 const COST: i64 = 7_777_777;
 const RELEASE_PRICE: i64 = 3_333_333;
 const PAYMENT: &str = "시험결제";
+/// 붙여 넣은 모델 글(붙여넣기 입고). 사람이 붙인 글 그대로라 무엇이 섞였을지 몰라서 앱에는 안 가요.
+const PASTED: &str = "시험붙인글 256 블랙";
 const INSTALL_A: &str = "00000000-0000-4000-8000-0000000017a1";
 const INSTALL_B: &str = "00000000-0000-4000-8000-0000000017b1";
 const INSTALL_C: &str = "00000000-0000-4000-8000-0000000017c1";
@@ -241,8 +243,15 @@ fn plant_unit_values(ts: &TestServer, batch_id: &str) {
             |r| r.get(0),
         )?;
         tx.execute(
-            "UPDATE units SET cost = ?1, cost_auto = 1, payment = ?2 WHERE unit_id = ?3",
-            params![COST, PAYMENT, unit_id],
+            "UPDATE units SET cost = ?1, cost_auto = 1, payment = ?2, via = 'paste', name_text = ?4,
+                 name_key = '시험붙인글256블랙' WHERE unit_id = ?3",
+            params![COST, PAYMENT, unit_id, PASTED],
+        )?;
+        tx.execute(
+            "INSERT INTO model_texts(key, text, model_id, by_name, by_gen, by_role, by_display, at)
+             SELECT name_key, name_text, model_id, '박시험', '', 'office', '박시험', ?2
+             FROM units WHERE unit_id = ?1",
+            params![unit_id, at],
         )?;
         tx.execute(
             "UPDATE batches SET payment = ?1, payment_own = 1 WHERE batch_id = ?2",
@@ -299,6 +308,8 @@ fn assert_planted(ts: &TestServer) {
         "SELECT COUNT(*) FROM model_names WHERE release_price = 3333333",
         "SELECT COUNT(*) FROM units WHERE cost = 7777777 AND cost_auto = 1 AND payment = '시험결제'",
         "SELECT COUNT(*) FROM batches WHERE payment = '시험결제' AND payment_own = 1",
+        "SELECT COUNT(*) FROM units u JOIN model_texts t ON t.key = u.name_key AND t.model_id = u.model_id
+         WHERE u.name_text = '시험붙인글 256 블랙'",
         "SELECT COUNT(*) FROM events WHERE kind = 'cost_set' AND unit_id IS NOT NULL",
         "SELECT COUNT(*) FROM events WHERE kind = 'payment_set' AND unit_id IS NOT NULL",
     ];
@@ -1152,7 +1163,7 @@ fn no_cost_or_payment_reaches_the_app() {
         assert!(v.is_object(), "{}: 본문이 JSON 객체가 아니에요", s.what);
         let hits = forbidden_keys_in(&v);
         assert!(hits.is_empty(), "{}: 앱에 가면 안 되는 칸 {hits:?}", s.what);
-        for needle in ["7777777", "3333333", PAYMENT] {
+        for needle in ["7777777", "3333333", PAYMENT, "시험붙인글"] {
             assert!(
                 !contains(&s.resp.body, needle.as_bytes()),
                 "{}: 본문에 앱에 가면 안 되는 값 {needle}",

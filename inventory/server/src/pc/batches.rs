@@ -3,6 +3,7 @@
 
 use super::gate::{pass, path_id, path_uuid, OfficeGet, OfficeWrite};
 use super::input;
+use super::naming::{forget_taught, remember_confirmed};
 use super::record::record;
 use super::view;
 use crate::clock::{kst_date, kst_day_start_ms};
@@ -31,7 +32,7 @@ pub async fn lists(_g: OfficeGet, State(st): State<St>) -> ApiResult {
     })))
 }
 
-fn active_places(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
+pub fn active_places(conn: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut stmt = conn.prepare(
         "SELECT place_id, name FROM places WHERE active = 1 AND deleted = 0 ORDER BY sort, name",
     )?;
@@ -169,6 +170,10 @@ pub async fn confirm(
                     cost_wait += 1;
                 }
             }
+            // 붙여 넣은 폰의 바코드와 글을 기억해 다음에는 저절로 맞게 해요(붙여넣기 입고 설계 3-8).
+            let confirmed = applied.moved.iter().chain(&applied.stamped_sold);
+            let confirmed = confirmed.copied().collect();
+            remember_confirmed(tx, &batch_id, &confirmed, &actor, now)?;
             let state: String = tx.query_row(
                 "SELECT state FROM batches WHERE batch_id = ?1",
                 [&batch_id],
@@ -258,6 +263,7 @@ pub async fn reject(
                 Some(&reason),
                 now,
             )?;
+            forget_taught(tx, &batch_id, &actor, now)?;
             view::batch_view(tx, &st2.cfg, &batch_id, &viewer, now)
         })
         .await?;
@@ -367,6 +373,7 @@ pub async fn remove(
                 Some(&reason),
                 now,
             )?;
+            forget_taught(tx, &batch_id, &actor, now)?;
             view::unit_json(tx, &st2.cfg, unit_id, now)?.ok_or_else(|| ApiError::of(Code::NotFound))
         })
         .await?;

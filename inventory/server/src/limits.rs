@@ -38,6 +38,15 @@ pub fn gateway_name_len(name: &str) -> usize {
 }
 /// 송장번호 글자 수.
 pub const TRACKING_MAX: usize = 40;
+/// 붙여 넣은 모델 글(`name_text`)의 글자 수(붙여넣기 입고 설계 3-4).
+pub const NAME_TEXT_MAX: usize = 120;
+/// PC [입고하기] 본문 4MB: 500줄의 글이 모두 한글이거나 사진 20장의 바코드가 가득이어도 들어가요.
+pub const INTAKE_BODY_MAX: usize = 4_194_304;
+/// [입고하기]에서 한 번에 묻는 사진 수와 사진 한 장의 바코드 수(붙여넣기 입고 설계 3-6).
+pub const INTAKE_PHOTOS_MAX: usize = 20;
+pub const INTAKE_BARCODES_MAX: usize = 200;
+/// [입고하기] 모델 찾기 답의 줄 수(붙여넣기 입고 설계 3-5).
+pub const INTAKE_MODELS_MAX: usize = 50;
 /// 돈(입고가·출고가)은 0부터 이 값까지의 정수(원)예요.
 pub const MONEY_MAX: i64 = 100_000_000;
 
