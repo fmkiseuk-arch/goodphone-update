@@ -1486,9 +1486,10 @@ export function putSeen(list, ask, answer) {
     row.seen = {
       verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
       candidates: a.model && a.how !== 'supplier' ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
-      by_supplier: Boolean(a.by_supplier), supplier_id: ask.body.rows[i].supplier_id,
-      // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요
-      late: byHand(m) && Boolean(a.model) && FROM_CODE.has(a.how) && !agrees(m, a) && (late || !sameModel({ model: old }, a)),
+      by_supplier: Boolean(a.by_supplier), told_by: a.told_by || null, supplier_id: ask.body.rows[i].supplier_id,
+      // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요. 같은 폰의 다른 폰클 이름은 바코드가 다르다고 한 것이 아니에요
+      late: byHand(m) && Boolean(a.model) && FROM_CODE.has(toldBy(a)) && (late || !sameModel({ model: old }, a))
+        && ![a.model, ...(a.how === 'supplier' ? a.candidates || [] : [])].some(model => agrees(m, { model })),
     };
     // 글을 보고 고른 모델은 상품 바코드가 붙거나 거래처가 바뀌어 묶음이 바뀌어도 그 번호의 것이에요. 상품 바코드를 보고 고른 것은 그 바코드의 것이라, 바코드가 바뀌면 안 따라가요
     const kept = [g, row.held].find(k => k && Object.hasOwn(list.picks, k) && (was === row.seen.group || !k.startsWith('gtin:')));
@@ -1510,6 +1511,8 @@ export function askAgain(list) {
 
 /** 서버가 글이 아니라 바코드로 찾은 모델(how). */
 const FROM_CODE = new Set(['gtin', 'label_key', 'code']);
+/** 어느 폰인지를 말한 것. 이름을 거래처가 정한 폰(how: supplier)은 told_by가 따로 말해요. */
+const toldBy = seen => (seen.how === 'supplier' ? seen.told_by : seen.how);
 const byHand = m => Boolean(m) && (m.from === 'row' || m.from === 'group');
 export const sameModel = (a, b) => Boolean(a && b && a.model && b.model) && a.model.model_id === b.model.model_id;
 /** 새로 만들기로 한 모델은 번호가 없어서 이름 · 색으로 봐요. */
@@ -1606,7 +1609,7 @@ export function pickRow(list, id, choice, scope) {
 export function forgettable(list, row) {
   const m = !row.send && row.look === 'ok' && canSend(row) ? modelOf(list, row) : null;
   if (!m || m.from !== 'auto') return null;
-  return { text: { kind: 'text', key: row.name }, gtin: { kind: 'gtin', key: row.gtin } }[row.seen.how] || null;
+  return { text: { kind: 'text', key: row.name }, gtin: { kind: 'gtin', key: row.gtin } }[toldBy(row.seen)] || null;
 }
 
 /**

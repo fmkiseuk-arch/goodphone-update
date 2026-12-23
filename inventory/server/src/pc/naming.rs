@@ -354,9 +354,24 @@ fn forget_key(
     Ok(())
 }
 
+/// 그 바코드가 같은 폰 · 같은 색의 다른 폰클 이름에 붙어 있는지. 바코드는 어느 폰의 어느 색인지만 말하고 이름은 거래처가 정해서(설계
+/// 3-2), 옮길 것도 물을 것도 없어요.
+fn on_same_phone(
+    conn: &Connection,
+    finder: &mut Finder,
+    (kind, key): &(String, String),
+    id: i64,
+) -> rusqlite::Result<bool> {
+    match bound_to(conn, kind, key)?.filter(|_| kind != TEXT) {
+        Some((on, _, _)) => finder.same_but_name(conn, on, id),
+        None => Ok(false),
+    }
+}
+
 /// 그 열쇠를 이 모델(`id`)에 새로 적을지. 다른 모델에 붙은 것은 사람이 [다음부터도]라고 했을 때(`again`)만 바꿔요.
 fn writes(
     conn: &Connection,
+    finder: &mut Finder,
     (kind, key): &(String, String),
     id: i64,
     again: bool,
@@ -366,7 +381,8 @@ fn writes(
         None => None,
     };
     // 글은 같은 모델이어도 새로 적어요: 앞서 기억한 뒤에 글과 똑같은 모델이 생겼어도 이 말이 더 새 말이에요
-    Ok(on.is_none_or(|on| again && (on != id || kind == TEXT)))
+    let moves = on.is_none_or(|on| again && (on != id || kind == TEXT));
+    Ok(moves && !on_same_phone(conn, finder, &(kind.clone(), key.clone()), id)?)
 }
 
 /// 모델을 모르는 줄에서 이 모델을 고르면 그 줄의 바코드 · 글(설계 3-4의 `group`)을 기억하는지: `Some(true)`면 고르기만 해도,
@@ -391,10 +407,13 @@ pub(super) fn keeps(
     if still || names::other_kind(model, ask.brand) {
         return Ok(None);
     }
-    if writes(conn, &first, id, false)? && u.keys_for(conn, finder, model)?.contains(&first) {
+    if writes(conn, finder, &first, id, false)?
+        && u.keys_for(conn, finder, model)?.contains(&first)
+    {
         return Ok(Some(true));
     }
-    let told = writes(conn, &first, id, true)? && u.keys_told(conn, finder, model)?.contains(&first);
+    let told = writes(conn, finder, &first, id, true)?
+        && u.keys_told(conn, finder, model)?.contains(&first);
     Ok(told.then_some(false))
 }
 
@@ -438,7 +457,7 @@ fn learn(
             {
                 continue;
             }
-            if writes(tx, &key, id, again)? {
+            if writes(tx, finder, &key, id, again)? {
                 bind_keys(tx, &[key], id, true, actor, now)?;
             }
         }
@@ -647,8 +666,9 @@ pub(crate) fn remember_picked(
     learn(tx, &mut Finder::new(now), &batch, picks, came, actor, now)
 }
 
-/// [확인]한 폰들에서 아직 아무 데도 안 붙은 열쇠와 글을 기억해요. 붙여넣기 입고로 온 폰 가운데 지금 다시 찾아도 그 모델이
-/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰, 거래처가 늘 넣던 이름으로 찾은 폰에서는 배우지 않아요.
+/// [확인]한 폰들에서 아직 아무 데도 안 붙은 열쇠와 글을 기억해요. 붙여넣기 입고로 온 폰 가운데 지금 다시 찾아도 그 폰 · 그 색이
+/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰에서는 배우지 않아요. 폰클 이름은 달라도 돼요: 바코드는 이름을
+/// 말하지 않고, 이름이 여럿인 폰의 글은 `keys_for`가 빼요.
 pub(crate) fn remember_confirmed(
     tx: &Transaction,
     batch_id: &str,
@@ -677,9 +697,11 @@ pub(crate) fn remember_confirmed(
             carrier: None,
         };
         let found = finder.resolve(tx, &ask)?;
-        let again = found.model.map(|m| m.model_id) == u.model_id;
-        if again && found.how != Some("supplier") {
-            picks.insert(u.unit_id, false);
+        let told = found.model.map(|m| m.model_id).or(found.phone);
+        if let (Some(told), Some(mine)) = (told, u.model_id) {
+            if told == mine || finder.same_but_name(tx, told, mine)? {
+                picks.insert(u.unit_id, false);
+            }
         }
     }
     learn(tx, &mut finder, &batch, &picks, came, actor, now)
@@ -698,7 +720,8 @@ pub(super) fn follow_supplier(
 ) -> Result<usize, ApiError> {
     let units = held(
         tx,
-        "batch_id = ?1 AND state = 'pending' AND deleted = 0 AND name_text IS NOT NULL",
+        "batch_id = ?1 AND state = 'pending' AND deleted = 0
+         AND (via IS NOT NULL OR name_text IS NOT NULL)",
         [batch_id],
     )?;
     let mut finder = Finder::new(now).apart_from(batch_id);
@@ -1066,7 +1089,13 @@ fn name_in(
         Some(model) => {
             let mut finder = Finder::new(now);
             let like = me.keys_like(tx, &mut finder, model)?;
-            (like, me.keys_for(tx, &mut finder, model)?)
+            let mut keys = Vec::new();
+            for key in me.keys_for(tx, &mut finder, model)? {
+                if !on_same_phone(tx, &mut finder, &key, model_id)? {
+                    keys.push(key);
+                }
+            }
+            (like, keys)
         }
         None => (Vec::new(), Vec::new()),
     };

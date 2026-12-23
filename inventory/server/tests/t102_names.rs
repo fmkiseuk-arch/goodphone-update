@@ -2477,13 +2477,13 @@ fn a_colour_missing_from_the_suppliers_name_is_suggested_there() {
         };
         look(&c, &ask)
     };
-    let orange = Some("아이폰 17 프로 256 오렌지");
-    let f = coded(1, orange);
-    assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), "UIP17PR-256 코스믹 오렌지"));
-    assert_eq!(f.suggest.map(|new| new.model_name).as_deref(), Some(name));
-    for (supplier, text) in [(1, None), (9, orange)] {
-        let want = by("UIP17PR-256 코스믹 오렌지", "recent");
-        assert_eq!(what(&coded(supplier, text)), want, "{supplier}");
+    for text in [None, Some("아이폰 17 프로 256 오렌지")] {
+        for (supplier, new) in [(1, Some(name)), (9, None)] {
+            let f = coded(supplier, text);
+            let orange = "UIP17PR-256 코스믹 오렌지";
+            assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), orange), "{text:?}");
+            assert_eq!(f.suggest.map(|new| new.model_name).as_deref(), new, "{text:?}");
+        }
     }
     // 바코드는 오렌지로 왔는데 글은 실버예요
     let f = coded(1, Some(SILVER));
@@ -2691,12 +2691,84 @@ fn the_same_text_that_came_as_two_phones_asks() {
     assert_eq!((what(&f), f.suggest), ((None, None), None));
 }
 
-/// 상품 바코드로 아는 폰도 글이 다 말하면 이름은 거래처의 것이에요. 바코드만 온 줄과 색을 안 적은 글은 지금 그대로예요.
+/// 상품 바코드는 어느 폰의 어느 색인지까지만 말해요. 이름이 여럿인 폰이면 이름은 글이, 글이 안 말하면 거래처가 정해요. 바코드에 처음 붙은
+/// 이름이 모든 거래처의 이름이 되면 안 돼요.
 #[test]
 fn a_barcode_tells_the_phone_and_the_supplier_the_name() {
     let c = twin_table();
+    add_colour(&c, "UIP17PR-256 (아이폰 17 프로 256G)", "가상 핑크");
     bind(&c, GTIN, UIP);
     stocked(&c, 1, AIP, 1);
+    stocked(&c, 2, AIP, 1);
+    stocked(&c, 2, UIP, 1);
+    let ask = |supplier: Option<i64>, text: Option<&str>| {
+        let ask = Ask {
+            supplier,
+            ..with_gtin(GTIN, text)
+        };
+        look(&c, &ask)
+    };
+    let short = Some("아이폰 17 프로");
+    for text in [None, Some(""), Some("실버"), short, Some("17P 256"), Some(SILVER)] {
+        let f = ask(Some(1), text);
+        assert_eq!((what(&f), cands(&f)), (by(AIP, "supplier"), vec![UIP.to_string()]), "{text:?}");
+        assert!(f.by_supplier, "{text:?}");
+        // 섞어 넣던 곳, 처음 오는 곳, 거래처를 모를 때는 그 색의 이름들 가운데 물어요
+        for supplier in [Some(2), Some(9), None] {
+            let f = ask(supplier, text);
+            assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{supplier:?} {text:?}");
+            assert_eq!(cands(&f)[..2], [UIP, AIP], "{supplier:?} {text:?}");
+        }
+    }
+    // 글이 이름까지 말하면 그 이름이에요
+    for supplier in [Some(1), Some(9), None] {
+        assert_eq!(what(&ask(supplier, Some(UIP))), by(UIP, "gtin"), "{supplier:?}");
+        assert_eq!(what(&ask(supplier, Some(AIP))), by(AIP, "name"), "{supplier:?}");
+    }
+    // 바코드는 실버인데 글은 딥 블루예요
+    let f = ask(Some(1), Some("아이폰 17 프로 256 딥블루"));
+    assert_eq!(what(&f), (None, None));
+    assert_eq!(cands(&f)[..2], [UIP, "AIP17PR-256 딥 블루"]);
+
+    // 그 거래처의 이름에 그 색이 아직 없어요
+    bind(&c, GTIN, "UIP17PR-256 가상 핑크");
+    for text in [None, short] {
+        let f = ask(Some(1), text);
+        assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{text:?}");
+        assert_eq!(cands(&f)[0], "UIP17PR-256 가상 핑크", "{text:?}");
+        let new = f.suggest.unwrap();
+        assert_eq!(new.model_name, "AIP17PR-256 (아이폰 17 프로 256G)", "{text:?}");
+        assert_eq!(new.colour, "가상 핑크", "{text:?}");
+    }
+
+    // 꼬리(`-NEW`)만 더 붙은 이름도 같아요. 거래처를 모르면 그 통신사의 이름이 앞이에요
+    bind(&c, GTIN, "SM-S948N_256G-NEW 블랙");
+    stocked(&c, 1, "SM-S948N_256G 화이트", 1);
+    came_from(&c, 3, "SM-S948N_256G 블랙", "carrier = 'KT', confirmed_at = 1000");
+    let ask = |supplier: i64, text: Option<&str>| {
+        let ask = Ask {
+            brand: "samsung",
+            supplier: Some(supplier),
+            carrier: Some("KT"),
+            ..with_gtin(GTIN, text)
+        };
+        look(&c, &ask)
+    };
+    for text in [None, Some("S26 울트라 256 블랙")] {
+        assert_eq!(what(&ask(1, text)), by("SM-S948N_256G 블랙", "supplier"), "{text:?}");
+        let f = ask(9, text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f)[..2], ["SM-S948N_256G 블랙", "SM-S948N_256G-NEW 블랙"], "{text:?}");
+    }
+}
+
+/// 아직 기억하지 않은 바코드가 두 거래처에서 다른 이름으로 들어왔어도, 어느 폰의 어느 색인지는 알아요.
+#[test]
+fn phones_with_the_same_barcode_tell_the_phone_not_the_name() {
+    let c = twin_table();
+    let boxed = format!("gtin = '{GTIN}', confirmed_at = 1000 + unit_id");
+    came_from(&c, 1, AIP, &boxed);
+    came_from(&c, 2, UIP, &boxed);
     let ask = |supplier: i64, text: Option<&str>| {
         let ask = Ask {
             supplier: Some(supplier),
@@ -2704,17 +2776,36 @@ fn a_barcode_tells_the_phone_and_the_supplier_the_name() {
         };
         look(&c, &ask)
     };
-    let f = ask(1, Some(SILVER));
-    assert_eq!((what(&f), cands(&f)), (by(AIP, "supplier"), vec![UIP.to_string()]));
-    let f = ask(9, Some(SILVER));
-    assert_eq!((what(&f), f.by_supplier), (by(UIP, "gtin"), true));
-    for text in [None, Some("아이폰 17 프로 256"), Some("UIP17PR-256 실버")] {
-        assert_eq!(what(&ask(1, text)), by(UIP, "gtin"), "{text:?}");
+    for text in [None, Some("아이폰 17 프로 256"), Some("실버")] {
+        for (supplier, name) in [(1, AIP), (2, UIP)] {
+            let f = ask(supplier, text);
+            assert_eq!((what(&f), f.by_supplier), (by(name, "supplier"), true), "{text:?}");
+        }
+        let f = ask(9, text);
+        assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{text:?}");
+        let mut two = cands(&f)[..2].to_vec();
+        two.sort();
+        assert_eq!(two, [AIP, UIP], "{text:?}");
     }
-    // 바코드는 실버인데 글은 딥 블루예요
-    let f = ask(1, Some("아이폰 17 프로 256 딥블루"));
-    assert_eq!(what(&f), (None, None));
-    assert_eq!(cands(&f)[..2], [UIP, "AIP17PR-256 딥 블루"]);
+    // 번호는 갤럭시예요. 이름을 물을 것이 아니라 줄이 밀린 거예요
+    let shifted = || {
+        let ask = Ask {
+            brand: "samsung",
+            supplier: Some(9),
+            ..with_gtin(GTIN, None)
+        };
+        let f = look(&c, &ask);
+        assert_eq!((what(&f), f.kind_warn), ((None, None), true), "{f:?}");
+    };
+    shifted();
+    // 같은 바코드가 다른 색으로도 왔으면 거래처를 알아도 물어요
+    came_from(&c, 1, "AIP17PR-256 딥 블루", &boxed);
+    for supplier in [1, 2, 9] {
+        assert_eq!(what(&ask(supplier, None)), (None, None), "{supplier}");
+    }
+    // 바코드를 기억한 뒤에도 갈래가 다르면 알려요
+    bind(&c, GTIN, AIP);
+    shifted();
 }
 
 /// 거래처로 모르면 묻되, 그 통신사로 늘 들어오던 이름이 맨 앞이에요. 통신사로 고르지는 않아요.

@@ -42,6 +42,12 @@
   "notes": ["이 거래처에서 늘 들어오던 이름이에요"]
  },
  {
+  "why": "상품 바코드만 온 폰도 이름은 그 거래처의 것이에요",
+  "row": {"brand": "apple", "number": "GPTEST0004", "name": null, "supplier_id": 1, "carrier": "KT", "raw": null, "format": null, "gtin": "8806097679431", "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0004", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "gtin:8806097679431", "model": {"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G"}, "how": "supplier", "by_supplier": true, "told_by": "gtin", "candidates": [{"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G"}], "suggest": null, "kind_warn": false, "split": null},
+  "notes": ["이 거래처에서 늘 들어오던 이름이에요"]
+ },
+ {
   "why": "글이 모델을 다 말해요",
   "row": {"brand": "apple", "number": "GPTEST0003", "name": "UIP17PR-256 실버", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
   "answer": {"number": "GPTEST0003", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:UIP17PR256실버", "model": {"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}, "how": "name", "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false, "split": {"model": "UIP17PR-256", "colour": "실버", "capacity": "256GB"}},

@@ -2512,6 +2512,12 @@ test('forgot: 기억한 글 · 상품 바코드로 정한 번호만 잊을 것�
     look(list, () => ({ model: how && S26, how }));
     assert.equal((L.forgettable(list, row) || { kind: null }).kind, want, how);
   }
+  // 이름은 거래처가 정했어도 어느 폰인지는 기억한 것이 말했어요. 그 기억이 틀렸을 수 있어요
+  for (const [told_by, key] of [['text', '퀀텀9 블루'], ['gtin', EAN]]) {
+    L.lookAll(list);
+    look(list, () => ({ model: S26, how: 'supplier', by_supplier: true, told_by }));
+    assert.deepEqual(L.forgettable(list, row), { kind: told_by, key });
+  }
   // 사람이 고른 모델 · 보는 중 · 못 넣는 번호 · 보낸 것
   const known = { model: S26, how: 'text' };
   L.lookAll(list);
@@ -2534,6 +2540,20 @@ const usual = r => (r.name !== CALLED ? {} : {
   1: { by_supplier: true, model: SILVER, how: 'supplier', candidates: [AIP] }, 2: { by_supplier: true, model: AIP, how: 'supplier', candidates: [SILVER] },
 }[r.supplier_id] || { by_supplier: true, candidates: [SILVER, AIP] });
 const modelsOf = list => list.rows.map(r => { const m = L.modelOf(list, r); return m && m.model.model_id; });
+
+test('usual: 고른 뒤에 찍은 상품 바코드가 다른 폰이라고 하면 말해요. 같은 폰의 다른 이름이면 말하지 않아요', () => {
+  const answers = { [SILVER.model_id]: '', [AIP.model_id]: '', [ORANGE.model_id]: `바코드로 찾은 모델은 달라요(${AIP.model_name} · 실버). 고른 모델이 맞나요?` };
+  for (const m of [SILVER, AIP, ORANGE]) {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 2 }, ENV);
+    shoot(list, APPLE1);
+    look(list);
+    L.pickRow(list, list.rows[0].id, { model: m }, 'row');
+    shoot(list, EAN);
+    look(list, () => ({ model: AIP, how: 'supplier', by_supplier: true, told_by: 'gtin', candidates: [SILVER] }));
+    assert.deepEqual([modelsOf(list), texts(list, APPLE1)], [[m.model_id], answers[m.model_id]]);
+  }
+});
 
 test('usual: 물을 때 그 줄의 거래처 · 통신사를 같이 보내요. 직접 적은 이름이 목록의 것이면 그 거래처예요', () => {
   const list = L.newList();

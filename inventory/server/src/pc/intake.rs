@@ -327,6 +327,10 @@ fn told(
             json!({"model": s.model, "colour": s.colour, "capacity": s.capacity})
         }),
     });
+    // 이름은 거래처가 정했어도 어느 폰인지는 기억한 바코드나 글이 말했어요. 그 기억을 잊을 수 있게 말해요
+    if let Some(kind) = found.told_by {
+        line["told_by"] = json!(kind);
+    }
     if let (Some(line), Value::Object(judged)) = (line.as_object_mut(), judge::line(u, &judged)) {
         line.extend(judged);
     }

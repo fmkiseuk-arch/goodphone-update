@@ -5406,8 +5406,8 @@ fn the_usual_name_of_the_supplier_on_every_road() {
     assert_eq!(numbers, [Some(aip), Some(uip), None, None, Some(aip)]);
 }
 
-/// 거래처로 고른 이름은 글도 바코드도 기억하지 않아요: 다른 거래처의 폰까지 그 이름이 돼요. 사람이 고른 이름도 그 글은 저절로
-/// 기억하지 않아요. 그 거래처의 이름은 재고가 된 폰이 말해 줘요.
+/// 이름이 여럿인 폰의 글은 기억하지 않아요: 다른 거래처의 폰까지 그 이름이 돼요. 사람이 고른 이름도 그 글은 저절로 기억하지 않아요. 바코드는
+/// 어느 폰의 어느 색인지만 말해서 [확인] 때 기억해요. 그 거래처의 이름은 재고가 된 폰이 말해 줘요.
 #[test]
 fn a_name_that_differs_by_supplier_is_not_remembered() {
     let ts = TestServer::start();
@@ -5420,7 +5420,8 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     ok(&put(&staff, &b));
     assert_eq!(model_of(&ts, "GPTEST0001"), Some(aip));
     assert_eq!(confirm(&office, &b).status, 200);
-    assert_eq!(memory(&ts), []);
+    let mut want = vec![kept(&format!("gtin:{GTIN}"), aip)];
+    assert_eq!(memory(&ts), want);
 
     // 처음 온 거래처는 물어요. 직원이 고른 이름은 [확인] 때 바코드만 기억해요
     let next = |n: usize| from(row(&format!("GPTEST000{n}"), CALLED), new);
@@ -5429,7 +5430,7 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     let b = from(parcel(&ts, vec![with(unit, "model_id", json!(uip))]), new);
     ok(&put(&staff, &b));
     assert_eq!(confirm(&office, &b).status, 200);
-    let mut want = vec![kept(&format!("gtin:{GTIN2}"), uip)];
+    want.insert(0, kept(&format!("gtin:{GTIN2}"), uip));
     assert_eq!(memory(&ts), want);
     // 그다음부터는 그 거래처의 이름이에요
     assert_eq!(found(&staff, &next(3)), (Some(uip), "supplier".into()));
@@ -5446,6 +5447,80 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     let ask = |supplier: i64| found(&staff, &from(row("GPTEST0009", CALLED), supplier));
     assert_eq!(ask(last), (Some(uip), "text".into()));
     assert_eq!(ask(seed::supplier_id(&ts, "시험거래처")), (Some(aip), "supplier".into()));
+}
+
+/// 상자의 바코드만 찍은 폰도 이름은 거래처의 것이에요. 바코드에 먼저 붙은 이름이 다른 거래처의 폰에 말없이 붙으면, 값이 틀리고 그 폰이 다시
+/// 그 거래처의 '늘 넣던 이름'을 흐려요.
+#[test]
+fn a_box_only_phone_follows_its_supplier() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let known = [kept(&format!("gtin:{GTIN}"), uip)];
+    let boxed = |number: &str| coded(line(number, ""), GTIN);
+    let seen = || {
+        for h in [&staff, &office] {
+            let of = |supplier: Value| ask(h, &from(boxed("GPTEST0009"), supplier));
+            for (supplier, model) in [(old, aip), (two, uip)] {
+                let v = of(json!(supplier));
+                assert_eq!((&v["model"]["model_id"], &v["how"]), (&json!(model), &json!("supplier")));
+                assert_eq!(v["by_supplier"], true);
+                assert_eq!(v["told_by"], "gtin", "폰은 기억한 바코드가 말했어요");
+            }
+            for supplier in [json!(new), Value::Null] {
+                let v = of(supplier);
+                assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)), "{v}");
+                let ids = v["candidates"].as_array().unwrap().iter().map(|m| &m["model_id"]);
+                assert_eq!(ids.collect::<Vec<_>>(), [&json!(uip), &json!(aip)]);
+            }
+        }
+        assert_eq!(memory(&ts), known);
+    };
+    // 글과 같이 온 바코드를 먼저 한 거래처에서 배웠어요
+    let b = from(parcel(&ts, vec![coded(line("GPTEST0001", CALLED), GTIN)]), two);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    seen();
+    // 다른 거래처의 것도 [확인]했어요. 바코드의 주인은 그대로이고 두 곳 다 저절로예요
+    let b = from(parcel(&ts, vec![boxed("GPTEST0002")]), old);
+    ok(&put(&staff, &b));
+    assert_eq!(model_of(&ts, "GPTEST0002"), Some(aip));
+    assert_eq!(confirm(&office, &b).status, 200);
+    seen();
+    // 처음 오는 곳의 폰은 사람이 골라요. 바코드의 주인과 다른 이름이어도 묻지 않고 그 폰에만 붙어요
+    let b = from(parcel(&ts, vec![boxed("GPTEST0003"), line("GPTEST0004", "")]), new);
+    ok(&put(&staff, &b));
+    assert_eq!(model_of(&ts, "GPTEST0003"), None);
+    let v = ok(&name_unit(&ts, &office, "GPTEST0003", aip, false));
+    assert_eq!((&v["model_id"], &v["saved_keys"]), (&json!(aip), &json!([])));
+    assert_eq!(memory(&ts), known);
+    let v = ok(&name_unit(&ts, &office, "GPTEST0003", uip, false));
+    assert_eq!(v["saved_keys"], json!([{"kind": "gtin", "key": GTIN}]));
+    // 다른 색이면 지금처럼 물어요
+    let r = name_unit(&ts, &office, "GPTEST0003", pro(&ts).1, false);
+    assert_eq!((r.status, memory(&ts)), (409, known.to_vec()));
+}
+
+/// 거래처를 바로잡으면 바코드만 온 폰의 이름도 따라가요.
+#[test]
+fn a_box_only_phone_follows_the_corrected_supplier() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    seed::model_key(&ts, "gtin", GTIN, uip);
+    let office = ts.pc_office("박시험");
+    let b = from(desk(&ts, vec![coded(line("GPTEST0001", ""), GTIN)]), old);
+    ok(&put(&office, &b));
+    assert_eq!(model_of(&ts, "GPTEST0001"), Some(aip));
+    let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
+    for (supplier, model) in [(two, Some(uip)), (new, None), (old, Some(aip))] {
+        let r = office.patch(&path, &json!({"supplier_id": supplier}));
+        assert_eq!((r.status, &r.json()["names_moved"]), (200, &json!(1)));
+        assert_eq!(model_of(&ts, "GPTEST0001"), model);
+    }
 }
 
 /// 개통실이 [확인] 전에 묶음의 거래처를 바로잡으면 거래처로 정한 이름도 새 거래처의 것이 돼요. 새 거래처로 모르면 비워서 물어요. 사람이
