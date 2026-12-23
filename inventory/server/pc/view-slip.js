@@ -9,7 +9,7 @@ import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './fo
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 import { sumLines, paidOf } from './price-box.js';
-import { hearCustomer, hearSerial, splitClear, splitNote } from './slip-paste.js';
+import { grownOk, hearCustomer, hearSerial, splitClear, splitNote } from './slip-paste.js';
 import { slipListWord, shouldLogout } from './logic.js';
 
 const IDLE_MS = 30 * 60_000;
@@ -1044,6 +1044,7 @@ async function submit() {
     }
     if (pick !== 'keep') return;
   }
+  if (!(await grownOk(body.cust)) || gen !== SL.gen || SL.busy) return;
   // 판매 ③ 설계 5-6: 인쇄한 값과 지금 값이 다르면 묻고(인쇄 때 빈칸이 채워진 것은 빼요), 인쇄 값을 붙여요.
   // 인쇄 값을 만드는 동안(느린 서버면 몇 초) [접수]를 잠그고 한 줄로 알려요(눌렸는지 알 수 있게, 전체 점검 SLIP-3).
   const onGo = !!cur.act && cur.act.contains(document.activeElement);

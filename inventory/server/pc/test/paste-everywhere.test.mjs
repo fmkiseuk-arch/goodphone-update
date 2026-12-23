@@ -622,11 +622,15 @@ test('원가 붙여넣기: 못 읽은 줄은 까닭이 같으면 이어서 한 �
 // ───────── PX-5 손님 글 나눠 넣기 ─────────
 
 const NONE = { kind: '개인', name: '', phone: '', rrn: '', addr: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', bank: '', account: '', holder: '', serial: '', usim: '', today: '2026-12-23' };
-/** 지금 접수 칸이 now일 때 at 칸에 붙인 글의 셈. 대리인 칸은 미성년자 · 법인일 때만 있어요. max: 칸에 들어가는 글자 수. */
-const plan = (text, now = {}, at = 'name', max = 200) => {
+/** 지금 접수 칸이 now일 때 at 칸에 붙인 글의 셈. 대리인 칸은 미성년자 · 법인일 때만 있어요. max: 칸에 들어가는 글자 수, over: 그 칸을 통째로 골라 덮어 붙였어요. */
+const plan = (text, now = {}, at = 'name', max = 200, over = false) => {
   const all = { ...NONE, ...now };
-  return E.customerPlan(text, at, all, key => (key.startsWith('agent') && all.kind === '개인' ? 0 : max));
+  return E.customerPlan(text, at, all, key => (key.startsWith('agent') && all.kind === '개인' ? 0 : max), over);
 };
+/** 넣은 칸과 값(차례는 안 봐요). */
+const putsOf = (...args) => Object.fromEntries(plan(...args).puts);
+const MINOR = { kind: '미성년자' };
+const CORP = { kind: '법인' };
 const KIM = '이름: 김가상\n연락처: 010-1234-5678\n주민번호: 900101-1234567\n주소: 서울 가상구 가상로 1 101동 202호';
 const KIM_PUTS = [['name', '김가상'], ['phone', '010-1234-5678'], ['rrn', '900101-1234567'], ['addr', '서울 가상구 가상로 1 101동 202호']];
 
@@ -649,13 +653,65 @@ test('손님 글: 이미 적힌 칸은 안 바꾸고 말해요. 못 넣은 글�
   assert.ok(long.length < 330 && long.endsWith('…'), long);
 });
 
-test('손님 글: 적힌 손님과 다른 사람의 글 같으면 되돌리라고 알려요', () => {
-  const other = what => `${what} 적힌 것과 달라요. 다른 손님의 글이면 [되돌리기]를 눌러 주세요`;
-  assert.deepEqual(plan(KIM, { name: '이가상' }).lines.slice(0, 2), ['전화 · 주민번호 · 주소를 나눠 넣었어요', other('이름이')]);
-  assert.deepEqual(plan(KIM, { phone: '010-9876-5432' }).lines[1], other('전화가'));
-  assert.deepEqual(plan(KIM, { name: '김가상', phone: '010-9876-5432' }).lines[1], '이름 · 전화는 이미 적혀 있어서 그대로 뒀어요', '이름이 같으면 같은 손님이에요');
-  // 넣은 것이 없으면 되돌릴 것도 없어요
-  assert.ok(!plan('이가상 010-9876-5432', { name: '김가상', phone: '010-1234-5678' }).lines.join().includes('되돌리기'));
+/** 다른 손님의 글이라 하나도 안 넣었어요. */
+const DIFF = what => `적힌 손님과 ${what} 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요`;
+const stranger = (what, ...more) => ({ puts: [], lines: [DIFF(what), ...more] });
+const MAYBE_AGENT = '대리인의 글이면 대리인 칸에 붙여 주세요';
+
+test('손님 글: 적힌 손님과 다른 사람의 글이면 빈 칸에도 안 넣고, 새 손님이면 칸을 비우라고 해요', () => {
+  assert.deepEqual(plan(KIM, { name: '이가상' }), stranger('이름이'));
+  assert.deepEqual(plan(`${KIM}\n가상은행 110-123-456789 김가상`, { name: '이가상' }, 'account'), stranger('이름이'), '계좌만 들어가도 섞여요');
+  assert.deepEqual(plan(`${KIM}\n대리인: 박가상(부) 010-2345-6789`, { ...MINOR, name: '이가상' }, 'agent'), stranger('이름이'), '다른 손님의 대리인이에요');
+  // 이름을 한쪽에만 적었으면 주민번호, 그것도 없으면 전화를 견줘요
+  assert.deepEqual(plan(KIM, { rrn: '800101-1234567', phone: '010-1234-5678' }), stranger('주민번호가'));
+  assert.deepEqual(plan(KIM, { phone: '010-9876-5432' }), stranger('전화가'));
+  assert.deepEqual(putsOf(KIM, { rrn: '9001011234567', phone: '010-9876-5432' }), { name: '김가상', addr: KIM_PUTS[3][1] }, '주민번호가 같으면 같은 사람이에요');
+  // 이름이 같아도 주민번호가 다르면 다른 사람이에요. 전화는 둘일 수 있어요
+  assert.deepEqual(plan(KIM, { name: '김가상', rrn: '800101-1234567' }), stranger('주민번호가'));
+  // 부모나 대표의 글을 손님 칸에 붙인 것일 수도 있어요
+  for (const now of [MINOR, CORP]) assert.deepEqual(plan('김가상 010-1234-5678', { ...now, name: '이가상' }), stranger('이름이', MAYBE_AGENT));
+  assert.deepEqual(plan(KIM, { name: '김가상', phone: '010-9876-5432' }).lines, ['주민번호 · 주소를 나눠 넣었어요', '이름 · 전화는 이미 적혀 있어서 그대로 뒀어요']);
+  // 덜 적은 주민번호는 견줄 수 없어요. 견줄 것이 하나도 없으면 같은 손님의 글이에요
+  assert.deepEqual(putsOf(KIM, { rrn: '9001' }), { name: '김가상', phone: '010-1234-5678', addr: KIM_PUTS[3][1] });
+  assert.deepEqual(Object.keys(putsOf('010-1234-5678\n서울 가상구 가상로 1 101동 202호', { name: '이가상' })), ['phone', 'addr']);
+});
+
+test('손님 글: 같은 사람 · 같은 회사를 다르게 적은 이름은 같은 손님이에요', () => {
+  for (const name of [' 김 가상 ', '김가상님', '김가상 고객님', '김가상 고객', '김가상씨']) assert.deepEqual(putsOf(KIM, { name }), Object.fromEntries(KIM_PUTS.slice(1)), name);
+  for (const name of ['(주)가상상사', '㈜가상상사', '가상상사', '가상상사 (주)']) assert.deepEqual(putsOf('상호: 주식회사 가상상사\n법인번호: 110111-1234567', { ...CORP, name }), { rrn: '110111-1234567' }, name);
+  assert.deepEqual(putsOf('이름: Kim Ga Sang\n연락처: 010-1234-5678', { name: 'KIM GA SANG' }), { phone: '010-1234-5678' });
+  assert.deepEqual(plan('상호: 주식회사 가상상사\n법인번호: 110111-1234567', { ...CORP, name: '(주)가상물산' }), stranger('이름이', MAYBE_AGENT));
+  assert.deepEqual(plan('상호: 가상상사\n법인번호: 110111-1234567', { ...CORP, name: '가상상사', rrn: '110111-7654321' }), stranger('법인번호가', MAYBE_AGENT));
+});
+
+test('손님 글: 칸을 통째로 골라 덮어 붙이면 그 칸은 빈 칸이에요. 남은 칸이 앞 손님 것이면 섞지 않아요', () => {
+  assert.deepEqual(plan(KIM, { name: '이가상' }, 'name', 200, true), plan(KIM));
+  assert.deepEqual(plan(KIM, { name: '김가산', phone: '010-1234-5678', rrn: '900101-1234567', addr: KIM_PUTS[3][1] }, 'name', 200, true).puts, [['name', '김가상']], '잘못 적은 이름만 고쳐요');
+  for (const left of [{ phone: '010-9876-5432' }, { rrn: '800101-1234567' }, { addr: '대전 가상구 1' }, { account: '1' }, { ...CORP, agent: '박가상' }]) {
+    const { puts, lines } = plan(KIM, { name: '이가상', ...left }, 'name', 200, true);
+    assert.deepEqual([puts, lines[0].slice(0, 6)], [[], '적힌 손님과'], JSON.stringify(left));
+  }
+  assert.deepEqual(plan(KIM, { name: '이가상', phone: '010-9876-5432' }, 'phone', 200, true), stranger('이름이'));
+  assert.deepEqual(putsOf(KIM, { name: '김가상', phone: '010-9876-5432' }, 'phone', 200, true).phone, '010-1234-5678');
+  // 글에 없는 칸을 골랐으면 고른 것은 그대로예요
+  assert.deepEqual(plan('010-1234-5678\n서울 가상구 가상로 1 101동 202호', { name: '이가상' }, 'name', 200, true).puts.map(([k]) => k), ['phone', 'addr']);
+  // 계좌 묶음도 나머지가 같을 때만 바꿔요
+  const typed = { bank: '국민', account: '1', holder: '김가상' };
+  assert.deepEqual(putsOf('국민은행 110-123-456789 김가상', typed, 'account', 200, true), { account: '110-123-456789' });
+  assert.deepEqual(putsOf('신한은행 110-123-456789 김가상', typed, 'account', 200, true), {});
+  assert.deepEqual(putsOf('국민은행 110-123-456789', typed, 'account', 200, true), {}, '예금주가 누구인지 몰라요');
+});
+
+test('손님 글: 받는 사람은 손님이 아니에요. 적힌 손님과 같은 사람이거나 손님이 따로 없을 때만 써요', () => {
+  const home = '서울 가상구 가상로 1 101동 202호';
+  for (const text of [`받는분 이시험 010-9876-5432\n${home}`, `받는 분: 이시험\n연락처: 010-9876-5432\n주소: ${home}`, `수령인 이시험\n전화 010-9876-5432\n주소 ${home}`]) {
+    const only = { puts: [['addr', home]], lines: ['주소를 넣었어요', '이 글은 못 넣었어요: 받는 사람 이시험, 전화 010-9876-5432'] };
+    assert.deepEqual(plan(text, { name: '김가상' }, 'addr'), only);
+    assert.deepEqual(plan(text, { name: '김가상' }, 'phone'), only);
+    assert.deepEqual(plan(text, {}, 'addr'), only, '주소 칸에 붙였으면 누가 받는지 적은 글이에요');
+    assert.deepEqual(putsOf(text, { name: '이시험' }, 'addr'), { phone: '010-9876-5432', addr: home });
+    assert.deepEqual(putsOf(text), { name: '이시험', phone: '010-9876-5432', addr: home });
+  }
 });
 
 test('손님 글: 구분은 마음대로 안 바꿔요. 대리인 글이 왔는데 대리인 칸이 없으면 알리기만 해요', () => {
@@ -678,22 +734,80 @@ test('손님 글: 구분은 마음대로 안 바꿔요. 대리인 글이 왔는�
   assert.deepEqual(plan(KIM, { kind: '법인' }).lines.slice(1), ['이 글은 못 넣었어요: 주민번호 900101-1234567', '구분이 법인이라 주민번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요']);
 });
 
+test('손님 글: 법인번호라고 적은 번호는 대표 이름 뒤에 있어도 법인번호 칸이에요', () => {
+  const all = { name: '가상상사(주)', phone: '010-1234-5678', rrn: '110111-1234567', agent: '김가상' };
+  for (const text of [
+    '상호: 가상상사(주)\n대표자: 김가상\n법인등록번호: 110111-1234567\n연락처: 010-1234-5678',
+    '상호: 가상상사(주)\n대표자 김가상\n법인 등록 번호 1101111234567\n연락처 010-1234-5678',
+    '상호: 가상상사(주)\n대표자: 김가상\n법인번호\n110111-1234567\n연락처: 010-1234-5678',
+    '상호\t대표자\t법인번호\t연락처\n가상상사(주)\t김가상\t110111-1234567\t010-1234-5678',
+    '상호\t가상상사(주)\n대표자\t김가상\n법인번호\t110111-1234567\n연락처\t010-1234-5678',
+  ]) for (const at of ['name', 'agent']) assert.deepEqual(putsOf(text, CORP, at), all, text);
+  const boss = '상호: 가상상사(주)\n대표이사: 김가상\n주민번호: 800101-1234567\n법인번호: 110111-1234567';
+  assert.deepEqual(putsOf(boss, CORP), { name: '가상상사(주)', rrn: '110111-1234567', agent: '김가상', agent_rrn: '800101-1234567' });
+  assert.deepEqual(putsOf('가상법인\n대표자: 김가상\n110111-1234567', CORP), { rrn: '110111-1234567', agent: '김가상' }, '이름표가 없어도 사람의 주민번호일 수 없어요');
+  assert.deepEqual(putsOf('상호: 가상상사\n대표자: 김가상\n대표자 주민번호: 801301-1234567', CORP), { name: '가상상사', agent: '김가상', agent_rrn: '801301-1234567' }, '잘못 적은 주민번호도 법인번호는 아니에요');
+  assert.deepEqual(putsOf('김가상\n법인번호: 110111-1234567', { ...CORP, agent: '김가상' }), { name: '김가상', rrn: '110111-1234567' }, '대표의 이름과 같이 적어도 대표의 주민번호는 아니에요');
+  // 개인이면 법인번호는 안 넣고, 주민번호가 따로 있으면 그것을 넣어요
+  for (const text of ['김가상\n법인번호: 110111-1234567', '김가상 법인번호 110111-1234567']) assert.deepEqual(plan(text), { puts: [['name', '김가상']], lines: ['이름을 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567', '구분이 개인이라 법인번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요'] }, text);
+  const both = '이름: 김가상\n법인번호: 110111-1234567\n주민번호: 900101-1234567';
+  assert.deepEqual(plan(both), { puts: [['name', '김가상'], ['rrn', '900101-1234567']], lines: ['이름 · 주민번호를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567', '구분이 개인이라 법인번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요'] });
+  assert.deepEqual(plan(both, CORP).lines.slice(1), ['이 글은 못 넣었어요: 주민번호: 900101-1234567']);
+  // 값이 없거나 주민번호와 같이 적은 이름표는 법인이라는 말이 아니에요
+  for (const label of ['법인번호:\n주민번호:', '법인번호: 없음\n주민번호:', '주민번호(법인번호):', '주민/법인번호:', '주민등록번호 · 법인등록번호:']) {
+    const { puts, lines } = plan(`이름: 김가상\n${label} 900101-1234567`);
+    assert.deepEqual([Object.fromEntries(puts).rrn, lines.join().includes('구분을')], ['900101-1234567', false], label);
+  }
+});
+
+test('손님 글: 구분이 법인이면 사람의 주민번호는 법인번호 칸에 안 넣어요. 대리인 칸에 붙인 글은 대표의 것이에요', () => {
+  const boss = '이시험 010-9876-5432 800101-2234567';
+  const his = { agent: '이시험', agent_phone: '010-9876-5432', agent_rrn: '800101-2234567' };
+  for (const now of [CORP, { ...CORP, name: '가상상사', phone: '02-123-4567', rrn: '110111-1234567' }]) for (const at of ['agent', 'agent_rel', 'agent_phone', 'agent_rrn']) assert.deepEqual(putsOf(boss, now, at), his);
+  assert.deepEqual(plan('010-9876-5432 800101-2234567', CORP), {
+    puts: [['phone', '010-9876-5432']], lines: ['전화를 넣었어요', '이 글은 못 넣었어요: 주민번호 800101-2234567', '구분이 법인이라 주민번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요'],
+  });
+});
+
 test('손님 글: 대리인 칸에 붙인 다른 사람의 글은 대리인 것이에요', () => {
   const kid = { kind: '미성년자', name: '이가상', phone: '010-1234-5678', rrn: '100101-3234567' };
   const dad = '김가상 010-1234-5678 800101-1234567';
   const agent = [['agent', '김가상'], ['agent_phone', '010-1234-5678'], ['agent_rrn', '800101-1234567']];
   assert.deepEqual(plan(dad, kid, 'agent'), { puts: agent, lines: ['대리인 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요'] });
   assert.deepEqual(plan(dad, { ...kid, name: '', phone: '' }, 'agent_phone').puts, agent, '주민번호가 달라요');
-  assert.deepEqual(plan('이름: 박가상\n대리인: 김가상(부) 010-9876-5432', kid, 'agent').puts, [['agent', '김가상'], ['agent_rel', '부'], ['agent_phone', '010-9876-5432']], '대리인이라고 적혀 있으면 그대로예요');
+  assert.deepEqual(plan('이름: 이가상\n대리인: 김가상(부) 010-9876-5432', kid, 'agent').puts, [['agent', '김가상'], ['agent_rel', '부'], ['agent_phone', '010-9876-5432']], '대리인이라고 적혀 있으면 그대로예요');
   assert.deepEqual(plan('김가상 010-9876-5432', kid, 'agent').puts, [['agent', '김가상'], ['agent_phone', '010-9876-5432']], '주민번호가 없어도 이름이 달라요');
   // 부모의 글을 먼저 붙여도 돼요: 어른의 주민번호는 미성년자의 것이 아니에요. 법인번호는 나이가 아니에요
   assert.deepEqual(plan(dad, { kind: '미성년자' }, 'agent').puts, agent);
   assert.deepEqual(plan('법인명: 가상법인\n법인번호: 110111-1234567', { kind: '법인' }, 'agent').puts, [['name', '가상법인'], ['rrn', '110111-1234567']]);
-  // 손님 칸에 붙였거나, 손님과 같은 사람이거나, 누구 것인지 모르면(손님을 아직 안 적었어요) 손님의 글이에요
-  assert.deepEqual(plan(dad, kid, 'name').puts, []);
+  // 손님을 아직 안 적었고 주민번호가 없어도 대리인 칸에 붙인 글은 대리인 것이에요. 이름 곁의 모 · 부는 관계예요
+  assert.deepEqual(plan('김가상 010-9876-5432', MINOR, 'agent').puts, [['agent', '김가상'], ['agent_phone', '010-9876-5432']]);
+  assert.deepEqual(plan('이름: 김가상\n연락처: 010-9876-5432', MINOR, 'agent_phone').puts, [['agent', '김가상'], ['agent_phone', '010-9876-5432']]);
+  for (const [text, rel] of [['김가상 모 010-9876-5432', '모'], ['김가상 엄마 010-9876-5432', '엄마'], ['김가상 부, 010-9876-5432', '부'], ['이름: 김가상 부\n연락처: 010-9876-5432', '부'], ['김가상 아버지\n010-9876-5432', '아버지'], ['김가상(모) 010-9876-5432', '모'], ['모 김가상 010-9876-5432', '모']]) {
+    for (const now of [MINOR, kid]) assert.deepEqual(putsOf(text, now, 'agent'), { agent: '김가상', agent_rel: rel, agent_phone: '010-9876-5432' }, text);
+  }
+  assert.deepEqual(putsOf('이가상 모 010-9876-5432', kid, 'agent'), { agent_phone: '010-9876-5432' }, '적힌 손님의 어머니예요');
+  assert.deepEqual(putsOf('관계 모\n이름 김가상\n연락처 010-9876-5432', MINOR, 'agent'), { agent: '김가상', agent_rel: '모', agent_phone: '010-9876-5432' });
+  for (const at of ['agent', 'name']) for (const [text, more] of [['김가상 800101-2234567 모', {}], ['김가상 800101-2234567 010-9876-5432 모', { agent_phone: '010-9876-5432' }]]) {
+    assert.deepEqual(putsOf(text, MINOR, at), { agent: '김가상', agent_rel: '모', agent_rrn: '800101-2234567', ...more }, `${at} ${text}`);
+  }
+  assert.deepEqual(putsOf('이시험\n대리인 주민번호 800101-2234567\n관계 모', MINOR, 'agent'), { name: '이시험', agent_rel: '모', agent_rrn: '800101-2234567' });
+  assert.deepEqual(putsOf('이시험 010-1111-2222 / 김가상 800101-2234567 010-9876-5432 모', MINOR), { name: '이시험', phone: '010-1111-2222', agent: '김가상', agent_rel: '모', agent_phone: '010-9876-5432', agent_rrn: '800101-2234567' });
+  // 관계를 끝에 적어도요. 손님 칸에 붙이면 '김가상 손님, 어머니 전화'예요
+  for (const typed of [MINOR, { ...MINOR, name: '이시험' }]) assert.deepEqual(putsOf('김가상 010-9876-5432 모', typed, 'agent'), { agent: '김가상', agent_rel: '모', agent_phone: '010-9876-5432' });
+  assert.deepEqual(putsOf('김가상 010-9876-5432 모', MINOR), { name: '김가상', agent_rel: '모', agent_phone: '010-9876-5432' });
+  assert.deepEqual(putsOf('이시험 010-9876-5432 모', { ...MINOR, name: '이시험' }, 'agent'), { agent_rel: '모', agent_phone: '010-9876-5432' });
+  for (const text of ['보호자 모 010-9876-5432 김가상', '보호자(모) 010-9876-5432 김가상']) assert.deepEqual(putsOf(text, MINOR, 'agent'), { agent: '김가상', agent_rel: '모', agent_phone: '010-9876-5432' }, text);
+  // 손님 것이라고 적혀 있거나, 어린 사람의 주민번호가 있거나, 적힌 손님과 같은 사람이면 손님의 글이에요
+  for (const text of ['고객명: 이가상\n연락처: 010-1234-5678', '[가입자]\n이가상 010-1234-5678', '명의자 이가상 010-1234-5678', '이가상 010-1234-5678 100101-3234567']) assert.deepEqual(plan(text, MINOR, 'agent').puts.slice(0, 2), [['name', '이가상'], ['phone', '010-1234-5678']], text);
+  for (const text of ['이가상 010-1234-5678\n일련번호 GPTEST0001', '이가상 010-1234-5678\n유심 eSIM']) assert.deepEqual(plan(text, MINOR, 'agent').puts.slice(0, 2), [['name', '이가상'], ['phone', '010-1234-5678']], '폰의 글은 손님이 써요');
+  // 대화방에서 붙인 글의 보낸 사람(시험 손님)은 이름표가 아니에요. 대리인 칸에 붙인 어른의 글은 고객명이라고 적혀 있어도 대리인 것이에요
+  const his = { agent: '김가상', agent_phone: '010-9876-5432', agent_rrn: '800101-1234567' };
+  for (const text of ['[시험 손님] [오후 3:12] 김가상\n800101-1234567\n010-9876-5432', '2026년 12월 23일 오후 3:12, 시험 손님 : 김가상\n800101-1234567\n010-9876-5432', '고객명: 김가상\n주민번호: 800101-1234567\n연락처: 010-9876-5432']) {
+    for (const now of [MINOR, CORP]) assert.deepEqual(putsOf(text, now, 'agent'), his, text);
+  }
   assert.deepEqual(plan('이가상 010-1234-5678 100101-3234567', kid, 'agent').puts, []);
-  for (const who of ['이가상 010-1234-5678 100101-3234567', '이가상 010-1234-5678']) assert.deepEqual(plan(who, { kind: '미성년자' }, 'agent').puts.slice(0, 2), [['name', '이가상'], ['phone', '010-1234-5678']], who);
-  assert.deepEqual(plan(dad, { kind: '미성년자' }, 'name').puts.map(([k]) => k), ['name', 'phone', 'rrn']);
+  assert.deepEqual(plan('이가상\n010-1234-5678\n서울 가상구 가상로 1 101동 202호', kid, 'agent').puts.map(([k]) => k), ['addr']);
   // 대리인 이름 아래에 적힌 주민번호여도 어린 사람의 것이면 손님 것이에요
   const under = rrn => `이름: 이가상\n대리인: 김가상\n주민번호: ${rrn}`;
   assert.deepEqual(plan(under('100101-3234567'), { kind: '미성년자' }).puts, [['name', '이가상'], ['rrn', '100101-3234567'], ['agent', '김가상']]);
@@ -701,12 +815,70 @@ test('손님 글: 대리인 칸에 붙인 다른 사람의 글은 대리인 것�
   assert.deepEqual(plan(`${under('100101-3234567')}\n손님 주민번호: 110101-3234567`, { kind: '미성년자' }).puts.filter(([k]) => k.endsWith('rrn')), [['rrn', '110101-3234567'], ['agent_rrn', '100101-3234567']], '손님 것이 따로 있으면 그대로예요');
 });
 
-test('손님 글: 은행 · 계좌 · 예금주와 대리인은 한 묶음이에요. 하나라도 다르게 적혀 있으면 섞어 넣지 않아요', () => {
+test('손님 글: 구분이 미성년자면 어느 칸에 붙였든 어른의 주민번호와 그 곁의 이름 · 전화는 대리인 것이에요', () => {
+  const dad = '이가상 800101-1234567 010-1234-5678';
+  const kid = '김가상 120101-3234567 010-9876-5432';
+  const both = { name: '김가상', phone: '010-9876-5432', rrn: '120101-3234567', agent: '이가상', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' };
+  const sheet = who => who.split(' ').map((v, i) => `${['이름', '주민번호', '연락처'][i]}: ${v}`).join('\n');
+  for (const at of ['name', 'rrn', 'agent']) {
+    for (const text of [`${dad}\n${kid}`, `${kid}\n${dad}`, `${dad} / ${kid}`, `${sheet(dad)}\n${sheet(kid)}`, `${sheet(kid)}\n\n${sheet(dad)}`]) assert.deepEqual(putsOf(text, MINOR, at), both, `${at} ${text}`);
+  }
+  assert.deepEqual(putsOf(`${dad}\n${kid}\n서울 가상구 가상로 1 101동 202호\n가상은행 110-123-456789 이가상`, MINOR), { ...both, addr: '서울 가상구 가상로 1 101동 202호', bank: '가상은행', account: '110-123-456789', holder: '이가상' });
+  // 부모와 아이라고 적은 글. 부모는 이름과 전화뿐이면 누구인지 몰라서 말만 해요
+  assert.deepEqual(putsOf('부: 이가상 800101-1234567 010-1234-5678\n자: 김가상 120101-3234567 010-9876-5432', MINOR), { ...both, agent_rel: '부' });
+  assert.deepEqual(putsOf('아이: 김가상 120101-3234567 010-9876-5432\n엄마 이가상 010-1234-5678 800101-1234567', MINOR), { ...both, agent_rel: '엄마' });
+  assert.deepEqual(plan('이가상 010-1234-5678\n김가상 120101-3234567', MINOR), { puts: [['name', '김가상'], ['rrn', '120101-3234567']], lines: ['이름 · 주민번호를 나눠 넣었어요', '이 글은 못 넣었어요: 이가상 010-1234-5678'] });
+  // 부모의 글만 붙였으면 왜 대리인 칸인지 말해요. 손님을 이미 적었어도 같아요
+  const his = [['agent', '이가상'], ['agent_phone', '010-1234-5678'], ['agent_rrn', '800101-1234567']];
+  for (const now of [MINOR, { ...MINOR, name: '김가상', rrn: '120101-3234567' }]) assert.deepEqual(plan(dad, now), { puts: his, lines: ['대리인 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요', '어른의 주민번호라 대리인 칸에 넣었어요'] });
+  assert.deepEqual(plan(dad, { ...MINOR, agent: '박가상' }).puts, [], '대리인이 다른 사람이에요');
+  // 손님이라고 적힌 사람이 어른이면 구분을 잘못 고른 것일 수 있어요
+  const grown = '주민번호로 보면 어른이에요. 구분을 확인해 주세요';
+  assert.deepEqual(plan('고객명: 이가상\n주민번호: 800101-1234567', MINOR), { puts: [['name', '이가상'], ['rrn', '800101-1234567']], lines: ['이름 · 주민번호를 나눠 넣었어요', grown] });
+  assert.deepEqual(plan(dad, { ...MINOR, name: '이가상' }).lines[1], grown, '적힌 손님과 같은 사람이에요');
+  // 개인이면 그대로예요
+  assert.deepEqual(putsOf(dad), { name: '이가상', phone: '010-1234-5678', rrn: '800101-1234567' });
+});
+
+test('손님 글: 은행 · 계좌 · 예금주와 대리인은 한 묶음이에요. 하나라도 다르게 적혀 있으면 어느 칸이 달라서 안 넣었는지 말해요', () => {
   const bank = '가상은행 110-123-456789 김가상';
-  assert.deepEqual(plan(`${KIM}\n${bank}`, { bank: '나상은행' }).lines, ['이름 · 전화 · 주민번호 · 주소를 나눠 넣었어요', '은행은 이미 적혀 있어서 그대로 뒀어요', '이 글은 못 넣었어요: 계좌 110-123-456789, 예금주 김가상']);
+  const no = (what, all) => `${what} 적힌 것과 달라서 ${all} 넣지 않았어요. ${what.slice(0, -1)} 칸을 비우고 다시 붙여 주세요`;
+  assert.deepEqual(plan(`${KIM}\n${bank}`, { bank: '나상은행' }).lines, ['이름 · 전화 · 주민번호 · 주소를 나눠 넣었어요', no('은행이', '계좌를'), '이 글은 못 넣었어요: 은행 가상은행, 계좌 110-123-456789, 예금주 김가상']);
   assert.deepEqual(plan(bank, { bank: '가상은행' }).puts, [['account', '110-123-456789'], ['holder', '김가상']]);
-  assert.deepEqual(plan('대리인: 김가상(부) 010-1234-5678', { kind: '미성년자', agent: '이가상' }).puts, []);
-  assert.deepEqual(plan('대리인: 김가상(부) 010-1234-5678', { kind: '미성년자', agent: '김가상' }).puts, [['agent_rel', '부'], ['agent_phone', '010-1234-5678']]);
+  assert.deepEqual(plan(bank, { bank: '가상은행', holder: '이가상' }), { puts: [], lines: [no('예금주가', '계좌를'), '이 글은 못 넣었어요: 계좌 110-123-456789, 예금주 김가상'] });
+  assert.deepEqual(plan(bank, { bank: '나상은행', holder: '이가상' }).lines[0], no('은행 · 예금주가', '계좌를'));
+  assert.deepEqual(plan(bank, { account: '110123456789', holder: '김 가상' }).puts, [['bank', '가상은행']]);
+  const dad = '대리인: 김가상(부) 010-1234-5678';
+  assert.deepEqual(plan(dad, { ...MINOR, agent: '이가상' }), { puts: [], lines: [no('대리인이', '대리인을'), '이 글은 못 넣었어요: 대리인 김가상, 관계 부, 대리인 연락처 010-1234-5678'] });
+  assert.deepEqual(plan(dad, { ...MINOR, agent: '김가상' }).puts, [['agent_rel', '부'], ['agent_phone', '010-1234-5678']]);
+  assert.deepEqual(plan(dad, { ...MINOR, agent: '김가상', agent_phone: '010-9876-5432' }).lines[0], no('대리인 연락처가', '대리인을'));
+});
+
+test('손님 글: 같은 은행 · 같은 사이를 다르게 적은 것은 다른 것이 아니에요', () => {
+  for (const [typed, text] of [['국민', '국민은행'], ['국민은행', '국민'], ['KB국민은행', '국민'], ['카카오', '카카오뱅크'], ['카뱅', '카카오뱅크'], ['토스', '토스뱅크'], ['NH농협', '농협은행'], ['신한 은행', '신한은행'], ['국민은행(급여)', '국민은행']]) {
+    assert.deepEqual(Object.keys(putsOf(`${text} 110-123-456789 김가상`, { bank: typed })), ['account', 'holder'], typed);
+  }
+  assert.deepEqual(putsOf('신한은행 110-123-456789 김가상', { bank: '국민' }), {});
+  for (const [typed, rel] of [['모', '엄마'], ['엄마', '모'], ['어머니', '모친'], ['부', '아빠'], ['아버지', '부']]) assert.deepEqual(putsOf(`대리인: 김가상(${rel}) 010-1234-5678`, { ...MINOR, agent_rel: typed }), { agent: '김가상', agent_phone: '010-1234-5678' }, typed);
+  assert.deepEqual(putsOf('대리인: 김가상(엄마) 010-1234-5678', { ...MINOR, agent_rel: '부' }), {});
+});
+
+test('손님 글: 신청한 사람보다 개통할 사람이 손님이에요. 임시번호 · 희망 번호 · 전화번호로 만든 계좌는 손님의 전화가 아니에요', () => {
+  const kim = { name: '김가상', phone: '010-1234-5678', rrn: '800101-1234567' };
+  for (const text of ['신청자: 이시험 010-9876-5432\n개통자: 김가상 800101-1234567 010-1234-5678', '신청인 이시험 010-9876-5432 / 명의자 김가상 800101-1234567 010-1234-5678', '신청자: 이시험\n연락처: 010-9876-5432\n가입자: 김가상\n주민번호: 800101-1234567\n연락처: 010-1234-5678']) assert.deepEqual(putsOf(text), kim, text);
+  for (const text of ['신청자: 김가상 800101-1234567 010-1234-5678', '신청자/가입자: 김가상 800101-1234567 010-1234-5678', '신청자: 김가상 800101-1234567 010-1234-5678\n명의자 본인']) assert.deepEqual(putsOf(text), kim, text);
+  for (const word of ['임시번호', '임시 번호', '임시번호:', '안심번호']) assert.deepEqual(plan(`김가상\n${word} 010-9876-5432\n주민번호 900101-1234567`), { puts: [['name', '김가상'], ['rrn', '900101-1234567']], lines: ['이름 · 주민번호를 나눠 넣었어요', `이 글은 못 넣었어요: ${word.replace(/[ :]/g, '')}: 010-9876-5432`] }, word);
+  assert.deepEqual(plan('김가상 010-1234-5678\n경기도 가상시 가상로 12 101동 1203호, 010 끝번호 1234 희망'), { puts: [['name', '김가상'], ['phone', '010-1234-5678'], ['addr', '경기도 가상시 가상로 12 101동 1203호']], lines: ['이름 · 전화 · 주소를 나눠 넣었어요', '이 글은 못 넣었어요: 010 끝번호 1234 희망'] });
+  for (const at of ['bank', 'account', 'holder']) assert.deepEqual(plan('기업은행 010-1234-5678 김가상', {}, at), { puts: [['bank', '기업은행'], ['account', '010-1234-5678'], ['holder', '김가상']], lines: ['은행 · 계좌 · 예금주를 나눠 넣었어요'] });
+  assert.deepEqual(putsOf('기업은행 010-1234-5678 김가상'), { name: '김가상', phone: '010-1234-5678' }, '손님 칸에서는 전화예요');
+});
+
+test('손님 글: 구분이 개인이면 가상상사 대표도 손님 본인이에요', () => {
+  const text = '가상상사 대표 김가상 800101-1234567 010-1234-5678';
+  assert.deepEqual(plan(text), { puts: [['name', '김가상'], ['phone', '010-1234-5678'], ['rrn', '800101-1234567']], lines: ['이름 · 전화 · 주민번호를 나눠 넣었어요', '이 글은 못 넣었어요: 가상상사'] });
+  assert.deepEqual(putsOf(text, CORP), { agent: '김가상', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' });
+  assert.deepEqual(putsOf('상호: 가상상사\n대표: 김가상 800101-1234567 010-1234-5678'), { name: '가상상사' }, '회사가 손님이면 구분을 바꾸라고 해요');
+  assert.deepEqual(plan('보호자 김가상 800101-1234567 010-1234-5678').puts, []);
 });
 
 test('손님 글 되돌리기: 이번에 넣은 칸만 비우고, 그 뒤에 손으로 고친 칸은 그대로 둬요', () => {
@@ -788,6 +960,8 @@ const away = () => { page.doc.activeElement.blur(); return page.body; };
 const listed = () => page.$$('tr[data-row] .number').map(n => n.textContent);
 const headed = () => page.$$('.lookup-results h3').map(n => n.textContent);
 const tellings = () => page.toasts();
+/** 이 PC의 기억에 남은 글. 로그인한 때와 제비뽑은 수(gp.pc.auth · active)는 빼요: 숫자가 길어서 가끔 '5678'이 들어 있어요. */
+const stored = () => `${sessionStorage.dump()}\n${localStorage.dump()}`.replace(/(gp\.pc\.(?:auth|active))\n[\d.-]+/g, '$1');
 
 test('찍기: 서버에 있는 번호면 [번호 찾기]로 가요. 커서가 있던 단추는 안 눌려요', async () => {
   await enter('office', '#stocktakes', [APPLE]);
@@ -1570,7 +1744,7 @@ test('붙이기: 주민번호가 든 글은 [입고하기]로 안 보내요(목�
   await page.paste(text, away());
   assert.equal(page.hash(), '#myslips');
   assert.deepEqual(tellings(), ['손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요']);
-  assert.doesNotMatch(sessionStorage.dump() + localStorage.dump(), /900101|김가상/);
+  assert.doesNotMatch(stored(), /900101|김가상/);
   await enter('office', '#stocktakes', [APPLE]);
   await page.paste(text, away());
   assert.equal(page.hash(), `#lookup/${APPLE}`);
@@ -1578,7 +1752,7 @@ test('붙이기: 주민번호가 든 글은 [입고하기]로 안 보내요(목�
 
 const GUEST = '손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요';
 /** 이 PC에 남은 것(기억 · 주소창)과 서버로 나간 것. */
-const traces = () => `${sessionStorage.dump()}${localStorage.dump()}${page.hash()}${JSON.stringify(page.calls.map(c => [c.path, c.body]))}`;
+const traces = () => `${stored()}${page.hash()}${JSON.stringify(page.calls.map(c => [c.path, c.body]))}`;
 
 test('붙이기: 손님 글은 주민번호를 어떻게 적었든 [입고하기]로 안 가고, 주민번호를 서버에 묻지도 주소창에 남기지도 않아요', async () => {
   for (const id of ['900101-1234567', '9001011234567', '900101 1234567', '900101\t1234567', '900101.1234567', '900101_1234567', '900101/1234567', '900101-1******', '900101\n1234567']) {
@@ -2150,6 +2324,45 @@ test('접수 손님 글: 이미 적힌 칸은 그대로 두고, 되돌리기는 
   assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told()], [['(주)가상', '', '', `${KIM_VALUES[3]} 문 앞`], ['넣은 칸을 비웠어요. 주소는 그 뒤에 고쳐서 그대로 뒀어요']]);
 });
 
+test('접수 손님 글: 다른 손님의 글이면 칸은 그대로고, 앞에 넣은 것을 되돌릴 수 있어요', async () => {
+  const LEE = '이름: 이가상\n연락처: 010-9876-5432\n주민번호: 800101-1234567\n주소: 부산 가상구 시험로 22';
+  await slip();
+  await page.write(cust('name'), '박가상');
+  await pasteIn('phone', KIM);
+  assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told(), page.button('되돌리기')], [['박가상', '', '', ''], [DIFF('이름이')], null]);
+  await page.write(cust('name'), '');
+  await pasteIn('phone', KIM);
+  await pasteIn('name', LEE);
+  assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told()], [KIM_VALUES, [DIFF('이름이')]]);
+  // 되돌려서 비우고 새 손님의 글을 붙여요
+  await undo();
+  assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told()], [['', '', '', ''], ['넣은 칸을 비웠어요']]);
+  await pasteIn('name', LEE);
+  assert.equal(cust('name').value, '이가상');
+});
+
+test('접수 손님 글: 칸을 통째로 골라 덮어 붙여도 앞 손님 것과 섞이지 않아요. 되돌리면 고르기 전 글이 돌아와요', async () => {
+  await slip();
+  await page.write(cust('name'), '이가상');
+  cust('name').focus();
+  cust('name').select();
+  await page.paste(KIM);
+  assert.deepEqual(filled('name', 'phone', 'rrn', 'addr'), KIM_VALUES);
+  await undo();
+  assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told()], [['이가상', '', '', ''], ['넣기 전으로 되돌렸어요']]);
+  await page.write(cust('phone'), '010-9876-5432');
+  cust('name').focus();
+  cust('name').select();
+  await page.paste(KIM);
+  assert.deepEqual([filled('name', 'phone', 'rrn', 'addr'), told()[0]], [['이가상', '010-9876-5432', '', ''], DIFF('전화가')]);
+  // 일부만 골랐으면 덮어 붙인 것이 아니에요
+  await page.write(cust('phone'), '');
+  cust('name').focus();
+  cust('name').setSelectionRange(0, 2);
+  await page.paste(KIM);
+  assert.deepEqual([filled('name', 'phone'), told()], [['이가상', ''], [DIFF('이름이')]]);
+});
+
 test('접수 손님 글: 한 가지뿐인 글과 특이사항 · 판매 메모에 붙인 글은 지금처럼 그대로 들어가요', async () => {
   await slip();
   await pasteIn('name', '김가상');
@@ -2216,7 +2429,7 @@ test('접수 손님 글: 손님 값은 기록 · 저장소 · 주소 · 서버 �
   } finally {
     Object.assign(console, kept);
   }
-  const everywhere = [said, page.calls.map(c => JSON.stringify(c)), sessionStorage.dump(), localStorage.dump(), page.hash(), page.doc.title].flat().join('\n');
+  const everywhere = [said, page.calls.map(c => JSON.stringify(c)), stored(), page.hash(), page.doc.title].flat().join('\n');
   for (const secret of ['가상구', '1234567', '5678', '월요일']) assert.ok(!everywhere.includes(secret), `${secret}이 남았어요: ${everywhere.slice(0, 300)}`);
   assert.ok(page.$('.slip-split'));
   await slip();
@@ -2236,6 +2449,50 @@ test('접수 손님 글: 30분 넘게 비워 둔 접수에 붙이면 앞 손님 
   } finally {
     Date.now = now;
   }
+});
+
+test('손님 글: 빈칸 · 탭 · 빈 줄이 아주 길게 이어진 글(시트의 빈 칸들)에도 화면이 안 멈춰요', () => {
+  for (const gap of [' ', '\t', '\n', ', ', '임시번호 ', '이시험 모 ']) for (const kind of ['개인', '미성년자', '법인']) {
+    const from = performance.now();
+    const text = `김가상 010-1234-5678 법인번호${gap.repeat(4000)}110111-1234567 이가상${gap.repeat(4000)}받는 분`;
+    assert.ok(plan(text, { kind }, 'agent'), kind);
+    const ms = performance.now() - from;
+    assert.ok(ms < 3000, `${JSON.stringify(gap)} ${kind} ${Math.round(ms)}ms`);
+  }
+});
+
+test('접수: 구분이 미성년자인데 손님의 주민번호가 어른의 것이면 한 번 물어요. 그대로 접수할 수도 있어요', async () => {
+  await slip();
+  const { base } = JSON.parse(fs.readFileSync(new URL('./slip-check.json', import.meta.url), 'utf8'));
+  const old = page.$('section.slip');
+  const box = old.parent;
+  old.remove();
+  box.append((await import('../view-slip.js')).slipPanel({ session: PEOPLE.staff }, () => ({ ...base.sale, car: 'S', typ: '기변' }), {}));
+  await page.choose(page.$('#slip-cust-kind'), '미성년자');
+  const form = { name: '김가상', phone: '010-9876-5432', rrn: '120101-3234567', agent: '이가상', agent_rel: '부', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' };
+  for (const [key, value] of Object.entries(form)) await page.write(cust(key), value);
+  await page.click(page.button('일련번호는 개통실이 채워요'));
+  const go = async () => { await page.click(page.$('.slip-go')); await page.settle(20); };
+  await page.write(cust('rrn'), '800101-1234567');
+  await go();
+  assert.equal(question(), '주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고, 손님이 어른이면 구분을 바꿔 주세요');
+  await answer('고치기');
+  assert.deepEqual([page.dialog(), page.doc.activeElement, page.button('접수 확정')], [null, cust('rrn'), null]);
+  await go();
+  await answer('취소');
+  assert.equal(page.button('접수 확정'), null);
+  await go();
+  await answer('그대로 접수');
+  assert.ok(page.button('접수 확정'), page.text('.slip-err') || '');
+  // 어린 사람의 번호면 안 물어요
+  await page.write(cust('rrn'), form.rrn);
+  await go();
+  assert.deepEqual([page.dialog(), Boolean(page.button('접수 확정'))], [null, true]);
+  // 어른 손님에게는 안 물어요
+  await page.choose(page.$('#slip-cust-kind'), '개인');
+  await page.write(cust('rrn'), '800101-1234567');
+  await go();
+  assert.deepEqual([page.dialog(), Boolean(page.button('접수 확정'))], [null, true]);
 });
 
 // ───────── PX-6 여러 대 한꺼번에 ─────────

@@ -1,11 +1,12 @@
 // 접수 칸에 붙이거나 찍은 글을 들어요(설계 2026-12-23 4-3 · 4-4). 셈은 paste-everywhere.js, 접수 값은 view-slip.js에 있어요.
 // 손님 글은 어디에도 적어 두지 않아요(기록 · 저장소 · 오류 글), 서버로도 안 보내요.
-import { h, toast } from './dom.js';
+import { askChoice, h, toast } from './dom.js';
 import { kstDate } from './forms-print.js';
 import { keyMeter } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
 import { numbersIn, oneNumber } from './paste-read.js';
 import { customerPlan, customerUndo, isSerial, leftLines, notSerial, readScan } from './paste-everywhere.js';
+import { minorAsAdult } from './slip-fields.js';
 
 /** 칸의 값을 바꾸고, 사람이 친 것처럼 view-slip.js에 알려요. */
 function put(input, value) {
@@ -63,6 +64,14 @@ const roomOf = key => {
   return box && !box.disabled ? Number(box.getAttribute('maxlength')) : 0;
 };
 
+/** [접수]를 눌렀을 때: 구분은 미성년자인데 손님의 주민번호가 어른의 것이면 물어요(부모의 번호를 손님 칸에 적기 쉬워요) → 그대로 접수할지. */
+export async function grownOk(cust) {
+  if (cust.kind !== '미성년자' || minorAsAdult({ ...cust, kind: '개인' }, kstDate())) return true;
+  const pick = await askChoice('주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고, 손님이 어른이면 구분을 바꿔 주세요', [['fix', '고치기'], ['keep', '그대로 접수']]);
+  if (pick === 'fix') boxOf('rrn').focus();
+  return pick === 'keep';
+}
+
 /** 지금 보이는 알림 {at(): 알림을 둘 칸, lines, undo: 되돌리기(없으면 null)}. 손님 값이라 이 메모리에만 있고, 접수 칸을 비울 때 지워요. */
 let split = null;
 export function splitClear() {
@@ -100,16 +109,25 @@ export function hearCustomer(panel, slip, idle, draw) {
     const at = CUST_BOXES.find(key => boxOf(key) === ev.target);
     if (!at) return;
     const text = ev.clipboardData.getData('text/plain');
-    let plan = customerPlan(text, at, now(), roomOf);
-    if (!plan) return;
+    const { value, selectionStart, selectionEnd } = ev.target;
+    const plan = over => customerPlan(text, at, now(), roomOf, over);
+    // 칸의 글을 통째로 골라 덮어 붙였으면 그 칸은 빈 칸이에요
+    let over = value !== '' && selectionStart === 0 && selectionEnd === value.length;
+    let got = plan(over);
+    if (!got) return;
     ev.preventDefault();
-    if (idle()) plan = customerPlan(text, at, now(), roomOf);
-    for (const [key, value] of plan.puts) set(key, value);
-    show(at, plan.lines, plan.puts.length ? () => {
-      const { keys, line } = customerUndo(plan.puts, now());
-      for (const key of keys) set(key, '');
+    if (idle()) {
+      over = false;
+      got = plan(over);
+    }
+    const old = over ? { [at]: value } : {};
+    for (const [key, v] of got.puts) set(key, v);
+    // 하나도 안 넣었으면 앞에 넣은 것을 되돌릴 수 있어요: 새 손님이면 그것부터 비워야 해요
+    show(at, got.lines, got.puts.length ? () => {
+      const { keys, line } = customerUndo(got.puts, now(), old);
+      for (const key of keys) set(key, old[key] || '');
       show(at, [line], null);
       boxOf(split.at()).focus();
-    } : null);
+    } : split && split.undo);
   });
 }
