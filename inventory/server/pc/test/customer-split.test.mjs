@@ -586,6 +586,68 @@ test('birth_label: 생년월일 자리에 주민번호를 다 적어도 주민�
   }
 });
 
+test('birth_payer: 예금주 · 납부자 · 보증인의 생년월일 자리에 적은 주민번호는 손님의 칸에 안 넣고 말해요', () => {
+  const lines = (...rows) => rows.join('\n');
+  const BANK = '국민은행 123456-78-901234', ID = '800101-2234567';
+  const money = { bank: '국민은행', account: '123456-78-901234', holder: '이가온' };
+  const people = { 개인: { kind: '개인', name: '김가상', phone: '010-1234-5678' }, 미성년자: { kind: '미성년자', name: '김새봄', phone: '010-1111-2222' } };
+  const left = (f, text) => f.lines.some(line => line.includes('못 넣었어요') && line.includes(text));
+  for (const [kind, who] of Object.entries(people)) {
+    const mine = [`이름: ${who.name}`, `연락처: ${who.phone}`];
+    // 예금주의 것이라고 적었거나, 예금주의 이름 뒤 · 바로 아랫줄(은행 · 계좌 줄은 건너뛰어요)에 적은 것
+    for (const rows of [['예금주: 이가온', `예금주 생년월일: ${ID}`, BANK], ['예금주: 이가온', `생년월일: ${ID}`, BANK], ['예금주: 이가온', BANK, `생년월일: ${ID}`], [BANK, `예금주 이가온, 생년월일: ${ID}`], [BANK, `예금주 이가온 생년월일: ${ID}`]]) {
+      const f = form({ kind }).paste(lines(...mine, ...rows));
+      assert.deepEqual([f.cells, left(f, `생년월일: ${ID}`)], [{ ...who, ...money }, true], `${kind} ${rows}`);
+    }
+    for (const word of '예금주 계좌주 통장주 계좌명의자 입금자 송금인 납부자 납입자 대납자 결제자 카드주 카드명의자 보증인 피보험자 세대주 추천인 방문인 위임자 수임인 결합대상 가족 자동이체'.split(' ')) {
+      const f = form({ kind }).paste(lines(...mine, `${word} 생년월일: ${ID}`));
+      assert.deepEqual([f.cells, left(f, `생년월일: ${ID}`)], [who, true], `${kind} ${word}`);
+    }
+    for (const word of ['납부자', '납입자', '결제자', '카드주', '보증인', '세대주']) {
+      const f = form({ kind }).paste(lines(...mine, `${word}: 이가온`, `생년월일: ${ID}`));
+      assert.deepEqual([f.cells, left(f, `생년월일: ${ID}`)], [who, true], `${kind} ${word}: 이가온`);
+    }
+  }
+  // 예금주가 손님이거나, 예금주 뒤에 다시 손님 · 대리인을 적었으면 그 사람의 것이에요. 누구의 것이라는 말이 아닌 것이 붙어도요
+  const own = { ...people.개인, rrn: '900101-1234567' };
+  const guest = ['이름: 김가상', '연락처: 010-1234-5678'];
+  assert.deepEqual(form().paste(lines(...guest, '예금주: 김가상', '생년월일: 900101-1234567', BANK)).cells, { ...own, ...money, holder: '김가상' });
+  assert.deepEqual(form().paste(`예금주: 이가온 ${BANK} / 고객명: 김가상 / 생년월일: 900101-1234567 / 연락처: 010-1234-5678`).cells, { ...own, ...money });
+  for (const label of ['(필수) 생년월일: ', '[필수] 생년월일: ', '고객 정보 생년월일: ', '학생 생년월일: ', 'S26 256 블랙 생년월일: ']) assert.equal(form().paste(lines(...guest, `${label}900101-1234567`)).cells.rrn, '900101-1234567', label);
+  // 예금주가 부모면 부모의 것이에요. '예금주 주민번호'라고 적은 것도 같아요
+  const kid = ['이름: 김새봄', '연락처: 010-1111-2222', '법정대리인: 이가온(모)', '연락처: 010-3333-4444'], parent = { ...people.미성년자, agent: '이가온', agent_rel: '모', agent_phone: '010-3333-4444', agent_rrn: ID, holder: '이가온' };
+  for (const label of ['예금주 생년월일: ', '예금주 주민번호: ', '예금주 생년월일 ', '예금주 주민번호 ']) {
+    const f = form({ kind: '미성년자' }).paste(lines(...kid, '예금주: 이가온', `${label}${ID}`));
+    assert.deepEqual([f.cells, f.lines.some(line => line.includes('못 넣었어요'))], [parent, false], label);
+    const other = form().paste(lines(...guest, '예금주: 이가온', `${label}${ID}`));
+    assert.deepEqual([other.cells, left(other, ID)], [{ ...people.개인, holder: '이가온' }, true], label);
+    assert.deepEqual(form().paste(lines(...guest, '예금주: 김가상', `${label}900101-1234567`)).cells, { ...own, holder: '김가상' }, label);
+    // 부모의 번호를 두 번 적었으면 한 번은 부모의 칸에, 한 번은 버려요. 아이의 칸에는 안 들어가요
+    const twice = form({ kind: '미성년자' }).paste(lines(...kid, `주민번호: ${ID}`, '예금주: 이가온', `${label}${ID}`));
+    assert.deepEqual([twice.cells, twice.lines.some(line => line.includes('못 넣었어요'))], [parent, false], label);
+  }
+  // 두 글자 이름의 부모를 쌍점 없이 적은 글도 같아요
+  assert.deepEqual(form({ kind: '미성년자' }).paste(lines('이름 김새봄', '연락처 010-1111-2222', '엄마 이준', '주민번호 800101 2234567', '전화번호 010-3333-4444', '예금주: 이준', '예금주 주민번호 800101 2234567')).cells, { ...parent, agent: '이준', agent_rel: '엄마', holder: '이준' });
+});
+
+test('birth_no_colon: 쌍점 없이 띄어쓰기나 탭으로 적은 생년월일도 같아요. 남의 것은 안 넣고, 손님의 것은 말없이 넣어요', () => {
+  const lines = (...rows) => rows.join('\n');
+  const guest = { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' };
+  const got = (text, at, kind = '개인') => { const f = form({ kind }).paste(text, at); return [f.cells, f.lines.some(line => line.includes('못 넣었어요'))]; };
+  for (const label of ['생년월일 ', '생년월일\t', '생년월일/성별 ', '생년월일(성별)\t', '1. 생년월일 ', '- 생년월일  ']) {
+    for (const rrn of ['900101-1234567', '9001011234567', '900101 1234567']) assert.deepEqual(got(lines(`이름${label.includes('\t') ? '\t' : ' '}김가상`, `${label}${rrn}`, `연락처${label.includes('\t') ? '\t' : ' '}010-1234-5678`)), [guest, false], label + rrn);
+  }
+  // 이름 칸에 한 줄로 붙인 것
+  for (const text of ['김가상 생년월일 900101-1234567 010-1234-5678', '김가상 생년월일 900101-1234567 연락처 010-1234-5678', '김가상(생년월일 900101-1234567) 010-1234-5678', '김가상\t생년월일 900101-1234567\t010-1234-5678']) assert.deepEqual(got(text), [guest, false], text);
+  assert.deepEqual(form().paste('김가상 생년월일 900101-1234567').cells, { kind: '개인', name: '김가상', rrn: '900101-1234567' });
+  // 예금주의 주민번호가 같이 있어도 손님의 것이 손님의 칸에 들어가요
+  assert.deepEqual(got(lines('이름 김가상', '생년월일 900101-1234567', '연락처 010-1234-5678', '예금주 이가온', '예금주 주민번호 800101-2234567')), [{ ...guest, holder: '이가온' }, true]);
+  // 남의 것이면 쌍점이 없어도 안 넣고 말해요
+  for (const word of '예금주 납부자 결제자 카드주 보증인 세대주 추천인 가족 남편 배우자 판매사'.split(' ')) {
+    for (const gap of [' ', '\t']) assert.deepEqual(got(lines('이름: 김가상', '연락처: 010-1234-5678', `${word} 생년월일${gap}800101-2234567`)), [{ kind: '개인', name: '김가상', phone: '010-1234-5678' }, true], word + gap);
+  }
+});
+
 test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단추를 누른 것처럼 넣어요. 되돌려도 고른 구분은 그대로예요', () => {
   for (const [text, kind, cells] of [[KID, '미성년자', KID_CELLS], [COMPANY, '법인', COMPANY_CELLS]]) {
     const f = form().paste(text).pick(kind);

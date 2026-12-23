@@ -118,8 +118,14 @@ function gone(guest, now) {
 // 시트의 두 칸을 한 칸으로 합치면 그 줄의 값이 다 옆 머리글로 밀려요: 탭을 넘어 합치는 것은 칸이 둘뿐인 줄(이름표 ⇥ 값)에서만이에요.
 
 const ID13 = '\\d{6}\\s?-?\\s?\\d{7}(?!\\d)';
-/** 생년월일 자리에 적은 열세 자리(여섯 자리 · 여덟 자리 생일은 아니에요). 앞의 낱말은 누구의 것인지 적은 말일 수 있어요. */
-const BIRTH_ID = new RegExp(`([^\\s:]{0,12}[^\\S\\n]{0,9})생년월일(?: ?[/(] ?성별\\)?)? ?:[^\\S\\n]{0,9}(?=(${ID13}))`, 'g');
+/** 생년월일 자리(이나 주민번호)에 적은 열세 자리. 여섯 자리 · 여덟 자리 생일은 아니에요. 앞의 낱말은 누구의 것인지 적은 말일 수 있어요. */
+const BIRTH_ID = new RegExp(`([^\\s:]{0,12}[^\\S\\n]{0,9})(생년월일(?: ?[/(] ?성별\\)?)?|주 ?민 ?(?:등 ?록 ?)?번 ?호)([^\\S\\n]{0,9}:?[^\\S\\n]{0,9})(${ID13})`, 'g');
+/**
+ * 손님도 대리인도 아닌 사람(예금주 · 납부자 · 보증인)을 적은 뒤인지: 그 줄이거나 바로 아랫줄이에요(은행 · 계좌 줄은 건너뛰어요). [1]은 그 말, [2]는
+ * 그 이름이에요. 뒤에 다시 손님 · 대리인을 적었으면 아니에요.
+ */
+const PAYER = new RegExp('^[^]*((?:예금주|추천인|소개인|보증인|수임인|세대주|(?:계좌|통장|카드) ?(?:명의자?|주)|(?:입금|송금|납부|납입|대납|결제|지불|보험|방문|위임)[자인])[의는은님]?)(?![가-힣])[^가-힣\\n]{0,9}([가-힣]{2,4})?'
+  + '(?:(?!이름|성[함명]|고객|손님|가입자|명의자|개통자|대리인|보호자)[^\\n])*(?:\\n[^\\n]*(?:은행|뱅크|금고|계좌)[^\\n]*)?\\n?[^가-힣\\n]*$');
 const NO = '(?:등 ?[록기] ?)?번 ?호';
 /** '법인(등록)번호'라고 적은 이름표. */
 const CORP = `법 ?인 ?${NO}`;
@@ -248,23 +254,53 @@ function isJob(job, guest, now) {
   return (own.name !== undefined || solo || now.kind === '미성년자') && !(bare(now.name) && agrees('name', splitCustomer(guest).values, now));
 }
 
-/** 생년월일 자리에 적은 주민번호에 이름표를 바로 달아요. 사람의 번호일 수 없는 것(법인번호)과 식구 · 직원의 것은 그대로예요. */
+/**
+ * 생년월일 자리에 적은 주민번호에 누구의 것인지 알게 이름표를 바로 달아요. 사람의 번호일 수 없는 것(법인번호)은 그대로예요. 식구 · 직원 · 예금주의 것은
+ * splitCustomer가 손님의 것으로 읽지 않게 쌍점을 붙여 둬요(못 넣은 글로 말해요).
+ */
 function birthIds(plain, today) {
-  const label = ours => (all, who, id) => ((young(id, today) || grown(id, today)) && ours(splitCustomer(`${who}주민번호: ${id}`).values) ? `${who}주민번호: ` : all);
-  const mine = plain.replace(BIRTH_ID, label(v => v.rrn || v.agent)); // '이가온(모) 생년월일'은 이름 뒤에 적은 그 사람의 것이에요
-  // '법정대리인 생년월일'은 바꾸면 그 아래에 적은 부모의 전화가 손님의 전화가 되기도 해요. 그런 글은 그대로 둬요
-  const both = mine.replace(BIRTH_ID, label(v => v.agent_rrn));
+  let all;
+  const known = () => all || (all = splitCustomer(plain).values);
+  const turn = agents => plain.replace(BIRTH_ID, (was, who, label, gap, id, at) => {
+    if (!young(id, today) && !grown(id, today)) return was;
+    const ahead = plain.slice(Math.max(0, at - 200), at);
+    const [, payer, said] = `${ahead}${who}`.match(PAYER) || [];
+    const birth = label[0] === '생';
+    // 주민번호라고 적은 것은 '예금주 주민번호'처럼 바로 붙여 적었을 때만 봐요
+    if (!birth && !(payer && who.includes(payer))) return was;
+    const to = `주민번호${gap}${id}`;
+    const left = gap.includes(':') && birth ? was : `${birth ? who : who.trimEnd()}${label}: ${id}${gap.replace(/[^\t]/g, '')}`;
+    if (payer) {
+      const name = said || (/예금|계좌|통장|입금/.test(payer) && known().holder) || '';
+      // 이름 없는 이름표를 달면 splitCustomer가 앞에 적은 사람(부모면 부모)의 것으로 읽어요. '대리인'을 달면 위에 적은 부모의 전화가 빠져요
+      const agent = name && name === known().agent, own = who.replace(payer, '');
+      if (bare(plain.slice(0, at)).includes(bare(id))) return (/[가-힣]/.test(own) ? own : '') + gap.replace(/[^\t]/g, ''); // 위에 이미 적은 번호예요
+      if (!agent && name !== '본인' && !(name && name === known().name)) return birth || name ? left : was;
+      return agent && !agents ? left : own + to;
+    }
+    const { values, rest } = splitCustomer(`${who}주민번호: ${id}`);
+    // '피보험자 생년월일'처럼 모르는 말이 붙은 것은 누구의 것인지 몰라요
+    const word = who.trim().replace(/의$/, '');
+    if (rest.length > 0 && /[가-힣]$/.test(word) && !/필수|선택|정보|학생|아이/.test(word) && !PARENT.test(word) && word !== known().name
+      && (/[자인주]$/.test(word) || /(?:^|[\n\t,/|])[^가-힣A-Za-z\d]{0,9}(?:\d{1,2}[.)] ?)?$/.test(ahead))) return left;
+    if (values.rrn || values.agent) return who + to; // '이가온(모) 생년월일'은 이름 뒤에 적은 그 사람의 것이에요
+    if (values.agent_rrn) return agents ? who + to : was;
+    return left;
+  });
+  // 부모의 것에 이름표를 달면 그 아래에 적은 부모의 전화나 두 번 적은 부모의 번호가 손님의 칸에 들어가기도 해요. 그런 글은 그대로 둬요
+  const [mine, both] = [turn(false), turn(true)];
   const [was, is] = [mine, both].map(t => (mine === both ? {} : splitCustomer(t).values));
-  return was.phone === is.phone && was.agent_phone === is.agent_phone ? both : mine;
+  return ['phone', 'agent_phone', 'rrn'].every(key => was[key] === is[key]) ? both : mine;
 }
 
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
-  let plain = birthIds(joinIds(tidy(text), Number(now.today.slice(0, 4))), now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
+  // 쌍점이 없으면 splitCustomer가 두 글자 이름을 못 읽어서, 부모 · 대표의 전화가 손님의 전화가 돼요
+  const named = joinIds(tidy(text), Number(now.today.slice(0, 4)))
+    .replace(SHORT_NAME, (all, label, name) => (!NOT_SHORT.has(name) && splitCustomer(`${name} 010-0000-0000`).values.name === name ? `${label}: ${name}` : all));
+  let plain = birthIds(named, now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
   plain = tieCells(plain).replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
-  // 쌍점이 없으면 splitCustomer가 두 글자 이름을 못 읽어서, 부모 · 대표의 전화가 손님의 전화가 돼요
-  plain = plain.replace(SHORT_NAME, (all, label, name) => (!NOT_SHORT.has(name) && splitCustomer(`${name} 010-0000-0000`).values.name === name ? `${label}: ${name}` : all));
   plain = sureCorp(plain);
   const firm = now.kind === '법인' || corpNumbers(plain).length > 0;
   // 집 주소가 따로 있으면 회사의 주소는 손님의 주소가 아니에요
