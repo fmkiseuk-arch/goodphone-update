@@ -70,10 +70,10 @@ const SL = {
   wextra: '', said: null, words: null, wordsNote: '',
 };
 /**
- * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식(auto = 그때 규칙이 고른 서식)·연령·매장·찍기 · 종이에 찍힌
- * 판매사 이름(seller). 이 메모리에만 있고 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
+ * 인쇄 기억(판매 ③ 설계 5-6): 지문 fp · 첫 인쇄 날 · 마지막에 고른 서식(auto = 그때 규칙이 고른 서식)·연령(ageAuto = 그때 저절로 고른
+ * 연령)·매장·찍기 · 종이에 찍힌 판매사 이름(seller). 이 메모리에만 있고 접수 칸을 비울 때(무엇이든)·접수가 되면 지워요.
  */
-const blankPR = () => ({ fp: null, date: '', docs: null, auto: null, age: '', place_id: null, storeOn: true, seller: '' });
+const blankPR = () => ({ fp: null, date: '', docs: null, auto: null, age: '', ageAuto: '', place_id: null, storeOn: true, seller: '' });
 let PR = blankPR();
 /** 지금 그린 접수 칸: {el, ctx, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -855,13 +855,13 @@ async function printForms(place) {
   // 앞서 인쇄했으면 그때 고른 서식·연령·매장·찍기로 열어요(다시 인쇄가 고른 것을 잊지 않게, 전체 점검 F3-7).
   const r = await openPrint({
     st: p.st, head: printHead(fi), base: p.base, auto: { age: p.auto, why: '' }, place_id: p.place_id, carShort: p.carShort,
-    mem: PR.docs ? { docs: PR.docs, auto: PR.auto, age: PR.age, place_id: place || PR.place_id, storeOn: PR.storeOn } : null,
+    mem: PR.docs ? { docs: PR.docs, auto: PR.auto, age: PR.age, ageAuto: PR.ageAuto, place_id: place || PR.place_id, storeOn: PR.storeOn } : null,
     notice: noticeOf(fi),
   });
   if (!r || gen !== SL.gen) return;
   PR = {
-    fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, auto: r.auto, age: r.age, place_id: r.place_id, storeOn: r.storeOn,
-    seller: r.seller,
+    fp: fingerprint(r.input), date: PR.date || p.today, docs: r.docs, auto: r.auto, age: r.age, ageAuto: p.auto, place_id: r.place_id,
+    storeOn: r.storeOn, seller: r.seller,
   };
   // 인쇄도 손댄 것으로 쳐요: 접수 칸을 펼치지 않고 인쇄해도 30분 지우기가 인쇄 기억을 지워요(다음 손님에게 남지 않게).
   SL.lastInput = Date.now();
@@ -905,7 +905,8 @@ async function formFor() {
   try {
     return await F.waitOr(formNow({
       st: p.st, base: p.base, auto: p.auto, carShort: p.carShort, place_def: p.place_id,
-      age: PR.age, place_id: p.place_id || PR.place_id, storeOn: PR.storeOn, docs: PR.docs, date: PR.date || p.today,
+      age: PR.age, ageAuto: PR.ageAuto, place_id: p.place_id || PR.place_id, storeOn: PR.storeOn, docs: PR.docs, docsAuto: PR.auto,
+      date: PR.date || p.today,
     }), FORM_WAIT_MS, FORM_LATE);
   } catch {
     return FORM_LATE;

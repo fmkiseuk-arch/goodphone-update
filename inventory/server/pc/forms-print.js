@@ -233,11 +233,25 @@ function docsFit(kit, st, docs) {
   return docs.every((k) => keys.has(k));
 }
 
+/** 인쇄 기억의 연령: 사람이 고른 것이면 그대로, 저절로 고른 것이면 지금 손님의 것이에요(성인으로 인쇄한 뒤에 미성년자로 바꾼 손님). */
+const ageFrom = (mem, auto) => (mem.age && mem.age !== mem.ageAuto ? mem.age : auto);
+
+/** 인쇄 기억에서 사람이 바꾼 서식(뺐거나 '(추가)'를 넣은 것): 열쇠 → 고름. auto = 그때 규칙이 고른 서식. */
+function byHand(rows, docs, auto) {
+  const out = new Map();
+  for (const { key } of rows) if (docs.includes(key) !== auto.includes(key)) out.set(key, docs.includes(key));
+  return out;
+}
+
+/** 고른 서식의 열쇠들: 사람이 바꾼 것(hand)은 바꾼 대로, 나머지는 규칙대로. */
+const keysOf = (rows, hand) => rows.filter((row) => (hand.has(row.key) ? hand.get(row.key) : row.picked)).map((row) => row.key);
+
 /**
  * [접수] 때 지금 값의 인쇄 값(판매 ③ 설계 5-6·5-7).
- * o = {st, base, auto, carShort, place_def(기억이 없을 때 매장), 인쇄 기억: age, place_id, storeOn, docs, date}.
+ * o = {st, base, auto, carShort, place_def(기억이 없을 때 매장), 인쇄 기억: age, ageAuto, place_id, storeOn, docs, docsAuto, date}.
  * 기억한 서식이 지금 상품 목록에 다 있으면 기억(연령·매장·찍기·서식·첫 인쇄 날)을, 없거나 다른 상품 것이면(통신사·유형이
- * 바뀜) 기억을 쓰지 않고 자동 연령 · 기본 매장 · 찍기 · 규칙으로 고른 서식 · 오늘이에요.
+ * 바뀜) 기억을 쓰지 않고 자동 연령 · 기본 매장 · 찍기 · 규칙으로 고른 서식 · 오늘이에요. 인쇄한 뒤에 손님의 연령이 바뀌었으면(사람이
+ * 연령을 골랐으면 말고요) 서식도 지금 연령의 규칙으로 다시 골라요(사람이 바꾼 서식은 그대로).
  * 위치표가 없거나 고를 서식이 없으면 null. → {input(formVals 입력), form}
  */
 export async function formNow(o) {
@@ -248,8 +262,9 @@ export async function formNow(o) {
   const auto = o.auto || '성인';
   const memAge = wired ? '성인' : o.age || auto;
   const mem = Array.isArray(o.docs) && o.docs.length > 0 && docsFit(K.kit, stAt(o.st, memAge, auto), o.docs);
-  const age = mem ? memAge : wired ? '성인' : auto;
-  const docs = mem ? o.docs : pickDocs(K.kit, stAt(o.st, age, auto));
+  const age = wired ? '성인' : mem ? ageFrom(o, auto) : auto;
+  const { rows } = listDocs(K.kit, stAt(o.st, age, auto));
+  const docs = mem && age === memAge ? o.docs : keysOf(rows, mem ? byHand(rows, o.docs, o.docsAuto) : new Map());
   if (!docs.length) return null;
   const b = buildForm(K, conf, {
     base: o.base, age, place: placeOf(conf, mem && o.place_id != null ? o.place_id : o.place_def),
@@ -260,9 +275,9 @@ export async function formNow(o) {
 
 /**
  * 인쇄 창(설계 5-5). input = {st, head, base, auto: {age, why}, place_id, carShort, mem, notice}.
- * mem(앞 인쇄 기억 {docs, auto, age, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
- * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙). auto는 그때 규칙이 고른 서식이에요: 사람이 바꾼 서식(auto와 다른 것)만 그대로 두고,
- * 나머지는 지금 값의 규칙을 따라요(인쇄 뒤 보험을 넣으면 보험 신청서도 골라져 있게, 설치 전 점검 PCSLIP-X1).
+ * mem(앞 인쇄 기억 {docs, auto, age, ageAuto, place_id, storeOn}, 없으면 null)의 서식이 지금 상품 목록에 다 있으면 그때 고른 것으로 열어요
+ * (전체 점검 F3-7, [접수]의 formNow와 같은 규칙). auto는 그때 규칙이 고른 서식, ageAuto는 그때 저절로 고른 연령이에요: 사람이 바꾼 서식(auto와
+ * 다른 것) · 연령만 그대로 두고, 나머지는 지금 값의 규칙을 따라요(인쇄 뒤 보험을 넣으면 보험 신청서도 골라져 있게, 설치 전 점검 PCSLIP-X1).
  * base는 formVals에 넣을 값에서 연령·매장(who.store·who.phone)·storeOn·agencyForm을 뺀 것이에요.
  * notice(판매 ③-2 상담 값, notice-vals 입력)가 있으면 서식 목록 아래 견적서·안내장 체크 넷을 보이고 서식지 뒤에 같이 그려요.
  * 인쇄했으면 {docs, auto, age, place_id, storeOn, seller(종이에 찍힌 판매사 이름), input(그때 formVals 입력), form(약속 1-7 모양)}, 닫았으면 null
@@ -318,16 +333,10 @@ export function openPrint(input) {
       const mem = input.mem;
       const memAge = wired ? '성인' : (mem && mem.age) || auto;
       const memOk = !!mem && Array.isArray(mem.docs) && mem.docs.length > 0 && docsFit(K.kit, stAt(input.st, memAge, auto), mem.docs);
-      let age = memOk ? memAge : wired ? '성인' : auto;
+      let age = wired ? '성인' : memOk ? ageFrom(mem, auto) : auto;
       let place = placeOf(conf, memOk && mem.place_id != null ? mem.place_id : input.place_id);
       let storeOn = memOk ? mem.storeOn !== false : true;
-      const manual = new Map();
-      if (memOk) {
-        for (const row of listDocs(K.kit, stAt(input.st, age, auto)).rows) {
-          const on = mem.docs.includes(row.key);
-          if (on !== mem.auto.includes(row.key)) manual.set(row.key, on);
-        }
-      }
+      const manual = memOk ? byHand(listDocs(K.kit, stAt(input.st, age, auto)).rows, mem.docs, mem.auto) : new Map();
       let made = null;
       const today = kstDate();
       const nb = input.notice ? noticeBlock({ ...input.notice, today }, nk, () => redraw()) : null;
@@ -377,8 +386,7 @@ export function openPrint(input) {
       function redraw() {
         const first = build([]);
         const L = listDocs(K.kit, first.st);
-        const keys = L.rows.filter((row) => (manual.has(row.key) ? manual.get(row.key) : row.picked)).map((row) => row.key);
-        made = build(keys);
+        made = build(keysOf(L.rows, manual));
         let total = 0;
         clear(list);
         for (const row of L.rows) {

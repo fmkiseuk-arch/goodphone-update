@@ -304,6 +304,26 @@ test('form_now_ignores_print_of_other_product', async () => {
   forgetKit();
 });
 
+// APX4 점검: 성인으로 인쇄한 뒤에 미성년자가 된 손님. 사람이 고르지 않은 연령은 지금 손님을 따라요(매장 · 찍기 · 날은 기억 그대로).
+test('form_now_age_follows_guest', async () => {
+  forgetKit();
+  serve([{ v: 't-1', tag: '1-1', kit_text: KIT_TEXT, fps: {}, bgs: {} }]);
+  const now = (o) => formNow({
+    st: ST(), base: { ...BASE, mode: 'm', S: { mode: 'm', car: 'SKT', typ: 'mnp', dc: '공시', mon: 24 } }, carShort: 'SK', auto: '청소년',
+    age: '성인', ageAuto: '성인', place_id: 1, place_def: null, storeOn: false, docs: ['SKT_NEW'], docsAuto: ['SKT_NEW'], date: '2026-12-17', ...o,
+  });
+  const { form } = await now({});
+  assert.deepEqual([form.age, form.docs, form.store_on, form.date], ['청소년', ['SKT_Y_NEW'], false, '2026-12-17']);
+  // 사람이 넣은 '(추가)' 서식은 그대로 두고, 사람이 고른 연령도 그대로예요.
+  assert.deepEqual((await now({ st: ST({ typ: 'ins' }), docs: ['SKT_NEW', 'SKT_INS'] })).form.docs, ['SKT_Y_NEW', 'SKT_INS']);
+  assert.equal((await now({ ageAuto: '청소년' })).form.age, '성인');
+  // 손님이 그대로면 마지막으로 인쇄한 목록이고, 다른 상품의 기억이면 안 써요.
+  assert.deepEqual((await now({ auto: '성인', docs: ['SKT_NEW', 'SKT_Y_NEW'] })).form.docs, ['SKT_NEW']);
+  const other = await now({ docs: ['SKBW_SUB'] });
+  assert.deepEqual([other.form.age, other.form.docs, other.form.store_on], ['청소년', ['SKT_Y_NEW'], true]);
+  forgetKit();
+});
+
 // 점검 UX-7: 다시 인쇄의 알림(위치표 없음 · 못 받음 · 남은 서식 없음)은 받은 say로 보내요. 접수 상세 창은 창 안
 // 글 줄에 쓰는 함수를 넘겨요(모달 뒤 토스트는 흐리게 가려져요).
 test('reprint_says_problems', async () => {

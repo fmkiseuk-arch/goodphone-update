@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as S from '../customer-split.js';
 import * as E from '../paste-everywhere.js';
+import * as calc from '../sales-calc.js';
 import { fakePage } from './fake-page.mjs';
 
 const read = rel => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -749,6 +750,51 @@ test('PC 접수: 단추로 바꾼 구분이 확인 한 장 · 인쇄 · 보내�
     assert.deepEqual([body.cust.kind, body.cust.agent, body.form.c.minor], ['미성년자', '김가상', true]);
     assert.ok(page.$('.slip-done'));
     assert.deepEqual(splitNote('cust.name', '개인'), [], '접수가 끝난 손님의 글이 남아 있어요');
+  } finally {
+    answers = {};
+  }
+});
+
+test('PC 접수: 성인으로 인쇄한 뒤에 미성년자로 바꿨으면 다시 인쇄도, 접수에 붙는 서식도 청소년이에요', async () => {
+  const kit = JSON.parse(read('./forms-kit.json'));
+  for (const doc of Object.values(kit.docs)) doc.p = doc.p.map(([bg]) => [bg, []]); // 글 너비는 진짜 브라우저만 재요
+  const FX = JSON.parse(read('./sales-fixture.json'));
+  const D = calc.prepare(FX.snap, FX.admin);
+  const picked = calc.settle(D, Object.assign(calc.newState(), { devc: 'SM-S931N' }));
+  const quote = { mode: 'm', cur: calc.quote(D, picked).cur, S: picked, D, planRow: null, dev: null, card: null };
+  answers = {
+    'GET /forms/kit': { v: 't-1', tag: '1-1', kit_text: JSON.stringify(kit), fps: {}, bgs: {} }, 'GET /forms/conf': { stores: [], agencies: {}, here: null }, 'GET /forms/checks': { rows: [] },
+    'POST /slips': { slip: { no: '20261223-01', ledger: { state: 'sent' }, warn: [] } },
+  };
+  page.doc.createElementNS = (_, tag) => page.doc.createElement(tag);
+  page.win.print = () => {};
+  /** 열린 인쇄 창의 [연령, 골라 둔 첫 서식]. 보고 나서 인쇄해요. */
+  const print = async () => {
+    const first = page.$$('.fp-doc').find(li => li.all().some(n => n.checked));
+    const got = [seen(page.$('#fp-age')), first.textContent.split(' (')[0]];
+    await page.click(page.dialog().all().find(n => n.tag === 'button' && n.textContent.startsWith('인쇄 (')));
+    return got;
+  };
+  try {
+    for (const choice of ['서식지 다시 인쇄', '그대로 접수']) {
+      await open('PC', SALE, { formsInput: () => quote });
+      await press('서식지 인쇄');
+      assert.deepEqual(await print(), ['성인', '가입신청서']);
+      await pasteIn('PC', 'name', `${CHILD}\n연락처: 010-9876-5432`);
+      await press('미성년자로 바꾸고 넣기');
+      await press('일련번호는 개통실이 채워요');
+      await page.click(page.$('.slip-go'));
+      assert.match(page.dialog().textContent, /인쇄한 서식지와 달라요: 연령/);
+      await page.click(page.button(choice, page.dialog()));
+      if (choice === '서식지 다시 인쇄') {
+        assert.deepEqual(await print(), ['청소년', '청소년 가입신청서']);
+        await page.click(page.$('.slip-go'));
+      }
+      assert.equal(page.dialog(), null, '새로 인쇄했는데 또 물어요');
+      await press('접수 확정');
+      const { form } = page.posts('/slips')[0].body;
+      assert.deepEqual([form.age, form.docs[0], form.docs.includes('SKT_NEW')], ['청소년', 'SKT_Y_NEW', false], choice);
+    }
   } finally {
     answers = {};
   }

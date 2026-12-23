@@ -5983,6 +5983,18 @@ async function main() {
         await dlg.getByRole('button', { name: '닫기', exact: true }).click();
         await dlg.waitFor({ state: 'detached' });
       }
+      // reprint_follows_kind: 성인으로 인쇄한 뒤에 바꿔도, 다시 열면 청소년 서식이 골라져 있어요.
+      const dlg = p.locator('dialog.fp-dlg');
+      await fpBtn(p).click();
+      await dlg.getByRole('button', { name: /^인쇄 \(\d+장\)$/ }).click();
+      await p.waitForFunction(() => window.__gp_prints === 1);
+      await dlg.waitFor({ state: 'detached' });
+      await p.locator('#slip-cust-name').press('Control+V');
+      await p.locator('.slip-split').getByRole('button', { name: '미성년자로 바꾸고 넣기', exact: true }).click();
+      await fpBtn(p).click();
+      await dlg.locator('.fp-doc').first().waitFor();
+      check((await dlg.locator('#fp-age').inputValue()) === '청소년' && await dlg.locator('.fp-doc', { hasText: '청소년 가입신청서 (시험)' }).locator('input[type=checkbox]').isChecked(),
+        `성인으로 인쇄한 뒤에 바꿨더니 인쇄 창이 청소년 서식이 아니에요: ${(await dlg.locator('.fp-doc').allTextContents()).join(' / ')}`);
       await p.close();
     }
     check((await server.command('forms bg_drop 1')) === 'ok', '바탕 그림 하나를 지우지 못했어요');
