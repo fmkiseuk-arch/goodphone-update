@@ -383,7 +383,7 @@ export function pasteInto(value, from, to, said) {
 
 /**
  * 붙인 글 → {text, bad}. text는 서버가 읽는 '번호 ⇥ 입고가' 글이에요: 줄 자리는 그대로고, 머리줄과 안 넣는 줄은 빈 줄이에요. bad는 안 넣은 줄
- * {line, why}예요. 못 읽은 글은 서버로 안 보내요(손님의 글일 수 있어요). 빈 줄로 나눈 글은 따로 붙인 글이라 앞의 머리줄 · 단위를 안 써요.
+ * {line, why}예요(한 번호에 입고가가 여러 개면 number도 있어요). 못 읽은 글은 서버로 안 보내요(손님의 글일 수 있어요). 빈 줄로 나눈 글은 따로 붙인 글이라 앞의 머리줄 · 단위를 안 써요.
  * note는 빈 줄로 나눈 글 하나에 있는 것이에요: tab 시트의 글 · phones 머리줄이나 폰 번호 · less 부가세가 빠졌다는 말.
  */
 export function costPlan(text) {
@@ -443,12 +443,12 @@ function planOf(text) {
     const key = number.replace(/[\s-]/g, '').toUpperCase();
     wons.set(key, [...(wons.get(key) || []), { i, won }]);
   });
-  for (const list of wons.values()) {
+  for (const [number, list] of wons) {
     const many = [...new Set(list.map(x => x.won))];
     if (many.length < 2) continue;
     for (const { i } of list) {
       sent[i] = '';
-      bad.push({ line: i + 1, why: `같은 번호에 입고가가 여러 개예요(${many.map(w => fmtWon(Number(w))).join(' · ')}). 하나만 남기고 붙여 주세요` });
+      bad.push({ line: i + 1, number, why: `같은 번호에 입고가가 여러 개예요(${many.map(w => fmtWon(Number(w))).join(' · ')}). 하나만 남기고 붙여 주세요` });
     }
   }
   return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line), heads };
@@ -474,7 +474,7 @@ const hasWon = said => [...said.matchAll(new RegExp(`(?<![\\d.,A-Za-z가-힣-])$
  * [입고하기]에 붙인 글에서 금액을 꺼내요 → {costs: Map(번호 → 원), lost, maybe}. 돈이 틀리면 안 돼서 '입고가'라고 적고 번호와 한 줄에 있는 것만 넣어요.
  * lost: 입고가라고 적었는데 어느 폰의 것인지 모르는 줄의 수, no: 어느 폰의 것인지는 아는데 넣으면 안 되는 까닭들, maybe: 번호 곁의 금액인데 무슨 돈인지 안 적은 줄의 수. 시트(탭이 든 줄)는 읽개가 칸으로
  * 읽고, 여기서는 그 금액을 넣어도 되는지만 말해요. table: Map(줄 → {said, won} 또는 {said, why}). why는 넣으면 안 되는 까닭이에요(부가세가 빠졌거나, 어느
- * 칸이 입고가인지 몰라요). 번호를 몰라서 못 넣는 것은 까닭이 아니에요: 번호는 읽개가 더 잘 알아요.
+ * 칸이 입고가인지 몰라요). 번호를 몰라서 못 넣는 것은 까닭이 아니에요: 번호는 읽개가 더 잘 알아요. many: 입고가가 여러 개인 번호들(줄마다 말하지 않게 까닭에서는 빼요).
  */
 export function costsSaid(text) {
   const costs = new Map(), table = new Map(), no = [];
@@ -483,7 +483,9 @@ export function costsSaid(text) {
   const rows = linesOf(text).filter(r => r.tab || SAID_COST.test(r.said) || hasWon(r.said) || smallCost(r.said));
   const plan = rows.some(r => r.tab || SAID_COST.test(r.said)) ? planOf(text) : null;
   const [sent, whys] = plan ? [plan.text.split('\n'), new Map(plan.bad.map(b => [b.line, b.why]))] : [[], new Map()];
+  const twice = new Map((plan ? plan.bad : []).flatMap(b => (b.number ? [[b.line, b.number]] : [])));
   for (const { line, tab, said, cells } of rows) {
+    if (twice.has(line)) continue;
     if (tab) {
       const got = bySheet(said, cells, plan.heads.get(line), Number(sent[line - 1].split('\t')[1] || NaN), whys.get(line));
       if (got) table.set(line, { ...got, said: said.replace(/[\s-]/g, '').toUpperCase() });
@@ -495,7 +497,7 @@ export function costsSaid(text) {
       else lost += 1;
     } else if ((!SAID_OTHER.test(said) || smallCost(said)) && numbersIn(said).some(isSerial)) maybe += 1;
   }
-  return { costs, lost, maybe, no, table };
+  return { costs, lost, maybe, no, table, many: new Set(twice.values()) };
 }
 
 /** 번호를 모르거나 헷갈린다는 까닭. 시트의 번호는 읽개가 더 잘 알아서, 그 줄의 금액은 읽개를 따라요. */

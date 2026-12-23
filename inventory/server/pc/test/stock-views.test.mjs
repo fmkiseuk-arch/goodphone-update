@@ -2692,6 +2692,33 @@ test('cost_sheet_paste_goes_down_from_the_box_in_order', async () => {
   });
 });
 
+test('cost_sheet_paste_points_to_intake_only_when_that_page_can_take_the_text', async () => {
+  const sheet = (head, ...rows) => [head, ...rows].map(r => r.join('\t')).join('\n');
+  const named = sheet(['모델명', '일련번호', '통신사'], ['S26 256 블랙', '1234567', 'KT'], ['S26 256 블랙', '1234568', 'KT']);
+  await withCosts([null, null, null, null], async (page, server, { paste, say }) => {
+    /** 그 글을 붙이면 뜨는 창에 [입고하기]로 가라는 말이 있는지. */
+    const points = async text => {
+      await paste(1, text);
+      const said = page.dialog().textContent;
+      assert.equal(await say('닫기'), '입고가를 하나도 넣지 않았어요');
+      return said.includes('[입고하기]에 붙이면 모델 이름까지 같이 넣을 수 있어요');
+    };
+    assert.equal(await points(named), true);
+    assert.equal(await points('S26 256 블랙 1234567 KT 110만\n1234568 S26 256 블랙 110만'), true);
+    assert.equal(await points(named.replace('1234567', '7654321').replace('1234568', '7654322')), true, '다른 확인 대기 묶음의 폰이에요');
+    // 금액이 이상해서 안 넣은 글을 거기서 넣으면 안 돼요
+    const COST = ['모델명', '일련번호', '통신사', '입고가'];
+    assert.equal(await points(sheet(COST, ['S26 256 블랙', '1234567', 'KT', '950,000'], ['S26 256 블랙', '1234567', 'KT', '970,000'])), false);
+    assert.equal(await points(sheet([...COST, '부가세', '합계'], ['S26 256 블랙', '1234567', 'KT', '863,637', '86,363', '950,000'])), false);
+    // 모델 이름이 없는 글이에요
+    assert.equal(await points('1234567\n1234568'), false);
+    assert.equal(await points(sheet(['일련번호', '통신사'], ['1234567', 'KT'], ['1234568', 'KT'])), false);
+    // [확인]이 끝난 묶음의 폰은 [입고하기]에서 못 채워요
+    server.done = true;
+    assert.equal(await points(named), false);
+  });
+});
+
 test('cost_sheet_paste_puts_nothing_when_unsure', async () => {
   await withCosts([null, 800000, null, null], async (page, server, { paste, say, sent, shown, note }) => {
     assert.equal(await paste(1, '900000\n미정\n920000'), true);

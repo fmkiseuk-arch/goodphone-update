@@ -1,29 +1,34 @@
 //! PC [입고하기](붙여넣기 입고 설계 3-3~3-7): 붙여 넣은 줄 · 찍개 · 바코드 사진 · 직접 친 번호로 바로 입고해요. 매장 직원도
 //! 써서, 여기 답에는 값(입고가 · 출고가 · 결제)이 하나도 없어요. 읽기 주소 넷은 아무것도 적지 않아요: 저장은 사람이
-//! [입고 완료]를 누를 때만 해요.
+//! [입고 완료]나 [확인 대기 n대에 넣기](개통실 · 관리자)를 누를 때만 해요.
 
 use super::batches::active_places;
 use super::cost::put_cost;
-use super::gate::{pass, AnyRead, SalesGet, SalesWrite};
+use super::edit::fill_unit;
+use super::gate::{pass, AnyRead, OfficeWrite, SalesGet, SalesWrite};
 use super::input;
 use super::models::search_words;
-use super::naming::{find_or_create_model, keeps, remember_picked};
+use super::naming::{
+    disputes, find_or_create_model, found_again, ieyo, keeps, name_by_text, remember_filled,
+    remember_picked, said_so,
+};
 use super::session::PcSession;
 use super::view::confirm_blockers;
 use crate::db::settings::SettingsCache;
 use crate::error::{ApiError, Code};
-use crate::events::Role;
+use crate::events::{Actor, Role};
 use crate::http::scope::{ApiJson, ApiResult, Out};
 use crate::intake::body::{self, BatchIn, UnitIn, RECEIVE_METHODS};
-use crate::intake::judge::{self, Verdict};
+use crate::intake::judge::{self, Judged, Verdict};
 use crate::intake::names::{self, Ask, Finder, Found};
 use crate::intake::place::{decide_place, place_error, read_att, PlaceIn};
 use crate::intake::register::{self, NewBatch, Outcome, Registrant};
 use crate::intake::usual::{last_now, Usual};
 use crate::limits::{
-    INTAKE_BARCODES_MAX, INTAKE_BODY_MAX, INTAKE_MODELS_MAX, INTAKE_PHOTOS_MAX, UNITS_MAX,
+    INTAKE_BARCODES_MAX, INTAKE_BODY_MAX, INTAKE_MODELS_MAX, INTAKE_PHOTOS_MAX, NAME_MAX, UNITS_MAX,
 };
 use crate::models::{self, Keys, ModelHit};
+use crate::numbers::{find_live, last_out_unit, LiveUnit};
 use crate::work::{self, Source};
 use crate::St;
 use axum::body::Body;
@@ -32,12 +37,14 @@ use axum::extract::{Query, State};
 use goodphone_core::{
     analyze, classify, label_gtins, number_of, same_model_gtins, Brand, Kind, Read,
 };
-use rusqlite::{params, params_from_iter, Connection, Transaction};
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 /// 폰이 들어온 길: 붙여넣기 · 찍개 · 바코드 사진 · 직접 침.
 const VIAS: [&str; 4] = ["paste", "scan", "photo", "typed"];
+/// [새 모델 만들기]의 칸.
+const NEW_MODEL: [&str; 5] = ["model_name", "colour", "pet_name", "capacity", "kind"];
 
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
@@ -270,7 +277,101 @@ fn choices(
     Ok(Value::Array(all.collect::<rusqlite::Result<_>>()?))
 }
 
-/// 답의 한 줄(설계 3-4). 번호가 규칙에 안 맞으면 모델 칸은 모두 비워요.
+/// 그 번호로 이미 확인 대기에 있는 폰.
+struct Waiting {
+    unit: LiveUnit,
+    /// [확인] 전에 벌써 나간 폰이면 나감 종류. 번호는 비었어도 [확인]이 그 폰의 모델 · 통신사를 보고, 새로 넣으면 같은 폰이 둘이 돼요.
+    out: Option<String>,
+    /// 그 묶음의 거래처.
+    supplier: Option<i64>,
+    /// 벌써 적힌 통신사(`모름`이면 없어요).
+    carrier: Option<String>,
+    /// 비어 있는 것: `model` · `carrier` · `cost`.
+    left: Vec<&'static str>,
+}
+
+fn waiting(conn: &Connection, u: &UnitIn) -> rusqlite::Result<Option<Waiting>> {
+    let id = match find_live(conn, &u.brand, &u.number)? {
+        Some(live) => Some(live.unit_id),
+        None => last_out_unit(conn, &u.brand, &u.number)?,
+    };
+    conn.query_row(
+        "SELECT b.supplier_id, u.model_id IS NULL, u.carrier = 'unknown', u.cost IS NULL,
+                NULLIF(u.carrier, 'unknown'), u.unit_id, u.batch_id, u.place_id, p.name, b.in_date,
+                u.model_id, CASE WHEN u.state = 'out' THEN COALESCE(u.out_kind, 'sale') END
+         FROM units u JOIN batches b ON b.batch_id = u.batch_id
+         JOIN places p ON p.place_id = u.place_id
+         WHERE u.unit_id = ?1
+           AND (u.state = 'pending' OR (u.state = 'out' AND u.confirmed_at IS NULL))",
+        [id],
+        |r| {
+            let empty: [bool; 3] = [r.get(1)?, r.get(2)?, r.get(3)?];
+            let cells = ["model", "carrier", "cost"].into_iter().zip(empty);
+            Ok(Waiting {
+                unit: LiveUnit {
+                    unit_id: r.get(5)?,
+                    batch_id: r.get(6)?,
+                    state: "pending".to_string(),
+                    place_id: r.get(7)?,
+                    place_name: r.get(8)?,
+                    in_date: r.get(9)?,
+                    model_id: r.get(10)?,
+                    to_place_name: None,
+                },
+                out: r.get(11)?,
+                supplier: r.get(0)?,
+                carrier: r.get(4)?,
+                left: cells.filter_map(|(cell, empty)| empty.then_some(cell)).collect(),
+            })
+        },
+    )
+    .optional()
+}
+
+/// 글이 확인 대기에 있는 그 폰과 다른 말을 하면 그 까닭과 할 일: 시트의 줄이 밀렸으면 모델도 입고가도 옆 폰의 것이에요. 거래처마다 이름만 다른 같은
+/// 폰과, 사람이 그 모델이라고 한 글은 아니에요.
+fn mismatch(
+    conn: &Connection,
+    finder: &mut Finder,
+    u: &UnitIn,
+    there: &Waiting,
+    found: Option<&ModelHit>,
+) -> rusqlite::Result<Option<String>> {
+    let unit = there.unit.unit_id;
+    let what = match (there.unit.model_id, found) {
+        (Some(id), Some(m)) if m.model_id == id => None,
+        (Some(id), _) => {
+            let has = models::by_id(conn, id)?;
+            let other = match &u.name_text {
+                Some(text) => {
+                    finder.differs(conn, &u.brand, text, id)?
+                        && !said_so(conn, finder, unit, text, id)?
+                }
+                None => found
+                    .zip(has.as_ref())
+                    .is_some_and(|(m, has)| !names::same_but_name(m, has)),
+            };
+            has.filter(|_| other).map(|m| {
+                let ieyo = ieyo(&m.colour);
+                let what = format!("그 폰에 붙은 모델은 {} {}{ieyo}", m.model_name, m.colour);
+                (what, "이름 바꾸기")
+            })
+        }
+        (None, Some(m)) if disputes(conn, unit, m)? => Some((
+            "그 폰의 상자 바코드는 다른 모델이에요".to_string(),
+            "이름 붙이기",
+        )),
+        _ => None,
+    };
+    Ok(what.map(|(what, go)| {
+        format!(
+            "{what}. 글과 달라서 여기서는 안 넣어요. 상자를 보고, 글이 맞으면 [묶음 보기]에서 [{go}]를 눌러 주세요"
+        )
+    }))
+}
+
+/// 답의 한 줄(설계 3-4). 번호가 규칙에 안 맞으면 모델 칸은 모두 비워요. 이미 확인 대기에 있는 폰이면 그 묶음의 거래처로 찾고, 무엇이
+/// 비었는지도 말해요: 채울 수 있는 개통실 · 관리자(`office`)에게만이에요.
 fn told(
     conn: &Connection,
     finder: &mut Finder,
@@ -279,11 +380,27 @@ fn told(
     test: bool,
     office: bool,
 ) -> rusqlite::Result<Value> {
+    let there = match office && !test {
+        true => waiting(conn, u)?,
+        false => None,
+    };
+    let supplier = there.as_ref().and_then(|w| w.supplier).or(supplier);
     let mut found = Found::default();
     let mut judged = judge::judge_with(conn, u, test, true, || {
         found = finder.resolve(conn, &ask_of(u, supplier))?;
         Ok(found.model.clone())
     })?;
+    let sold = there.as_ref().filter(|_| judged.verdict == Verdict::OutBefore);
+    if let Some((unit, kind)) = sold.and_then(|there| Some((&there.unit, there.out.as_ref()?))) {
+        let (said, kind) = (judge::blocked_message(unit), judge::out_kind_text(kind));
+        judged = Judged {
+            verdict: Verdict::Blocked,
+            message: Some(format!("{said}. 확인 전에 {kind}한 폰이에요")),
+            have: Some(unit.clone()),
+            model: judged.model,
+            gtin_doubt: judged.gtin_doubt,
+        };
+    }
     // 모델을 비워 두는 까닭이에요. 어차피 못 넣는 번호는 못 넣는 까닭만 말해요
     let open = matches!(
         judged.verdict,
@@ -293,6 +410,14 @@ fn told(
         let before = judged.message.map(|m| format!("{m} · "));
         judged.message = Some(before.unwrap_or_default() + kind_text(&u.brand));
     }
+    let why = match &found.code_warn {
+        Some(codes) => Some(code_text(codes)),
+        None => found.kind_warn.then(|| kind_text(&u.brand).to_string()),
+    };
+    let warn = match &there {
+        Some(there) if why.is_none() => mismatch(conn, finder, u, there, found.model.as_ref())?,
+        _ => why,
+    };
     let name = u
         .name_text
         .as_deref()
@@ -337,6 +462,14 @@ fn told(
     // 사람이 모델을 고르면 없어지거나 달라지는 까닭이라 `message`와 따로 줘요
     if let Some(codes) = found.code_warn.filter(|_| open) {
         line["code_warn"] = json!(code_text(&codes));
+    }
+    if let (Some(place), Some(there)) = (line["where"].as_object_mut(), there) {
+        place.insert("unit_id".to_string(), json!(there.unit.unit_id));
+        place.insert("batch_id".to_string(), json!(there.unit.batch_id));
+        place.insert("supplier_id".to_string(), json!(there.supplier));
+        place.insert("left".to_string(), json!(there.left));
+        place.insert("carrier".to_string(), json!(there.carrier));
+        place.insert("warn".to_string(), json!(warn));
     }
     Ok(line)
 }
@@ -779,13 +912,10 @@ fn order_of(v: &Value, office: bool, now: i64) -> Result<Order, ApiError> {
     raw.insert("units".to_string(), Value::Array(units));
     let raw = Value::Object(raw);
     let mut batch = body::parse_batch(&raw)?;
-    let rebind = match v.get("rebind").filter(|v| office && !v.is_null()) {
-        Some(v) => {
-            let list = v.as_array().ok_or_else(|| bad("rebind"))?;
-            let groups = list.iter().map(|one| one.as_str().map(str::to_string));
-            groups.collect::<Option<_>>().ok_or_else(|| bad("rebind"))?
-        }
-        None => HashSet::new(),
+    let rebind = if office {
+        rebind_of(v)?
+    } else {
+        HashSet::new()
     };
     let phones = batch.units.iter_mut().zip(rows).enumerate();
     let lines = phones
@@ -797,6 +927,16 @@ fn order_of(v: &Value, office: bool, now: i64) -> Result<Order, ApiError> {
         lines,
         rebind,
     })
+}
+
+/// [다음부터도]라고 한 줄들.
+fn rebind_of(v: &Value) -> Result<HashSet<String>, ApiError> {
+    let Some(v) = v.get("rebind").filter(|v| !v.is_null()) else {
+        return Ok(HashSet::new());
+    };
+    let list = v.as_array().ok_or_else(|| bad("rebind"))?;
+    let groups = list.iter().map(|one| one.as_str().map(str::to_string));
+    groups.collect::<Option<_>>().ok_or_else(|| bad("rebind"))
 }
 
 /// 폰 한 줄의 나머지 칸. 직원이 보낸 입고가와 '골랐어요' 표시는 읽지 않아요.
@@ -820,10 +960,7 @@ fn line_of(place: &str, row: &Value, u: &mut UnitIn, office: bool) -> Result<Lin
         None => None,
     };
     let new_model = match given("new_model") {
-        Some(Value::Object(m)) if office && model_id.is_none() => Some(known(
-            m,
-            &["model_name", "colour", "pet_name", "capacity", "kind"],
-        )),
+        Some(Value::Object(m)) if office && model_id.is_none() => Some(known(m, &NEW_MODEL)),
         Some(_) => return Err(bad(&at("new_model"))),
         None => None,
     };
@@ -1005,4 +1142,313 @@ fn with_confirm(conn: &Connection, mut reply: Value, s: &PcSession) -> rusqlite:
             .any(|why| never.contains(why));
     reply["can_confirm"] = json!(can);
     Ok(reply)
+}
+
+// ───────── [확인 대기 n대에 넣기] ─────────
+
+/// 이미 확인 대기에 있는 폰 한 대에 넣을 것.
+struct Blank {
+    unit_id: i64,
+    number: String,
+    model_id: Option<i64>,
+    new_model: Option<Map<String, Value>>,
+    carrier: Option<String>,
+    cost: Option<i64>,
+    /// 붙인 글의 모델 말.
+    name: Option<String>,
+    /// 사람이 고른 모델인지(저절로 찾은 것이면 아니에요).
+    by_hand: bool,
+    /// 사람이 모델을 고른 줄이면 물은 그대로(바코드 · 글).
+    picked: Option<UnitIn>,
+}
+
+/// 한 줄을 어떻게 했나.
+enum Put {
+    /// 넣은 폰: 묶음, 넣은 칸(모델 · 통신사 · 입고가).
+    Filled(String, [bool; 3]),
+    /// 채울 것이 없거나 그사이 바뀌었어요. 보낸 것이 벌써 그대로 들어 있으면 참이에요.
+    Kept(bool),
+    /// 그 폰의 바코드나 번호가 다른 모델이라고 해요.
+    Clash,
+}
+
+/// `POST /pc/api/intake/fill`(설계 3-11) `{rows:[{unit_id, number, model_id 또는 new_model, carrier, cost, name, picked}], rebind}`: 매장이 먼저
+/// 올린 폰에 거래처 글의 모델 · 통신사 · 입고가를 한 번에 넣어요. 비어 있는 칸만 채우고 있는 값은 덮지 않아요. 고른 줄(`picked`)은 물은 바코드 칸과
+/// `brand`도 보내고, 새 폰(`post`)처럼 기억해요. → `{filled:[{unit_id, model, carrier, cost}], kept, same, clash, batches}`: 넣은 폰(칸마다
+/// 넣었는지), 그대로 둔 폰, 그 가운데 보낸 것이 벌써 그대로 들어 있던 폰과 바코드가 다른 모델이라고 한 폰, 넣은 폰들의 묶음이에요.
+pub async fn fill(
+    g: Result<OfficeWrite, ApiError>,
+    State(st): State<St>,
+    body: Body,
+) -> ApiResult {
+    let (g, body) = pass(g, body).await?;
+    let v = ApiJson::read_max(body, INTAKE_BODY_MAX).await?;
+    let rows = rows_of(&v, "rows")?.iter().enumerate();
+    let rows = rows.map(|(i, row)| blank_of(&st, &format!("rows[{i}]"), row));
+    let rows = rows.collect::<Result<Vec<Blank>, ApiError>>()?;
+    let mut seen = HashSet::new();
+    if !rows.iter().all(|row| seen.insert(row.unit_id)) {
+        return Err(bad("rows"));
+    }
+    let rebind = rebind_of(&v)?;
+    let (actor, now) = (g.s.actor(), st.clock.now_ms());
+    let v = st
+        .db
+        .write(move |tx| fill_in(tx, &rows, &rebind, &actor, now))
+        .await?;
+    Ok(Out(v))
+}
+
+fn blank_of(st: &St, place: &str, sent: &Value) -> Result<Blank, ApiError> {
+    let at = |cell: &str| format!("{place}.{cell}");
+    let cells = [
+        "unit_id", "number", "model_id", "new_model", "carrier", "cost", "name", "picked", "by_hand",
+    ];
+    let row = known(sent.as_object().ok_or_else(|| bad(place))?, &cells);
+    let given = |cell: &str| row.get(cell).filter(|v| !v.is_null());
+    let id_of = |cell: &str| {
+        let id = given(cell).map(|v| v.as_i64().filter(|id| *id >= 1));
+        id.map(|id| id.ok_or_else(|| bad(&at(cell)))).transpose()
+    };
+    let number = given("number").and_then(Value::as_str);
+    let model_id = id_of("model_id")?;
+    let new_model = match given("new_model") {
+        Some(Value::Object(m)) if model_id.is_none() => Some(known(m, &NEW_MODEL)),
+        Some(_) => return Err(bad(&at("new_model"))),
+        None => None,
+    };
+    let carrier = given("carrier").map(|v| input::carrier(st, v, &at("carrier")));
+    let cost = given("cost").map(|v| input::money(v, &at("cost")));
+    let name = body::name_text(given("name"), &at("name"))?;
+    if name.as_ref().is_some_and(|name| name.chars().count() > NAME_MAX) {
+        return Err(bad(&at("name")));
+    }
+    let picked = body::flag(given("picked"), &at("picked"))?;
+    Ok(Blank {
+        unit_id: id_of("unit_id")?.ok_or_else(|| bad(&at("unit_id")))?,
+        number: number.ok_or_else(|| bad(&at("number")))?.to_string(),
+        model_id,
+        new_model,
+        carrier: carrier.transpose()?,
+        cost: cost.transpose()?,
+        name,
+        by_hand: body::flag(given("by_hand"), &at("by_hand"))?,
+        picked: picked.then(|| unit_of(place, sent)).transpose()?,
+    })
+}
+
+/// 보낸 모델을 어떻게 정했나(폰 → 기록의 `name_how`): 사람이 골랐거나(새 모델도), 그 묶음의 거래처로 지금 다시 찾아 같은 모델이 나온 까닭이에요.
+/// 새로 넣은 폰(`put_in`)과 같아서, 거래처를 바로잡으면 저절로 정한 이름만 따라가고 사람이 고른 이름은 남아요.
+fn hows_of(conn: &Connection, rows: &[Blank], now: i64) -> Result<HashMap<i64, &'static str>, ApiError> {
+    let mut finder = Finder::new(now);
+    let mut hows = HashMap::new();
+    for row in rows {
+        if row.by_hand || row.new_model.is_some() {
+            hows.insert(row.unit_id, names::BY_HAND);
+        } else if row.model_id.is_some() {
+            let found = found_again(conn, &mut finder, row.unit_id, row.name.as_deref())?;
+            let found = found.filter(|(id, _)| Some(*id) == row.model_id);
+            hows.extend(found.map(|(_, how)| (row.unit_id, how)));
+        }
+    }
+    Ok(hows)
+}
+
+/// 고른 줄 가운데 기억할 것(폰 → 다른 모델에 붙은 것도 바꿀지). 새 폰을 넣을 때(`put_in`)와 같은 규칙이고, 넣기 전에 봐요: 넣고 나면 그 폰들이 저를
+/// 뒷받침해요.
+fn picks_of(
+    conn: &Connection,
+    rows: &[Blank],
+    rebind: &HashSet<String>,
+    now: i64,
+) -> rusqlite::Result<HashMap<i64, bool>> {
+    let mut finder = Finder::new(now);
+    let mut supplier = conn.prepare(
+        "SELECT b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
+         WHERE u.unit_id = ?1",
+    )?;
+    let mut picks = HashMap::new();
+    for row in rows {
+        let Some(u) = &row.picked else {
+            continue;
+        };
+        let supplier = supplier.query_row([row.unit_id], |r| r.get(0)).optional()?;
+        let auto = finder.resolve(conn, &ask_of(u, supplier.flatten()))?.model;
+        let group = names::group_of(&u.keys(), u.name_text.as_deref());
+        let again = group.is_some_and(|group| rebind.contains(&group));
+        // 저절로 맞은 모델을 [이번만] 바꾼 폰에서는 배우지 않아요
+        if again || auto.is_none_or(|auto| Some(auto.model_id) == row.model_id) {
+            picks.insert(row.unit_id, again);
+        }
+    }
+    Ok(picks)
+}
+
+fn fill_in(
+    tx: &Transaction,
+    rows: &[Blank],
+    rebind: &HashSet<String>,
+    actor: &Actor,
+    now: i64,
+) -> Result<Value, ApiError> {
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(id) = row.model_id {
+            models::by_id(tx, id)?.ok_or_else(|| bad(&format!("rows[{i}].model_id")))?;
+        }
+    }
+    let (hows, mut picks) = (hows_of(tx, rows, now)?, picks_of(tx, rows, rebind, now)?);
+    let (mut filled, mut batches) = (Vec::new(), Vec::new());
+    let (mut kept, mut same, mut clash) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, row) in rows.iter().enumerate() {
+        let id = row.unit_id;
+        let put = put_blank(tx, row, hows.get(&id).copied(), actor, now);
+        let put = put.map_err(|e| match e.status {
+            400 => bad(&format!("rows[{i}].new_model")).msg(e.message),
+            _ => e,
+        })?;
+        match put {
+            Put::Filled(batch_id, [model, carrier, cost]) => {
+                filled.push(json!({
+                    "unit_id": id, "model": model, "carrier": carrier, "cost": cost,
+                }));
+                if !model {
+                    picks.remove(&id);
+                }
+                if !batches.contains(&batch_id) {
+                    batches.push(batch_id);
+                }
+                continue;
+            }
+            Put::Kept(true) => same.push(id),
+            Put::Kept(false) => {}
+            Put::Clash => clash.push(id),
+        }
+        picks.remove(&id);
+        kept.push(id);
+    }
+    let asks = rows
+        .iter()
+        .filter_map(|row| Some((row.unit_id, ask_of(row.picked.as_ref()?, None))));
+    remember_filled(tx, &batches, &asks.collect(), &picks, actor, now)?;
+    Ok(json!({
+        "filled": filled, "kept": kept, "same": same, "clash": clash, "batches": batches,
+    }))
+}
+
+/// 지금 그 폰에 있는 것.
+struct There {
+    batch_id: String,
+    number: String,
+    open: bool,
+    model_id: Option<i64>,
+    carrier: String,
+    cost: Option<i64>,
+    no_text: bool,
+}
+
+/// 줄 하나. 새 모델의 칸이 틀리면 400이에요(나머지 칸은 벌써 봤어요).
+fn put_blank(
+    tx: &Transaction,
+    row: &Blank,
+    how: Option<&str>,
+    actor: &Actor,
+    now: i64,
+) -> Result<Put, ApiError> {
+    let there = tx
+        .query_row(
+            "SELECT batch_id, number,
+                    state = 'pending' OR (state = 'out' AND confirmed_at IS NULL),
+                    model_id, carrier, cost, name_text IS NULL
+             FROM units WHERE unit_id = ?1 AND deleted = 0",
+            [row.unit_id],
+            |r| {
+                Ok(There {
+                    batch_id: r.get(0)?,
+                    number: r.get(1)?,
+                    open: r.get(2)?,
+                    model_id: r.get(3)?,
+                    carrier: r.get(4)?,
+                    cost: r.get(5)?,
+                    no_text: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(there) = there.filter(|there| there.number == row.number) else {
+        return Ok(Put::Kept(false));
+    };
+    let named = row.model_id.is_some() || row.new_model.is_some();
+    let model = there.open && there.model_id.is_none() && named;
+    let carrier = row.carrier.as_ref();
+    let put_carrier = carrier.filter(|_| there.open && there.carrier == "unknown");
+    let put_cost = row.cost.filter(|_| there.open && there.cost.is_none());
+    let agrees = says_model(tx, row, there.model_id)?;
+    let cells = [model, put_carrier.is_some(), put_cost.is_some()];
+    if cells == [false; 3] {
+        let said = named || carrier.is_some() || row.cost.is_some();
+        let same = agrees
+            && carrier.is_none_or(|carrier| *carrier == there.carrier)
+            && row.cost.is_none_or(|cost| Some(cost) == there.cost);
+        return Ok(Put::Kept(said && same));
+    }
+    if model && !put_model(tx, row, how, actor, now)? {
+        return Ok(Put::Clash);
+    }
+    fill_unit(tx, row.unit_id, put_carrier.cloned(), put_cost, actor, now)?;
+    // 다른 모델이 붙은 폰에 그 글을 적으면 다음에 온 같은 글이 그 모델로 붙어요
+    let name = row.name.as_ref();
+    if let Some(name) = name.filter(|_| there.no_text && (model || agrees)) {
+        tx.execute(
+            "UPDATE units SET name_text = ?2, name_key = ?3 WHERE unit_id = ?1",
+            params![row.unit_id, name, names::key_of(name)],
+        )?;
+    }
+    // 고른 줄의 상품 바코드도 그 상자의 것이라 비어 있으면 적어요: 반려하면 기억한 것을 그 폰의 것으로 찾아 잊어요
+    let asked = row.picked.as_ref().filter(|_| model);
+    if let Some((gtin, u)) = asked.and_then(|u| Some((u.gtin.as_ref()?, u))) {
+        tx.execute(
+            "UPDATE units SET gtin = ?2, gtin_doubt = ?3 WHERE unit_id = ?1 AND gtin IS NULL",
+            params![row.unit_id, gtin, u.gtin_doubt],
+        )?;
+    }
+    Ok(Put::Filled(there.batch_id, cells))
+}
+
+/// 모델을 붙여요. 그 폰의 바코드나 번호가 다른 모델이라고 하면 `false`이고, 만들던 새 모델도 남기지 않아요.
+fn put_model(
+    tx: &Transaction,
+    row: &Blank,
+    how: Option<&str>,
+    actor: &Actor,
+    now: i64,
+) -> Result<bool, ApiError> {
+    tx.execute_batch("SAVEPOINT new_model")?;
+    let made = row.new_model.as_ref();
+    let made = made.map(|new| find_or_create_model(tx, new, actor, now));
+    let model = made.transpose()?.or(row.model_id);
+    let model = model.map(|id| models::by_id(tx, id)).transpose()?.flatten();
+    let put = match &model {
+        Some(model) => !disputes(tx, row.unit_id, model)?,
+        None => false,
+    };
+    if let Some(model) = model.filter(|_| put) {
+        name_by_text(tx, row.unit_id, model.model_id, how.unwrap_or("text"), actor, now)?;
+    }
+    tx.execute_batch(match put {
+        true => "RELEASE new_model",
+        false => "ROLLBACK TO new_model; RELEASE new_model",
+    })?;
+    Ok(put)
+}
+
+/// 보낸 모델이 그 폰의 모델과 같은 말인지. 모델을 안 보냈으면 다른 말을 한 것이 아니에요.
+fn says_model(conn: &Connection, row: &Blank, model_id: Option<i64>) -> rusqlite::Result<bool> {
+    let Some(new) = &row.new_model else {
+        return Ok(row.model_id.is_none_or(|id| Some(id) == model_id));
+    };
+    let has = model_id.map(|id| models::by_id(conn, id)).transpose()?;
+    let cell = |cell: &str| new.get(cell).and_then(Value::as_str).map(str::trim);
+    Ok(has.flatten().is_some_and(|m| {
+        cell("model_name") == Some(m.model_name.as_str()) && cell("colour") == Some(m.colour.as_str())
+    }))
 }

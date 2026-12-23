@@ -21,7 +21,7 @@ import { manySending } from './lookup-many.js';
 import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
 import { REST_MS } from './intake-list.js';
 import {
-  NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, stockPart, stockPartText, toIntakeText, typeAhead,
+  NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, stockPart, stockPartText, toIntakeText, typeAhead,
   wholeScan,
 } from './paste-everywhere.js';
 
@@ -829,13 +829,18 @@ async function carry(item) {
   const mine = { items: [item] };
   trip = mine;
   const has = new Map();
+  const waiting = new Set();
   const slow = setTimeout(() => { if (trip === mine) toast('번호를 찾고 있어요…'); }, SLOW_ASK_MS);
   try {
     for (;;) {
       const ask = [...new Set(mine.items.flatMap(x => x.ask))].filter(n => !has.has(n)).slice(0, ASK_MAX);
       if (ask.length) {
         const r = await api('POST', '/lookup', { numbers: ask }, { timeoutMs: ASK_MS });
-        ask.forEach((n, i) => has.set(n, r.results[i].units.length > 0));
+        ask.forEach((n, i) => {
+          const { units } = r.results[i];
+          has.set(n, units.length > 0);
+          if (units.some(isWaiting)) waiting.add(n);
+        });
       } else if (spotter.busy()) {
         // 찍는 가운데 옮기면 남은 글자가 새 화면의 칸에 들어가요
         await new Promise(done => { setTimeout(done, REST_MS); });
@@ -869,8 +874,11 @@ async function carry(item) {
   if (!items.length) return;
   const stay = frame.current.tab === 'lookup';
   // [번호 찾기]에 있는 사람은 찾으려는 것이라, 없는 번호도 거기서 '없어요'로 보여 줘요
-  if (!stay && !items.every(x => x.ask.every(n => has.get(n)))) {
-    toIntake(items, true);
+  const missing = !stay && !items.every(x => x.ask.every(n => has.get(n)));
+  // 매장이 먼저 올린 폰의 거래처 글이에요: 모델까지 그 폰에 넣는 곳은 [입고하기]예요(3-11). [확인]이 끝난 폰은 거기서 채울 수 없어요
+  const waits = frame.current.tab === 'pending' && items.some(x => !x.guest && x.ask.some(n => waiting.has(n)) && isStock(x.text));
+  if (missing || waits) {
+    toIntake(items, missing, waits);
     return;
   }
   const all = [...new Set(items.flatMap(x => x.all))];
@@ -879,7 +887,7 @@ async function carry(item) {
   if (said) toast(said);
 }
 
-function toIntake(items, missing) {
+function toIntake(items, missing, waits) {
   const safe = items.filter(x => !x.guest);
   const guest = items.find(x => x.guest);
   if (guest) toast(guestStayText(guest.text));
@@ -889,7 +897,7 @@ function toIntake(items, missing) {
   // 그 화면이면 스스로 말해요. 옮겨 가는 중이면 다시 그리지 않아요: 그사이 찍는 글자를 놓쳐요
   if (there || location.hash === '#intake') return;
   move('#intake');
-  toast(toIntakeText(safe[0].how, missing));
+  toast(toIntakeText(safe[0].how, missing, waits));
 }
 
 /** 찍거나 붙인 것을 가지고 옮겨요. 사람이 화면을 바꾼 것과 갈라서, 옮기는 사이 이어 찍은 것을 버리지 않아요. */

@@ -226,6 +226,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .get("/intake/models", intake::models)
         .post("/intake/photo", intake::photo)
         .post("/intake", intake::post)
+        .post("/intake/fill", intake::fill)
         .into_parts()
 }
 

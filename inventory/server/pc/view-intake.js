@@ -77,11 +77,12 @@ const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], un
  * named: 손으로 적고 아직 [입고 완료]를 안 누른 거래처 이름(비슷한 거래처가 있으면 새로 만들기 전에 한 번 물어요).
  * turn: 글을 붙여서 다음 번호가 들어갈 거래처 · 매장이 바뀌었으면 {home: 앞의 것, from: 그때의 번호표, said: 그 뒤에 찍은 번호에서 말했는지}.
  * readTo: 이 번호표(list.seq)보다 뒤에 온 줄이 있으면 결과를 접어요. left: [빼고 넣기]로 빼서, 넣은 결과에 적을 번호들 {number, why}.
+ * filling: 확인 대기에 있는 폰에 넣는 중인 줄들의 번호(아니면 null).
  */
 const blank = () => ({
   who: null, list: L.newList(), lists: null, listsErr: '', listsAt: 0, loading: false, asked: 0, waiting: [], draining: false, looking: false, told: false,
   more: null, other: false, say: { text: '', acts: [] }, sending: false, results: [], last: null,
-  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, turn: null, readTo: 0, left: [],
+  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, turn: null, readTo: 0, left: [], filling: null,
 });
 let S = blank();
 /** 지울 때마다 커져서, 늦게 온 답이 다음 사람 화면에 들어가지 않아요. */
@@ -100,6 +101,8 @@ const env = () => ({ ...NO_ENV, role: cur ? cur.ctx.session.role : null, ...S.li
 const onScreen = () => Boolean(cur && cur.root.isConnected);
 const office = () => cur.ctx.session.role !== 'staff';
 const rowOf = id => S.list.rows.find(r => r.id === id) || null;
+/** 보낸 것의 답을 기다리는 줄인지: 그동안은 못 바꿔요. */
+const locks = row => Boolean(row.send) || (S.filling !== null && S.filling.has(row.id));
 
 // ───────── 남겨 두기 ─────────
 
@@ -185,7 +188,7 @@ export function intakeForget(session = null, asked = false) {
   return session ? `앞에 쓰던 사람이 ${said}` : `${said}. 다시 붙여 주세요${more}.`;
 }
 
-export const intakeBusy = () => S.sending;
+export const intakeBusy = () => S.sending || S.filling !== null;
 
 /** [로그아웃] 전에 물을 글. 안 넣은 것이 없으면 null이에요. 새로 고친 뒤 이 화면을 아직 안 열었어도 저장소를 봐요. */
 export function intakeLeft(session) {
@@ -301,6 +304,7 @@ function build(root, ctx) {
     tracking: text('intake-tracking', 200, v => { L.setTracking(S.list, v); draw(); }),
     note: text('intake-note', 200, v => { S.list.head.note = v; draw(); }),
     pin: h('section', { id: 'intake-pin', class: 'it-pin', 'aria-label': '모델 고정' }),
+    fill: h('section', { id: 'intake-fill', class: 'it-fill', 'aria-label': '확인 대기에 있는 폰' }),
     groups: h('section', { id: 'intake-groups', class: 'it-groups', 'aria-label': '골라 주세요' }),
     groupRows: h('div', {}),
     groupsMore: h('p', { class: 'it-groups-more' }, button('', { class: 'link' }, () => { cur.allGroups = true; draw(); })),
@@ -361,7 +365,7 @@ function build(root, ctx) {
       field('통신사', cur.carrier), field('받은 방법', cur.method),
       h('div', { class: 'it-place' }, h('label', { for: 'intake-place' }, '매장'), cur.today, cur.place),
       h('div', { class: 'it-more-slot' }, cur.more), cur.guess, cur.reasonBox, cur.next),
-    cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad, cur.serials, cur.bar,
+    cur.moreBox, cur.fill, cur.groups, cur.empty, cur.scroll, cur.bad, cur.serials, cur.bar,
   );
   cur.serialHead = h('h3', {});
   cur.serials.append(
@@ -378,11 +382,11 @@ function say(text, ...acts) {
   drawSay();
 }
 
-/** 저절로 온 말. 그사이 뜬 말에 단추([되돌리기] 등)가 있으면 그 말과 단추를 뒤에 그대로 둬요. */
-function sayFirst(text) {
+/** 저절로 온 말(more: 그 말의 단추). 그사이 뜬 말에 단추([되돌리기] 등)가 있으면 그 말과 단추를 뒤에 그대로 둬요. */
+function sayFirst(text, ...more) {
   const { text: was, acts, yellow, asked } = S.say;
   const both = acts.length > 0 && !acts.includes(STOP_SHOTS);
-  say([text, both ? was : ''].filter(Boolean).join(' · '), ...acts.filter(a => a !== STOP_SHOTS));
+  say([text, both ? was : ''].filter(Boolean).join(' · '), ...more, ...acts.filter(a => a !== STOP_SHOTS));
   if (both) Object.assign(S.say, { yellow, asked });
 }
 
@@ -609,7 +613,7 @@ function drawRows() {
   cur.scroll.hidden = !list.rows.length;
   const { open } = cur;
   const at = open && rowOf(open.row);
-  if (open && (!at || at.send || !L.canSend(at))) cur.open = null;
+  if (open && (!at || locks(at) || !(L.canSend(at) || L.lacks(at, 'model')))) cur.open = null;
   const owns = ownCells(e);
   cur.ownHead.hidden = !owns.length;
   cur.ownHead.textContent = owns.map(o => OWN[o.key]).join(' · ');
@@ -617,11 +621,14 @@ function drawRows() {
   cur.yellows = [];
   keyed(cur.rows, list.rows.flatMap(r => (cur.open && cur.open.row === r.id ? [r, cur.open] : [r])), r => r.key || r.id, (r, key) => (r.key ? r.el : makeRow(r, key)), (tr, row) => {
     if (row.key) return;
-    const locked = Boolean(row.send);
+    const locked = locks(row);
     const can = L.canSend(row);
     const wait = row.look === 'wait';
-    const edit = can && !locked;
-    tr.classList.toggle('off', !can);
+    // 확인 대기에 있는 폰이면 비어 있는 칸만 고를 수 있어요
+    const edit = !locked && (can || L.lacks(row, 'model'));
+    const there = L.thereOf(row);
+    const off = !can && !L.fillOf(list, row, of);
+    tr.classList.toggle('off', off);
     tr.classList.toggle('wait', !locked && wait);
     tr.classList.toggle('locked', locked);
     const [, name, carrier, own, notes, act] = tr.children;
@@ -635,25 +642,27 @@ function drawRows() {
     });
     const sel = carrier.children[0];
     options(sel, [['', '통신사'], ...e.carriers.map(c => [c, c]), ['unknown', '모름']], L.carrierOfRow(list, row, e, of));
-    sel.disabled = !edit;
+    sel.disabled = locked || !(can || L.lacks(row, 'carrier'));
     own.hidden = !owns.length;
     for (const el of own.children) {
       const o = owns.find(x => x.key === el.dataset.own);
       el.hidden = !o;
       if (!o) continue;
       options(el, o.rows, o.of(row));
-      el.disabled = !edit;
+      el.disabled = locked || !can;
     }
     const said = L.notesOf(list, row, e, of);
-    if (said.some(n => n.tone === 'warn')) cur.yellows.push(row.id);
+    // 어디에도 안 넣는 폰의 노란 글은 빨간 까닭과 같이 줄에 있어요. 넣을 폰만 세요
+    if (!off && said.some(n => n.tone === 'warn')) cur.yellows.push(row.id);
     const others = edit && m && m.from === 'auto' ? L.otherNames(list, row).slice(0, OTHERS_MAX) : [];
     const known = office() && L.forgettable(list, row);
-    patch(notes, [said, row.look === 'fail', others, known], el => {
+    patch(notes, [said, row.look === 'fail', others, known, there && there.batch_id], el => {
       el.append(...said.map(n => h('span', { class: `it-note ${n.tone}` }, n.text)));
       el.append(...others.map(({ model: to, text }) => button(`${text}(으)로 바꾸기`, { class: 'link quiet', 'data-act': `to${to.model_id}`, 'aria-label': `${row.number} ${L.modelLine(to)}(으)로 바꾸기` },
         ev => pickedRow(row.id, { model: to }, !ev.detail))));
       if (known) el.append(button(`이 ${KNOWN[known.kind]} 잊기`, { class: 'link quiet', 'data-act': 'forget', 'aria-label': `${row.number} 이 ${KNOWN[known.kind]} 잊기` }, () => forget(known)));
       if (row.look === 'fail' && !locked) el.append(button('다시', { class: 'link', 'data-act': 'again' }, () => { L.askAgain(S.list); changed(); }));
+      if (there) el.append(h('a', { class: 'link', href: batchHref([there.batch_id]), 'data-act': 'batch', 'aria-label': `${row.number} 묶음 보기` }, '묶음 보기'));
     });
     act.children[0].disabled = locked;
   });
@@ -796,12 +805,13 @@ async function forget(known) {
 function drawGroups() {
   const groups = L.openGroups(S.list, env());
   cur.groups.hidden = !groups.length;
+  // 확인 대기에 있는 폰은 고를 때까지 안 넣어요. 새 폰은 안 고르고 넣어도 돼요
   if (groups.length <= cur.most) cur.most = GROUPS_MAX;
   const { most } = cur;
   const more = groups.length - most;
   if (more <= 0) cur.allGroups = false;
   // 폰클 이름이 여럿인 폰은 한 번 골라도, 처음 온 거래처의 것이거나 LTE · 5G를 안 적은 글이면 또 물어요
-  const said = office() ? `한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요.${groups.some(g => g.own) ? ' 폰클 이름이 여럿인 폰은 거래처를 보고 정해서, 모르면 또 물어요.' : ''} 안 고르고 넣어도 [확인]할 때 정할 수 있어요.` : '안 골라도 돼요. 개통실이 확인할 때 정해요.';
+  const said = office() ? `한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요.${groups.some(g => g.own) ? ' 폰클 이름이 여럿인 폰은 거래처를 보고 정해서, 모르면 또 물어요.' : ''} ${groups.some(g => g.fresh) ? '안 고르고 넣어도 [확인]할 때 정할 수 있어요.' : '안 고르면 그 폰에는 안 넣어요.'}` : '안 골라도 돼요. 개통실이 확인할 때 정해요.';
   patch(cur.groupsSaid, [said], el => el.append(said));
   cur.groupsMore.hidden = more <= 0 || cur.allGroups;
   cur.groupsMore.children[0].textContent = most ? `나머지 ${more}가지 더 보기` : `${more}가지 보기`;
@@ -910,6 +920,87 @@ function askMore(id, text, acts, then = () => { changed(); cur.box.focus(); }) {
   openUnder(id, box);
   changed();
   buttons[0].focus();
+}
+
+// ───────── 이미 확인 대기에 있는 폰에 넣기(3-11) ─────────
+
+const batchHref = batches => (batches.length === 1 ? `#batch/${batches[0]}` : '#pending');
+
+/** 목록 위의 상자: 글에 적힌 것을 확인 대기에 있는 그 폰에 넣을지 물어요. 넣을 것도, 모델을 고르면 넣을 것도 없으면 안 보여요. */
+function drawFill() {
+  const all = L.fillsOf(S.list, env());
+  const { puts: { length: n }, asks } = all;
+  const { text, blank, more } = L.fillText(all);
+  const going = S.filling ? S.filling.size : 0;
+  const href = batchHref(all.batches);
+  cur.fill.hidden = !n && !asks;
+  patch(cur.fill, [n, text, blank, more, href, going], el => {
+    if (cur.fill.hidden) return;
+    const go = button(going ? `넣는 중이에요… (${going}대)` : `확인 대기 ${n}대에 넣기`, { id: 'intake-fill-go', class: 'primary', 'data-act': 'fill', disabled: going > 0 }, fillThere);
+    el.append(...[
+      h('p', {}, text), blank && h('p', { class: 'muted' }, h('span', { class: 'it-note warn' }, blank)), more && h('p', { class: 'muted' }, more),
+      h('div', { class: 'row' }, n || going ? go : null, h('a', { href, 'data-act': 'fill-batch' }, '묶음 보기')),
+    ].filter(Boolean));
+  });
+}
+
+/** 서버가 안 받은 까닭. body는 보낸 것이에요. */
+function fillWhy(e, body) {
+  if (L.unsureError(e, 0)) return '답을 못 받았어요. 다시 눌러 주세요. 들어갔더라도 두 번 들어가지 않아요';
+  if (e.code === 'bad_carrier') return '안 넣었어요. 이제 못 쓰는 통신사예요. 다시 골라 주세요';
+  const [, i, cell] = /^rows\[(\d+)\]\.(\w+)$/.exec(e.field || '') || [];
+  return `안 넣었어요. ${e.message}${Object.hasOwn(CELLS, cell || '') && body.rows[i] ? `: ${body.rows[i].number}의 ${CELLS[cell]}` : ''}`;
+}
+
+/**
+ * [확인 대기 n대에 넣기]. 넣은 줄은 목록에서 빠지고 앞의 것은 더 못 되돌려요: 되돌리기가 넣은 줄을 되살리면 안 들어간 줄 알아요. 답을 못 받으면 줄은
+ * 그대로예요. 서버가 빈 칸만 채워서 다시 눌러도 괜찮아요.
+ */
+async function fillThere() {
+  if (S.filling) return;
+  // 찍은 상품 바코드의 짝이 하나씩 밀렸으면 모델도 옆 상자의 것이에요
+  if (L.fillsOf(S.list, env()).puts.some(([row]) => row.paired) && askPairs()) return;
+  const jobs = L.startFill(S.list, env());
+  if (!jobs.length) return;
+  const g = gen;
+  const { ctx } = cur;
+  const all = { done: 0, part: 0, todo: 0, kept: 0, clash: 0 };
+  const blank = { model: 0, carrier: 0, cost: 0 };
+  const batches = new Set();
+  let why = '';
+  S.filling = new Set(jobs.flatMap(({ puts }) => puts.map(x => x.id)));
+  say(`확인 대기에 있는 ${S.filling.size}대에 넣고 있어요…`);
+  draw();
+  for (const { puts, body } of jobs) {
+    try {
+      const got = L.putFilled(S.list, puts, await api('POST', '/intake/fill', body, { timeoutMs: SEND_MS }).then(r => (g === gen ? r : Promise.reject(r))));
+      for (const k of Object.keys(all)) all[k] += got[k];
+      for (const k of Object.keys(blank)) blank[k] += got.blank[k];
+      got.batches.forEach(id => batches.add(id));
+    } catch (e) {
+      if (g !== gen) return;
+      why = fillWhy(e, body);
+      // 통신사 목록이 바뀌었어요: 새로 받아야 못 쓰는 것이 비워져요
+      if (e.code === 'bad_carrier') await loadLists({ quiet: true });
+      if (g !== gen) return;
+      break;
+    }
+  }
+  S.filling = null;
+  if (S.lists) L.defaults(S.list, env());
+  if (all.done) ctx.refreshTitle();
+  const text = [
+    all.done && `${all.done}대에 넣었어요`,
+    all.kept && `${all.kept}대는 그사이 바뀌어서 안 넣었어요`,
+    all.clash && `${all.clash}대는 상자 바코드나 번호가 다른 모델이라 안 넣었어요. 모델을 다시 골라 주세요`,
+    all.part && `${all.part}대는 그사이 적힌 칸이 있어서 그 칸은 그대로 뒀어요`,
+    L.blankText(blank, true),
+    all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인해 주세요]에 적어 뒀어요`,
+    why,
+  ].filter(Boolean).join('. ');
+  sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []));
+  if (!onScreen()) toast(text);
+  changed();
 }
 
 // 모델 고정: 뒤에 찍거나 붙인, 제 모델이 없는 번호에 붙어요.
@@ -1087,7 +1178,8 @@ function drawBad() {
         kept ? h('li', {}, h('span', {}, `사진 ${kept}장의 번호를 아직 못 알아봤어요`), ' ',
           button('다시', { class: 'link', 'data-act': 'kept' }, askKept), ' ', button('지우기', { class: 'link', 'data-act': 'unkept' }, dropKept)) : null,
         asks.map((a, i) => h('li', {}, h('span', {}, a.text), a.acts.flatMap(([text, run], k) => [' ', button(text, { class: 'link', 'data-act': `pair${i}${k}` }, run)]))),
-        tips.map((t, i) => h('li', {}, h('span', {}, t.file ? `${t.file}: ${t.text}` : t.text), ' ', drop(t.id, i, '알림'))),
+        tips.map((t, i) => h('li', {}, h('span', {}, t.file ? `${t.file}: ${t.text}` : t.text), ' ',
+          t.batch && [h('a', { class: 'link', href: batchHref([t.batch]), 'data-act': `tip${i}` }, '묶음 보기'), ' '], drop(t.id, i, '알림'))),
         bad.map((b, i) => h('li', {}, h('span', { class: 'it-line' }, b.text), h('b', {}, BAD_TEXT[b.why] || BAD_TEXT.none), ' ',
           !NO_FIX.includes(b.why) && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
             L.dropBad(S.list, b.id);
@@ -1211,6 +1303,7 @@ function draw() {
   drawLists();
   drawPin();
   drawHead();
+  drawFill();
   drawGroups();
   drawRows();
   drawBad();
@@ -1354,11 +1447,23 @@ function followLast(last, now) {
 /** "넣었어요"라고 한 번호가 못 넣는 것으로 밝혀지면 바꿔 말하고, 그사이 다른 말을 했으면 뒤에 붙여요([되돌리기] 같은 단추는 그대로 둬요). */
 function sayOut(out) {
   if (!out.length) return;
-  const why = out.length > 1 ? `${out.length}대는 못 넣어요. 까닭은 목록에 있어요` : `${out[0].number}은(는) 못 넣어요: ${L.notesOf(S.list, out[0], env())[0].text}`;
-  const { text, of, acts, yellow, asked } = S.say;
-  const wrong = !text || out.some(r => r.number === of);
-  say(wrong ? why : `${text} · ${why}`, ...acts);
-  if (!wrong) Object.assign(S.say, { of, yellow, asked });
+  // 상자가 넣을지 묻는 확인 대기의 폰은 못 넣는 것이 아니에요. 다 찬 폰은 묶음에서 할 일만 남았어요
+  const of = L.carriersOf(S.list, env());
+  const there = out.filter(r => L.fillOf(S.list, r, of));
+  const full = out.filter(L.isFull);
+  const no = out.filter(r => !there.includes(r) && !full.includes(r));
+  const who = rows => (rows.length > 1 ? `${rows.length}대는` : `${rows[0].number}은(는)`);
+  const whyNot = r => { const [red, note] = L.notesOf(S.list, r, env()); return ((L.thereOf(r) && note) || red).text; };
+  const why = [
+    there.length && `${who(there)} 이미 확인 대기에 있어요`,
+    full.length && `${who(full)} 모델 · 통신사 · 입고가가 이미 다 들어 있어요. [묶음 보기]에서 [확인]해 주세요`,
+    no.length && `${who(no)} 못 넣어요${no.length > 1 ? '. 까닭은 목록에 있어요' : `: ${whyNot(no[0])}`}`,
+  ].filter(Boolean).join(' · ');
+  const { text, of: last, acts, yellow, asked } = S.say;
+  const wrong = !text || out.some(r => r.number === last);
+  const batches = [...new Set(full.map(r => L.thereOf(r).batch_id))];
+  say(wrong ? why : `${text} · ${why}`, ...(full.length ? [['묶음 보기', () => cur.ctx.go(batchHref(batches))]] : []), ...acts);
+  if (!wrong) Object.assign(S.say, { of: last, yellow, asked });
 }
 
 /** 새 줄을 서버에 물어요(3-4). 한 번에 하나만 묻고, 그사이 온 줄은 답을 받은 뒤 한꺼번에 물어요. */
@@ -1767,13 +1872,13 @@ function onDrop(ev) {
 function clearList() {
   const typed = cur.box.value;
   const had = { more: S.more, other: S.other, kept: S.kept };
-  const gone = L.clearAll(S.list, env());
+  const gone = L.clearAll(S.list, env(), locks);
   dropShots();
   Object.assign(S, { more: null, other: false, kept: [], waiting: [], results: [], wish: null, turn: null, left: [] });
   cur.box.value = '';
   keys.reset();
   const left = S.list.rows.length;
-  sayBack(`비웠어요${left ? ` · ${S.sending ? '넣는 중인' : '답을 못 받은'} ${left}대는 남겼어요` : ''}`, '비우기', () => {
+  sayBack(`비웠어요${left ? ` · ${intakeBusy() ? '넣는 중인' : '답을 못 받은'} ${left}대는 남겼어요` : ''}`, '비우기', () => {
     L.undo(S.list, gone);
     Object.assign(S, had);
     if (!cur.box.value) cur.box.value = typed;
@@ -1875,6 +1980,17 @@ function wire() {
 
 // ───────── 넣기 ─────────
 
+/** 찍은 상품 바코드가 하나 남았으면 그 택배의 짝이 모두 밀렸을 수 있어서, 넣기 전에 멈춰서 물어요. 물었으면 참이에요. */
+function askPairs() {
+  if (!L.endPairs(S.list)) return false;
+  S.wish = null;
+  changed();
+  const { text, acts } = pairAsks().at(-1);
+  say(`아직 안 넣었어요. ${text}`, ...acts);
+  cur.box.focus();
+  return true;
+}
+
 /** [입고 완료] · Ctrl+Enter. 답을 못 받은 묶음이 있으면 그것부터 같은 batch_id로 다시 보내요. */
 function go() {
   if (S.sending) return;
@@ -1894,14 +2010,7 @@ function go() {
   }
   if (S.shots.on) { say('사진을 읽고 있어요. 다 읽은 뒤에 눌러 주세요', STOP_SHOTS); return; }
   if (S.draining) { say('앞에 친 글을 읽고 있어요. 다 읽은 뒤에 다시 눌러 주세요'); return; }
-  if (L.endPairs(S.list)) {
-    S.wish = null;
-    changed();
-    const { text, acts } = pairAsks().at(-1);
-    say(`아직 안 넣었어요. ${text}`, ...acts);
-    cur.box.focus();
-    return;
-  }
+  if (askPairs()) return;
   const lack = L.lacking(S.list, env());
   if (lack) {
     say(lack.text);
@@ -2034,7 +2143,7 @@ async function send(sends) {
         L.doubtSend(S.list, s.batch_id);
         stop = true;
       } else {
-        L.refuseSend(S.list, s.batch_id, e);
+        L.refuseSend(S.list, s.batch_id, e, env());
         const why = whyNot(s, e);
         at = at || why.at;
         S.results.push({ tone: 'bad', again: e.code === 'batch_blocked', text: `${sendText(s)} — 안 들어갔어요. ${why.text}` });
@@ -2052,7 +2161,7 @@ async function send(sends) {
 }
 
 function finish(ok, ctx, fix) {
-  const gone = [...S.left.splice(0), ...(ok ? L.sweep(S.list) : [])];
+  const gone = [...S.left.splice(0), ...(ok ? L.sweep(S.list, env()) : [])];
   if (gone.length) S.results.push({ tone: 'info', text: goneText(gone, GONE_MAX), all: gone.length > GONE_MAX && goneText(gone, gone.length) });
   const left = ok ? S.list.tips.filter(t => t.stay && t.id > S.readTo).map(t => t.stay) : [];
   S.readTo = S.list.seq;

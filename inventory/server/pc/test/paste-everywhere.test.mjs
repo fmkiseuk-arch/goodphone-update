@@ -2050,6 +2050,81 @@ test('붙이기: 하나라도 서버에 없으면 글을 통째로 [입고하기
   assert.deepEqual(tellings(), ['서버에 없는 번호가 있어서 붙인 글을 [입고하기]로 가져왔어요. [입고 완료]를 눌러야 들어가요']);
 });
 
+const WAIT = { state: 'pending', confirmed: false };
+/** 로그인해서 그 화면을 열어요. 번호들은 서버에 있고, at(번호 → 상태)에 없는 것은 [확인]까지 끝난 재고예요. */
+async function enterAt(role, hash, at, numbers = [APPLE, APPLE2]) {
+  await enter(role, hash, numbers);
+  more['POST /lookup'] = body => ok({ results: body.numbers.map(query => ({ query, units: numbers.includes(query) ? [{ ...unitOf(query), confirmed: true, ...at[query] }] : [] })) });
+}
+
+test('붙이기: [확인 대기] 목록이나 묶음 화면에 확인 대기인 폰의 번호와 모델이 같이 든 글을 붙이면, 번호가 다 서버에 있어도 글을 통째로 [입고하기]에. 번호만 든 글은 지금처럼 [번호 찾기]예요', async () => {
+  const text = `아이폰 17 프로 256 실버\n${APPLE} KT\n${APPLE2} KT\n입고가 95만`;
+  const both = { [APPLE]: WAIT, [APPLE2]: WAIT };
+  for (const [role, hash] of [['office', '#pending'], ['admin', '#batch/b-1']]) {
+    await enterAt(role, hash, both);
+    const ev = await page.paste(text, away());
+    assert.ok(ev.defaultPrevented);
+    assert.equal(page.hash(), '#intake', hash);
+    assert.deepEqual(listed(), [APPLE, APPLE2]);
+    assert.match(page.posts('/intake/read')[0].body.rows[1].name, /아이폰 17 프로/, '모델 이름이 안 넘어갔어요');
+    assert.deepEqual([page.posts('/intake'), page.posts('/intake/fill')], [[], []]);
+    assert.deepEqual(tellings(), ['붙인 글을 [입고하기]로 가져왔어요. 아직 안 넣었어요. 목록을 봐 주세요']);
+    for (const only of [`${APPLE}\n${APPLE2}`, `이 번호 확인 부탁드려요\n${APPLE}\n${APPLE2} KT`, `일련번호\t통신사\n${APPLE}\tKT\n${APPLE2}\tSKT`]) {
+      await enterAt(role, hash, both);
+      await page.paste(only, away());
+      assert.equal(page.hash(), `#lookup/${APPLE},${APPLE2}`, only);
+    }
+  }
+  // 다른 화면 · 손님 글 · 찍은 것은 그대로예요
+  await enterAt('office', '#confirmed', both);
+  await page.paste(text, away());
+  assert.equal(page.hash(), `#lookup/${APPLE},${APPLE2}`);
+  await enterAt('office', '#pending', both, [APPLE]);
+  await page.paste(`김가상 900101-1234567 010-1234-5678\n아이폰 17 프로 256 실버 ${APPLE}`, away());
+  assert.equal(page.hash(), `#lookup/${APPLE}`);
+  await enterAt('office', '#pending', both);
+  away();
+  page.scan(APPLE);
+  await page.settle();
+  assert.equal(page.hash(), `#lookup/${APPLE}`);
+  // 저장 안 한 것이 있으면 옮기지 않아요
+  await enterAt('office', '#pending', both);
+  const box = page.doc.createElement('input');
+  box.setAttribute('data-model', '7');
+  box.value = '900000';
+  page.$('.view-body').append(box);
+  await page.paste(text, away());
+  assert.equal(page.hash(), '#pending');
+});
+
+test('붙이기: [확인]이 끝난 묶음 화면이면 채울 칸이 없으니 지금처럼 [번호 찾기]예요. 하나라도 확인 대기면(확인 전에 팔린 폰도) [입고하기]예요', async () => {
+  const text = `아이폰 17 프로 256 실버\n${APPLE} KT\n${APPLE2} KT`;
+  const lookup = `#lookup/${APPLE},${APPLE2}`;
+  for (const [at, want] of [
+    [{}, lookup], [{ [APPLE]: { state: 'out' } }, lookup],
+    [{ [APPLE2]: WAIT }, '#intake'], [{ [APPLE2]: { state: 'out', confirmed: false } }, '#intake'],
+  ]) {
+    await enterAt('office', '#batch/b-1', at);
+    await page.paste(text, away());
+    assert.equal(page.hash(), want, JSON.stringify(at));
+  }
+  // 서버에 없는 번호가 섞였으면 그것도 말하고, 다 없는 번호면 새 폰이에요
+  await enterAt('office', '#pending', { [APPLE]: WAIT }, [APPLE]);
+  await page.paste(text, away());
+  assert.deepEqual([page.hash(), tellings()], ['#intake', ['서버에 없는 번호가 있어서 붙인 글을 [입고하기]로 가져왔어요. 아직 안 넣었어요. 목록을 봐 주세요']]);
+  await enterAt('office', '#pending', {}, []);
+  await page.paste(text, away());
+  assert.deepEqual([page.hash(), tellings()], ['#intake', ['서버에 없는 번호가 있어서 붙인 글을 [입고하기]로 가져왔어요. [입고 완료]를 눌러야 들어가요']]);
+});
+
+test('붙이기: 모델 없이 입고가만 적힌 글도 [확인 대기]에서는 [입고하기]로 가요. [번호 찾기]로 가면 입고가를 버려요', async () => {
+  for (const text of [`일련번호\t통신사\t입고가\n${APPLE}\tKT\t950,000\n${APPLE2}\tSKT\t970,000`, `${APPLE} 입고가 95만\n${APPLE2} 입고가 97만`]) {
+    await enterAt('office', '#pending', { [APPLE]: WAIT, [APPLE2]: WAIT });
+    await page.paste(text, away());
+    assert.equal(page.hash(), '#intake', text);
+  }
+});
+
 test('붙이기: 직원은 묻지 않고 [입고하기]예요', async () => {
   await enter('staff', '#myslips', ['1234567', APPLE]);
   await page.paste(SHEET, away());

@@ -5413,6 +5413,469 @@ test('send: 다른 화면에 가 있는 동안 끝나도 결과가 남아 있어
   });
 });
 
+// ───────── 이미 확인 대기에 있는 폰에 넣기(3-11) ─────────
+
+const LACKS = ['model', 'carrier', 'cost'];
+/**
+ * 매장이 폰 앱으로 먼저 올려 확인 대기에 있는 폰들의 가짜 서버. left: 번호 → 비어 있는 칸들. 진짜 서버처럼 빈 칸만 채우고, 보낸 것이 벌써 그대로 있으면
+ * same이에요. at: 번호 → where에 얹을 칸, more: 다른 답들.
+ */
+function waiting(left, { at = () => ({}), see = byName, ...more } = {}) {
+  const ids = Object.keys(left);
+  const had = {};
+  const id = number => (ids.includes(number) ? ids.indexOf(number) + 11 : ids.push(number) + 10);
+  const where = number => ({ state: 'pending', place_name: '다산', in_date: '2026-12-05', unit_id: id(number), batch_id: 'b1', supplier_id: 2, left: [...left[number]], warn: null, ...at(number) });
+  const fill = body => {
+    const out = { filled: [], kept: [], same: [], clash: [], batches: [] };
+    for (const row of body.rows) {
+      const { unit_id, number } = row;
+      assert.equal(id(number), unit_id);
+      const cells = Object.fromEntries([['model', row.model_id || row.new_model], ['carrier', row.carrier], ['cost', row.cost]].filter(([, v]) => v));
+      const now = Object.keys(cells).filter(k => left[number].includes(k));
+      if (now.length) {
+        had[number] = { ...had[number], ...cells };
+        left[number] = left[number].filter(k => !now.includes(k));
+        out.filled.push({ unit_id, model: now.includes('model'), carrier: now.includes('carrier'), cost: now.includes('cost') });
+        if (!out.batches.includes(where(number).batch_id)) out.batches.push(where(number).batch_id);
+      } else {
+        out.kept.push(unit_id);
+        if (Object.entries(cells).every(([k, v]) => had[number] && had[number][k] === v)) out.same.push(unit_id);
+      }
+    }
+    return { status: 200, data: out };
+  };
+  return { had, fill, route: server({
+    see: r => ({ ...see(r), ...(left[r.number] ? { verdict: 'blocked', message: '다산 확인 대기에 이미 있어요(12/5 입고)', where: where(r.number) } : {}) }),
+    'POST /intake/fill': fill, ...more,
+  }) };
+}
+const COSTS = (...numbers) => ['모델명\t일련번호\t통신사\t입고가', ...numbers.map(x => `UIP17PR-256 실버\t${x}\tKT\t950,000`)].join('\n');
+const FOUR = [APPLE1, APPLE2, APPLE3, 'GPTEST0003'];
+const four = () => Object.fromEntries(FOUR.map(x => [x, [...LACKS]]));
+const fillBox = page => page.$('#intake-fill');
+const fillGo = page => fillBox(page).querySelector('#intake-fill-go');
+const fills = page => page.posts('/intake/fill');
+
+test('fill: 매장이 먼저 올린 폰에 거래처 글을 붙이면 상자 하나가 물어요. 누르면 모델 · 통신사 · 입고가가 한 번에 들어가고, 묶음으로 갈 수 있어요', async () => {
+  const at = waiting(four());
+  await withPage(at.route, async page => {
+    assert.ok(fillBox(page).hidden);
+    await page.paste(COSTS(...FOUR));
+    assert.equal(fillBox(page).querySelector('p').textContent, '이미 확인 대기에 있는 폰 4대예요(다산). 글에 적힌 모델 이름 4 · 통신사 4 · 입고가 4를 그 폰에 넣을까요?');
+    assert.equal(fillGo(page).textContent, '확인 대기 4대에 넣기');
+    assert.deepEqual(fillBox(page).querySelectorAll('a').map(a => [a.textContent, a.attrs.href]), [['묶음 보기', '#batch/b1']]);
+    assert.equal(page.status(), '4대를 읽었어요 · 4대는 이미 확인 대기에 있어요', '넣을 수 있는데 못 넣는다고 했어요');
+    assert.deepEqual(page.rows().map(r => [r.off, r.note]), Array(4).fill([false, '다산 확인 대기에 이미 있어요(12/5 입고)넣을 것: 모델 이름 · 통신사 KT · 입고가 950,000원묶음 보기']));
+    assert.ok(page.go().disabled);
+    assert.equal(fills(page).length, 0, '누르지도 않았는데 넣었어요');
+    await page.click(fillGo(page));
+    assert.deepEqual(fills(page).map(c => c.body), [{ rows: FOUR.map((number, i) => ({ unit_id: 11 + i, number, model_id: 7, name: 'UIP17PR-256 실버', carrier: 'KT', cost: 950000 })) }]);
+    assert.deepEqual([page.numbers(), fillBox(page).hidden, page.status(), page.titles], [[], true, '4대에 넣었어요', 1]);
+    assert.equal(page.active(), page.box());
+    await page.click(page.button('묶음 보기'));
+    assert.deepEqual(page.went, ['#batch/b1']);
+    assert.equal(page.posts('/intake').length, 0);
+  });
+});
+
+test('fill: 새 폰과 섞여 있으면 확인 대기의 폰은 상자로, 새 폰은 [입고 완료]로 넣어요. 어느 것을 먼저 눌러도 나머지가 안 없어져요', async () => {
+  const NEW = ['GPTEST0008', 'GPTEST0009'];
+  for (const first of ['fill', 'go']) {
+    const at = waiting(four());
+    await withPage(at.route, async page => {
+      await page.choose(page.$('#intake-supplier'), '1');
+      await page.paste(COSTS(...FOUR, ...NEW));
+      assert.deepEqual([page.go().textContent, fillGo(page).textContent], ['입고 완료 (2대)', '확인 대기 4대에 넣기']);
+      const steps = [() => page.click(fillGo(page)), () => page.click(page.go())];
+      await steps[first === 'fill' ? 0 : 1]();
+      assert.deepEqual(page.numbers(), first === 'fill' ? NEW : FOUR);
+      assert.equal(fillBox(page).hidden, first === 'fill');
+      await steps[first === 'fill' ? 1 : 0]();
+      assert.deepEqual([page.numbers(), Object.keys(at.had)], [[], FOUR]);
+      assert.deepEqual(page.posts('/intake').map(c => c.body.units.map(u => [u.number, u.carrier, u.cost])), [NEW.map(x => [x, 'KT', 950000])]);
+      assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
+    });
+  }
+});
+
+test('fill: 답이 안 오면 줄은 그대로이고 다시 누를 수 있어요. 벌써 들어가 있었으면 바뀌었다고 하지 않고 넣었다고 해요', async () => {
+  const lost = new Set(['before', 'after']);
+  const at = waiting(four(), { 'POST /intake/fill': body => {
+    // 못 받은 요청 하나, 넣었는데 답만 못 받은 것 하나
+    if (lost.delete('before')) return null;
+    const got = at.fill(body);
+    return lost.delete('after') ? { status: 502, broken: true } : got;
+  } });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR));
+    for (let i = 0; i < 2; i += 1) {
+      await page.click(fillGo(page));
+      assert.equal(page.status(), '답을 못 받았어요. 다시 눌러 주세요. 들어갔더라도 두 번 들어가지 않아요');
+      assert.deepEqual([page.numbers(), fillGo(page).textContent, fillGo(page).disabled], [FOUR, '확인 대기 4대에 넣기', false]);
+    }
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), page.status()], [[], '4대에 넣었어요']);
+  });
+});
+
+test('fill: 그사이 바뀐 폰은 안 넣고 몇 대인지 말하고 다시 봐요. 일부만 비어 있던 폰도 말해요', async () => {
+  const left = four();
+  const at = waiting(left);
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR));
+    // 다른 분이 하나는 다 채웠고 하나는 입고가만 넣었어요
+    left[APPLE1] = [];
+    left[APPLE2] = ['model', 'carrier'];
+    await page.click(fillGo(page));
+    assert.equal(page.status(), '3대에 넣었어요. 1대는 그사이 바뀌어서 안 넣었어요. 1대는 그사이 적힌 칸이 있어서 그 칸은 그대로 뒀어요');
+    assert.deepEqual([page.numbers(), fillBox(page).hidden, page.rows()[0].off], [[APPLE1], true, true]);
+    assert.equal(page.posts('/intake/read').length, 2, '바뀐 폰을 다시 안 봤어요');
+    assert.ok(page.button('묶음 보기'));
+  });
+});
+
+test('fill: 매장이 고른 통신사가 거래처 글과 다르면 안 바꾸고, 넣은 뒤에도 어느 폰인지 남아서 그 묶음으로 갈 수 있어요', async () => {
+  const at = waiting(Object.fromEntries(FOUR.map(x => [x, ['model', 'cost']])), { at: number => ({ carrier: number === APPLE1 ? 'SKT' : 'KT' }) });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR));
+    assert.deepEqual(page.rows().map(r => /그 폰의 통신사는 SKT예요\. 글과 다르니 묶음에서 봐 주세요/.test(r.note)), [true, false, false, false]);
+    await page.click(fillGo(page));
+    assert.deepEqual(fills(page)[0].body.rows.map(r => 'carrier' in r), Array(4).fill(false), '있는 통신사를 바꾸려고 보냈어요');
+    assert.deepEqual([page.numbers(), page.status()], [[], '4대에 넣었어요. 1대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인해 주세요]에 적어 뒀어요']);
+    await page.click(page.button('묶음 보기'));
+    assert.deepEqual(page.went, ['#batch/b1']);
+    // 넣은 줄은 없어졌어도 번호가 남아 있어요. 다른 화면에 다녀와도, 다음 것을 붙여도 그대로예요
+    const tip = () => page.$('#intake-bad').querySelector('ul').querySelector('li');
+    const TOLD = `글에 적힌 것 가운데 안 넣은 것이 있어요(다산). 묶음에서 봐 주세요. 통신사(글은 KT): ${APPLE1} 묶음 보기 지우기`;
+    assert.deepEqual([tip().textContent, tip().querySelector('a').attrs.href, page.$('.it-bad-go').textContent], [TOLD, '#batch/b1', '확인할 것 1개']);
+    await page.open();
+    await page.paste('GPTEST0009');
+    assert.equal(tip().textContent, TOLD);
+    await page.click(page.button('지우기', tip()));
+    assert.ok(page.$('#intake-bad').hidden);
+  });
+});
+
+test('fill: 두 번 눌러도 한 번이고, 넣는 동안 열려 있던 모델 고르기는 닫혀요. 다 넣으면 위 칸의 매장은 처음 값으로 돌아와요', async () => {
+  const h1 = hold();
+  const at = waiting(four(), { 'POST /intake/fill': async body => { await h1.wait; return at.fill(body); } });
+  await withPage(at.route, async page => {
+    const place = page.$('#intake-place');
+    const first = place.value;
+    await page.paste(COSTS(...FOUR));
+    // 앞의 단추가 없어진 자리를 이어 누른 것이에요
+    page.fire(fillGo(page), 'click', { detail: 2 });
+    await page.settle();
+    assert.equal(fills(page).length, 0, '이어 누른 것으로 넣었어요');
+    await page.choose(place, '2');
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    assert.ok(page.$('.it-pick'));
+    await page.click(fillGo(page));
+    assert.equal(page.$('.it-pick'), null, '넣는 중인 폰의 모델을 고를 수 있어요');
+    h1.go();
+    await page.settle();
+    assert.deepEqual([page.numbers(), place.value], [[], first]);
+  });
+});
+
+test('fill: 확인 대기의 폰은 빈 통신사만 줄에서 고를 수 있고, 거래처와 매장은 그 묶음의 것이라 못 바꿔요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: ['model', 'cost'] });
+  await withPage(at.route, async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.paste(`거래처: 가상거래처\n매장: 가상1호점\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 GPTEST0008`);
+    await page.paste('거래처: 시험도매\n매장: 가상2호점\nUIP17PR-256 실버 GPTEST0009');
+    assert.deepEqual(page.rows().map(r => [r.number, r.tr.querySelector('.it-carrier').disabled]), [[APPLE1, false], [APPLE2, true], ['GPTEST0008', false], ['GPTEST0009', false]]);
+    assert.deepEqual(page.rows().map(r => r.tr.querySelectorAll('.it-own').map(el => [el.hidden, el.disabled])), [...Array(2).fill([[false, true], [false, true]]), ...Array(2).fill([[false, false], [false, false]])]);
+  });
+});
+
+test('fill: 새 폰은 들어가고 나머지는 매장이 먼저 올려 막혔으면, 막힌 폰은 치우지 않고 무엇이 비었는지 다시 봐요', async () => {
+  const left = {};
+  const at = waiting(left, { 'POST /intake': body => {
+    if (body.supplier_id === 1) return { status: 200, data: okAnswer(body) };
+    left[APPLE2] = [...LACKS];
+    return blockedReply({ brand: 'apple', number: APPLE2, verdict: 'blocked', message: '다산 확인 대기에 이미 있어요(12/5 입고)', where: { state: 'pending', place_name: '다산', in_date: '2026-12-05' } });
+  } });
+  await withPage(at.route, async page => {
+    await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} KT`);
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE2} KT`);
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.numbers()], [2, [APPLE2]]);
+    assert.equal(fillGo(page).textContent, '확인 대기 1대에 넣기');
+  });
+});
+
+test('fill: 두 번 이어 누르거나 보내는 동안 눌러도 한 번만 보내요. 그동안 그 줄은 못 바꿔요', async () => {
+  const h1 = hold();
+  const at = waiting(four(), { 'POST /intake/fill': async body => { await h1.wait; return at.fill(body); } });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR, 'GPTEST0009'));
+    page.fire(fillGo(page), 'click', { detail: 1 });
+    page.fire(fillGo(page), 'click', { detail: 1 });
+    await page.settle();
+    assert.deepEqual([fillGo(page).textContent, fillGo(page).disabled, page.status()], ['넣는 중이에요… (4대)', true, '확인 대기에 있는 4대에 넣고 있어요…']);
+    const ends = page.rows();
+    assert.deepEqual(ends.map(r => [r.locked, r.tr.querySelector('.it-del').disabled, r.tr.querySelector('.it-carrier').disabled, r.tr.querySelector('.it-model').tag]), [...Array(4).fill([true, true, true, 'span']), [false, false, false, 'button']]);
+    h1.go();
+    await page.settle();
+    assert.deepEqual([fills(page).length, page.numbers(), page.status()], [1, ['GPTEST0009'], '4대에 넣었어요']);
+  });
+});
+
+test('fill: 넣는 동안 비우거나 다음 것을 붙여도 넣는 줄은 남고, 그동안 한 것은 다 넣은 뒤에도 되돌려져요', async () => {
+  const h1 = hold();
+  const at = waiting(four(), { 'POST /intake/fill': async body => { await h1.wait; return at.fill(body); } });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR, 'GPTEST0009'));
+    await page.click(fillGo(page));
+    await page.click(page.button('비우기'));
+    assert.deepEqual([page.numbers(), page.status()], [FOUR, '비웠어요 · 넣는 중인 4대는 남겼어요']);
+    h1.go();
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.status()], [[], '4대에 넣었어요 · 비웠어요 · 넣는 중인 4대는 남겼어요']);
+    assert.ok(page.button('묶음 보기'));
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), ['GPTEST0009'], '넣은 줄이 살아나거나 비운 줄이 안 돌아왔어요');
+  });
+});
+
+test('fill: 넣은 뒤에는 [되돌리기]나 Ctrl+Z가 앞의 붙이기를 되돌리지 않고, 그 뒤에 한 것만 되돌려요. 넣은 줄은 안 살아나요', async () => {
+  const at = waiting(four());
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR, 'GPTEST0009'));
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    assert.ok(page.button('되돌리기'));
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [...FOUR, 'GPTEST0009'], '넣기 전에는 되돌려져요');
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), page.button('되돌리기') ?? null], [['GPTEST0009'], null]);
+    page.key('z', { ctrlKey: true, code: 'KeyZ' });
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.status()], [['GPTEST0009'], '4대에 넣었어요']);
+    await page.paste('GPTEST0010');
+    page.key('z', { ctrlKey: true, code: 'KeyZ' });
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.button('하나 더 되돌리기(붙인 글)') ?? null], [['GPTEST0009'], null]);
+    // 같은 글을 다시 붙여도 이미 다 찬 폰이라 또 넣자고 하지 않아요
+    await page.paste(COSTS(...FOUR));
+    assert.deepEqual([page.numbers().length, fillBox(page).hidden], [5, true]);
+  });
+});
+
+test('fill: 모르는 모델은 [골라 주세요]에서 고르면 그 폰도 넣어요. 새 폰처럼 다음부터도 할지 묻고, 고른 것을 기억하게 보내요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS], [APPLE3]: ['cost'] }, { see: () => ({ candidates: [{ ...M.silver, keeps: false }, { ...M.orange, keeps: false }] }) });
+  const text = ['모델명\t일련번호\t통신사\t입고가', ...[APPLE1, APPLE2, APPLE3].map(x => `가상폰9 실버\t${x}\tKT\t950,000`)].join('\n');
+  await withPage(at.route, async page => {
+    await page.paste(text);
+    assert.deepEqual(fillBox(page).querySelectorAll('p').map(p => p.textContent), ['이미 확인 대기에 있는 폰 3대예요(다산). 글에 적힌 입고가 1을 그 폰에 넣을까요?', '2대는 모델을 골라 주시면 그 폰도 넣어요']);
+    assert.equal(fillGo(page).textContent, '확인 대기 1대에 넣기');
+    const groups = page.$('#intake-groups');
+    assert.match(groups.textContent, /가상폰9 실버 2대/);
+    // 안 고르면 그 폰에는 안 넣어요: 새 폰처럼 '안 고르고 넣어도'라고 하면 기다려요
+    assert.equal(groups.querySelector('p').textContent, '한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요. 안 고르면 그 폰에는 안 넣어요.');
+    await page.click(page.button('실버', groups));
+    assert.ok(groups.hidden);
+    assert.deepEqual([page.$('.it-ask').attrs['aria-label'], page.$('.it-ask').querySelectorAll('button').map(b => b.textContent)], ['다음부터도 이 모델로 할까요?', ['이번만', '다음부터도']]);
+    await page.click(page.button('다음부터도'));
+    assert.deepEqual(fillBox(page).querySelectorAll('p').map(p => p.textContent), ['이미 확인 대기에 있는 폰 3대예요(다산). 글에 적힌 모델 이름 2 · 통신사 2 · 입고가 3을 그 폰에 넣을까요?']);
+    // 줄에서 고쳐도 새 폰과 똑같이 물어요
+    await page.click(page.rows()[1].tr.querySelector('.it-model'));
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt').find(o => /오렌지/.test(o.textContent)) || page.button('코스믹 오렌지', page.$('.it-pick')));
+    assert.deepEqual(page.$('.it-ask').querySelectorAll('button').map(b => b.textContent), ['이 번호만', '이번만 2대', '다음부터도']);
+    await page.click(page.button('이 번호만'));
+    await page.click(fillGo(page));
+    assert.deepEqual(fills(page)[0].body.rows.map(r => [r.number, r.model_id, r.picked]), [[APPLE1, 7, true], [APPLE2, 8, undefined], [APPLE3, undefined, undefined]]);
+    assert.deepEqual(fills(page)[0].body.rebind, ['text:가상폰9실버']);
+  });
+  // 새 폰의 모델도 물으면 안 고르고 넣을 수 있다는 말 그대로예요
+  for (const [known, said] of [[false, /안 고르고 넣어도 \[확인\]할 때 정할 수 있어요\.$/], [true, /안 고르면 그 폰에는 안 넣어요\.$/]]) {
+    const mixed = waiting({ [APPLE1]: [...LACKS] }, { see: r => (known && r.number === APPLE2 ? { model: M.silver, how: 'name' } : { candidates: [M.silver] }) });
+    await withPage(mixed.route, async page => {
+      await page.paste(`가상폰9 실버 ${APPLE1} KT\n가상폰9 실버 ${APPLE2} KT`);
+      assert.match(page.$('#intake-groups').querySelector('p').textContent, said);
+    });
+  }
+  // 고를 것뿐이면 넣기 단추 없이 말과 [묶음 보기]만 있어요
+  const two = waiting({ [APPLE1]: [...LACKS] }, { see: () => ({ candidates: [M.silver] }) });
+  await withPage(two.route, async page => {
+    await page.paste(`가상폰9 실버 ${APPLE1} KT`);
+    assert.deepEqual(fillBox(page).querySelectorAll('p').map(p => p.textContent), ['이미 확인 대기에 있는 폰 1대예요(다산).', '모델을 골라 주시면 그 폰도 넣어요']);
+    assert.deepEqual([fillGo(page), fillBox(page).querySelectorAll('a').length], [null, 1]);
+  });
+});
+
+test('fill: 짐작한 통신사는 칸에도 안 보이고 안 넣어요. 위에서나 그 줄에서 고르면 같이 넣어요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { at: () => ({ supplier_id: 1 }) });
+  await withPage(at.route, async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+    const said = () => fillBox(page).querySelectorAll('p').map(p => p.textContent);
+    const has = '이미 확인 대기에 있는 폰 2대예요(다산). 글에 적힌 모델 이름 2';
+    assert.deepEqual(said(), [`${has}를 그 폰에 넣을까요?`, '통신사 2 · 입고가 2는 글에 없거나 못 읽어서 못 넣어요. 통신사는 위에서 고르면 같이 넣어요']);
+    assert.deepEqual([page.rows().map(r => r.carrier), page.$('#intake-carrier').value], [['', ''], '']);
+    await page.choose(page.$('#intake-carrier'), 'SKT');
+    assert.deepEqual(said(), [`${has}와 위에서 고른 통신사 SKT(2대)를 그 폰에 넣을까요?`, '입고가 2는 글에 없거나 못 읽어서 못 넣어요. 묶음에서 적어 주세요']);
+    await page.choose(page.rows()[1].tr.querySelector('.it-carrier'), 'KT');
+    await page.click(fillGo(page));
+    assert.deepEqual(fills(page)[0].body.rows.map(r => r.carrier), ['SKT', 'KT']);
+    assert.equal(page.status(), '2대에 넣었어요. 입고가 2는 글에 없거나 못 읽어서 비어 있어요. 묶음에서 적어 주세요');
+    // 다 넣어서 목록이 비었으니 고른 통신사도 다음 것에 안 남아요
+    assert.equal(page.$('#intake-carrier').value, 'SKT', '거래처의 기본이에요');
+    await page.choose(page.$('#intake-supplier'), '2');
+    await page.paste('GPTEST0009');
+    assert.equal(page.rows()[0].carrier, '');
+  });
+});
+
+test('fill: 채울 것이 없는 확인 대기의 폰은 상자 없이 빨간 글과 [묶음 보기]예요. 직원에게는 지금 그대로예요', async () => {
+  const at = waiting({ [APPLE1]: [], [APPLE2]: [...LACKS] }, { at: number => (number === APPLE2 ? { warn: '그 폰의 상자 바코드는 다른 모델이에요. 글과 달라서 여기서는 안 넣어요' } : {}) });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    assert.ok(fillBox(page).hidden);
+    assert.equal(page.status(), `2대를 읽었어요 · ${APPLE1}은(는) 모델 · 통신사 · 입고가가 이미 다 들어 있어요. [묶음 보기]에서 [확인]해 주세요 · ${APPLE2}은(는) 못 넣어요: 그 폰의 상자 바코드는 다른 모델이에요. 글과 달라서 여기서는 안 넣어요`);
+    await page.click(page.button('묶음 보기'));
+    assert.deepEqual(page.went, ['#batch/b1']);
+    assert.ok(page.button('되돌리기'), '붙인 것을 되돌릴 수 있어요');
+    assert.deepEqual(page.rows().map(r => [r.off, r.note]), [
+      [true, '다산 확인 대기에 이미 있어요(12/5 입고)묶음 보기'],
+      [true, '다산 확인 대기에 이미 있어요(12/5 입고)그 폰의 상자 바코드는 다른 모델이에요. 글과 달라서 여기서는 안 넣어요묶음 보기'],
+    ]);
+    const link = page.rows()[0].tr.querySelector('.it-notes').querySelector('a');
+    assert.deepEqual([link.attrs.href, link.attrs['aria-label']], ['#batch/b1', `${APPLE1} 묶음 보기`]);
+    assert.deepEqual(page.rows().map(r => [r.tr.querySelector('.it-model').tag, r.tr.querySelector('.it-carrier').disabled]), [['span', true], ['span', true]]);
+  });
+  const see = r => ({ ...byName(r), verdict: 'blocked', message: '다산 확인 대기에 이미 있어요(12/5 입고)', where: { state: 'pending', place_name: '다산', in_date: '2026-12-05' } });
+  await withPage(server({ see, lists: STAFF_LISTS }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT`);
+    assert.deepEqual([fillBox(page).hidden, page.rows()[0].note, page.rows()[0].off, page.status()], [true, '다산 확인 대기에 이미 있어요(12/5 입고)', true, `1대를 읽었어요 · ${APPLE1}은(는) 못 넣어요: 다산 확인 대기에 이미 있어요(12/5 입고)`]);
+  }, { session: STAFF });
+});
+
+test('fill: 다 찬 폰이 여럿이면 몇 대인지 말하고, 비어 있는데 글에 없는 폰은 무엇이 비었는지 말해요', async () => {
+  const at = waiting({ [APPLE1]: [], [APPLE2]: [], [APPLE3]: ['cost'] }, { at: number => (number === APPLE2 ? { batch_id: 'b2' } : {}) });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    assert.equal(page.status(), '2대를 읽었어요 · 2대는 모델 · 통신사 · 입고가가 이미 다 들어 있어요. [묶음 보기]에서 [확인]해 주세요');
+    assert.equal(page.$$('.it-say').flatMap(el => el.querySelectorAll('button')).filter(b => b.textContent === '묶음 보기').length, 1);
+    await page.click(page.button('묶음 보기'));
+    assert.deepEqual(page.went, ['#pending']);
+    await page.paste(`UIP17PR-256 실버 ${APPLE3} KT`);
+    assert.equal(page.status(), `1대를 읽었어요 · ${APPLE3}은(는) 못 넣어요: 입고가가 비어 있어요. 글에 없거나 못 읽었어요`);
+  });
+});
+
+test('fill: 여러 묶음의 폰이면 [묶음 보기]가 [확인 대기] 목록으로 가요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { at: number => (number === APPLE2 ? { batch_id: 'b2', place_name: '창동' } : {}) });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    assert.match(fillBox(page).textContent, /폰 2대예요\(다산 · 창동\)/);
+    assert.equal(fillBox(page).querySelector('a').attrs.href, '#pending');
+    await page.click(fillGo(page));
+    await page.click(page.button('묶음 보기'));
+    assert.deepEqual(page.went, ['#pending']);
+  });
+});
+
+test('fill: 바코드가 다른 모델이라고 해서 안 들어간 폰은 까닭을 말하고, 모델을 다시 고르면 넣을 수 있어요', async () => {
+  let no = true;
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { 'POST /intake/fill': body => {
+    if (!no) return at.fill(body);
+    no = false;
+    const got = at.fill({ rows: body.rows.slice(1) });
+    return { status: 200, data: { ...got.data, kept: [11], clash: [11] } };
+  } });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    await page.click(fillGo(page));
+    assert.equal(page.status(), '1대에 넣었어요. 1대는 상자 바코드나 번호가 다른 모델이라 안 넣었어요. 모델을 다시 골라 주세요');
+    assert.deepEqual([page.numbers(), fillGo(page)], [[APPLE1], null]);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt').find(o => /오렌지/.test(o.textContent)));
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), at.had[APPLE1].model], [[], 8]);
+  });
+});
+
+test('fill: 서버가 안 받으면 까닭을 말하고 줄은 그대로예요. 이제 못 쓰는 통신사면 다시 고르게 해요', async () => {
+  let carriers = LISTS.carriers;
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: ['cost'] }, {
+    'GET /intake/lists': () => ({ status: 200, data: { ...LISTS, carriers } }),
+    'POST /intake/fill': body => (carriers.includes('KT') ? refuse(503, 'moving', '지금은 서버를 옮기는 중이에요') : body.rows.some(r => r.carrier) ? refuse(400, 'bad_carrier', '통신사를 골라 주세요', { field: 'rows[0].carrier' }) : at.fill(body)),
+  });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    await page.click(fillGo(page));
+    assert.equal(page.status(), '안 넣었어요. 지금은 서버를 옮기는 중이에요');
+    assert.deepEqual([page.numbers(), fillGo(page).disabled], [[APPLE1, APPLE2], false]);
+    carriers = ['SKT', 'LG U+'];
+    // 이 화면은 아직 KT가 있는 줄 알아요
+    await page.click(fillGo(page));
+    assert.equal(page.status(), '안 넣었어요. 이제 못 쓰는 통신사예요. 다시 골라 주세요');
+    assert.deepEqual([page.rows()[0].carrier, fillGo(page).textContent], ['', '확인 대기 2대에 넣기']);
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), at.had[APPLE1]], [[], { model: 7, cost: 950000 }]);
+  });
+});
+
+test('fill: 다른 화면에 가 있는 동안 끝나면 알려 주고, 돌아오면 넣은 줄은 없어요. 사람이 바뀌었으면 늦은 답은 버려요', async () => {
+  for (const other of [false, true]) {
+    const h1 = hold();
+    const at = waiting(four(), { 'POST /intake/fill': async body => { await h1.wait; return at.fill(body); } });
+    await withPage(at.route, async page => {
+      await page.paste(COSTS(...FOUR));
+      await page.click(fillGo(page));
+      page.body.replaceChildren(new FakeNode('div'));
+      if (other) { intakeClear(); page.stores.session.clear(); page.session = { ...OFFICE, name: '이가상' }; await page.open(); await page.paste('GPTEST0009'); }
+      h1.go();
+      await page.settle();
+      if (other) { assert.deepEqual([page.numbers(), page.status()], [['GPTEST0009'], '1대를 읽었어요']); return; }
+      assert.match(page.body.textContent, /4대에 넣었어요/);
+      await page.open();
+      assert.deepEqual([page.numbers(), page.status(), Boolean(page.button('묶음 보기'))], [[], '4대에 넣었어요', true]);
+    });
+  }
+});
+
+test('fill: 찍은 상품 바코드의 짝이 하나 남았으면 넣기 전에 한 번 멈춰서 물어요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { see: r => (r.gtin ? { model: r.gtin === EAN ? M.s26 : M.silver, how: 'gtin' } : {}) });
+  await withPage(at.route, async page => {
+    for (const x of [EAN2, APPLE1, EAN2, APPLE2, EAN]) { page.scan(x); page.rest(900); }
+    await page.settle();
+    assert.equal(fillGo(page).textContent, '확인 대기 2대에 넣기');
+    await page.click(fillGo(page));
+    assert.match(page.status(), /^아직 안 넣었어요\. 번호 없이 남은 상품 바코드가 있어서 앞의 짝을 몰라요/);
+    assert.equal(fills(page).length, 0);
+  });
+});
+
+test('fill: 넣을 새 번호가 없는데 Ctrl+Enter를 누르면 확인 대기의 폰은 어느 단추인지 알려 줘요. 저절로 넣지 않아요', async () => {
+  const at = waiting(four());
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(...FOUR));
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.equal(page.status(), '넣을 새 번호가 없어요. 확인 대기에 있는 폰은 [확인 대기 4대에 넣기]를 눌러 주세요');
+    assert.equal(fills(page).length, 0);
+  });
+});
+
+test('fill: 붙여 둔 사이 매장이 먼저 올려서 [입고 완료]가 막혀도, 무엇이 비었는지 다시 보고 그 폰에 넣을 수 있어요', async () => {
+  const left = {};
+  const at = waiting(left, { 'POST /intake': () => {
+    for (const x of [APPLE1, APPLE2]) left[x] = [...LACKS];
+    return blockedReply(...[APPLE1, APPLE2].map(number => ({ brand: 'apple', number, verdict: 'blocked', message: '다산 확인 대기에 이미 있어요(12/5 입고)', where: { state: 'pending', place_name: '다산', in_date: '2026-12-05' } })));
+  }, 'POST /intake/fill': body => { for (const r of body.rows) assert.ok(r.unit_id > 0); return { status: 200, data: { filled: body.rows.map(r => ({ unit_id: r.unit_id, model: true, carrier: true, cost: true })), kept: [], same: [], clash: [], batches: ['b1'] } }; } });
+  await withPage(at.route, async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.paste(COSTS(APPLE1, APPLE2));
+    assert.ok(fillBox(page).hidden);
+    await page.click(page.go());
+    assert.equal(fillGo(page).textContent, '확인 대기 2대에 넣기');
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), page.status()], [[], '2대에 넣었어요']);
+  });
+});
+
 // ───────── 비우기 ─────────
 
 test('remove: 여러 줄을 잇달아 빼도 하나씩 모두 되돌리고, 보는 중에 뺐던 줄은 서버에 다시 물어요', async () => {

@@ -305,6 +305,10 @@ button.it-unpin { padding: 0 8px; border: none; background: none; color: inherit
 .fields .it-guess { justify-self: start; margin: 4px 0 0; padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
 .it-next { margin: 6px 0 0; font-size: 14px; }
 
+.it-fill { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--primary); border-left-width: 4px; border-radius: 10px; background: #fff; }
+.it-fill p { margin: 0 0 4px; font-weight: 600; overflow-wrap: anywhere; }
+.it-fill p.muted { font-weight: 400; }
+.it-fill .row { margin: 6px 0 2px; }
 .it-groups { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 10px; background: #fff; }
 .it-groups h3, .it-bad h3 { margin: 0; font-size: 15px; }
 .it-groups > p { margin: 0 0 4px; }

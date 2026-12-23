@@ -16,6 +16,7 @@ import {
   pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick, costDoneText, modelNotes, readText,
   nameNextText, readCosts, leftAsk, costAsks, costPutText, keptText,
 } from './intake-extra.js';
+import { readStock } from './paste-read.js';
 import { unitActionBar } from './unit-actions.js';
 import { downloadPkFile } from './view-pkimport.js';
 
@@ -66,19 +67,20 @@ function showPhoto(sha) {
 /** 한 창에 보일 못 읽은 줄의 수. */
 const LINES_SHOWN = 8;
 
-/** 붙인 입고가를 하나도 안 넣었을 때 까닭과 그 줄들을 창으로 보여요. 돈이라서 곧 사라지는 알림으로는 모자라요. */
-function showNotPut({ stop, lines }) {
+/** 붙인 입고가를 하나도 안 넣었을 때 까닭과 그 줄들을 창으로 보여요. 돈이라서 곧 사라지는 알림으로는 모자라요. more: [입고하기]가 넣을 수 있는 글이에요. */
+function showNotPut({ stop, lines }, more) {
   const dlg = h('dialog', { class: 'ask' });
   const close = () => {
     if (dlg.open) dlg.close();
     dlg.remove();
   };
   dlg.addEventListener('close', () => dlg.remove());
-  const more = lines.length - LINES_SHOWN;
+  const rest = lines.length - LINES_SHOWN;
   dlg.append(
     h('p', { class: 'ask-title' }, '입고가를 하나도 넣지 않았어요'),
     h('p', {}, stop),
-    h('ul', { class: 'blocked' }, [...lines.slice(0, LINES_SHOWN), ...(more > 0 ? [`그 밖에 ${more}줄`] : [])].map(t => h('li', {}, t))),
+    h('ul', { class: 'blocked' }, [...lines.slice(0, LINES_SHOWN), ...(rest > 0 ? [`그 밖에 ${rest}줄`] : [])].map(t => h('li', {}, t))),
+    ...(more ? [h('p', { class: 'muted' }, '[입고하기]에 붙이면 모델 이름까지 같이 넣을 수 있어요')] : []),
     h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')));
   document.body.appendChild(dlg);
   dlg.showModal();
@@ -454,7 +456,7 @@ export async function renderBatch(root, ctx) {
     const read = readCosts(text, view.units, view.units.findIndex(x => x.unit_id === u.unit_id));
     if (!read) return not('그사이 이 폰이 빠졌어요. 다른 칸에 다시 붙여 주세요');
     if (read.stop) {
-      showNotPut(read);
+      showNotPut(read, read.shape && view.state === 'pending' && readStock(text).rows.some(r => r.name));
       return { note: null };
     }
     for (const ask of [leftAsk(read), ...costAsks(read.puts)]) {

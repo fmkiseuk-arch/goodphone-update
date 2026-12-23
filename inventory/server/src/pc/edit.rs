@@ -417,6 +417,26 @@ pub async fn patch_unit(
     Ok(Out(v))
 }
 
+/// 비어 있던 통신사 · 입고가를 채워요([입고하기]의 '확인 대기에 넣기'). 비었는지는 부르는 쪽이 봐요. 기록은 폰 고치기의 것이에요.
+pub(super) fn fill_unit(
+    tx: &Transaction,
+    unit_id: i64,
+    carrier: Option<String>,
+    cost: Option<i64>,
+    actor: &Actor,
+    now: i64,
+) -> Result<(), ApiError> {
+    let p = UnitPatch {
+        carrier,
+        defect: Patch::Keep,
+        note: Patch::Keep,
+        cost: cost.map_or(Patch::Keep, Patch::Set),
+        payment: Patch::Keep,
+        was: None,
+    };
+    apply_unit_patch(tx, unit_id, p, actor, now)
+}
+
 /// 고치기 전의 폰.
 struct UnitNow {
     batch_id: String,

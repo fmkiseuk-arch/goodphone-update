@@ -430,7 +430,8 @@ function costOf(cell) {
 /**
  * 입고가 칸에 붙인 글을 읽어요. units는 표의 폰들(보이는 차례, 뺀 폰도), at은 붙인 칸이 그 가운데 몇째인지예요. 번호가 같이 있으면
  * 번호로, 금액만이면 그 칸부터 아래로 맞춰요.
- * → null(값 하나거나 그사이 빠진 폰의 칸이에요. 브라우저가 지금처럼 그 칸에 넣어요) · `{stop, lines}`(아무것도 안 넣는 까닭과 그 줄들) ·
+ * → null(값 하나거나 그사이 빠진 폰의 칸이에요. 브라우저가 지금처럼 그 칸에 넣어요) · `{stop, lines, shape}`(아무것도 안 넣는 까닭과 그 줄들. shape:
+ *   금액이 이상한 것이 아니라 이 칸에 넣을 꼴이 아니에요) ·
  *   `{puts: [{u, cost, said}], strange, gone, left, twice}`(넣을 것 · 이 묶음에 없는 번호들 · 뺀 폰의 번호들 · 폰이 모자라 남은 줄 수 · 소계가
  *   들어갔을지 모르는 폰의 번호들)
  */
@@ -461,6 +462,7 @@ export function readCosts(text, units, at) {
     stop: why,
     lines: bad.map(([r, what]) => `${r.n}번째 줄${r.said && ` '${r.said.length > 40 ? `${r.said.slice(0, 39)}…` : r.said}'`}: ${what}`),
   });
+  const notHere = why => ({ ...stop(why), shape: true });
   const badLines = bad => stop('읽지 못한 줄이 있어요. 고치거나 빼고 다시 붙여 주세요', bad);
   if (rows.length > LINE_MAX) return stop(`한 번에 ${LINE_MAX}줄까지예요. 이 묶음의 줄만 복사해 주세요`);
 
@@ -478,7 +480,7 @@ export function readCosts(text, units, at) {
       const at = words.findIndex(w => phones.has(numberOf(w)));
       return at >= 0 && words.length > 2 && /\d\s?만|\d,\d{3}|\d{6,}/.test(words.filter((_, i) => i !== at).join(' '));
     });
-    if (mixed) return stop('번호와 금액이 한 줄에 섞여 있어서 나눌 수 없어요. 시트에서 번호와 입고가 두 칸을 복사해 주세요');
+    if (mixed) return notHere('번호와 금액이 한 줄에 섞여 있어서 나눌 수 없어요. 시트에서 번호와 입고가 두 칸을 복사해 주세요');
     if (hits.get(num) === rows.length) return stop(noCost);
     // 가운데의 빈 줄은 빼면 아래 금액이 한 칸씩 밀려서, 빈 금액으로 봐요.
     const list = all.map(r => ({ r, ...(ours(r, num) ? { why: '이 묶음의 폰 번호예요' } : costOf(cell(r, num))) }));
@@ -505,7 +507,7 @@ export function readCosts(text, units, at) {
   }
 
   if (!hits.get(num)) {
-    return stop(rows.some(r => r.cells.some(c => oneNumber(c))) ? '이 묶음에 있는 번호가 하나도 없어요. 다른 묶음의 시트가 아닌지 봐 주세요'
+    return notHere(rows.some(r => r.cells.some(c => oneNumber(c))) ? '이 묶음에 있는 번호가 하나도 없어요. 다른 묶음의 시트가 아닌지 봐 주세요'
       : '어느 폰의 입고가인지 알 수 없어요. 번호와 입고가 두 칸이나 입고가 칸만 복사해 주세요');
   }
   // 입고가 칸: 입고가라고 적은 칸, 없으면 무슨 돈인지 말하지 않은 칸, 머리글이 없으면 금액이 든 칸이에요. 값이 다른 금액 칸이 또 있으면
@@ -518,7 +520,7 @@ export function readCosts(text, units, at) {
   const named = cols.filter(c => COST_HEAD.test(nameOf(c)));
   const money = cols.filter(c => !hits.get(c) && rows.some(r => costOf(cell(r, c)).won > 0));
   const [cost] = [...named, ...cols.filter(c => ANY_HEAD.test(nameOf(c))), ...money];
-  if (cost === undefined) return stop(noCost);
+  if (cost === undefined) return notHere(noCost);
   const more = money.filter(c => c !== cost && !(named.length && OTHER_HEAD.test(nameOf(c))));
   const differs = (r, c) => ![undefined, costOf(cell(r, cost)).won].includes(costOf(cell(r, c)).won);
   if (rows.some(r => ours(r, num) && more.some(c => differs(r, c)))) {

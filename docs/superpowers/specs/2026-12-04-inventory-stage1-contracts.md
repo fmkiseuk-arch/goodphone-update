@@ -537,6 +537,7 @@ GET /api/v1/batches/recent
 | `POST units/{unit_id}/model` | `office`·`admin` | [이름 붙이기](2-11) | 6-3 |
 | `GET units/{unit_id}/model` · `POST model-keys/forget` | `office`·`admin` | [이름 붙이기] 창을 채울 후보 · 잘못 기억한 바코드나 글 잊기 | 2026-12-23 붙여넣기 입고 3-8·4-6 |
 | `GET intake/lists` · `POST intake/read` · `GET intake/models` · `POST intake/photo` · `POST intake` | `staff`·`office`·`admin` | PC [입고하기]: 고르기 목록 · 붙이거나 찍은 줄 미리 보기 · 모델 찾기 · 사진의 바코드 · 넣기 | 2026-12-23 붙여넣기 입고 3-3~3-7 |
+| `POST intake/fill` | `office`·`admin` | PC [입고하기]의 [확인 대기 n대에 넣기]: 이미 확인 대기에 있는 폰의 빈 모델 · 통신사 · 입고가를 한 번에 채우기(있는 값은 덮지 않아요) | 2026-12-23 붙여넣기 입고 3-11 |
 | `GET models?q=` | `office`·`admin` | 모델 표·찾기(모델명·펫네임·색상 일부. `q`가 없으면 전부. **[화면 U3]** 빈칸으로 나눈 낱말 모두(앞 8개)가 모델명·펫네임·용량·색상 어딘가에 들어 있어야 해요) → `{model_names[{model_name_id, model_name, pet_name, capacity, kind, release_price, colours[{model_id, colour}]}]}` | 6-3 |
 | `POST model-names` · `PATCH model-names/{id}` | `office`·`admin` | 모델명 줄 `{model_name, pet_name, capacity, kind, release_price}`(`model_name`·`kind`는 꼭 있어야 하고 `pet_name`·`capacity`·`release_price`는 값이 없어도 돼요). 출고가를 넣은 응답에는 `cost_wait_fill`(채울 수 있는 대수)이 와요 | 6-3, 7 |
 | `POST model-names/{id}/fill-cost` | `office`·`admin` | 그 모델의 원가 대기 폰(거래처가 `release_price`인 것)에 출고가를 넣어요 → `{updated}` | 7 |

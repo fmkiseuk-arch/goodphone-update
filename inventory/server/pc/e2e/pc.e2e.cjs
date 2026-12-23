@@ -5189,6 +5189,64 @@ async function main() {
       await keyMark.waitFor();
       await noted('바코드와 다른 모델이에요', '.unit-said.differs');
       for (const b of [wrong, waiting]) await call('POST', `/batches/${b.batch_id}/reject`, { reason: '시험' });
+
+      step = '12-4-4. 매장이 폰 앱으로 먼저 올린 폰: 개통실이 [확인 대기]에 거래처 글을 붙이면 단추 한 번으로 이름 · 통신사 · 입고가가 들어가고 바로 [확인]';
+      {
+        const app = async (at, body, token = '') => {
+          const r = await fetch(`${base}/api/v1${at}`, {
+            method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', 'X-Gp-App-Version': '0.1.0', ...(token && { Authorization: `Bearer ${token}` }) },
+          });
+          const got = await r.json();
+          check(r.ok, `앱의 ${at}가 ${r.status} ${got.error && got.error.code}예요`);
+          return got;
+        };
+        await server.command('work today 이시험 다산');
+        const { token } = await app('/login', { name: '이시험', pin: '1357', install_id: '00000000-0000-4000-8000-0000000000d1', device_model: null, batch_id: null });
+        const early = { batch_id: await ob.evaluate(() => crypto.randomUUID()) };
+        const numbers = ['GPTEST0051', 'GPTEST0052', 'GPTEST0053', 'GPTEST0054'];
+        // 상자의 번호만 읽혀서 모델도 통신사도 없어요.
+        await app('/batches', {
+          ...early, supplier_id: shop.supplier_id, supplier_name: null, receive_method: 'parcel', tracking_no: null, declared_count: numbers.length, count_reason: null, note: null, place_id: null,
+          place_reason: null, registered_at: Number(await server.command('now')), clock_offset_ms: 0, seen_place_id: null, receipt: null,
+          units: numbers.map(number => ({ brand: 'apple', number, read: 'auto', raw: `S${number}`, format: 'CODE_128', carrier: 'unknown' })),
+        }, token);
+        await ob.goto(`${base}/pc/#pending`);
+        await saidOf(early).waitFor();
+        check(/모델 이름 .*통신사 모름 4대 · 원가 대기 4/.test(await saidOf(early).textContent()), `앱으로 올린 묶음의 표시가 '${await saidOf(early).textContent()}'예요`);
+        // 번호가 다 서버에 있어도 모델이 적힌 글이라 [번호 찾기]가 아니라 [입고하기]로 가요.
+        await ob.evaluate(() => { document.activeElement.blur(); });
+        await paste(ob, numbers.map((n, i) => `UIP17PR-256 실버 ${n} SKT 입고가 ${117 + i}만`).join('\n'));
+        const box = ob.locator('#intake-fill');
+        await box.getByText('이미 확인 대기에 있는 폰 4대예요(다산). 글에 적힌 모델 이름 4 · 통신사 4 · 입고가 4를 그 폰에 넣을까요?', { exact: true }).waitFor();
+        check(new URL(ob.url()).hash === '#intake' && await ob.locator('#intake-go').isDisabled(), '붙인 글이 [입고하기]로 안 갔거나, 넣을 새 폰이 없는데 [입고 완료]가 눌려요');
+        for (const width of [1280, 1366]) {
+          await ob.setViewportSize({ width, height: 900 });
+          check(!(await ob.evaluate(() => document.documentElement.scrollWidth > innerWidth)), `폭 ${width}에서 확인 대기의 폰 줄 때문에 화면이 옆으로 밀려요`);
+        }
+        await shot(ob, 'intake-fill');
+        // 넣었는데 답만 못 받았으면 줄은 그대로예요. 다시 누르면 두 번 넣지 않고 넣었다고 해요.
+        await ob.route('**/pc/api/intake/fill', async route => {
+          await route.fetch();
+          await swap(route, { status: 502, body: '' });
+        }, { times: 1 });
+        const put = box.getByRole('button', { name: '확인 대기 4대에 넣기', exact: true });
+        const lines = ob.locator('tr[data-row]');
+        await put.click();
+        await ob.locator('#intake-status', { hasText: '답을 못 받았어요. 다시 눌러 주세요' }).waitFor();
+        check((await lines.count()) === 4, `답을 못 받았는데 줄이 ${await lines.count()}개예요`);
+        await put.click();
+        await ob.locator('#intake-status', { hasText: /^4대에 넣었어요$/ }).waitFor();
+        check((await lines.count()) === 0 && await box.isHidden(), '넣은 줄이나 상자가 남았어요');
+        await ob.getByRole('button', { name: '묶음 보기', exact: true }).click();
+        await ob.locator('table.units').waitFor();
+        check(new URL(ob.url()).hash === `#batch/${early.batch_id}`, '[묶음 보기]가 그 묶음으로 안 가요');
+        const put4 = (await call('GET', `/batches/${early.batch_id}`)).units.map(u => `${u.number} ${u.model && u.model.model_name} ${u.model && u.model.colour} ${u.carrier} ${u.cost}`).join(' · ');
+        check(put4 === numbers.map((n, i) => `${n} UIP17PR-256 실버 SKT ${1170000 + 10000 * i}`).join(' · '), `넣은 폰이 ${put4}예요`);
+        await ob.getByRole('link', { name: '확인 대기', exact: true }).click();
+        await saidOf(early).filter({ hasText: /^바로 확인하면 돼요$/ }).click();
+        await ob.locator('.batch-bar button.primary').click();
+        await ob.locator('.toast', { hasText: '확인했어요. 재고 4대, 원가 대기 0대' }).waitFor();
+      }
       await ob.close();
     }
 

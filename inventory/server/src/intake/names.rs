@@ -3988,7 +3988,7 @@ pub fn other_kind(hit: &ModelHit, brand: &str) -> bool {
 }
 
 /// 번호 바코드의 코드(`SMA175AA`)와 모델 이름의 코드(`SM-F766N_256G`)가 서로 다른 기종이면 그 둘. 하나라도 기종을 모르면 None이에요.
-fn other_code(hit: &ModelHit, code: &str) -> Option<[String; 2]> {
+pub fn other_code(hit: &ModelHit, code: &str) -> Option<[String; 2]> {
     let number = galaxy_code(code)?.four;
     let model = Row::of(&hit.model_name, hit.pet_name.as_deref(), None).four?;
     (number != model).then(|| [number.to_string(), model])
@@ -4000,6 +4000,13 @@ pub fn of_next_box(hit: &ModelHit, keys: &Keys) -> bool {
     let mut told = [keys.code, keys.label_key].into_iter().flatten().filter_map(key_of);
     let told = told.find(|key| galaxy_code(key).is_some());
     told.is_some_and(|key| other_code(hit, &key).is_some())
+}
+
+/// 폰클 이름만 다른 같은 폰의 같은 색인지. 이름은 거래처마다 달라서, 바코드를 다른 거래처의 이름으로 기억하고 있을 수 있어요.
+pub fn same_but_name(a: &ModelHit, b: &ModelHit) -> bool {
+    let row = |m: &ModelHit| Row::of(&m.model_name, m.pet_name.as_deref(), m.capacity.as_deref());
+    let shade = |m: &ModelHit| Shade::of(m.model_id, &m.colour);
+    row(a).same_phone(&row(b)) && shade(a).same_colour(&shade(b))
 }
 
 fn settled(hit: ModelHit) -> Found {

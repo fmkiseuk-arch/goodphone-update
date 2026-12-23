@@ -1,5 +1,5 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
-import { FAST_MS, REST_MS, keyMeter } from './intake-list.js';
+import { FAST_MS, REST_MS, keyMeter, readLong } from './intake-list.js';
 import { SERIAL_WORD, inSerial, joinIds, serialCols } from './customer-split.js';
 import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
@@ -338,6 +338,12 @@ export function stockPart(text) {
   return { text: sure.length ? plain : '', cut };
 }
 
+/** 폰의 글인지: 번호에 모델 이름이 될 말이나 입고가가 붙어 있어요. [번호 찾기]로 가면 그것을 버려요. */
+export const isStock = text => readLong(text, {}).rows.some(r => r.name || r.cost !== null);
+
+/** 찾은 폰(/lookup의 폰)이 [입고하기]에서 빈칸을 채울 수 있는 것인지: 확인 대기이거나 [확인] 전에 팔렸어요. */
+export const isWaiting = u => u.state === 'pending' || (u.state === 'out' && u.confirmed === false);
+
 export const isPhotoFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|gif|hei[cf])$/i.test(f.name);
 
 // ───────── 알림 한 줄(how: 'scan' 찍기 · 'paste' 붙이기 · 'photo' 사진 붙이기 · 'guest' 손님 글 붙이기) ─────────
@@ -382,11 +388,15 @@ export function foundText(how, count, left, stay) {
   return [moved, left ? `번호가 없는 줄 ${left}개는 뺐어요` : ''].filter(Boolean).join(' · ');
 }
 
-/** [입고하기]로 옮겼어요. missing: 서버에 없는 번호가 있어서예요(직원은 까닭 없이 늘 여기예요). */
-export function toIntakeText(how, missing) {
+/**
+ * [입고하기]로 옮겼어요. missing: 서버에 없는 번호가 있어서예요(직원은 까닭 없이 늘 여기예요). waits: [확인 대기]에서 온 그 폰의 글이에요: [입고 완료]가
+ * 아니고, 빈칸이 없으면 누를 단추도 없어요.
+ */
+export function toIntakeText(how, missing, waits = false) {
   if (how === 'photo') return '붙인 사진을 [입고하기]로 가져왔어요';
   const what = how === 'scan' ? `${missing ? '서버에 없는 번호라' : '찍은 번호를'} [입고하기] 목록에 올렸어요`
     : `${missing ? '서버에 없는 번호가 있어서 ' : ''}붙인 글을 [입고하기]로 가져왔어요`;
+  if (waits) return `${what}. 아직 안 넣었어요. 목록을 봐 주세요`;
   return `${what}. [입고 완료]를 눌러야 들어가요`;
 }
 

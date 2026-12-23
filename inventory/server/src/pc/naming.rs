@@ -58,7 +58,7 @@ struct Held {
     code: Option<String>,
     one_colour: bool,
     name_text: Option<String>,
-    /// 붙여넣기 입고로 온 폰인지(`via`).
+    /// 붙인 글로 이름을 정한 폰인지: 붙여넣기 입고로 왔거나(`via`), 확인 대기에 있을 때 글로 채웠어요(`name_by_text`).
     pasted: bool,
     test: bool,
     /// 앱이 읽은 이름(JSON 글).
@@ -237,7 +237,10 @@ impl Held {
 fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result<Vec<Held>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT unit_id, brand, model_id, gtin, gtin_doubt, label_key, code, code_one_colour,
-                name_text, via IS NOT NULL, test, app_model
+                name_text,
+                via IS NOT NULL OR EXISTS(SELECT 1 FROM events e WHERE e.unit_id = units.unit_id
+                    AND e.kind = '{MODEL_BOUND}' AND json_extract(e.data, '$.{SAME_AS}') = e.unit_id),
+                test, app_model
          FROM units WHERE {which} ORDER BY unit_id"
     ))?;
     let rows = stmt.query_map(values, |r| {
@@ -726,6 +729,38 @@ pub(crate) fn remember_picked(
     learn(tx, &mut Finder::new(now), &batch, picks, came, actor, now)
 }
 
+/// 확인 대기에 있는 폰(`batches`)의 모델을 [입고하기]에서 고른 것도 새 폰에서 고른 것(`remember_picked`)처럼 기억해요. 물을 때 보인 것이 그 폰이 아니라 붙인
+/// 줄의 글 · 바코드라서 그 줄(`asks`)의 것을 봐요. 그 폰의 상자 바코드는 [확인]할 때 배워요.
+pub(super) fn remember_filled(
+    tx: &Transaction,
+    batches: &[String],
+    asks: &HashMap<i64, Ask>,
+    picks: &HashMap<i64, bool>,
+    actor: &Actor,
+    now: i64,
+) -> Result<(), ApiError> {
+    if picks.is_empty() {
+        return Ok(());
+    }
+    let mut units = Vec::new();
+    for batch_id in batches {
+        units.extend(held_in(tx, batch_id)?);
+    }
+    for u in &mut units {
+        if let Some(ask) = asks.get(&u.unit_id) {
+            *u = Held {
+                unit_id: u.unit_id,
+                model_id: u.model_id,
+                test: u.test,
+                ..Held::asked(ask)
+            };
+        }
+    }
+    // 지금 막 물은 글이라 그 뒤에 잊은 것이 있을 수 없어요
+    let came = i64::MAX;
+    learn(tx, &mut Finder::new(now), &units, picks, came, actor, now)
+}
+
 /// [확인]한 폰들에서 아직 아무 데도 안 붙은 열쇠와 글을 기억해요. 붙여넣기 입고로 온 폰 가운데 지금 다시 찾아도 그 폰 · 그 색이
 /// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰에서는 배우지 않아요. 폰클 이름은 달라도 돼요: 바코드는 이름을
 /// 말하지 않고, 이름이 여럿인 폰의 글은 `keys_for`가 빼요.
@@ -854,19 +889,20 @@ pub(super) fn follow_supplier(
 }
 
 /// 반려하거나 뺀 폰이 그 묶음에서 가르친 열쇠와 글을 잊어요: 모델을 잘못 골라 반려한 목록을 다시 붙였을 때 같은 모델이 저절로 들어가면
-/// 안 돼요. 그 묶음의 일(입고 · 이름 붙이기 · 확인)과 같은 때에 적은 것만이고, 묶음에 남은 폰이 같은 모델이면 그대로 둬요. 앱으로
-/// 찍은 폰은 전부터의 약속대로 남겨요.
+/// 안 돼요. 그 묶음의 일(입고 · 이름 붙이기 · 확인)과 같은 때에 적은 것만이고, 묶음에 남은 폰이 같은 모델이면 그대로 둬요. 글로
+/// 채우지 않은 앱의 폰은 전부터의 약속대로 남겨요.
 pub(crate) fn forget_taught(
     tx: &Transaction,
     batch_id: &str,
     actor: &Actor,
     now: i64,
 ) -> Result<(), ApiError> {
-    let gone = held(
+    let mut gone = held(
         tx,
-        "batch_id = ?1 AND deleted = 0 AND state = 'rejected' AND via IS NOT NULL",
+        "batch_id = ?1 AND deleted = 0 AND state = 'rejected'",
         [batch_id],
     )?;
+    gone.retain(|u| u.pasted);
     let mut stmt = tx.prepare(
         "SELECT at FROM events WHERE batch_id = ?1
          UNION SELECT received_at FROM batches WHERE batch_id = ?1",
@@ -1273,6 +1309,105 @@ fn name_in(
         "same_text_unit_ids": left,
         "same_text_model_id": left_model,
     }))
+}
+
+/// 그 폰의 바코드나 번호가 그 모델이 아니라고 하는지. 같은 폰의 다른 폰클 이름이면 아니에요.
+pub(super) fn disputes(conn: &Connection, unit_id: i64, model: &ModelHit) -> rusqlite::Result<bool> {
+    let Some(unit) = held(conn, "unit_id = ?1", [unit_id])?.pop() else {
+        return Ok(true);
+    };
+    let code = unit.code.as_deref();
+    let other = code.is_some_and(|code| names::other_code(model, code).is_some());
+    let own = models::find_by_keys(conn, &unit.barcodes())?;
+    let own = own.filter(|own| own.model_id != model.model_id);
+    Ok(other
+        || names::other_kind(model, &unit.brand)
+        || own.is_some_and(|own| !names::same_but_name(&own, model)))
+}
+
+/// 사람이 그 글을 그 모델이라고 했는지: [다음부터도]로 기억시켰거나, 바로 그 글로 온 그 폰에 붙인 모델이에요. 글이 표의 다른 모델을 말하면 둘째는
+/// 아니에요: 줄이 밀린 시트를 다시 붙인 것일 수 있어요.
+pub(super) fn said_so(
+    conn: &Connection,
+    finder: &mut Finder,
+    unit_id: i64,
+    text: &str,
+    model_id: i64,
+) -> rusqlite::Result<bool> {
+    let Some(key) = names::key_of(text) else {
+        return Ok(false);
+    };
+    if bound_to(conn, TEXT, &key)?.is_some_and(|(id, ..)| id == model_id) {
+        return Ok(true);
+    }
+    let Some(unit) = held(conn, "unit_id = ?1", [unit_id])?.pop() else {
+        return Ok(false);
+    };
+    let own = unit.name_text.as_deref().and_then(names::key_of);
+    Ok(own == Some(key) && !finder.fights(conn, &unit.brand, text, model_id)?)
+}
+
+/// 그 폰의 바코드와 `text`(없으면 그 폰의 글)로 그 묶음의 거래처에서 지금 다시 찾은 모델과 찾은 까닭.
+pub(super) fn found_again(
+    conn: &Connection,
+    finder: &mut Finder,
+    unit_id: i64,
+    text: Option<&str>,
+) -> Result<Option<(i64, &'static str)>, ApiError> {
+    let Some(unit) = held(conn, "unit_id = ?1", [unit_id])?.pop() else {
+        return Ok(None);
+    };
+    let supplier = conn.query_row(
+        "SELECT b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
+         WHERE u.unit_id = ?1",
+        [unit_id],
+        |r| r.get(0),
+    )?;
+    let ask = Ask {
+        brand: &unit.brand,
+        keys: unit.barcodes(),
+        name: text.or(unit.name_text.as_deref()),
+        supplier,
+        carrier: None,
+    };
+    let found = finder.resolve(conn, &ask)?;
+    Ok(found.model.map(|m| m.model_id).zip(found.how))
+}
+
+/// 이름 없는 폰에 붙인 글의 모델을 붙여요([입고하기]의 '확인 대기에 넣기'). 그 폰만이고, 여기서는 기억하지 않아요(고른 것은 `remember_filled`,
+/// 나머지는 [확인]할 때). 새로 넣은 폰의 이름과 같아요: 글을 따라 붙었다고(`same_as`가 제 번호) 남겨서, 거래처를 바로잡거나 글이 같은 폰의 이름을
+/// 고치면 같이 바뀌고, [확인]하면 배우고 반려하면 잊어요.
+pub(super) fn name_by_text(
+    tx: &Transaction,
+    unit_id: i64,
+    model_id: i64,
+    how: &str,
+    actor: &Actor,
+    now: i64,
+) -> Result<(), ApiError> {
+    let (batch_id, place_id): (String, i64) = tx.query_row(
+        "UPDATE units SET model_id = ?2 WHERE unit_id = ?1 RETURNING batch_id, place_id",
+        params![unit_id, model_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    record(
+        tx,
+        MODEL_BOUND,
+        actor,
+        Some(&batch_id),
+        Some(unit_id),
+        Some(place_id),
+        None,
+        &json!({
+            "before": null,
+            "after": model_id,
+            "keys": [],
+            (SAME_AS): unit_id,
+            "name_how": how,
+        }),
+        now,
+    )?;
+    Ok(())
 }
 
 /// 화면이 알던 것(`was`)과 폰이 달라요(409 `changed`): 지금 모델을 말하고 바꿀지 물어요. '예'면 `now`를 `was`로 다시 보내요.
