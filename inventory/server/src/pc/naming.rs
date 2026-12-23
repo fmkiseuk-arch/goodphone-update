@@ -644,9 +644,8 @@ fn take_back(
             continue;
         }
         for (kind, key) in [("label_key", &u.label_key), ("code", &u.code)] {
-            let sql = "SELECT model_id FROM model_keys
-                       WHERE kind = ?1 AND key = ?2 AND deleted = 1 AND (?3 OR at >= ?4)";
-            let on = tx.query_row(sql, params![kind, key, u.gtin_doubt, since], |r| r.get(0)).optional()?;
+            let sql = "SELECT model_id FROM model_keys WHERE kind = ?1 AND key = ?2 AND deleted = 1";
+            let on = tx.query_row(sql, params![kind, key], |r| r.get(0)).optional()?;
             if let (Some(key), Some(true)) = (key, on.map(&mut same).transpose()?) {
                 lost.push((kind.to_string(), key.clone()));
             }
