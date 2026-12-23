@@ -658,6 +658,8 @@ const ROOM = /^(?!.*[가-힣]점(?![가-힣]))[\d\s,()]*[가-힣]+(?:\s[가-힣]
 const ZIP_AS = '(?:(?<![가-힣])[(\\[]? ?우(?:편 ?번호)? ?[)\\].:]{0,2} ?)?', ZIP = '[(\\[]?(?<!\\d)\\d{5}(?!\\d)[)\\]]?', ZIP_ENDS = new RegExp(`^${ZIP}[ ,]*|[ ,]*${ZIP_AS}${ZIP}$`, 'g'), ZIP_BEFORE = new RegExp(`${ZIP_AS}(?:${ZIP})?[ ,]*$`), ZIP_AFTER = new RegExp(`^[ ,]*${ZIP_AS}${ZIP}`);
 // 집 주소 끝의 동네: (시험동) · (시험동, 시험아파트) · (시험동2가). HOME_END: 길 번호와 그 동네 사이에 건물 이름을 적은 것(시험로 34 시험아파트 (시험동))
 const HOOD = '\\( ?(?!(?:이|자|수|변|작|진|공)동[ ,)])[가-힣]{1,6}(?: ?\\d{1,2}[동가]|동(?: ?\\d가)?)(?=[ ,)])[^()\\t]{0,30}\\)', HOODS = new RegExp(HOOD, 'g'), HOME_END = new RegExp(`^([ ,]*(?:[가-힣A-Za-z0-9·]{1,15} ?){1,3})${HOOD}`);
+// 시 · 구를 안 적은 주소(시험로 34 시험아파트 (시험동)). '17프로 256 (시험동)'은 아니에요
+const LOT_HOOD = new RegExp(`((?:[가-힣\\d](?:동|리|읍|면|길)|\\d가|[가-힣](?<!프)로)\\s?(?:산|지하)?\\s?\\d{1,5}(?:-\\d{1,5})?(?![\\d대개])[ ,]*(?:[가-힣A-Za-z·][가-힣A-Za-z0-9·]{0,14} ?){0,3})(${HOOD})`, 'g');
 // 지운 손님 값(GONE) 바로 앞뒤에 적은 이름. 탭(시트의 칸)은 안 넘어요
 const SIR = '(?:[^\\S\\t]?(?:고객님?|손님|님|씨))?', NEAR = '[^\\S\\t]{0,3}[,/|():·]?[^\\S\\t]{0,3}';
 const GUEST_BEFORE = new RegExp(`(^|[^가-힣A-Za-z0-9])([가-힣]{2,4}?)${SIR}(${NEAR}${GONE})`, 'g'), GUEST_AFTER = new RegExp(`(${GONE}${NEAR})([가-힣]{2,4}?)${SIR}(?![가-힣A-Za-z0-9])`, 'g');
@@ -793,7 +795,7 @@ export function placeNamed(said, places) {
 // '점'을 뺀 매장 말(bare)은 동네 · 길 이름이기도 해요: 시험 123-4 · 시험 3층 · 시험 2가. 받침 뒤의 '로'(시험로)도 말끝이 아니라 길이에요
 // 줄 맨 앞에 적었으면 뒤의 말로 알아요: 시험으로 갑니다 · 시험 도착 · 시험 재고 3대
 const SHOP_NEXT = /^\s*(?:도착|완료|재고|확인|오늘|보[냈냅]|총(?=\s?\d)|수량|부탁|감사)/, GOING = /^\s*(?:갑|가[는요]|간|보[내낸냅]|이동|입고|배송|발송|출발)/;
-const LOTS = /^\s?(?:산\s?)?\d{1,5}(?:-\d{1,5}|\s?(?:번지|번?가?길|가|동|층|단지|호))/, ROADS = /[로길]$/;
+const LOTS = /^\s?(?:산\s?)?\d{1,5}(?:-\d{1,5}|\s?(?:번지|번?가?길|가|동|층|단지|호)|\s(?:[가-힣]{1,10}\s?|B)?\d{1,4}\s?(?:단지|동|호|층))/, ROADS = /[로길]$/;
 const takesRo = (s) => [0, 8].includes((s.charCodeAt(s.length - 1) - 0xAC00) % 28);
 // '점'을 뺀 매장 말 뒤에 오면 거기까지가 처음 보는 거래처의 이름이에요(시험 총판)
 const FIRM_NEXT = /^\s*(?:총판|통신(?!사)|텔레콤|모바일|유통(?!기)|상사|상회|도매|대리점|본사)/;
@@ -835,6 +837,7 @@ function knownIn(lists, end = `(${NAME_TAILS}|${JOINT})?(?=$|[^가-힣A-Za-z0-9]
     const tail = m[items.length + 1] || '', { key, short, bare, said } = items[which(m)];
     if (tail === '로' && isLot(rest)) return false; // 시험로 34
     if (IS_JOINT.test(tail)) return key === 'place' && (tail[0] === '에' ? INTO.test(rest) : deep > 8 || (nextIn(rest, deep + 1) || {}).key === 'place');
+    if (bare && !tail && isLot(rest) && (before + rest).includes(GONE)) return false; // 손님 전화 곁의 '시험 34 시험빌딩'은 주소예요
     if (bare && (tail ? tail === '로' && !takesRo(said) : (FIRM_NEXT.test(rest) && !nextIn(rest)) || (LOTS.test(rest) && !phoneNext(rest)) || (ROADS.test(said) && isLot(rest)))) return false;
     if (!short) return true;
     if (bare && !/[\p{L}\p{N}]/u.test(before) && (tail ? tail === '으로' || (tail === '로' && GOING.test(rest)) : SHOP_NEXT.test(rest))) return true;
@@ -1754,14 +1757,14 @@ function readAll(text, opt, box) {
     const road = line.replace(SIDE_ROAD, '$1$2$3'), h = (STREET.test(road) || /\d\s?(?:[호층동]|단지)/.test(road)) && addrIn(road, false, false);
     // 주소 속의 동네 · 길 이름이 매장 이름과 같을 수 있어요(시험점 · 시험로 34). '점'까지 적었거나 숫자가 든 이름(시험동 2호점)은 진짜 매장이에요
     const area = (w) => w.key === 'place' && !/\d|[점장]$/.test(w.said), inHome = (w) => w.k === 'cut' || (w.k === 'known' ? area(w) : isName(w) && w.c !== 'M' && w.c !== 'C' && !hasCap(w));
+    // 주소 뒤에 남은 (시험동)이 매장 이름과 같으면 그 집의 동네예요. 주소보다 앞에 적은 것은 매장이에요
+    const noHood = (s) => (known ? s.replace(HOODS, (all) => (known.all(all).some(area) ? ' ' : all)) : s);
     if (h && (STREET.test(h.v) || ROOM.test(h.v))) {
-      // 주소 뒤에 남은 (시험동)이 매장 이름과 같으면 그 집의 동네예요. 주소보다 앞에 적은 것은 매장이에요
-      const noHood = (s) => (known ? s.replace(HOODS, (all) => (known.all(all).some(area) ? ' ' : all)) : s);
       if (wordsOf(h.v.replace(ZIP_ENDS, ''), names, known).every(inHome)) {
         const rest = road.slice(h.b).replace(/^(?:호실?|층|동)(?![가-힣])/, '').replace(HOME_END, (all, home) => (wordsOf(home, names, known).every((w) => w.k === 'cut' || (isName(w) && (w.c === 'O' || w.c === 'W') && (BUILDING.test(w.text) ? !/점$/.test(w.text) : !hueless(w.text)))) ? '' : all));
         line = road.slice(0, h.a).replace(ZIP_BEFORE, '') + GONE + noHood(rest.replace(ZIP_AFTER, ''));
       } else if (noHood(road.slice(h.a)) !== road.slice(h.a)) line = road.slice(0, h.a) + noHood(road.slice(h.a));
-    }
+    } else if (line.includes(GONE) || SIDE_ROAD.test(line) || /(?<!\d)\d{5}(?!\d)/.test(line)) line = line.replace(LOT_HOOD, (all, lot, hood) => lot + noHood(hood));
     if (!line.includes(GONE)) return line;
     const drop = (name) => isGuest(name) && !(known && known.has(name));
     return line.replace(GUEST_BEFORE, (m, a, name, b) => (drop(name) ? `${a}${b}` : m)).replace(GUEST_AFTER, (m, a, name) => (drop(name) ? a : m));
