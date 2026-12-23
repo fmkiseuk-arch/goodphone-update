@@ -2352,11 +2352,13 @@ fn guides_follow_the_late_app_fixes() {
 
     // [번호 찾기]: 한 줄에 여럿 적어도 되고, 열 때마다 비워져요.
     let find = section(&app, "\n## 5. ");
-    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "const { numbers, dropped } = askNumbers(text);"));
-    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "find(numbers, leftOut(dropped, won, rrn));"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "const { numbers, dropped, unsure } = askNumbers(text);"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "find(numbers, leftOut(dropped, won, rrn, unsure));"));
     assert!(repo_has(&format!("{UI}/inv/lookup.js"), "$('lookup-text').value = '';\n  say($('lookup-msg'), '');\n  fill($('lookup-results'));"));
     m.want("번호 여럿", line_in(find, "쉼표나 빈칸으로"), &["하나씩 따로 찾아요"]);
     m.want("번호 찾기 비우기", line_in(find, "열 때마다"), &["앞에서 찾던 번호와 답은 비워져"]);
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "주민번호일 수 있어서 ${unsure}개는 안 찾았어요. 폰 번호면 그 번호만 붙여 주세요"));
+    m.want("주민번호일 수 있는 번호", line_in(find, "'주민번호일 수 있어서 1개는 안 찾았어요. 폰 번호면 그 번호만 붙여 주세요'"), &["손님 글이 섞여서", "그 번호만 다시 붙여요"]);
 
     // [로그아웃]: 누르면 기다리는 글이 보여요(사진을 올리는 중이면 길어요).
     let out = "로그아웃하는 중이에요…";
