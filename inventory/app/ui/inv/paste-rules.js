@@ -345,34 +345,171 @@ const never = () => false;
 // ---- 글에 적힌 대수 ----
 
 /** '총' 없이 적은 대수: '블랙 3대 보냅니다' · '3대입니다'. '1대당' · '2대씩' · '2대는' · '3대리점' · 'S26대'는 아니에요. */
-const COUNT = /(?<![A-Za-z\d]|\d[.,]|아이폰|플립|폴드|노트|제)(\d{1,3})\s?대(?:입니다|이에요|예요|이요|요|임|를|가|만)?(?![\p{L}\d])/gu;
-/** 이번에 온 폰을 다 센 말이 아니에요: 앞의 말('나머지 2대' · '불량 1대' · '퀵 1대')과 뒤의 말('3대 중' · '1대 취소' · '1대 박스 찌그러졌어요'). */
-const NOT_BEFORE = /(?:나머지|남은|추가|불량|취소|반품|교환|기존|어제|그제|지난\s?번?|다음|퀵|차|차량|오토바이)\s*$/;
-const NOT_AFTER = /^(?:\s*(?:중(?!고)|더(?!\p{L}))|[^\d.,(·/]*?(?:불량|취소|반품|교환|추가|빼|제외|파손|고장|하자|찌그|누락|분실|보류|환불))/u;
-/** 폰 이름인가요: 읽개가 뒤에 오는 번호의 모델로 보는 글이에요(번호 둘은 지어낸 것이에요). */
-const isModel = (s) => /갤럭시|아이폰/.test(s) || readStock(`${s}\n1234567\n${s}\nQW3RT5YU8P`).rows.some((r) => r.name);
+const COUNT = /(?<![A-Za-z](?<!SK|KT|LG)|\d|\d[.,]|아이폰|플립|폴드|노트|제)(\d{1,3})\s?대(?:입니다|이에요|예요|이요|요|임|를|가|만)?(?![\p{L}\d])/gu;
+/**
+ * 이번에 온 폰을 센 말이 아니에요: 앞의 말('나머지 2대' · '내일 2대' · '불량 1대' · '퀵 1대' · '버즈3 1대')과 뒤의 말('3대 중' · '2대 내일' · '1대 취소' ·
+ * '1대 100만원' · '1대 박스 찌그러졌어요').
+ */
+const NOT_BEFORE = /(?:나머지|남은|추가|불량|취소|반품|교환|기존|어제|그제|내일|모레|지난\s?번?|다음|퀵|(?<!\d)차|차량|오토바이|(?:워치|버즈|패드|태블릿|탭)[^,/·()대]{0,20})\s*$/;
+const NOT_AFTER = /^(?:\s*(?:중(?!고)|더(?!\p{L})|이상|이하|미만|한정|내일|모레|다음|남(?:았|은|아|음)|쓰|사용|[\d,.]+\s?[만천원])|[^\d.,(·/]*?(?:불량|취소|반품|교환|추가|빼|제외|파손|고장|하자|찌그|누락|분실|보류|환불|반납|회수))/u;
+/**
+ * 주문 · 재고처럼 온 것과 다를 수 있는 수('주문 5대 / 출고 3대' · '재고 S26 5대' · '5대 주문하신 것'). 그 줄에 보낸다는 말이 이어지면('주문하신 3대 보냅니다')
+ * 온 대수예요. 보낸다는 말 뒤에 다른 수가 있으면('출고 3대') 그 수의 말이에요.
+ */
+const ORDER = '(?:주문|예약|요청|부탁|발주|신청|입금|미납|재고|잔여|품절|미출고|개통)';
+const SEND = '(?:보내|보냅|보냈|보낸|발송|(?<!미)출고|배송|출발|나갑|나갔|입고|도착|드립)';
+const ORDER_BEFORE = new RegExp(`${ORDER}(?:(?!${SEND}).)*$`);
+const ORDER_AFTER = new RegExp(`^\\s?${ORDER}`);
+const SENT = new RegExp(`^(?:(?!${ORDER}).)*?${SEND}(?!\\s?(?:수량|대수)?\\s?[:=]?\\s?\\d)`);
+const ORDER_SENT = new RegExp(`^[^\\d]*?${SEND}(?!\\s?(?:수량|대수)?\\s?[:=]?\\s?\\d)`);
+/** 나이의 앞뒤 말('고객님 30대' · '20대 여성'). */
+const AGE_BEFORE = /(?:나이|연령대?|고객님?|손님|남성|여성|남자|여자|[남여])\s?[:=]?\s*$/;
+const AGE_AFTER = /^\s?(?:[초중후]반|[남여](?:성|자|학생|$|[\s,/)])|고객|손님|부부|커플|어르신|학생|요금)/;
+/** 수의 앞뒤 글은 이만큼만 봐요: 줄을 안 바꾼 긴 글도 느려지지 않아요. */
+const NEAR = 60;
+/** 이번에 온 폰을 센 수인가요: `before` · `after`는 그 줄의 앞뒤 글이에요. */
+function isCame(n, before, after) {
+  if (NOT_BEFORE.test(before) || NOT_AFTER.test(after)) return false;
+  if (ORDER_AFTER.test(after) ? !ORDER_SENT.test(after) : ORDER_BEFORE.test(before) && !SENT.test(after)) return false;
+  return !(n < 100 && n % 10 === 0 && (AGE_BEFORE.test(before) || AGE_AFTER.test(after)));
+}
+const sum = (ns) => ns.reduce((a, b) => a + b, 0);
 
 /**
- * '총' 없이 적은 대수로 본 온 대수(안 적혔으면 0). 읽개의 `said`는 '총 3대' · 시트의 합계만 봐요. 모델마다 적은 것은 더하고, 모두 몇 대인지도 적었으면
- * ('5대 보냅니다' · '5대(갤럭시 3대, 아이폰 2대)') 그것이에요. `read`(읽은 대수)는 매장마다 적은 같은 수를 되풀이한 말로 잘못 보지 않게 봐요.
+ * 수 앞의 말이 무엇의 수인지 `{label, model, brand}`: 폰 이름 · 색 · 용량 · 통신사 · 매장이면 그 말이고('S26 블랙 2대' · '본점 1대'), 아니면 ''예요
+ * ('오늘 5대' · '1차 3대'). 읽개는 이름 옆의 모르는 말도 이름으로 봐서('S26 발송'), 낱말마다 다시 물어봐요.
  */
-function countIn(text, read) {
-  const sum = (ns) => ns.reduce((a, b) => a + b, 0);
-  const all = [];
-  const parts = [];
-  const models = new Map(); // 줄마다 '1대'가 적힌 긴 목록에서 같은 이름을 다시 읽지 않아요
-  for (const line of text.split('\n')) {
+function labelOf(s, names) {
+  const brand = (s.match(/갤럭시|아이폰/) || [])[0];
+  const name = readStock(`${s}\n1234567\n${s}\nQW3RT5YU8P`).rows.map((r) => r.name).find(Boolean) || brand;
+  if (name) {
+    const words = wordsOf(name);
+    return { label: words.length > 1 ? words.filter((w) => labelOf(w, names).label).join(' ') : name, model: true, brand };
+  }
+  const [r] = readStock(`${s}\n1234567`, names).rows;
+  return { label: (r && (r.note || r.carrier || r.place)) || '', model: false };
+}
+
+/** '총' 없이 적은 대수 `{told, every}`: told는 이번에 온 폰을 센 수(줄 → `[{n, head: 앞의 말}]`), every는 주문 · 내일처럼 뺀 것까지 모두예요. */
+function toldIn(lines) {
+  const every = [];
+  const told = new Map();
+  lines.forEach((line, i) => {
+    let from = 0;
     for (const m of line.matchAll(COUNT)) {
-      const head = line.slice(0, m.index).trim();
-      if (NOT_BEFORE.test(head) || NOT_AFTER.test(line.slice(m.index + m[0].length))) continue;
-      if (!models.has(head)) models.set(head, isModel(head));
-      (models.get(head) ? parts : all).push(Number(m[1]));
+      const n = Number(m[1]);
+      const to = m.index + m[0].length;
+      every.push(n);
+      if (n && isCame(n, line.slice(Math.max(0, m.index - NEAR), m.index), line.slice(to, to + NEAR))) {
+        if (!told.has(i)) told.set(i, []);
+        told.get(i).push({ n, head: line.slice(Math.max(from, m.index - NEAR), m.index).trim() });
+      }
+      from = to;
+    }
+  });
+  return { told, every };
+}
+
+/**
+ * '총' 없이 적은 대수를 읽은 폰과 견줘요 → `{said, asks}`(읽개의 `said`는 '총 3대' · 시트의 합계만 봐요). said: 글에 적힌 온 대수(안 적혔거나 읽은 폰과
+ * 맞으면 0), asks: 수가 서로 다르거나 읽은 것보다 적어서 사람에게 물어볼 수들. 무엇의 수인지 적힌 것('S26 2대' · '블랙 1대 1234567')은 그 줄이나 바로 아래의
+ * 폰과 견줘요: 몇 줄에만 적힌 수나 상관없는 수를 온 대수로 보면, 폰을 다 읽고도 온 대수가 틀려요.
+ */
+function countIn(lines, { rows, bad, cut }, names) {
+  const read = rows.length + (cut || 0);
+  const { told, every } = toldIn(lines);
+  const label = memo((s) => labelOf(s, names));
+  const on = new Map(); // 줄마다 읽은 폰
+  for (const r of rows) on.set(r.line - 1, [...(on.get(r.line - 1) || []), r]);
+  const lost = new Set(bad.map((b) => b.line - 1));
+  const within = (s, text) => { const has = new Set(wordsOf(text)); return wordsOf(s).every((w) => has.has(w)); };
+  /**
+   * 그 줄의 폰 수, 그 줄에 번호가 없으면 바로 아래에 이어진 폰(다음 이름이나 다음 수까지)의 수(`n`). 폰 사이에 다른 글이 있으면 거기까지의 수도
+   * 줘요(`at`). `miss`: 거기에 못 읽은 번호가 있어요. `inner`: 그 폰들의 줄에도 수가 적혀 있어요('S26 3대' 아래의 '블랙 1대 1234567').
+   */
+  const under = memo((i) => {
+    const at = [];
+    if (on.has(i) || lost.has(i)) return { n: (on.get(i) || []).length, at, miss: lost.has(i), inner: false };
+    let n = 0;
+    let miss = false;
+    let inner = false;
+    const heads = told.get(i).map((x) => label(x.head)).filter((x) => x.model);
+    for (let j = i + 1, gap = 0; j < lines.length && gap < 5; j++) {
+      const its = on.get(j) || [];
+      if (!its.length && lost.has(j)) { miss = true; continue; }
+      // 번호를 뺀 글에 적힌 이름만 봐요: 읽개가 붙인 이름은 이름이 여럿 이어질 때 짐작이에요.
+      const own = label(its.reduce((s, r) => s.replace(r.number, ' '), lines[j].slice(0, NEAR).toUpperCase()).trim());
+      const mine = [own.label, ...its.map((r) => BRAND[r.brand])].join(' ');
+      const next = own.model && heads.length > 0 && !heads.some((x) => within(x.label.toUpperCase(), mine)); // 다른 폰 이름('S26 3대' 아래의 'A17 1234567')
+      if (its.length ? n && !inner && (told.has(j) || next) : lines[j].trim() && (!n || told.has(j) || own.label)) break;
+      if (n && (!its.length || told.has(j) || own.label)) at.push(n);
+      gap = its.length ? 0 : gap + 1;
+      n += its.length;
+      inner = inner || (its.length > 0 && told.has(j));
+    }
+    return { n, at, miss, inner };
+  });
+  const having = (s) => rows.filter((r) => within(s, [BRAND[r.brand], r.name, r.carrier, r.place].join(' '))).length;
+  /** 아래에 폰과 같이 한 번 더 적은 수예요('S26 블랙 2대, 실버 1대'라고 적고, 밑에 'S26 블랙 2대'와 번호들). */
+  const again = (x) => [...told].some(([j, ns]) => (under(j).n || under(j).miss) && ns.some((y) => y.n === x.n && within(x.label, label(y.head).label)));
+
+  const totals = []; // 온 대수를 적은 말일 수 있는 수
+  const short = new Map(); // 이름마다 적힌 것보다 덜 읽은 수
+  let fit = 0; // 적힌 수와 맞은 폰
+  let vague = false; // 어느 폰이 어느 이름의 것인지 몰라요(적힌 수보다 폰이 많은 이름 · 이름이 여럿 이어져 읽개가 짐작한 이름)
+  const loose = new Map(); // 읽개가 이름을 못 붙인 폰의 것일 수 있는 수
+  for (const [i, ns] of told) {
+    const { n, at, miss, inner } = under(i);
+    const fits = (q) => n > 0 && (q === n || at.includes(q));
+    const all = sum(ns.map((x) => x.n));
+    if (fits(all)) {
+      if (all === read && ns.some((x) => !label(x.head).label)) totals.push(all);
+      else fit += all;
+      continue;
+    }
+    let its = ns.map((x) => ({ ...x, ...label(x.head) }));
+    // 앞의 수를 나눠 적은 것이면('5대(갤럭시 3대, 아이폰 2대)' · 'S26 3대 블랙 2대 실버 1대') 앞의 수만 봐요.
+    const top = its.find((x, k) => {
+      const rest = its.filter((y) => y !== x);
+      if (x.n !== sum(rest.map((y) => y.n))) return false;
+      return /^[(:=[-]/.test((its[k + 1] || x).head) || (rest.length > 1 && x.model && !rest.some((y) => y.model));
+    });
+    if (top) its = [top];
+    const bare = its.filter((x) => !x.label).map((x) => x.n);
+    if (n || !miss) totals.push(...bare);
+    else loose.set(i, sum(bare)); // 못 읽은 그 폰의 수일 수 있어요
+    its = its.filter((x) => x.label);
+    const q = sum(its.map((x) => x.n));
+    if ((n || miss) && its.length) {
+      if (fits(q)) fit += q;
+      else if (q > n && !inner) short.set(squeeze(its.map((x) => x.label).join('')), q - n);
+      else vague = true;
+      continue;
+    }
+    for (const x of its.filter((y) => !again(y))) {
+      const k = having(x.label);
+      const none = x.model && ((x.brand && !rows.some((r) => BRAND[r.brand] === x.brand)) || rows.every((r) => r.name)); // 그 폰이 정말 없어요
+      if (k === x.n) continue;
+      if (k === read) totals.push(x.n); // 폰이 모두 그 이름이라 온 대수를 적은 말이에요
+      else if (!k && !none) loose.set(squeeze(x.label), x.n);
+      else if (k < x.n && (!k || x.label === x.brand)) short.set(squeeze(x.label), x.n - k);
+      else vague = true;
     }
   }
-  const top = Math.max(0, ...all);
-  const rest = sum(all.filter((n) => n !== top));
-  const whole = all.length > 1 && (rest === 0 || rest === top) && sum(all) !== read ? top : sum(all);
-  return Math.max(whole, sum(parts));
+
+  const kept = [...told.values()].flat().map((x) => x.n);
+  const asks = uniq(kept);
+  const maybe = sum([...loose.values()]);
+  const lack = sum([...short.values()]) + (fit === read ? maybe : 0);
+  if (totals.includes(read) || (read && fit === read && !lack)) return { said: 0, asks: totals.some((t) => t > read) ? asks : [] };
+  if (maybe && fit !== read) totals.push(maybe);
+  if (lack) totals.push(read + lack);
+  const [one = 0, ...others] = uniq(totals);
+  const clear = !vague && !others.length && (!one || one > read);
+  // 적힌 수(나 한 줄의 수)를 더하면 읽은 대수일 때('블랙 2대, 실버 1대')는, 모자란 이름이 뚜렷할 때만 물어봐요.
+  const adds = [kept, every, ...[...told.values()].filter((ns) => ns.length > 1).map((ns) => ns.map((x) => x.n))].some((ns) => sum(ns) === read);
+  if (adds) return { said: 0, asks: (clear && one) || totals.some((t) => t > read && t !== read + lack) ? asks : [] };
+  return clear ? { said: one, asks: [] } : { said: 0, asks };
 }
 
 // ---- 글에 적힌 매장 ----
@@ -427,8 +564,15 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   const limit = `한 입고는 ${LINE_MAX}대까지라`;
 
   const total = read.rows.length + (read.cut || 0);
-  const said = read.said || countIn(got, total);
+  const { said, asks: counts } = read.said ? { said: read.said, asks: [] } : countIn(lines, read, names);
+  const hand = d.count_auto ? null : d.declared_count; // 사람이 적은 온 대수
+  const unsure = counts.length > 0 && put.length > 0;
   if (said && said !== total) warns.push(`글에는 ${said}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요`);
+  if (unsure && !counts.includes(hand)) {
+    const [n] = counts;
+    const what = counts.length > 1 ? `글에 대수가 여러 개 있어요(${counts.slice(0, 5).map((x) => `${x}대`).join(' · ')})` : n === total ? `글에 적힌 ${n}대가 모두인지 모르겠어요` : `글에는 ${n}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요`;
+    warns.push(`${what}. ${hand ? `적어 둔 ${hand}대가 맞는지 봐` : '몇 대 왔는지 넣어'} 주세요`);
+  }
   if (left) {
     warns.push(`${limit} ${next ? '뒤의 ' : ''}${left}대는 안 들어가요. 이 입고를 등록한 다음에 ${next ? `${next} ` : ''}붙여 주세요`);
   }
@@ -477,8 +621,9 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   else if (tracking && !squeeze(d.tracking_no).includes(squeeze(tracking))) warns.push(`송장 번호는 이미 적혀 있어서 그대로 뒀어요(글에는 ${tracking})`);
 
   // 온 대수: 사람이 적은 수는 안 바꿔요. 비어 있으면 글에 적힌 대수(안 적혔으면 읽은 대수)로 채우고, 저절로 채운 수에는 글을 더 붙인 만큼만 더해요.
-  // 그 뒤에 찍거나 뺀 폰은 안 따라가요: 따라가면 2/3의 대수 확인이 늘 맞아 보여서, 잘못 적힌 번호나 빠진 폰을 못 찾아요.
-  if (put.length && (d.declared_count == null || d.count_auto)) {
+  // 그 뒤에 찍거나 뺀 폰은 안 따라가요: 따라가면 2/3의 대수 확인이 늘 맞아 보여서, 잘못 적힌 번호나 빠진 폰을 못 찾아요. 글의 수로 모르겠으면 비워요.
+  if (unsure && d.count_auto) Object.assign(fills, { declared_count: null, count_auto: false });
+  else if (put.length && !unsure && (d.declared_count == null || d.count_auto)) {
     const more = (said || total) - skipped - left;
     const short = d.declared_count == null ? 0 : d.declared_count - d.phones.length; // 앞의 글에 적혔는데 아직 못 넣은 대수
     if (short > 0 && more <= short) {
