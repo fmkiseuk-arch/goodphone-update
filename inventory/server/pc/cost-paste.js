@@ -121,7 +121,7 @@ function linesOf(text) {
 }
 
 /** 머리줄이면 {tab, keys, cells, cost: 입고가 칸, unit: 적힌 단위, why: 넣으면 안 되는 까닭}, 아니면 null. */
-function headOf({ tab, cells }) {
+function headOf({ tab, said, cells }) {
   const keys = cells.map(headKey);
   const known = keys.filter(Boolean).length > 1 || ['serial', 'unit', 'cost'].some(k => keys.includes(k));
   if (!known || cells.filter(Boolean).length < 2 || cells.some(c => isSerial(c) || readWon(c) !== null)) return null;
@@ -143,6 +143,8 @@ function headOf({ tab, cells }) {
   const unit = cost === undefined ? null : unitSaid(cells[cost]);
   // 모르는 단위면 단위부터 말해요
   if (!why && !Number.isNaN(unit) && asideOf(cells, cost, tab)) why = `괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 ${fix}`;
+  // 다른 칸에 적은 'VAT별도'도 입고가 이야기예요. 다른 금액의 칸(출고가(VAT별도))이면 그 금액 이야기고요
+  if (!why && (tab ? cells.filter((c, i) => !keys[i] || keys[i] === 'tax') : [said]).some(c => taxOut(c) && LESS.test(c))) why = LESS_WON;
   return { tab, keys, cells, cost, unit, why };
 }
 
@@ -190,7 +192,10 @@ function byHead(rows, head, unit) {
         return { why: `번호 칸이 여러 개라(${twins.map(i => head.cells[i]).join(' · ')}) 넣지 않았어요. 하나만 남기고 붙여 주세요` };
       }
       if (!/\d/.test(cells[no] || '')) return { why: NO_NUMBER };
-      return cells[cost] ? put(cells[no], cells[cost], unit) : { why: NO_WON };
+      if (!cells[cost]) return { why: NO_WON };
+      // 비고 칸의 'VAT별도'와 부가세 칸의 '별도'는 그 폰의 입고가 이야기예요
+      const less = cells.some((c, i) => taxOut(c) || (LESS.test(c) && (head.cells[i] || '').match(VAT)));
+      return less ? { why: LESS_WON } : put(cells[no], cells[cost], unit);
     }),
   };
 }
@@ -215,8 +220,23 @@ function restOf({ won, tail }) {
 const CHANGE = /에서|부터|까지|[→⇒➡▶↑↓~]|[-=]>|인하|할인|인상|하락|상승|변경|정정|차감|추가|이상|이하|미만|초과|예정|협의|아니|아님|아닌/;
 /** 금액에 안 든 돈이 있다는 말. 금액 바로 곁에서만 봐요(유심 별도). */
 const LESS = /별도|제외|미포함|불포함/;
-/** '포함'이 아닌 부가세 이야기와 세전. 줄 어디에 적어도 그 금액 이야기예요. */
-export const TAX = /(?:부가(?:가치)?세|(?<![A-Z])VAT(?![A-Z]))(?![은는이가도]? ?(?:10% ?)?포함)|(?<![가-힣])세전/i;
+/** 부가세라는 말(줄여 적은 '부가 별도' · '세금 별도'도요)과, 바로 뒤의 '포함'(까지 포함 · (10%) 포함 · 모두 포함). */
+const VAT = /부가(?:가치)?세|(?<![A-Z])V\.?A\.?T(?![A-Z])|(?<![가-힣])(?:부가|세금?)(?= ?(?:별도|제외|[미불]?포함))/gi;
+const VAT_IN = /^(?:[은는이가도를]|까지)?[^가-힣A-Z\d]*(?:10 ?(?:%|프로)[^가-힣A-Z\d]*)?(?:(?:이미|모두|다|전부) ?)?포함/i;
+/**
+ * '포함' 뒤에 오면 들었다는 말이 아니에요: 같은 토막 안의 아니라는 말과 물음표(포함된 금액이 아니에요), 바로 뒤의 X · 전 · 시 · 여부 · 별도(포함 시 110만).
+ * 폰 이야기(개통 안 한 폰 · 전시폰 아님)는 빼요.
+ */
+const NOT_IN = [
+  /^(?:[^,./|()<>[\]\t!~;·]{0,20}?|\s?[(/·:]\s?)(?:(?<!(?:[가-힣]폰|리퍼|중고|개통|개봉|사용|반품|교환|환불|유심|박스|불량|파손)[은는이가을를도]? ?)(?:안 ?[되된될됨됩됐돼한하했함해합할들시넣]|못|아[니닌님닙녜녀녔냐뇨])|않|\?)/,
+  /^\s?[(/·:]?\s?(?:(?:[X×✕❌]|NO?)(?![A-Z0-9])|(?:[되하]기 ?)?이?전(?![체부액화산자달송국표시용문])|시(?![세켰킨켜키])|[할될](?![인부당])|[했됐]을|[되하]시?면|[된한]다면|일 ?(?:때|경우)|여부|유무|인[지가]|없|별도|제외|미포함|불포함)/i,
+];
+/** 부가세가 들었다고 하지 않은 부가세 이야기나 세전이 있는지. 줄 어디에 적어도 그 금액 이야기예요. */
+export const taxOut = text => /(?<![가-힣])세전/.test(text) || [...text.matchAll(VAT)].some(m => {
+  const rest = text.slice(m.index + m[0].length);
+  const has = VAT_IN.exec(rest);
+  return !has || NOT_IN.some(r => r.test(rest.slice(has[0].length)));
+});
 
 /** 줄 안에 '입고가 125만'처럼 적은 금액 → 답. 입고가라는 말이 없는 줄이면 null이에요. */
 function bySaying(line, unit) {
@@ -244,7 +264,7 @@ function bySaying(line, unit) {
     const glued = `${x.won}${/^\S*/.exec(x.tail)[0]}`;
     const change = CHANGE.exec(near);
     if (change) return { why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
-    if (LESS.test(x.aside + near) || TAX.test(line)) return { why: LESS_WON };
+    if (LESS.test(x.aside + near) || taxOut(line)) return { why: LESS_WON };
     x.v = wonIn(x.won, x.unit);
     if (x.v === null || !ENDS.test(x.tail)) return { why: notRead(glued) };
     if (restOf(x)) return { why: notRead(x.won + restOf(x)) };
@@ -341,34 +361,41 @@ export function pasteInto(value, from, to, said) {
 /**
  * 붙인 글 → {text, bad}. text는 서버가 읽는 '번호 ⇥ 입고가' 글이에요: 줄 자리는 그대로고, 머리줄과 안 넣는 줄은 빈 줄이에요. bad는 안 넣은 줄
  * {line, why}예요. 못 읽은 글은 서버로 안 보내요(손님의 글일 수 있어요). 빈 줄로 나눈 글은 따로 붙인 글이라 앞의 머리줄 · 단위를 안 써요.
+ * note는 빈 줄로 나눈 글 하나에 있는 것이에요: tab 시트의 글 · phones 머리줄이나 폰 번호 · less 부가세가 빠졌다는 말.
  */
 export function costPlan(text) {
   const lines = linesOf(text);
-  const parts = [{ head: null, unit: null, rows: [] }];
+  const start = () => ({ head: null, unit: null, rows: [], note: {} });
+  const parts = [start()];
   for (const r of lines) {
     const now = parts.at(-1);
     if (!r.cells.length) {
-      if (now.rows.length) parts.push({ head: null, unit: null, rows: [] });
+      if (now.rows.length) parts.push(start());
       continue;
     }
     if (!r.cells.some(Boolean)) continue;
     const head = headOf(r);
     const unit = head ? null : unitLine(r);
-    // 표 위나 아래에 따로 적은 '(단위: 원, VAT별도)'는 그 표의 모든 금액 이야기예요
-    if (!head && TAX.test(r.said) && !r.cells.some(isNo)) now.less = LESS_WON;
-    if (head) parts.push({ head, unit: now.unit, less: now.less, rows: [] });
+    if (r.tab) now.note.tab = true;
+    // 표 위나 아래에 따로 적은 '(단위: 원, VAT별도)'는 그 글의 모든 금액 이야기예요. 끝이 00인 일곱 자리는 합계일 때가 많아서 폰 번호로 안 세요
+    if (head || r.cells.some(c => isSerial(c) && !/^\d{5}00$/.test(c))) now.note.phones = true;
+    else if (taxOut(r.said)) now.note.less = true;
+    if (head) parts.push({ head, unit: now.unit, note: now.note, rows: [] });
     else if (unit !== null) now.unit = unit;
     else now.rows.push(r);
   }
+  // 폰 없이 그 말만 띄어 적었으면('부가세 별도입니다') 모든 글의 이야기로 봐요. 카톡은 한 글도 모델마다 띄어 적어서, 다른 카톡 글의 말도 봐요
+  const says = parts.map(p => p.note).filter(n => n.less);
+  const isLess = note => says.some(n => n === note || !n.phones || !(n.tab || note.tab));
   const sent = lines.map(() => '');
   const bad = [];
   const done = (rows, got) => got.forEach((g, i) => {
     if (g.why) bad.push({ line: rows[i].line, why: g.why });
     else sent[rows[i].line - 1] = g.sent;
   });
-  for (const { head, unit: above, less, rows } of parts) {
+  for (const { head, unit: above, note, rows } of parts) {
     const unit = head?.unit ?? above ?? 1;
-    const why = (head && head.why) || less || (Number.isNaN(unit) ? NO_UNIT : null);
+    const why = (head && head.why) || (isLess(note) ? LESS_WON : null) || (Number.isNaN(unit) ? NO_UNIT : null);
     if (why) {
       done(rows, rows.map(() => ({ why })));
       continue;

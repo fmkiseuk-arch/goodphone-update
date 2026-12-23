@@ -2,7 +2,7 @@
 // 처음 값, [다음 묶음], 폰클 넣음 글, 최근 확인의 날짜 단추, 원가 대기 합치기, 사유 단추.
 // 화면·저장소·지금 시각을 쓰지 않아요(지금 시각은 화면 파일이 넘겨요). 받은 값은 고치지 않아요.
 import { fmtWon, fmtKst, modelText, carrierText, appModelText, pasteAskText } from './logic.js';
-import { LESS_WON, TAX } from './cost-paste.js';
+import { LESS_WON, taxOut } from './cost-paste.js';
 import { LINE_MAX, moneyOf, oneNumber, tidy } from './paste-read.js';
 
 /** 사유 단추 글(누르면 사유 칸을 채우기만 해요). '확인'이라는 글은 쓰지 않아요. */
@@ -511,7 +511,7 @@ export function readCosts(text, units, at) {
   // 어느 것인지 몰라서 멈춰요. 입고가라고 적은 칸 옆의 출고가처럼 무슨 돈인지 아는 칸만 괜찮아요.
   const head = rows.slice(0, rows.findIndex(r => ours(r, num))).map(r => r.cells.some(isCost)).lastIndexOf(true);
   // 표 위아래에 따로 적은 '(단위: 원, VAT별도)'는 그 표의 모든 금액 이야기예요
-  const less = rows.filter((r, i) => i !== head && TAX.test(r.said));
+  const less = rows.filter((r, i) => i !== head && taxOut(r.said));
   if (less.length) return badLines(less.map(r => [r, r.cells.some(c => notCost(c) === ASIDE) ? ASIDE : LESS_WON]));
   const nameOf = c => (head < 0 ? '' : headName(cell(rows[head], c)));
   const named = cols.filter(c => COST_HEAD.test(nameOf(c)));

@@ -541,13 +541,59 @@ test("원가 붙여넣기: 괄호에 단위와 '부가세 포함'만 적은 입�
 
 test("원가 붙여넣기: 표 위나 아래에 따로 적은 'VAT별도'는 그 표의 모든 금액 이야기예요", () => {
   const table = '일련번호\t입고가\nGPTEST0001\t1000000\nGPTEST0002\t900000';
+  const other = '일련번호\t입고가\nGPTEST0003\t800000';
+  const chat = 'GPTEST0001 입고가 100만\nGPTEST0002 입고가 90만';
   for (const [text, lines] of [
     [`(단위: 원, VAT별도)\n${table}`, [3, 4]], [`(VAT 별도)\n${table}`, [1, 3, 4]], [`12월 입고\t\n※ 부가세 별도\t\n${table}`, [1, 2, 4, 5]], [`${table}\n※ 부가세 별도\t`, [2, 3, 4]],
-    ['일련번호\t입고가\n\t(VAT별도)\nGPTEST0001\t1000000', [2, 3]], ['GPTEST0001 입고가 100만\nGPTEST0002 입고가 90만\n부가세 별도예요', [1, 2, 3]],
+    ['일련번호\t입고가\n\t(VAT별도)\nGPTEST0001\t1000000', [2, 3]], [`${chat}\n부가세 별도예요`, [1, 2, 3]],
+    // 폰 없이 그 말만 띄어 적었으면 붙인 글 모두의 이야기예요. 모델마다 띄어 적은 카톡 글은 마지막 폰 바로 아래에 적어도요
+    [`${chat}\n\n부가세 별도입니다`, [1, 2, 4]], [`12월 입고분이에요. 부가세 별도예요\n\n${chat}`, [1, 3, 4]], [`${table}\n\n(단위: 원, VAT별도)`, [2, 3]],
+    ['S26 블랙\nGPTEST0001 입고가 100만\n\nS26 화이트\nGPTEST0002 입고가 90만\n\n부가세 별도입니다', [1, 2, 4, 5, 7]], ['GPTEST0001 입고가 100만\n\nGPTEST0002 입고가 90만\n부가세 별도입니다', [1, 3, 4]],
+    // 머리줄이 둘인 글의 맨 아래, 합계나 모델 코드와 같이 적은 줄
+    [`${table}\n${other}\n※ 부가세 별도\t`, [2, 3, 5, 6]], [`${chat}\n합계 1900000 부가세 별도`, [1, 2, 3]], [`SM-S948N 블랙 (VAT별도)\n${chat}`, [1, 2, 3]],
   ]) assert.deepEqual(took(text), [{}, lines.map(n => [n, LESS])], text);
-  // 부가세가 든 금액이라는 말이거나, 빈 줄로 나눈 다른 글의 말이면 그대로 넣어요
-  for (const text of [`(단위: 원, VAT포함)\n${table}`, `부가세 포함\t\n${table}`, `(VAT별도)\nGPTEST0003\t\n\n${table}`]) {
-    assert.deepEqual(took(text)[0], { GPTEST0001: 1000000, GPTEST0002: 900000 }, text);
+  // 부가세가 든 금액이라는 말이거나, 빈 줄로 나눈 다른 글이나 다른 폰의 말이면 그대로 넣어요
+  for (const text of [
+    `(단위: 원, VAT포함)\n${table}`, `부가세 포함\t\n${table}`, `(VAT별도)\nGPTEST0003\t\n\n${table}`, `${table}\n\n(VAT별도)\n${other}`, `${table}\n\nGPTEST0003 입고가 80만\n부가세 별도`, `${chat}\nGPTEST0003 입고가 80만 부가세 별도`,
+  ]) assert.deepEqual(took(text)[0], { GPTEST0001: 1000000, GPTEST0002: 900000 }, text);
+});
+
+test("원가 붙여넣기: '포함'이라고 적었어도 부가세가 들었다는 말이 아니면 넣지 않고, 들었다는 말이면 넣어요", () => {
+  const table = '일련번호\t입고가\nGPTEST0001\t1000000\nGPTEST0002\t900000';
+  for (const said of [
+    '부가세 포함되지 않은 금액', '부가세는 포함되지 않은 금액입니다', '부가세가 포함되어 있지 않아요', '부가세 포함 안 됨', 'VAT 포함 안된 금액', '부가세 포함이 안 된 금액', '부가세 포함 안 했어요', '부가세 포함 못 했어요',
+    '부가세 포함X', '부가세 포함(안 됨)', '부가세 포함 전', '부가세 포함 전 금액', '부가세 포함 이전 금액이에요', '부가세 포함 아님', '부가세 포함된 금액이 아닙니다', '부가세 포함한 금액이 아니에요',
+    // 든 것인지 모르는 말이에요
+    '부가세 포함 시 110만', '부가세 포함하면 110만', '부가세 포함 여부 확인', '부가세 포함인가요?', '부가세 포함?', '부가세 포함/별도 확인',
+    'V.A.T 별도', '부가 별도', '세금 별도',
+  ]) {
+    assert.deepEqual(took(`${said}\t\n${table}`), [{}, [1, 3, 4].map(n => [n, LESS])], said);
+    assert.deepEqual(took(`${table}\n※ ${said}\t`), [{}, [2, 3, 4].map(n => [n, LESS])], said);
+    for (const line of [`입고가 100만 ${said}`, `입고가 100만(${said})`, `${said} 입고가 100만`]) assert.deepEqual(took(`GPTEST0001 ${line}`)[0], {}, line);
+  }
+  for (const said of [
+    '부가세를 포함한 금액입니다', 'VAT 모두 포함', '부가세(10%) 포함', '부가세까지 포함', '부가세 다 포함이에요', '부가세: 포함', '부가세가 포함된 금액이에요', '부가세 포함 전체 금액', '부가세 포함 안내드려요', 'V.A.T. 포함',
+    '부가세 포함 개통 안 한 폰이에요', '부가세 포함 반품 안 됩니다', // 폰 이야기의 '안 돼요'는 부가세 이야기가 아니에요
+  ]) {
+    assert.deepEqual(took(`${said}\t\n${table}`)[0], { GPTEST0001: 1000000, GPTEST0002: 900000 }, said);
+    assert.deepEqual(took(`${table}\n※ ${said}\t`)[0], { GPTEST0001: 1000000, GPTEST0002: 900000 }, said);
+  }
+  for (const said of ['부가세를 포함한 금액입니다', 'VAT 모두 포함', '부가세(10%) 포함', '부가세 포함된 금액이에요']) {
+    for (const line of [`입고가 100만 ${said}`, `${said} 입고가 100만`]) assert.deepEqual(took(`GPTEST0001 ${line}`), [{ GPTEST0001: 1000000 }, []], line);
+  }
+});
+
+test("원가 붙여넣기: 표의 다른 칸에 적은 'VAT별도'도 봐요. 비고 칸이면 그 폰만, 머리줄이면 표의 모든 금액이에요", () => {
+  for (const [head, said] of [['비고', 'VAT별도'], ['비고', '급함 부가세 별도'], ['비고', '부가세 포함 안 됨'], ['부가세', '별도'], ['VAT 포함 여부', '미포함']]) {
+    assert.deepEqual(took(`일련번호\t입고가\t${head}\nGPTEST0001\t1000000\t${said}\nGPTEST0002\t900000\t`), [{ GPTEST0002: 900000 }, [[2, LESS]]], `${head}: ${said}`);
+  }
+  for (const [head, row] of [
+    ['일련번호\t입고가\tVAT별도', 'GPTEST0001\t1000000\t'], ['일련번호\t입고가\tVAT(별도)', 'GPTEST0001\t1000000\t100000'], ['비고(부가세 별도)\t일련번호\t입고가', '\tGPTEST0001\t1000000'],
+    ['일련번호 입고가 부가세 별도', 'GPTEST0001 1000000'], ['일련번호 입고가 VAT별도', 'GPTEST0001 1000000'],
+  ]) assert.deepEqual(took(`${head}\n${row}`), [{}, [[2, LESS]]], head);
+  // 들었다는 말 · 부가세 금액 · 다른 금액의 부가세 이야기면 그대로 넣어요
+  for (const [head, said] of [['비고', 'VAT포함'], ['부가세', '포함'], ['부가세', '100,000'], ['부가세 포함 여부', '포함'], ['출고가(VAT별도)', '1550000'], ['비고', '유심 별도']]) {
+    assert.deepEqual(took(`일련번호\t입고가\t${head}\nGPTEST0001\t1000000\t${said}`), [{ GPTEST0001: 1000000 }, []], `${head}: ${said}`);
   }
 });
 
