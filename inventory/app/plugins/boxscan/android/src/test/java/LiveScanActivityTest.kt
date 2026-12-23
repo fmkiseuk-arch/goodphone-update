@@ -270,9 +270,9 @@ class LiveScanActivityTest {
     @Test fun neighbour_product_barcode_is_not_taken() {
         bookOf("0195951419190 | 아이폰 18 Pro | 실버 | 256GB")
         val activity = launch()
-        // 아이폰 두 박스의 라벨이 절반 길이만 떨어져서, 위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요
+        // 아이폰 두 박스의 라벨이 번호 바코드 길이의 4분의 1만 떨어져서, 위 박스의 상품 바코드가 두 번호의 칸에 다 걸려요
         val upper = labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 600f)
-        val lower = labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f, 750f)
+        val lower = labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f, 675f)
         val frame = listOf(upper, lower, labelPlaced(FakeLabel.UPC_A, "UPC_A", upper, 1.89f, -0.21f, 0.91f))
         repeat(3) {
             activity.onFrame(frame, 0.5f, LiveScanActivity.NUMBER)

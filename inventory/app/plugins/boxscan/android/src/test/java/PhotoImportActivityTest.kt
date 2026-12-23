@@ -91,7 +91,7 @@ class PhotoImportActivityTest {
 
     /** 옆 박스와 붙여 쌓은 아이폰 두 대(모델 시험의 헷갈리는 사진). 번호 KL7MN8BV9C, JH6GF5DS4A. */
     private val stackUpper = labelBar("SKL7MN8BV9C", "CODE_128", 500f, 600f)
-    private val stackLower = labelBar("SJH6GF5DS4A", "CODE_128", 500f, 750f)
+    private val stackLower = labelBar("SJH6GF5DS4A", "CODE_128", 500f, 675f)
 
     /**
      * 가짜 엔진(모델 시험): 사진 가로 폭마다 다른 라벨을 읽어요.
