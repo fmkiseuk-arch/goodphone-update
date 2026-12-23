@@ -142,14 +142,14 @@ node app.e2e.cjs main
 code=$?
 kill -0 "$EMU" 2>/dev/null || { echo "시험하는 동안 가상 폰이 꺼졌어요"; tail -n 40 "$GP_OUT"/가상폰-1-*.log; }
 
-# 되면 좋은 것(나9): 카메라에 라벨 그림을 비춰 다시 켜요. 아직은 떨어져도 알리기만 해요(가상 카메라가 그림을 보여 주는 자리는 phone.cjs에).
-# 네 판 모두에서 두 번 잇달아 되면, 아래 app.e2e.cjs camera 줄이 떨어질 때 code=1이 되게 고쳐요.
+# 나9: 카메라에 라벨 그림을 비춰 다시 켜요(가상 카메라가 그림을 보여 주는 자리는 phone.cjs에). 네 판 모두에서 두 번 잇달아 돼서 이제 떨어지면 빨간색이에요.
+# 가상 폰이 다시 안 켜졌거나 시간이 모자란 것은 앱의 잘못이 아니라서 알리기만 해요.
 if [ "$(left)" -gt 270 ]; then
   stop_phone
   label="$ANDROID_AVD_HOME/label.png"
   if node phone.cjs label SGPTEST0009 "$label" camera && start_phone "imagefile:$label" 2; then
     settle_phone
-    node app.e2e.cjs camera || echo "::warning::카메라에 비춘 라벨(나9)은 안 됐어요. 까닭은 위 기록과 올린 그림에 있어요"
+    node app.e2e.cjs camera || { echo "::error::카메라에 비춘 라벨(나9)이 안 됐어요. 까닭은 위 기록과 올린 그림에 있어요"; code=1; }
   else
     echo "::warning::카메라에 라벨을 비춰 가상 폰을 켜지 못했어요(나9는 못 봤어요)"
   fi
