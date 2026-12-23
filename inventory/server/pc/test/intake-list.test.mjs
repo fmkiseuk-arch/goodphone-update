@@ -330,6 +330,70 @@ test('fill: 상자에서 직접 찍은 상품 바코드는 새 값으로 바꿔�
   }
 });
 
+test('fill: 상자 사진에서 확실하게 읽은 상품 바코드도 찍개로 찍은 것처럼, 새 값으로 바꿔도 그대로예요. 짝이 확실하지 않던 것은 글이 먼저예요', () => {
+  const see = r => {
+    const said = hued(r), box = r.gtin && !r.gtin_doubt ? { [EAN]: SILVER, [EAN2]: ORANGE }[r.gtin] : null;
+    if (!box) return said;
+    return said.model && said.model.model_id !== box.model_id ? { ...said, model: null, how: null, candidates: [box, said.model] } : { ...said, model: box, how: 'gtin' };
+  };
+  const WHY = '상품 바코드는 UIP17PR-256 (아이폰 17 프로 256G) · 실버예요. 글과 다르니 상자를 보고 모델을 골라 주세요';
+  const photo = (list, gtin = EAN, gtin_doubt = false) => { L.addUnits(list, [{ brand: 'apple', number: APPLE1, raw: `S${APPLE1}`, format: 'CODE_128', gtin, gtin_doubt }], 'photo', ENV); look(list, see); };
+  const text = (list, said) => { paste(list, said); look(list, see); };
+  const now = list => { const r = row(list, APPLE1); return [r.gtin, r.gtin_doubt, (L.modelOf(list, r) || {}).model || null, texts(list, APPLE1).includes(WHY)]; };
+  const NAME = `UIP17PR-256 실버 ${APPLE1}`, FIXED = `UIP17PR-256 코스믹 오렌지 ${APPLE1}`, SHEET = `모델명\t색상\t상품바코드\t일련번호\nUIP17PR-256`;
+  // 사진 → 글, 글 → 사진, 상품 바코드도 적힌 표 → 같은 것을 읽은 사진. 고쳐 보낸 글에 다른 상품 바코드가 적혀 있어도요
+  for (const start of [l => { photo(l); text(l, NAME); }, l => { text(l, NAME); photo(l); }, l => { text(l, `${SHEET}\t실버\t${EAN}\t${APPLE1}`); photo(l); }]) {
+    for (const said of [FIXED, `${SHEET}\t코스믹 오렌지\t${EAN2}\t${APPLE1}`]) {
+      const list = L.newList();
+      start(list);
+      assert.deepEqual(now(list), [EAN, false, SILVER, false]);
+      const kept = L.unpack(L.pack(list, 'a'), 'a');
+      for (const l of [list, kept]) {
+        text(l, said);
+        assert.equal(L.changedText(l), `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델`);
+        const { token } = L.track(l, () => L.takeChanged(l));
+        look(l, see);
+        assert.deepEqual([row(l, APPLE1).name, ...now(l)], ['UIP17PR-256 코스믹 오렌지', EAN, false, null, true]);
+        L.undo(l, token);
+        look(l, see);
+        assert.deepEqual([row(l, APPLE1).name, ...now(l)], ['UIP17PR-256 실버', EAN, false, SILVER, false]);
+      }
+    }
+  }
+  // 상품 바코드만 다르게 적힌 글로는 안 바꾸고 말해요. 다시 올린 사진은 그것도 상자의 것이라 물어요
+  const code = L.newList();
+  photo(code);
+  text(code, `일련번호\t상품바코드\n${APPLE1}\t${EAN2}`);
+  assert.deepEqual([L.changedText(code), L.takeChanged(code), row(code, APPLE1).gtin], ['', 0, EAN]);
+  assert.match(texts(code, APPLE1), /새로 붙인 글의 상품 바코드가 상자에서 찍은 것과 달라요\. 상자를 봐 주세요/);
+  photo(code, EAN2);
+  assert.equal(L.changedText(code), `${APPLE1}이(가) 새로 붙인 글과 달라요: 상품 바코드`);
+  L.takeChanged(code);
+  look(code, see);
+  text(code, NAME);
+  assert.deepEqual([row(code, APPLE1).gtin, row(code, APPLE1).gtin_doubt, L.modelOf(code, row(code, APPLE1))], [EAN2, false, null]);
+  // 그 상품 바코드를 보고 사람이 고른 모델도 새 글이 못 이겨요
+  const by = L.newList();
+  L.addUnits(by, [{ brand: 'apple', number: APPLE1, gtin: EAN2 }], 'photo', ENV);
+  const none = r => (r.name ? { ...hued(r), model: null } : { model: null });
+  look(by, none);
+  L.pickRow(by, row(by, APPLE1).id, { model: SILVER }, 'group');
+  paste(by, NAME);
+  look(by, none);
+  paste(by, FIXED);
+  L.takeChanged(by);
+  look(by, none);
+  assert.deepEqual([L.modelOf(by, row(by, APPLE1)).model, texts(by, APPLE1).includes('상자에서 찍은 상품 바코드로 고른 모델이라 새 글과 달라요')], [SILVER, true]);
+  // 어느 폰의 것인지 확실하지 않던 것은 고쳐 보낸 글대로예요
+  const vague = L.newList();
+  photo(vague, EAN, true);
+  text(vague, NAME);
+  text(vague, FIXED);
+  L.takeChanged(vague);
+  look(vague, see);
+  assert.deepEqual(L.modelOf(vague, row(vague, APPLE1)).model, ORANGE);
+});
+
 test('fill: 번호 바코드나 번호의 갈래가 글과 달라서 비운 폰은, 찍은 상품 바코드의 모델을 안다고 하지 않아요', () => {
   const [A17, FLIP] = [['SM-A175N_128G', '갤럭시 A17'], ['SM-F766N_256G', '갤럭시 Z 플립7']].map(([model_name, pet_name], i) => ({ model_id: 20 + i, model_name, pet_name, colour: '블루', capacity: null }));
   for (const why of [{ code_warn: '번호 바코드는 SM-A175인데 글은 달라요(SM-F766). 모델을 골라 주세요' }, { kind_warn: true, message: '번호는 갤럭시인데 글은 아이폰이에요' }]) {
