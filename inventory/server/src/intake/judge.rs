@@ -134,8 +134,8 @@ pub fn blocked_message(live: &LiveUnit) -> String {
 }
 
 /// 앱에서 온 폰의 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14). 모델은 붙은
-/// 열쇠로만 찾고, 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰, 묶음의 거래처(`supplier`)가 늘 넣던 이름도 봐요(붙여넣기 입고
-/// 설계 3-9). 카메라로 읽은 폰의 폰클 이름은 넣을 때 거래처로 정해요(`Finder::name_for_supplier`).
+/// 열쇠로만 찾고(앱이 읽은 이름은 옆 상자의 상품 바코드를 가려낼 때만 봐요), 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰,
+/// 묶음의 거래처(`supplier`)가 늘 넣던 이름도 봐요(붙여넣기 입고 설계 3-9). 카메라로 읽은 폰의 폰클 이름은 넣을 때 거래처로 정해요(`Finder::name_for_supplier`).
 pub fn judge(
     conn: &Connection,
     finder: &mut Finder,
@@ -147,7 +147,7 @@ pub fn judge(
     let mut next = None;
     let mut judged = judge_with(conn, u, sender_test, check_rules, || {
         if !u.pasted() {
-            let (model, other) = finder.by_keys(conn, &u.brand, &u.keys())?;
+            let (model, other) = finder.by_box(conn, &u.brand, &u.keys(), u.read_name())?;
             next = other;
             return Ok(model);
         }

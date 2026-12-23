@@ -4,7 +4,7 @@
 use goodphone_server::backup::{delta, full};
 use goodphone_server::db::schema::{self, SCHEMA_VERSION, TRACKED_V9};
 use goodphone_server::intake::names::{
-    keeps, key_of, pins, rememberable, split_name, Ask, Finder, Found, CANDIDATES_MAX,
+    keeps, key_of, other_read, pins, rememberable, split_name, Ask, Finder, Found, CANDIDATES_MAX,
 };
 use goodphone_server::models::{self, Keys, ModelHit};
 use goodphone_server::ops;
@@ -2251,6 +2251,33 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     bind(&c, GTIN, &fold);
     arrive(&c, 1, Some(&ultra), "brand = 'samsung'");
     assert_eq!(cands(&with(Some("키즈폰"))), [a17, ultra, fold]);
+}
+
+/// 앱이 상자에서 읽는 갤럭시 이름은 앱 안 표(`LabelTables.kt`)의 것이에요. 서버가 아는 그 기종의 이름과 다르면 맞는 상품 바코드까지 의심해서 이름이 안
+/// 붙어요.
+#[test]
+fn the_names_in_the_app_never_doubt_their_own_model() {
+    let file = "../app/plugins/boxscan/android/src/main/java/LabelTables.kt";
+    let table = std::fs::read_to_string(file).unwrap();
+    let rows = table.lines().filter_map(|line| line.trim().strip_prefix('"')?.split_once('|'));
+    let rows = rows.map(|(code, rest)| (code, rest.split('|').next().unwrap_or_default()));
+    let rows: Vec<(&str, &str)> = rows.filter(|(_, name)| name.starts_with("갤럭시")).collect();
+    assert!(rows.len() > 30, "표를 {}줄만 읽었어요", rows.len());
+    let keys = Keys {
+        code: Some("CT85M"),
+        ..no_keys()
+    };
+    for (code, name) in rows {
+        let model = ModelHit {
+            model_id: 1,
+            matched_kind: "gtin",
+            model_name: format!("SM-{code}_256G"),
+            pet_name: None,
+            colour: "블랙".to_string(),
+            capacity: None,
+        };
+        assert!(!other_read(&model, &keys, Some(name)), "{code} {name}");
+    }
 }
 
 /// 기억하지 않은 상품 바코드라도, 90일 안에 그 바코드로 들어온 폰들이 모두 번호와 다른 회사나 기종이면 옆 상자의 것이에요. 모르는 바코드는 의심하지

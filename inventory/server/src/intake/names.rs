@@ -1985,7 +1985,11 @@ impl Row {
         let known = |row: &Row| !row.names.is_empty() && !row.vague && !row.unsure;
         let called = |row: &Row, names: &BTreeSet<String>| {
             let mut all = std::iter::once(&row.names).chain(&row.also);
-            all.any(|had| bare_names(had) == bare_names(names))
+            // 세대를 안 적은 이름(`프로` · `폴드`)은 덜 적은 것일 수 있어요
+            let part = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+                !a.iter().any(|n| is_gen(n)) && a.is_subset(b)
+            };
+            all.any(|had| bare_names(had) == bare_names(names) || part(had, names) || part(names, had))
         };
         let apart = known(self) && known(other);
         let apart = apart && !called(self, &other.names) && !called(other, &self.names);
@@ -3471,13 +3475,25 @@ impl Finder {
         brand: &str,
         keys: &Keys,
     ) -> rusqlite::Result<(Option<ModelHit>, Option<ModelHit>)> {
+        self.by_box(conn, brand, keys, None)
+    }
+
+    /// `by_keys`인데 앱이 그 상자에서 읽은 모델 이름(`read`)과도 견줘요(`other_read`).
+    pub fn by_box(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        keys: &Keys,
+        read: Option<&str>,
+    ) -> rusqlite::Result<(Option<ModelHit>, Option<ModelHit>)> {
+        let of_next = |m: &ModelHit| of_next_box(m, brand, keys) || other_read(m, keys, read);
         let hit = models::find_by_keys(conn, keys)?;
         let Some(coded) = hit.as_ref().filter(|m| m.matched_kind == "gtin") else {
             let Some(gtin) = keys.gtin.filter(|_| !keys.gtin_doubt) else {
                 return Ok((hit, None));
             };
             let known = self.owners_of(conn, gtin)?;
-            let next = known.iter().all(|m| of_next_box(m, brand, keys));
+            let next = known.iter().all(of_next);
             return Ok((hit, known.first().filter(|_| next).cloned()));
         };
         let own = Keys {
@@ -3485,7 +3501,7 @@ impl Finder {
             ..*keys
         };
         let own = models::find_by_keys(conn, &own)?;
-        let (id, next) = (coded.model_id, of_next_box(coded, brand, keys));
+        let (id, next) = (coded.model_id, of_next(coded));
         let next = match own.as_ref().map(|own| own.model_id) {
             Some(own) => own != id && !self.only_named_apart(conn, own, id)?,
             None => next,
@@ -4208,6 +4224,14 @@ pub fn other_galaxy(hit: &ModelHit, keys: &Keys) -> Option<(&'static str, [Strin
 /// 그 모델이 번호의 회사나 상자에 적힌 기종과 달라서 이 상자의 것일 수 없는지.
 pub fn of_next_box(hit: &ModelHit, brand: &str, keys: &Keys) -> bool {
     other_kind(hit, brand) || other_galaxy(hit, keys).is_some()
+}
+
+/// 상자에 기종이 안 적혀 있으면(자가유통 `CT85M` · 아이폰) 앱이 그 상자에서 읽은 모델 이름(`read`)과 다른 기종의 모델인지. 못 알아듣는 이름이면
+/// 아니에요.
+pub fn other_read(hit: &ModelHit, keys: &Keys, read: Option<&str>) -> bool {
+    let read = read.filter(|_| galaxy_on(keys).is_none());
+    let model = || Row::of(&hit.model_name, hit.pet_name.as_deref(), None);
+    read.is_some_and(|name| Row::of(name, None, None).other_phone(&model()))
 }
 
 /// 두 모델이 서로 다른 기종인지. 색 · 용량 · 폰클 이름만 다르면 아니고, 하나라도 기종을 모르면 아니에요.

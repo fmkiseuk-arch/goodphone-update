@@ -265,6 +265,48 @@ fn a_product_barcode_of_another_galaxy_does_not_name_the_phone() {
     assert_eq!((&line["model"]["model_name"], &line["message"]), (&json!("SM-A175N_128G"), &Value::Null));
 }
 
+/// 번호 바코드에 기종이 없는 상자(자가유통 `CT85M` · 아이폰)는 앱이 그 상자에서 읽은 이름(`app_model`)과 견줘요: 상품 바코드가 다른 기종이라고 하면
+/// 옆 상자의 것이에요. 못 알아듣는 이름이거나, 기종이 적혀 있거나, 제 라벨의 열쇠로 알면 읽은 이름은 안 봐요.
+#[test]
+fn the_name_read_from_the_box_tells_the_next_boxs_barcode() {
+    let ts = TestServer::start();
+    let t = ts.login("김시험", "0420");
+    let model = |name: &str| seed::model(&ts, name, "블랙", None, None);
+    seed::model_key(&ts, "gtin", GTIN_A, model("UIP17PR-256"));
+    seed::model_key(&ts, "gtin", GTIN_B, model("SM-A175N_128G"));
+    seed::model_key(&ts, "code", "CTKSM", model("SM-F976N_256G"));
+    let named = |u: Value, gtin: &str, read: &str, extra: Value| {
+        let mut u = with(u, "gtin", json!(gtin));
+        u["app_model"] = json!({ "model": read, "colour": "", "capacity": "" });
+        for (k, v) in extra.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        let line = check(&ts, &t, vec![u])["units"][0].clone();
+        let text = |v: &Value| v.as_str().map(str::to_string);
+        (text(&line["model"]["model_name"]), text(&line["message"]))
+    };
+    let why = "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요";
+    let doubted = (None, Some(why.to_string()));
+    let is = |name: &str| (Some(name.to_string()), None);
+    let free = |read: &str| named(unit("samsung", "0000001"), GTIN_B, read, json!({ "code": "CT85M" }));
+    assert_eq!(free("갤럭시 S26+"), doubted);
+    assert_eq!(free("아이폰 17"), doubted);
+    for read in ["갤럭시 A17", "갤럭시 A17 LTE", "갤럭시", "가상폰", ""] {
+        assert_eq!(free(read), is("SM-A175N_128G"), "{read}");
+    }
+    let iphone = |read: &str| named(unit("apple", "TESTSN0001"), GTIN_A, read, json!({}));
+    for read in ["아이폰 17", "아이폰 17 Pro Max", "프로맥스"] {
+        assert_eq!(iphone(read), doubted, "{read}");
+    }
+    for read in ["아이폰 17 Pro", "아이폰 17 프로", "프로"] {
+        assert_eq!(iphone(read), is("UIP17PR-256"), "{read}");
+    }
+    let galaxy = |extra: Value| named(unit("samsung", "0000001"), GTIN_B, "갤럭시 S26+", extra);
+    assert_eq!(galaxy(json!({ "code": "SMA175AA" })), is("SM-A175N_128G"));
+    let known = json!({ "code": "CTKSM", "code_one_colour": true });
+    assert_eq!(galaxy(known), is("SM-F976N_256G"));
+}
+
 /// 같은 폰의 열쇠들이 서로 다른 모델이면 제 라벨의 것(제품 코드 · 한 색뿐인 번호 코드)이 상품 바코드를 이겨요: 상품 바코드만 옆 상자의 것일 수
 /// 있어요. 번호 바코드에 기종이 없는 자가유통 · 아이폰과 같은 기종의 다른 색은 이것으로만 알아요.
 #[test]

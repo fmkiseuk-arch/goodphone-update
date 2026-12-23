@@ -64,6 +64,11 @@ impl UnitIn {
     pub fn pasted(&self) -> bool {
         self.via.is_some() || self.name_text.is_some()
     }
+
+    /// 앱이 상자에서 읽은 모델 이름.
+    pub fn read_name(&self) -> Option<&str> {
+        self.app_model.as_ref()?.get("model")?.as_str()
+    }
 }
 
 /// 등록 묶음 하나(약속 2-5). 글은 받은 그대로이고 `supplier_name`만 앞뒤 빈칸을 뺐어요.

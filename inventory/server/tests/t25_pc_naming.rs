@@ -355,6 +355,41 @@ fn a_galaxy_barcode_does_not_offer_its_model_to_an_iphone() {
     assert_eq!((r.status, &r.json()["saved_keys"]), (200, &json!([])));
 }
 
+/// 앱이 '갤럭시 S26+'라고 읽은 자가유통 상자에 옆 A17의 상품 바코드가 붙어 왔어요. 이름 없이 들어와서, 이름 창은 A17을 권하지 않고 그 A17의 이름을
+/// 바꿔도 안 따라가요. 같은 이름으로 읽은 폰이 더 있으면 같이 붙일지 물어요.
+#[test]
+fn a_phone_read_as_another_galaxy_does_not_follow_the_barcode() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let plus = seed::model(&ts, "SM-S947N_256G", "블랙", Some("256GB"), Some("갤럭시 S26+"));
+    seed::model_key(&ts, "gtin", GTIN, grey);
+    let read = |number: &str| {
+        let mut unit = boxed(number, json!("CT85M"));
+        unit["app_model"] = json!({ "model": "갤럭시 S26+", "colour": "블랙", "capacity": "256GB" });
+        unit
+    };
+    let units = vec![boxed("0000001", json!("SMA175AA")), read("0000002"), read("0000003")];
+    ts.app_batch("김시험", "0420", units);
+    let all = ["0000001", "0000002", "0000003"].map(|n| unit_id(&ts, n));
+    let [a17, one, two] = all;
+    let now = || all.map(|u| model_of(&ts, u));
+    assert_eq!(now(), [Some(grey), None, None]);
+    assert_eq!([one, two].map(|u| doubted(&ts, u)), [true; 2]);
+
+    let h = ts.pc_office("박시험");
+    let v = hints(&h, one);
+    let offered = v["candidates"].as_array().unwrap().iter().map(|m| m["model_id"].as_i64());
+    assert_eq!(offered.collect::<Vec<_>>(), [Some(plus)]);
+    let v = name(&h, a17, &json!({ "model_id": black, "rebind": true })).json();
+    assert_eq!((&v["applied_unit_ids"], now()), (&json!([a17]), [Some(black), None, None]));
+
+    assert_eq!(name(&h, one, &json!({ "model_id": plus })).code(), "key_bound");
+    let v = name(&h, one, &json!({ "model_id": plus, "gtin": "leave" })).json();
+    assert_eq!((&v["applied_unit_ids"], &v["same_text_unit_ids"]), (&json!([one]), &json!([two])));
+    assert_eq!((now(), key_model(&ts, "gtin", GTIN)), ([Some(black), Some(plus), None], Some(black)));
+    assert!(doubted(&ts, one));
+}
+
 /// 다른 갤럭시로 잘못 기억된 상품 바코드예요. 맞는 이름을 한 번 붙이면서 [바코드도 바꾸기]라고 하면, 그 바코드로 같이 온 폰도 다음에 오는 폰도 저절로
 /// 맞아요.
 #[test]

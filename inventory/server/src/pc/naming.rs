@@ -144,13 +144,29 @@ impl Held {
         keys
     }
 
+    /// 앱이 상자에서 읽은 모델 이름. 붙인 글이 있는 폰의 것은 그 글을 나눈 것이라 아니에요.
+    fn read_name(&self) -> Option<String> {
+        let read = self.app_model.as_deref().filter(|_| self.name_text.is_none())?;
+        let read: Value = serde_json::from_str(read).ok()?;
+        read["model"].as_str().map(str::to_string)
+    }
+
+    /// 붙은 열쇠로 찾은 모델과, 옆 상자의 것으로 보이는 상품 바코드의 모델(`Finder::by_box`).
+    fn by_box(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+    ) -> rusqlite::Result<(Option<ModelHit>, Option<ModelHit>)> {
+        finder.by_box(conn, &self.brand, &self.barcodes(), self.read_name().as_deref())
+    }
+
     /// 이름을 붙인 뒤에도 상품 바코드가 의심스러운지. 그 바코드가 말하는 모델이 제 라벨과 맞으면 의심을 풀어요. `reopened`한 폰이에요.
     fn doubt_left(&self, conn: &Connection, finder: &mut Finder) -> rusqlite::Result<bool> {
         let had = self.gtin_doubt || self.unsettled;
         if self.gtin.is_none() || self.gtin_doubt {
             return Ok(had);
         }
-        let (hit, next) = finder.by_keys(conn, &self.brand, &self.barcodes())?;
+        let (hit, next) = self.by_box(conn, finder)?;
         let sure = hit.is_some_and(|m| m.matched_kind == "gtin");
         Ok(next.is_some() || had && !sure)
     }
@@ -628,7 +644,7 @@ fn ask_whose(
             (what, *id)
         }
         None => {
-            let next = finder.by_keys(conn, &unit.brand, &unit.barcodes())?.1;
+            let next = unit.by_box(conn, finder)?.1;
             let Some(m) = next.filter(|m| m.matched_kind == "recent") else {
                 return Ok(());
             };
@@ -662,7 +678,7 @@ fn gtin_owner(
         gtin_doubt: false,
         ..unit.barcodes()
     };
-    Ok(finder.by_keys(conn, &unit.brand, &keys)?.1)
+    Ok(finder.by_box(conn, &unit.brand, &keys, unit.read_name().as_deref())?.1)
 }
 
 /// 묶음의 폰들(반려한 것은 빼고).
@@ -1271,9 +1287,9 @@ fn model_id_of(v: Option<&Value>) -> Result<i64, ApiError> {
 
 /// `GET /pc/api/units/{unit_id}/model` → `{candidates: [모델], suggest: {model_name, colour}|null, pet_name: 글|null,
 /// warn: 글|null}`: [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸. [입고하기]와 같은 셈으로 그 폰의 바코드와 글에서 찾고, 하나로
-/// 찾아져도 사람이 누르게 후보로 줘요. 지금 붙은 모델과, 글이 말하는 이름과 상관없이 최근에 들어온 모델과, 번호의 회사나 상자에 적힌 기종과 다른
-/// 모델은 빼요(누르면 바로 붙어요). 제 라벨과 다른 말을 하는 상품 바코드의 모델은 맨 뒤예요. `pet_name`은 글에 적힌 폰 이름, `warn`은 번호와 글 ·
-/// 바코드의 갈래(아이폰 · 갤럭시)나 기종이 다를 때의 말이에요.
+/// 찾아져도 사람이 누르게 후보로 줘요. 지금 붙은 모델과, 글이 말하는 이름과 상관없이 최근에 들어온 모델과, 번호의 회사나 상자에 적힌 기종(안
+/// 적혀 있으면 앱이 읽은 이름)과 다른 모델은 빼요(누르면 바로 붙어요). 제 라벨과 다른 말을 하는 상품 바코드의 모델은 맨 뒤예요. `pet_name`은
+/// 글에 적힌 폰 이름, `warn`은 번호와 글 · 바코드의 갈래(아이폰 · 갤럭시)나 기종이 다를 때의 말이에요.
 pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<String>) -> ApiResult {
     let unit_id = path_id(&raw)?;
     let now = st.clock.now_ms();
@@ -1305,6 +1321,8 @@ pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<Str
             let hits = found.model.iter().chain(others).chain(next);
             let hits = hits
                 .filter(|hit| Some(hit.model_id) != unit.model_id && hit.matched_kind != "apart");
+            let read = unit.read_name();
+            let hits = hits.filter(|hit| !names::other_read(hit, &ask.keys, read.as_deref()));
             let new = found.suggest.as_ref();
             Ok(json!({
                 "candidates": hits.map(model_json).collect::<Vec<_>>(),
@@ -1493,7 +1511,7 @@ fn name_in(
         let mut same = other.unit_keys();
         same.retain(|k| like.contains(k));
         // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요
-        let next = finder.by_keys(tx, &other.brand, &other.barcodes())?.1;
+        let next = other.by_box(tx, &mut finder)?.1;
         same.retain(|(kind, _)| kind != "gtin" || next.is_none());
         // [이 폰만 이름 붙이기]는 이미 이름이 있는 폰을 안 바꿔요. 그렇게 따로 붙인 폰도 다른 폰을 따라가지 않아요
         same.retain(|_| !other.only && !(leave && other.model_id.is_some()));
@@ -1763,7 +1781,7 @@ fn fits(
     let Some(model) = model.filter(|m| !names::of_next_box(m, &unit.brand, &keys)) else {
         return Ok(false);
     };
-    let own = finder.by_keys(conn, &unit.brand, &keys)?.0;
+    let own = unit.by_box(conn, finder)?.0;
     Ok(own.is_none_or(|own| own.model_id == model.model_id))
 }
 
