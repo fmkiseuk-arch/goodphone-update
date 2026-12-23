@@ -4221,6 +4221,43 @@ fn a_rejected_batch_takes_back_names_given_later_too() {
     assert_eq!(reject(&office, &b).status, 200);
     assert_eq!(memory(&ts), []);
 
+    // 직원이 고른 모델을 그대로 다시 골라서 배운 것. 두 번 골라도 같아요
+    later();
+    let unit = |n: u32| coded(galaxy(&format!("20000{n:02}"), "S26 256 블랙"), GTIN);
+    let b = parcel(&ts, vec![with(unit(1), "model_id", json!(black))]);
+    ok(&put(&staff, &b));
+    assert_eq!(memory(&ts), []);
+    for _ in 0..2 {
+        later();
+        ok(&name_unit(&ts, &office, "2000001", black, false));
+        let known = [kept(&gtin, black), kept("text:S26256블랙", black)];
+        assert_eq!(memory(&ts), known);
+    }
+    later();
+    assert_eq!(reject(&office, &b).status, 200);
+    assert_eq!(memory(&ts), []);
+    assert_eq!(found(&office, &unit(2)).0, None, "다시 물어요");
+
+    // 다른 묶음이 먼저 가르친 것은 이 묶음에서 같은 이름을 또 붙여도 그 묶음의 것이에요
+    later();
+    let taught = desk(&ts, vec![chosen(unit(3), black)]);
+    ok(&put(&office, &taught));
+    let known = [kept(&gtin, black), kept("text:S26256블랙", black)];
+    assert_eq!(memory(&ts), known);
+    later();
+    let b = parcel(&ts, vec![with(unit(4), "model_id", json!(black)), unit(5)]);
+    ok(&put(&staff, &b));
+    for number in ["2000004", "2000005"] {
+        later();
+        ok(&name_unit(&ts, &office, number, black, false));
+    }
+    later();
+    assert_eq!(reject(&admin, &b).status, 200);
+    assert_eq!(memory(&ts), known);
+    later();
+    assert_eq!(reject(&admin, &taught).status, 200);
+    assert_eq!(memory(&ts), []);
+
     // 앱으로 찍은 묶음
     later();
     let app = kim(&ts);

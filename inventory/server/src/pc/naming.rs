@@ -219,8 +219,8 @@ fn bound_to(conn: &Connection, kind: &str, key: &str) -> rusqlite::Result<Option
         .optional()
 }
 
-/// 열쇠들을 그 모델에 붙여요. 다른 모델에 붙은 열쇠가 있고 `rebind`가 거짓이면 아무것도 안 바꾸고 409
-/// `key_bound`(걸린 첫 열쇠의 모델로 물음 글, `keys` = 걸린 열쇠 모두)예요.
+/// 열쇠들을 그 모델에 붙이고, 새로 배우거나 바꾼 것이 있는지 말해요. 다른 모델에 붙은 열쇠가 있고 `rebind`가 거짓이면 아무것도 안
+/// 바꾸고 409 `key_bound`(걸린 첫 열쇠의 모델로 물음 글, `keys` = 걸린 열쇠 모두)예요.
 pub fn bind_keys(
     tx: &Transaction,
     keys: &[(String, String)],
@@ -228,7 +228,7 @@ pub fn bind_keys(
     rebind: bool,
     actor: &Actor,
     now_ms: i64,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     let mut bound: Vec<Value> = Vec::new();
     let mut first: Option<(&str, Option<String>, Option<String>)> = None;
     for (kind, key) in keys {
@@ -251,7 +251,17 @@ pub fn bind_keys(
             .msg(message)
             .with("keys", Value::Array(bound)));
     }
+    let mut taught = false;
     for (kind, key) in keys {
+        // 이미 이 모델이면 처음 가르친 사람과 때를 그대로 둬요: 때를 바꾸면 이 묶음을 반려할 때 다른 묶음이 가르친 것까지 잊어요
+        // (`forget_taught`). 글은 바뀜 번호만 올려요: 뒤에 생긴 똑같은 이름의 모델보다 이 말이 더 새 말이에요
+        if bound_to(tx, kind, key)?.is_some_and(|(id, _, _)| id == model_id) {
+            if kind == TEXT {
+                tx.execute("UPDATE model_texts SET deleted = 0 WHERE key = ?1", [key])?;
+            }
+            continue;
+        }
+        taught = true;
         let sql = if kind == TEXT {
             // 화면에 보여 줄 글은 그 글로 처음 들어온 폰의 것이에요
             "INSERT INTO model_texts(key, text, model_id, by_name, by_gen, by_role, by_display, at)
@@ -282,7 +292,7 @@ pub fn bind_keys(
             ],
         )?;
     }
-    Ok(())
+    Ok(taught)
 }
 
 /// 열쇠 하나를 잊어요. 그 줄의 `at`은 잊은 때가 돼요: 그 전에 들어온 폰은 90일 안의 것이어도, 나중에 [확인]해도 그 열쇠의 모델을
@@ -787,7 +797,7 @@ fn name_in(
         Some(model) => me.keys_for(tx, &mut Finder::new(now), model)?,
         None => Vec::new(),
     };
-    bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
+    let taught = bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
 
     // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰과 확인 전에 팔린 폰(열쇠도 글도 없으면 이 폰만).
     let mut targets = vec![unit_id];
@@ -827,13 +837,15 @@ fn name_in(
     }
     targets.sort_unstable();
     let saved = keys_json(&keys);
+    // 붙여 넣은 폰에서 새로 배웠으면 모델이 그대로여도 남겨요: 반려할 때 이 기록의 때로 찾아 잊어요(`forget_taught`)
+    let taught = taught && me.pasted;
     for id in &targets {
         let (before, place_id): (Option<i64>, i64) = tx.query_row(
             "SELECT model_id, place_id FROM units WHERE unit_id = ?1",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        if before == Some(model_id) {
+        if before == Some(model_id) && !(taught && *id == unit_id) {
             continue;
         }
         tx.execute(
