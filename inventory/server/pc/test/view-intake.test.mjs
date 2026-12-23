@@ -2130,7 +2130,7 @@ test('show: 목록의 끝 줄에서 모델을 찾으면, 답이 온 뒤 찾은 �
 });
 
 test('show: 모델 찾기 칸에 커서가 가면, 그 밑에 열리는 찾은 모델까지 아래 띠 위로 오게 굴러요', () => {
-  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   const px = (rule, key) => Number((new RegExp(`\\n${rule} \\{[^}]* ${key}: (?:min\\()?(\\d+)px`).exec(css) || [])[1]);
   assert.ok(px('\\.it-find \\.it-q', 'scroll-margin-bottom') >= px('\\.it-opts', 'max-height') + 61);
 });
@@ -2778,7 +2778,7 @@ test('usual: 저절로 붙은 줄마다 보이는 단추는 옅은 글이에요.
     await page.paste(`${CALLED} ${APPLE1}`);
     assert.equal(page.button('다시').classList.contains('quiet'), false);
   });
-  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
   assert.match(css, /\n\.it-notes \.link\.quiet \{[^}]*color: var\(--muted\);[^}]*font-weight: 400;/);
   assert.match(css, /@container \(min-width: \d+px\) \{\n {2}\.it-table \.it-name \{ min-width: \d+px; \}/, '넓은 화면에서 모델이 두 줄로 접히면 모든 줄이 높아져요');
 });
