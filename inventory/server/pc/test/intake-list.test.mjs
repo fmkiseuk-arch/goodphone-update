@@ -5244,19 +5244,40 @@ test('filled: 1000대도 500대씩 나눠 보내고, 60자가 넘는 글은 이�
   assert.deepEqual(got[0].slice(0, 2).map(r => [r.unit_id, r.model_id, r.name]), [[1000000, 9, undefined], [1000001, 9, 'SM-S942N 블랙']]);
 });
 
-test('there: 고친 글의 모델도 확인 대기에 있는 폰의 모델이 비어 있을 때만 말하고, 새 값으로 바꾸면 그 모델을 넣어요', () => {
+test('there: 고친 글의 모델은 모델이 벌써 붙은 확인 대기의 폰에도 말해요. 새 값으로 바꾸면 처음부터 그 글을 붙인 것과 똑같아요', () => {
+  const WARN = '그 폰에 붙은 모델은 UIP17PR-256 (아이폰 17 프로 256G) · 실버예요. 글과 달라서 여기서는 안 넣어요';
+  // APPLE1은 모델이 비었고, APPLE2에는 실버가 붙어 있어요
+  const seen = r => ({ ...hued(r), ...(r.number === APPLE1 ? waits(11, ALL) : waits(12, ['carrier', 'cost'], { warn: /실버/.test(r.name) ? null : WARN })) });
   const list = L.newList();
   paste(list, `UIP17PR-256 실버 ${APPLE1} KT\nUIP17PR-256 실버 ${APPLE2} KT`);
-  const seen = r => ({ ...hued(r), ...waits(r.number === APPLE1 ? 11 : 12, r.number === APPLE1 ? ALL : ['cost']) });
   look(list, seen);
-  paste(list, `UIP17PR-256 코스믹 오렌지 ${APPLE1} KT\nUIP17PR-256 코스믹 오렌지 ${APPLE2} KT`);
-  assert.equal(L.changedText(list), `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델`);
-  assert.match(texts(list, APPLE1), /새로 붙인 글: 모델 UIP17PR-256 코스믹 오렌지/);
-  assert.deepEqual(puts(list), [[APPLE1, { model: SILVER, carrier: 'KT' }]]);
-  assert.equal(L.takeChanged(list), 1);
+  // 앞의 글은 그 폰과 같은데 고친 글이 달라요
+  const r = paste(list, `UIP17PR-256 코스믹 오렌지 ${APPLE1} KT\nUIP17PR-256 코스믹 오렌지 ${APPLE2} KT`);
+  assert.deepEqual([r.differ.length, L.changedText(list)], [2, '이미 있는 2대가 새로 붙인 글과 달라요: 모델']);
+  for (const x of [APPLE1, APPLE2]) assert.match(texts(list, x), /새로 붙인 글: 모델 UIP17PR-256 코스믹 오렌지/);
+  assert.deepEqual(puts(list), [[APPLE1, { model: SILVER, carrier: 'KT' }], [APPLE2, { carrier: 'KT' }]]);
+  // 그 폰을 다 채웠어도 아직 안 정한 것이라 [입고 완료] 뒤에 안 치워요
+  const full = L.unpack(L.pack(list, 'a'), 'a');
+  L.lookAll(full);
+  look(full, x => ({ ...hued(x), ...waits(12, []) }));
+  assert.deepEqual([L.sweep(full, ENV), nums(full)], [[], [APPLE1, APPLE2]]);
+  L.keepChanged(full);
+  assert.equal(L.sweep(full, ENV).length, 2);
+  assert.equal(L.takeChanged(list), 2);
   assert.deepEqual(puts(list), [], '답이 오기 전에 앞의 모델을 넣으려고 해요');
   look(list, seen);
-  assert.deepEqual([puts(list), L.changedText(list)], [[[APPLE1, { model: ORANGE, carrier: 'KT' }]], '']);
+  assert.deepEqual([puts(list), L.changedText(list), texts(list, APPLE2).includes(WARN)], [[[APPLE1, { model: ORANGE, carrier: 'KT' }]], '', true]);
+  // 앞의 글이 틀려서 못 넣던 폰은 맞게 고친 글로 풀려요. 같이 고친 통신사 · 입고가도 말없이 앞의 값으로 안 들어가요
+  const late = L.newList();
+  paste(late, stock(`${APPLE2}\tUIP17PR-256 코스믹 오렌지\tSKT\t950,000`));
+  look(late, seen);
+  assert.deepEqual([puts(late), texts(late, APPLE2)], [[], `가상1호점 확인 대기에 이미 있어요(12/5 입고) / ${WARN}`]);
+  assert.equal(paste(late, stock(`${APPLE2}\tUIP17PR-256 실버\tKT\t930,000`)).differ.length, 1);
+  assert.equal(L.changedText(late), `${APPLE2}이(가) 새로 붙인 글과 달라요: 모델 · 통신사 · 입고가`);
+  assert.equal(texts(late, APPLE2), `가상1호점 확인 대기에 이미 있어요(12/5 입고) / ${WARN} / 새로 붙인 글: 모델 UIP17PR-256 실버 · 통신사 KT · 입고가 930,000원`);
+  L.takeChanged(late);
+  look(late, seen);
+  assert.deepEqual([puts(late), L.changedText(late), texts(late, APPLE2).includes(WARN)], [[[APPLE2, { carrier: 'KT', cost: 930000 }]], '', false]);
 });
 
 test('sweep: 넣을 것이 있거나 다시 보는 중인 확인 대기의 폰은 [입고 완료] 뒤에도 안 치워요', () => {

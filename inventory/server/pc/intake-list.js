@@ -996,8 +996,10 @@ function sameName(list, row, said) {
   return judged.get(key);
 }
 const agreed = (list, row, key, value) => (key === 'name' ? sameName(list, row, value) : same(setValue(list, row, key), value));
-/** 새로 붙인 글(next)이 다르게 적은 칸들. 확인 대기에 있는 폰은 넣을 칸만 봐요. */
-const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && (!thereOf(row) || lacks(row, k === 'name' ? 'model' : k)) && !agreed(list, row, k, row.next[k])) : []);
+/** 새로 붙인 글의 이 칸이 다르면 말할지. 확인 대기에 있는 폰은 모델과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는 폰도 모델을 고치면 같이 넣어요. */
+const tells = (row, k) => !thereOf(row) || k === 'name' || thereOf(row).left.includes(k);
+/** 새로 붙인 글(next)이 다르게 적은 칸들. */
+const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next[k])) : []);
 const changedRows = list => loose(list).filter(r => (canSend(r) || thereOf(r)) && changedOf(list, r).length);
 
 /** 이미 있는 번호가 새로 붙인 글과 다르다는 글. 없으면 ''. */
@@ -2310,7 +2312,7 @@ export function ended(list) {
 export function sweep(list, env = {}) {
   if (list.rows.some(r => r.send || canSend(r))) return [];
   const of = carriersOf(list, env);
-  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(list, r, env) || Boolean(fillOf(list, r, of));
+  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(list, r, env) || Boolean(fillOf(list, r, of)) || Boolean(thereOf(r) && changedOf(list, r).length);
   const gone = list.rows.filter(r => !stay(r));
   list.rows = list.rows.filter(r => !gone.includes(r));
   // 치운 확인 대기의 폰에 글의 불량 · 비고가 있으면 번호를 남겨요: 안 그러면 그대로 [확인]해요
@@ -2471,7 +2473,9 @@ export function fillText({ puts, asks, model, carrier, cost, head, blank: lost, 
 function fillNotes(list, row, env, of) {
   const at = thereOf(row);
   if (!at || row.look !== 'ok') return [];
-  if (at.warn) return [{ tone: 'warn', text: at.warn }];
+  const next = changedOf(list, row).map(k => `${CHANGED[k]} ${k === 'cost' ? fmtWon(row.next.cost) : row.next[k]}`);
+  const fresh = next.length > 0 && `새로 붙인 글: ${next.join(' · ')}`;
+  if (at.warn) return [at.warn, fresh].filter(Boolean).map(text => ({ tone: 'warn', text }));
   const put = fillOf(list, row, of);
   const m = lacks(row, 'model') ? modelOf(list, row) : null;
   const other = row.brand === 'apple' ? 'samsung' : 'apple';
@@ -2479,7 +2483,6 @@ function fillNotes(list, row, env, of) {
   const paid = otherCost(row);
   const shop = otherSupplier(list, row, env);
   const whose = shop && supplierName(env, { id: at.supplier_id });
-  const next = changedOf(list, row).map(k => `${CHANGED[k]} ${k === 'cost' ? fmtWon(row.next.cost) : row.next[k]}`);
   const rest = aside(row);
   // 글에 여러 개라 안 넣은 입고가는 글에 없는 것이 아니에요
   const unsaid = k => k !== 'cost' || !(row.doubt || []).includes('costs');
@@ -2495,7 +2498,7 @@ function fillNotes(list, row, env, of) {
     shop && `그 묶음의 거래처는 ${whose || '다른 곳'}${whose && iga(whose) === '이' || !whose ? '이에요' : '예요'}. 여기 적힌 거래처(${shop.name})와 다르니 묶음에서 봐 주세요`,
     has && `그 폰의 통신사는 ${has}${iga(has) === '이' ? '이에요' : '예요'}. 글과 다르니 묶음에서 봐 주세요`,
     paid !== null && `그 폰의 입고가는 ${fmtWon(paid)}이에요. 글(${fmtWon(row.cost)})과 다르니 묶음에서 봐 주세요`,
-    next.length > 0 && `새로 붙인 글: ${next.join(' · ')}`,
+    fresh,
     rest.length > 0 && `${rest.join(' · ')}${rest.at(-1).startsWith('비고') ? '는' : '은'} 묶음에서 따로 적어 주세요`,
     empty && `${empty}${iga(empty)} 비어 있어요${row.via === 'paste' ? '. 글에 없거나 확실하지 않아요' : ''}`,
   ];
