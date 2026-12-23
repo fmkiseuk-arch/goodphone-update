@@ -2086,9 +2086,9 @@ function readAll(text, opt, box) {
     const looked = talk || /확인|점검|체크|검수/.test(line), flaw = (g.defect || g.some) && (talk || (!g.model && !g.part)) && /불량/.test(left) && !NO_FLAW.test(line) && { t: 'flaw', ...at, told: g.told, some: g.some, weak: odd > 0 || looked || g.some, ask: looked || g.some };
     if (g.asked && (undo || talk || !g.model)) { if (!idle) askLine(no, line, !undo && !talk); else if (flaw) seq.push(flaw); return; }
     if (talk && flaw) { seq.push(flaw); return; }
-    // 번호 바로 아래의 모르는 말 한두 마디(체리 · 다크 체리)는 처음 보는 색일 수 있어요
-    const up = seq[seq.length - 1];
-    if (!aside && words.length && words.length < 3 && words.every(maybeHue)) { if (up && (up.t === 'unit' || up.t === 'zero')) up.hued = true; return; }
+    // 번호 바로 아래의 모르는 말 한두 마디(체리 · 다크 체리 · 17 체리)는 처음 보는 색일 수 있어요
+    const up = seq[seq.length - 1], hues = words.filter((w) => w.k !== 'count' && !(w.k === 'name' && w.c === 'D' && /^\d{1,2}$/.test(w.text)));
+    if (!aside && hues.length && hues.length < 3 && hues.every(maybeHue)) { if (up && (up.t === 'unit' || up.t === 'zero')) up.hued = true; return; }
     if (talk) { if (/(?:마지막|\d\s?번째?|첫)/.test(line) && words.some((w) => w.c === 'C' || w.c === 'M')) askLine(no, line, false); return; }
     if (g.maker) { seq.push({ t: 'name', ...at, own: [], maker: g.maker }); return; }
     if (g.model) {
