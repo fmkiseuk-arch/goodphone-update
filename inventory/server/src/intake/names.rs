@@ -1109,6 +1109,16 @@ impl<'a> Gist<'a> {
         self.shorts.is_empty() && mine.eq(names.iter().map(String::as_str).filter(bare))
     }
 
+    /// LTE 폰과 5G 폰을 같이 부르는 이름만 적었는지(`A17 128 블랙`). 5G · LTE 가운데 하나나 코드 · 버디까지 적어야 어느 폰인지 알아요.
+    fn either_network(&self) -> bool {
+        let net = |n: &&str| *n == "5G" || *n == "LTE";
+        let nets = self.names.keys().copied().filter(net).count();
+        let mut name = self.names.keys().copied().filter(|n| !net(n));
+        let both = |name: &str| LTE_AND_5G.iter().any(|(one, ..)| *one == name);
+        let bare = self.shorts.is_empty() && self.four.is_none() && nets != 1;
+        bare && name.next().is_some_and(both) && name.next().is_none()
+    }
+
     /// 통신 방식을 서로 다르게 적었는지: `A17 5G`는 LTE 폰(A175)이 아니에요.
     fn other_network(&self, names: &BTreeSet<String>) -> bool {
         let apart = |a: &str, b: &str| self.names.contains_key(a) && names.contains(b);
@@ -1403,9 +1413,10 @@ pub fn pins(text: &str, model: &ModelHit) -> bool {
     grip(text, model) == Some(true)
 }
 
-/// 사람이 [다음부터도]라고 한 글을 그 모델로 기억할 수 있는지. 부르는 말은 거래처마다 달라서 글의 이름 · 색이 달라도 들어요.
+/// 사람이 [다음부터도]라고 한 글을 그 모델로 기억할 수 있는지. 부르는 말은 거래처마다 달라서 글의 이름 · 색이 달라도 들어요. LTE와 5G를
+/// 같이 부르는 글(`A17 128 블랙`)은 아니에요: 다음 폰이 어느 쪽인지 몰라요.
 pub fn keeps(text: &str, model: &ModelHit) -> bool {
-    grip(text, model).is_some()
+    grip(text, model).is_some() && !Gist::of(&Said::of(text).words).either_network()
 }
 
 /// 글이 그 모델을 얼마나 단단히 가리키나: `Some(true)`면 저절로, `Some(false)`면 사람이 시켰을 때만 기억해요. `None`은 기억하면 안
@@ -3271,9 +3282,15 @@ impl Finder {
             Some(id) => table.names_of(&said, &reading, id),
             None => reading.twins.iter().map(|twin| twin.row).collect(),
         };
+        // LTE와 5G를 같이 부르는 글(`A17`)이면 두 폰의 이름 모두 가운데 물어요
+        let either = names.is_empty() && reading.model.is_none() && reading.coded.is_empty();
+        let either = either && Gist::of(&said.words).either_network();
         // 어느 폰인지 덜 말한 글(`17P 256`)로 물을 때는 첫 후보의 폰의 이름들이에요
         let first = reading.candidates.first().filter(|_| names.is_empty());
-        let first = first.map(|id| table.names_of(&said, &reading, *id));
+        let first = match either {
+            true => Some(reading.named.clone()),
+            false => first.map(|id| table.names_of(&said, &reading, *id)),
+        };
         reading.lead = self.leading(conn, &table, ask, first.as_ref().unwrap_or(&names))?;
         match self.usual_of_supplier(conn, &table, ask, &names)? {
             Usual::One(row) => {
@@ -3358,7 +3375,7 @@ impl Finder {
                 self.by_recent(conn, ask, brand, named, &mut names)?
             }
         };
-        found.by_supplier |= !names.is_empty();
+        found.by_supplier |= !names.is_empty() || either && found.model.is_none();
         Ok(found)
     }
 
@@ -3435,12 +3452,13 @@ impl Finder {
         let (said, mut reading) = match named {
             Some((said, text, reading)) => {
                 if let Some(key) = &said.key {
+                    let either = Gist::of(&said.words).either_network();
                     let since = recent.since("text", key, since);
                     for one in recent_of(conn, "u.name_key = ?1", key, since)? {
                         let Some((row, shade)) = table.shade(one.model_id) else {
                             continue;
                         };
-                        let told = pins(text, &row.hit(shade, "recent"));
+                        let told = !either && pins(text, &row.hit(shade, "recent"));
                         let from_here = one.supplier.is_some() && one.supplier == ask.supplier;
                         if told || !row.other_maker(brand) {
                             came.push((one.model_id, told, from_here));
@@ -3582,7 +3600,7 @@ impl Finder {
     }
 
     /// 그 모델의 폰이 여러 폰클 이름으로 있는데 글은 어느 이름인지 말하지 않는지. 이름은 거래처마다 달라서 이런 글은 저절로 기억하지
-    /// 않아요: 다른 거래처의 같은 글까지 그 이름이 돼요.
+    /// 않아요: 다른 거래처의 같은 글까지 그 이름이 돼요. LTE와 5G를 같이 부르는 글도 그래요.
     pub fn other_names(
         &mut self,
         conn: &Connection,
@@ -3591,8 +3609,9 @@ impl Finder {
         model_id: i64,
     ) -> rusqlite::Result<bool> {
         let (table, reading) = self.read(conn, brand, text)?;
-        let names = table.names_of(&Said::of(text), reading, model_id);
-        Ok(!names.is_empty())
+        let said = Said::of(text);
+        let either = Gist::of(&said.words).either_network();
+        Ok(either || !table.names_of(&said, reading, model_id).is_empty())
     }
 
     /// 그 줄의 글(`by_text`)이나 바코드를 이 모델로 기억해도 폰클 이름을 또 묻는지: 이 거래처가 그 폰을 여러 이름으로 넣었거나, 넣은 적이

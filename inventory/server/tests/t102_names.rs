@@ -996,11 +996,11 @@ fn one_name_of_an_lte_and_a_5g_phone_asks_which() {
             let all: Vec<String> = codes.iter().map(|code| format!("{code} 블랙")).collect();
             assert_eq!(list, all, "{name}");
         }
-        // 이름만 적은 글은 그 이름의 폰으로 배우고, 통신 방식을 적은 글은 다른 쪽 폰으로 배우지 않아요
+        // 이름만 적은 글은 어느 쪽으로도 배우지 않고, 통신 방식을 적은 글은 다른 쪽 폰으로 배우지 않아요
         let c = table(&[row(lte), row(five)]);
         let (lte, five) = (format!("{lte} 블랙"), format!("{five} 블랙"));
         for (text, one, learned) in [
-            (format!("{name} 128 블랙"), &lte, true),
+            (format!("{name} 128 블랙"), &lte, false),
             (format!("{name} 128 블랙"), &five, false),
             (format!("{name} LTE 128 블랙 1"), &lte, true),
             (format!("{name} LTE 128 블랙 1"), &five, false),
@@ -1010,6 +1010,50 @@ fn one_name_of_an_lte_and_a_5g_phone_asks_which() {
         ] {
             assert_eq!(learns(&c, "samsung", &text, one), learned, "{text:?} {one}");
         }
+    }
+}
+
+/// LTE인지 5G인지 말하지 않은 글은 한 번 골라도 그 폰의 것이에요. 같은 글로 온 폰이 있어도, 예전에 기억한 글이어도 어느 거래처에서나 또
+/// 물어요: 두 폰은 값이 달라요. 물을 때는 그 거래처가 늘 넣던 쪽이 맨 앞이에요.
+#[test]
+fn a_text_that_names_both_phones_is_asked_every_time() {
+    let colours = &["블랙", "그레이"];
+    let c = table(&[
+        ("SM-A175N_128G", None, None, colours),
+        ("SM-A175N_128G-NEW", None, None, colours),
+        ("SM-A176L_128G", None, None, colours),
+    ]);
+    let (lte, new, five) = ("SM-A175N_128G 블랙", "SM-A175N_128G-NEW 블랙", "SM-A176L_128G 블랙");
+    let text = "A17 128 블랙";
+    let key = key_of(text).unwrap();
+    let hit = |want: &str| models::by_id(&c, id_of(&c, want)).unwrap().unwrap();
+    for want in [lte, new, five] {
+        assert!(!keeps(text, &hit(want)), "{want}: 사람이 시켜도 기억하지 않아요");
+    }
+    for from in [1, 2] {
+        let set = format!("name_text = '{text}', name_key = '{key}', confirmed_at = 1000");
+        came_from(&c, from, lte, &set);
+        put_text(&c, &key, text, id_of(&c, lte)).ok();
+        for supplier in [Some(1), Some(2), Some(9), None] {
+            let ask = Ask {
+                supplier,
+                ..named("samsung", text)
+            };
+            let f = look(&c, &ask);
+            assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{supplier:?} {f:?}");
+        }
+    }
+    stocked(&c, 3, "SM-A175N_128G 그레이", 2);
+    stocked(&c, 4, five, 1);
+    stocked(&c, 5, new, 1);
+    for (supplier, want) in [(3, lte), (4, five), (5, new)] {
+        for text in [text, "갤럭시 A17 128G 블랙", "A17 128 블랙 2"] {
+            let f = ask_from(&c, supplier, "samsung", text);
+            assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), want), "{text:?}");
+        }
+        // 글이 말하면 거래처와 상관없이 그 폰이에요
+        let f = ask_from(&c, supplier, "samsung", "A17 5G 128 블랙");
+        assert_eq!(what(&f), by(five, "name"), "{supplier}");
     }
 }
 
@@ -3323,7 +3367,7 @@ fn a_shifted_row_is_not_learned_for_5g_models_either() {
         ("A36 128 블랙", a36, a37),
         ("A36 5G 128 블랙", a36, a37),
         ("갤럭시 A37 128G 블랙", a37, a36),
-        ("A16 128 블랙", "SM-A165N_128G 블랙", "SM-A175N_128G 블랙"),
+        ("A16 LTE 128 블랙", "SM-A165N_128G 블랙", "SM-A175N_128G 블랙"),
     ] {
         assert!(learns(&c, "samsung", text, right), "{text:?} → {right}");
         assert!(!learns(&c, "samsung", text, wrong), "{text:?} → {wrong}");
@@ -3956,8 +4000,8 @@ fn a_new_model_is_suggested_without_the_colour_in_its_name() {
             auto,
         ),
         ("samsung", "A36 128 민트", "SM-A366N_128G", "민트", auto),
-        // LTE인지 5G인지 말하지 않은 글은 새 색을 권해도 사람이 한 번은 골라요
-        ("samsung", "A17 128 민트", "SM-A175N_128G", "민트", once),
+        // LTE인지 5G인지 말하지 않은 글은 새 색을 권해도 어느 폰인지는 늘 물어요
+        ("samsung", "A17 128 민트", "SM-A175N_128G", "민트", ask),
         // 있는 이름의 새 색. 색 뒤의 모르는 말(사람 이름)은 색이 아니에요
         ("apple", "17프로 256 미스틱 실버", pro, "미스틱 실버", auto),
         ("apple", "17프로 256 네이비 SKT", pro, "네이비", once),

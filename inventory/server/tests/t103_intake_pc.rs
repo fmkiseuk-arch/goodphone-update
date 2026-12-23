@@ -5500,6 +5500,46 @@ fn a_nickname_is_taught_for_a_phone_with_many_names() {
     }
 }
 
+/// LTE와 5G를 같은 이름으로 부르는 글은 한 거래처에서 고르고 [확인]해도, [다음부터도]라고 해도 다른 거래처의 폰까지 그 폰이 되지 않아요.
+#[test]
+fn a_text_for_an_lte_and_a_5g_phone_does_not_spread() {
+    let ts = TestServer::start();
+    let of = |name: &str| seed::model(&ts, name, "라이트 블루", Some("128G"), None);
+    let (lte, five) = (of("SM-A165N_128G"), of("SM-A166L_128G"));
+    let (one, two) = (seed::supplier(&ts, "가상거래처1", None), seed::supplier(&ts, "가상거래처2", None));
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let text = "A16 128 라이트블루";
+    let asks = |supplier: i64, first: Option<i64>| {
+        for h in [&staff, &office] {
+            let v = ask(h, &from(galaxy("1234560", text), supplier));
+            assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)), "{v}");
+            let list = v["candidates"].as_array().unwrap();
+            assert_eq!(list.len(), 2, "{v}");
+            assert!(list.iter().all(|m| m["keeps"].is_null()), "{v}");
+            if let Some(first) = first {
+                assert_eq!(list[0]["model_id"], first, "그 거래처가 늘 넣던 쪽이 앞이에요");
+            }
+        }
+    };
+    let row = |number: &str| galaxy(number, text);
+    let b = from(parcel(&ts, vec![with(row("1234567"), "model_id", json!(lte))]), one);
+    ok(&put(&staff, &b));
+    asks(two, None);
+    assert_eq!(confirm(&office, &b).status, 200);
+    asks(one, Some(lte));
+    asks(two, None);
+    // 개통실이 [다음부터도]라고 해도요
+    let told = desk(&ts, vec![chosen(row("1234568"), five)]);
+    let told = with(told, "rebind", json!(["text:A16128라이트블루"]));
+    ok(&put(&office, &from(told.clone(), two)));
+    assert_eq!(confirm(&ts.pc_admin(), &told).status, 200);
+    assert_eq!(memory(&ts), []);
+    asks(one, Some(lte));
+    asks(two, Some(five));
+}
+
 /// 상자의 바코드만 찍은 폰도 이름은 거래처의 것이에요. 바코드에 먼저 붙은 이름이 다른 거래처의 폰에 말없이 붙으면, 값이 틀리고 그 폰이 다시
 /// 그 거래처의 '늘 넣던 이름'을 흐려요.
 #[test]
