@@ -740,6 +740,49 @@ test('birth_payer: 예금주 · 납부자 · 보증인의 생년월일 자리에
   assert.deepEqual(form({ kind: '미성년자' }).paste(lines('이름 김새봄', '연락처 010-1111-2222', '엄마 이준', '주민번호 800101 2234567', '전화번호 010-3333-4444', '예금주: 이준', '예금주 주민번호 800101 2234567')).cells, { ...parent, agent: '이준', agent_rel: '엄마', holder: '이준' });
 });
 
+test('birth_other: 예금주명 · 납부자명 · 양도인이나 계좌 뒤에 적은 사람의 생년월일도 손님의 칸에 안 넣고 말해요', () => {
+  const BANK = '국민은행 123456-78-901234', ID = '800101-2234567';
+  const people = { 개인: { name: '김가상', phone: '010-1234-5678' }, 미성년자: { name: '김새봄', phone: '010-1111-2222' } };
+  const seen = (f, id) => [f.cells.name, f.cells.phone, f.cells.rrn, f.cells.agent, f.cells.agent_phone, f.cells.agent_rrn, f.lines.some(line => line.includes('못 넣었어요') && line.includes(id))];
+  const words = '예금주명 예금주성명 예금자 예금자명 계좌주명 통장주명 납부자명 납입자명 입금자명 카드주명 카드명의자명 결제자명 보증인명 세대주명 추천인명 납부고객 납부고객명 명의인 양도인 결합가족 전명의자 피보험자 배우자'.split(' ');
+  for (const [kind, who] of Object.entries(people)) {
+    const want = [who.name, who.phone, undefined, undefined, undefined, undefined, true];
+    for (const c of [': ', ' ', '\t']) {
+      const mine = `이름${c}${who.name}\n연락처${c}${who.phone}`;
+      for (const word of words) assert.deepEqual(seen(form({ kind }).paste(`${mine}\n${word}${c}박보람\n생년월일${c}${ID}`), ID), want, `${kind} ${word}${c}`);
+      // 예금주라는 말 없이 계좌 뒤에 이름만 적은 줄도 같아요
+      for (const row of [`계좌${c}${BANK} 박보람`, `계좌번호${c}${BANK} 박보람`, `${BANK} 박보람`, `환불계좌${c}${BANK} (박보람)`, `은행${c}국민은행\n계좌번호${c}123456-78-901234\n예금주명${c}박보람`]) {
+        const f = form({ kind }).paste(`${mine}\n${row}\n생년월일${c}${ID}`);
+        assert.deepEqual([...seen(f, ID), f.cells.holder], [...want, '박보람'], `${kind} ${row}`);
+      }
+    }
+    // 글머리가 붙거나 '생년월일(성별)'이라고 적어도요
+    for (const label of ['생년월일: ', '- 생년월일: ', '4. 생년월일: ', '가. 생년월일: ', '라) 생년월일: ', 'ㅇ생년월일: ', 'ㅇ 생년월일: ', 'o 생년월일: ', '생년월일(성별): ', '생년월일/성별: ', '가. 생년월일(성별): ']) {
+      for (const row of ['예금주: 박보람', '예금주명: 박보람', '납부자명: 박보람', '양도인: 박보람', `계좌: ${BANK} 박보람`]) {
+        assert.deepEqual(seen(form({ kind }).paste(`이름: ${who.name}\n연락처: ${who.phone}\n${row}\n${label}${ID}`), ID), want, `${kind} ${row} ${label}`);
+      }
+    }
+  }
+  // 사람을 적는 자리가 아닌 줄(색상 · 비고) 뒤에 적은 것은 손님의 것이에요. 신청인은 부모일 때가 많아서 전처럼 읽어요
+  for (const row of ['색상: 하늘', '비고: 유심', '통신사: 유플러스', '모델: S26 256 블랙', '담당: 김실장', '매장: 홍대', '배송: 택배', '결합: 유무선', '성별: 남', '신청인: 김가상', '국적: 대한민국']) {
+    for (const label of ['생년월일: ', '생년월일(성별): ', '4. 생년월일: ']) assert.equal(form().paste(`이름: 김가상\n연락처: 010-1234-5678\n${row}\n${label}900101-1234567`).cells.rrn, '900101-1234567', row + label);
+  }
+});
+
+test('birth_self: 예금주가 손님 본인이면(님 · 동일 · 상동 · 본인명의 · 은행 이름) 그 아래 생년월일은 손님의 칸에 넣어요', () => {
+  const ACC = '123456-78-901234', ID = '900101-1234567';
+  for (const c of [': ', ' ', ' : ']) for (const n of ['', '4. ']) {
+    for (const row of [`은행/계좌/예금주${c}국민은행 ${ACC} 김가상`, `은행/계좌번호/예금주${c}국민 ${ACC} 김가상`, `환불계좌(은행/예금주)${c}국민 ${ACC} 김가상`, `계좌번호(예금주명)${c}국민은행 ${ACC} 김가상`, `예금주/은행/계좌${c}김가상 / 국민은행 / ${ACC}`, `예금주명${c}김가상`, `예금주 성함${c}김가상`,
+      `예금주${c}김가상님`, `예금주${c}김가상 님`, `예금주${c}김가상 고객님`, `예금주${c}본인`, `예금주${c}본인(김가상)`, `예금주${c}동일`, `예금주${c}상동`, `예금주${c}위와 동일`, `예금주${c}본인명의`, `예금주명${c}동일`, `납부자명${c}본인`, `카드 명의자${c}본인`, `결제자${c}김가상`,
+      `국민은행 ${ACC} (예금주 김가상)`, `국민은행 ${ACC} 김가상`, `계좌주${c}김가상 국민은행 ${ACC}`]) {
+      const f = form().paste(`이름${c}김가상\n연락처${c}010-1234-5678\n${n}${row}\n${n}생년월일${c}${ID}`);
+      assert.deepEqual([f.cells.name, f.cells.phone, f.cells.rrn], ['김가상', '010-1234-5678', ID], row);
+    }
+  }
+  // 이름을 띄어 적은 쪽이 있어도 같은 사람이에요
+  for (const [name, holder] of [['김 가상', '김가상'], ['김가상', '김 가상'], ['김 가상', '김 가상']]) assert.equal(form().paste(`이름: ${name}\n연락처: 010-1234-5678\n예금주: ${holder}\n생년월일: ${ID}`).cells.rrn, ID, `${name} · ${holder}`);
+});
+
 test('birth_no_colon: 쌍점 없이 띄어쓰기나 탭으로 적은 생년월일도 같아요. 남의 것은 안 넣고, 손님의 것은 말없이 넣어요', () => {
   const lines = (...rows) => rows.join('\n');
   const guest = { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' };

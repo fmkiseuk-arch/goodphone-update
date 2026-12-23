@@ -120,13 +120,19 @@ function gone(guest, now) {
 
 const ID13 = '\\d{6}\\s?-?\\s?\\d{7}(?!\\d)';
 /** 생년월일 자리(이나 주민번호)에 적은 열세 자리. 여섯 자리 · 여덟 자리 생일은 아니에요. 앞의 낱말은 누구의 것인지 적은 말일 수 있어요. */
-const BIRTH_ID = new RegExp(`([^\\s:]{0,12}[^\\S\\n]{0,9})(생년월일(?: ?[/(] ?성별\\)?)?|주 ?민 ?(?:등 ?록 ?)?번 ?호)([^\\S\\n]{0,9}:?[^\\S\\n]{0,9})(${ID13})`, 'g');
+const BIRTH_ID = new RegExp(`((?:(?!생년월일)[^\\s:]){0,12}[^\\S\\n]{0,9})(생년월일(?: ?[/(][^\\d\\n\\t:]{1,12}?)?\\]?[은는]?|주 ?민 ?(?:등 ?록 ?)?번 ?호)([^\\S\\n]{0,9}[:=-]?[^\\S\\n]{0,9})(${ID13})`, 'g');
 /**
  * 손님도 대리인도 아닌 사람(예금주 · 납부자 · 보증인)을 적은 뒤인지: 그 줄이거나 바로 아랫줄이에요(은행 · 계좌 줄은 건너뛰어요). [1]은 그 말, [2]는
  * 그 이름이에요. 뒤에 다시 손님 · 대리인을 적었으면 아니에요.
  */
-const PAYER = new RegExp('^[^]*((?:예금주|추천인|소개인|보증인|수임인|세대주|(?:계좌|통장|카드) ?(?:명의자?|주)|(?:입금|송금|납부|납입|대납|결제|지불|보험|방문|위임)[자인])[의는은님]?)(?![가-힣])[^가-힣\\n]{0,9}([가-힣]{2,4})?'
-  + '(?:(?!이름|성[함명]|고객|손님|가입자|명의자|개통자|대리인|보호자)[^\\n])*(?:\\n[^\\n]*(?:은행|뱅크|금고|계좌)[^\\n]*)?\\n?[^가-힣\\n]*$');
+const PAYER = new RegExp('^[^]*((?:예금주|예금자|명의인|추천인|소개인|보증인|수임인|세대주|(?:계좌|통장|카드) ?(?:명의자?|주)|(?:납부|결제) ?고객|(?:입금|송금|납부|납입|대납|결제|지불|보험|방문|위임)[자인])(?:의|는|은|님|분|명| ?(?:성명|성함|이름))?)(?![가-힣])[^가-힣\\n]{0,9}([가-힣]{2,4})?'
+  + '(?:(?!이름|성[함명]|고객|손님|가입자|명의자|개통자|대리인|보호자)[^\\n])*(?:\\n[^\\n]*(?:은행|뱅크|금고|계좌)[^\\n]*)?\\n?[^가-힣\\n]*(?:[가나다라마바사아자차카타파하][.)][^가-힣\\n]*)?$');
+/** 손님 본인이라는 말(예금주: 동일 · 위와 같음). */
+const SELF = /^(?:본인|동일|상동|위와|손님|고객|가입자|명의자)/;
+/** 이름일 수 있는 말. 뒤의 '님 · 고객님 · 씨'는 빼요. */
+const MAN = /(?<![가-힣])([가-힣]{2,4}?)(?:[^\S\n]?(?:고객님?|손님|님|씨))?(?![가-힣])/g;
+/** 사람을 적는 자리가 아닌 이름표: 그 값(하늘 · 홍대 · 유심)은 이름을 닮아도 사람이 아니에요. */
+const NOT_MAN = /^(?:색상?|색깔|컬러|칼라|비고|메모|특이사항|참고(?:사항)?|내용|모델명?|기종명?|단말기?|기기명?|통신사?|요금제?|매장명?|지점명?|대리점명?|거래처명?|담당|배송지?|택배|개통|약정|할부|성별|국적|직업|용량|유심|부가서비스|이메일|구분|유형|종류|방법|상품명?|제품명?|사은품|직장명?|회사명?|학교명?)$|주소지?$|소재지$/;
 const NO = '(?:등 ?[록기] ?)?번 ?호';
 /** '법인(등록)번호'라고 적은 이름표. */
 const CORP = `법 ?인 ?${NO}`;
@@ -285,26 +291,60 @@ function isJob(job, guest, now) {
  */
 function birthIds(plain, today) {
   let all;
-  const known = () => all || (all = splitCustomer(plain).values);
+  /** 글에 적힌 사람들(띄어 적은 이름은 붙여요)과, splitCustomer가 제자리에 못 넣은 말들. */
+  const known = () => {
+    if (!all) {
+      const { values, rest } = splitCustomer(plain);
+      all = { name: bare(values.name), agent: bare(values.agent), holder: bare(values.holder), lost: new Set([...rest.join('\n').matchAll(MAN)].map(m => m[1])) };
+    }
+    return all;
+  };
+  const names = new Map();
+  /** 사람의 이름으로 읽는 말인지. 은행 이름 · 직함(김실장) · 유무선은 아니에요. */
+  const named = word => {
+    if (!names.has(word)) names.set(word, !SELF.test(word) && !/(?:실장|과장|대리|점장|팀장|부장|차장|사장|주임|유무선)$/.test(word) && !bankOf(word) && splitCustomer(`${word} 010-0000-0000`).values.name === word);
+    return names.get(word);
+  };
+  /** 글(near)의 맨 뒤에 적은 사람, 없으면 ''. splitCustomer가 제자리에 넣은 말(주소의 읍 · 리)은 사람이 아니에요. */
+  const person = near => {
+    const { name, agent, holder, lost } = known();
+    for (const { 0: whole, 1: word, index } of [...near.matchAll(MAN)].reverse()) {
+      if (word === name || word === agent) return word;
+      if ((word !== holder && !lost.has(word)) || NOT_MAN.test(word) || /^[^\S\n]{0,3}[:=]/.test(near.slice(index + whole.length))) continue;
+      const before = near.slice(near.lastIndexOf('\n', index - 1) + 1, index);
+      const heads = (before.match(/[가-힣]+(?=[^\S\n]?[:=])/g) || []).slice(-1).concat(/[:=]/.test(before) ? [] : before.match(/[가-힣]+/g) || []);
+      if (/^신청[자인]/.test(heads[0] || '')) return ''; // 신청인은 손님일 때도 부모일 때도 있어요
+      // 'S26 256 하늘'은 색이에요
+      if (heads.some((head, i) => NOT_MAN.test(head) && (i === 0 || i === heads.length - 1 || /주소|소재/.test(head))) || /(?<![\d-])\d{1,4}(?:[^\S\n]?[GT]B?)?[^\S\n]*$/i.test(before)) continue;
+      if (named(word)) return word;
+    }
+    return '';
+  };
   const first = new Map();
   for (const m of plain.matchAll(/\d{6}[\s-]{0,3}\d{7}/g)) if (!first.has(bare(m[0]))) first.set(bare(m[0]), m.index);
   const turn = agents => plain.replace(BIRTH_ID, (was, who, label, gap, id, at) => {
     if (!young(id, today) && !grown(id, today)) return was;
-    const ahead = plain.slice(Math.max(0, at - 200), at);
-    const [, payer, said] = `${ahead}${who}`.match(PAYER) || [];
-    const birth = label[0] === '생';
-    // 주민번호라고 적은 것은 '예금주 주민번호'처럼 바로 붙여 적었을 때만 봐요
-    if (!birth && !(payer && who.includes(payer))) return was;
-    const to = `주민번호${gap}${id}`;
-    const left = gap.includes(':') && birth ? was : `${birth ? who : who.trimEnd()}${label}: ${id}${gap.replace(/[^\t]/g, '')}`;
+    const ahead = plain.slice(Math.max(0, at - 200), at), near = `${ahead}${who}`;
+    const [, payer, said] = near.match(PAYER) || [];
+    const birth = label[0] === '생', his = Boolean(payer) && who.includes(payer);
+    const to = `주민번호${gap.replace(/[=-]/, ':')}${id}`;
+    // splitCustomer는 'ㅇ생년월일 · 생년월일(성별)'을 이름표로 몰라서 번호만 손님의 칸에 넣어요
+    const left = gap.includes(':') && label === '생년월일' && !/[^\s가-힣]$/.test(who) ? was : `${birth ? `${who.replace(/(?<=[^\s가-힣])$/, ' ')}생년월일` : his ? who.trimEnd() + label : `${who}다른사람주민번호`}: ${id}${gap.replace(/[^\t]/g, '')}`;
     if (payer) {
-      const name = said || (/예금|계좌|통장|입금/.test(payer) && known().holder) || '';
+      // 적힌 이름이 없으면: 본인이라는 말이거나, 위에 적은 예금주예요. 부모도 적힌 글의 '동일'은 누구인지 몰라요
+      const name = person(near.slice(near.lastIndexOf(payer) + payer.length)) || (SELF.test(said) ? (known().agent && !said.startsWith('본인') ? '?' : '본인') : '') || (/예금|계좌|통장|입금/.test(payer) && known().holder) || '';
       // 이름 없는 이름표를 달면 splitCustomer가 앞에 적은 사람(부모면 부모)의 것으로 읽어요. '대리인'을 달면 위에 적은 부모의 전화가 빠져요
-      const agent = name && name === known().agent, own = who.replace(payer, '');
+      const agent = name && name === known().agent, own = who.replace(payer, ''), mine = name === '본인' || (name && name === known().name);
+      // 주민번호라고 적은 것은 '예금주 주민번호'처럼 바로 붙여 적었거나 그 이름을 알 때만 봐요
+      if (!birth && !his) return agent || mine || !name || name === '?' ? was : left;
       if (first.get(bare(id)) < at) return (/[가-힣]/.test(own) ? own : '') + gap.replace(/[^\t]/g, ''); // 위에 이미 적은 번호예요
-      if (!agent && name !== '본인' && !(name && name === known().name)) return birth || name ? left : was;
+      if (!agent && !mine) return birth || name ? left : was;
       return agent && !agents ? left : own + to;
     }
+    if (!birth) return was;
+    // 바로 앞에 적은 사람이 손님도 대리인도 아니면(양도인 · 결합가족 · 계좌 줄의 예금주) 그 사람의 것이에요
+    const last = known().name ? person(near) : '';
+    if (last && last !== known().name && last !== known().agent) return left;
     const { values, rest } = splitCustomer(`${who}주민번호: ${id}`);
     // '피보험자 생년월일'처럼 모르는 말이 붙은 것은 누구의 것인지 몰라요
     const word = who.trim().replace(/의$/, '');
