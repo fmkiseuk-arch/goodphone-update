@@ -2116,7 +2116,7 @@ async function main() {
     await visible('inv-intake1');
     const attachMsg = page.locator('#intake1-msg');
     await attachMsg.getByText('폰에 저장하지 못했어요', { exact: false }).waitFor({ timeout: 3000 }).catch(() => {});
-    check((await attachMsg.textContent()) === '폰에 저장하지 못했어요 · 앱을 껐다 켜면 찍던 목록을 다시 불러와요' && await attachMsg.isVisible(),
+    check((await attachMsg.textContent()) === '폰에 저장하지 못했어요 · 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜면 찍던 목록을 불러와요' && await attachMsg.isVisible(),
       `붙이기 오류 알림: ${await attachMsg.textContent()}`);
     check((await count('inv_draft_attach')) === 1, '이어 받기에서 붙이기를 부르지 않았어요');
     check((await count('plugin:boxscan|ack_result')) === 0, '붙이지 못했는데 받았다고 알렸어요');
@@ -2127,7 +2127,7 @@ async function main() {
 
     step = '7a2. 찍다가 꺼짐: 앞에서 찍은 폰이 있으면 2/3에 그 알림이 바로 보이고 늦은 답이 지우지 않아요(LEFT-6)';
     {
-      const note2 = '폰에 저장하지 못했어요 · 앱을 껐다 켜면 찍던 목록을 다시 불러와요';
+      const note2 = '폰에 저장하지 못했어요 · 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜면 찍던 목록을 불러와요';
       const said2 = () => page.locator('#intake2-msg').evaluate((e) => (e.hidden ? '' : e.textContent));
       const checking = async () => (await page.locator('#check-line').textContent()) === '서버에 검사하는 중이에요…';
       const open2 = async (more = '') => {
@@ -2347,7 +2347,7 @@ async function main() {
       await above('앞에서 찍던 목록을 불러오지 못했어요. 다시 찍어 주세요', '찍던 목록을 잃은 알림');
       await open('crash-attach-err');
       await visible('inv-intake1');
-      await above('앱을 껐다 켜면 찍던 목록을 다시 불러와요', '찍던 목록을 못 붙인 알림');
+      await above('앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜면 찍던 목록을 불러와요', '찍던 목록을 못 붙인 알림');
       await clean(step);
       await page.setViewportSize(vpSmall1);
     }
@@ -2893,7 +2893,7 @@ async function main() {
     step = '10b. 재고 쪽을 못 열면 까닭을 보이고 0단계는 돼요';
     await open('off');
     await visible('inv-login');
-    await page.getByText('재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요.', { exact: false }).waitFor({ timeout: 5000 });
+    await page.getByText('재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜 주세요.', { exact: false }).waitFor({ timeout: 5000 });
     check(await button('로그인').isDisabled(), '재고 쪽을 못 열었는데 [로그인]이 눌려요');
     await button('그냥 찍기(0단계 시험)').click();
     await visible('home');
@@ -4244,7 +4244,7 @@ async function main() {
       check((await said('intake1-msg')) === '' && (await said('intake2-msg')) === '', `crash-lost: [찍기] 뒤에 목록이 오자 나온 글: 1/3 '${await said('intake1-msg')}' · 2/3 '${await said('intake2-msg')}'`);
       // 찍던 것을 붙이지 못했을 때의 알림도 같은 길이에요.
       await openHeld('crash-attach-err', 'inv-intake1');
-      await noteFirst('crash-attach-err', 'intake1-msg', '폰에 저장하지 못했어요 · 앱을 껐다 켜면 찍던 목록을 다시 불러와요');
+      await noteFirst('crash-attach-err', 'intake1-msg', '폰에 저장하지 못했어요 · 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜면 찍던 목록을 불러와요');
       // 다시 찾기: 새로 찍은 결과를 늦게 온 알림이 덮지 않아요.
       await openHeld('refind-lost', 'inv-stocktake');
       await page.locator('#btn-refind').waitFor();
@@ -7516,6 +7516,148 @@ async function main() {
         check(row.seen, `단말 목록의 첫 줄이 가려요 ${JSON.stringify(row)}`);
       }
       await page.setViewportSize(vp);
+      await clean(step);
+    }
+
+    // 앱 껍데기를 새 눈으로 본 것(EMUREV): 키보드를 닫을 때 · 글자를 크게 쓰는 폰 · 뒤로 나갔다 온 공용 폰.
+    {
+      const vp = page.viewportSize();
+      /** 화면 크기를 바꾸고 앱이 그 알림(resize)을 받은 뒤까지 기다려요(늦게 단 이 알림은 앱의 것 다음에 와요). */
+      const resized = async (width, height) => {
+        await page.evaluate((h) => { window.__sized = new Promise((r) => { window.addEventListener('resize', () => window.innerHeight === h && r()); }); }, height);
+        await page.setViewportSize({ width, height });
+        await page.evaluate(() => window.__sized);
+      };
+      /** 폰의 글자 크기를 키운 것처럼 모양새의 글자 크기를 모두 k배로(웹뷰도 폰의 글자 크기를 이렇게 따라요). */
+      const grow = (k) => page.evaluate((m) => {
+        const go = (rules) => {
+          for (const r of rules) {
+            if (r.cssRules) go(r.cssRules);
+            if (r.style && /px$/.test(r.style.fontSize)) r.style.fontSize = `${parseFloat(r.style.fontSize) * m}px`;
+          }
+        };
+        for (const sheet of document.styleSheets) go(sheet.cssRules);
+      }, k);
+      const toSlip = async () => {
+        await open('home');
+        await visible('inv-home');
+        await button('상담').click();
+        await visible('inv-consult');
+        await slipQuote();
+        await slipGo.click();
+        await page.locator('#slip-cust-name').waitFor();
+      };
+      /** 그 단추의 가운데를 누르면 정말 그 단추인지(가려지거나 화면 밖이면 아니에요). */
+      const reach = (sel) => page.evaluate((q) => {
+        const el = document.querySelector(q);
+        const r = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(hit && el.contains(hit)) && r.top >= 0 && r.bottom <= window.innerHeight;
+      }, sel);
+
+      step = '42b. 키보드를 닫아도 내려가 보던 자리가 그대로예요(EMUREV-1)';
+      await page.setViewportSize({ width: 360, height: 752 });
+      await toSlip();
+      for (const [id, text] of [['slip-cust-name', '손님시험'], ['slip-cust-phone', '01022223333']]) {
+        await page.locator(`#${id}`).click();
+        await resized(360, 420);
+        await page.locator(`#${id}`).pressSequentially(text);
+        const at = await slipGo.evaluate((el) => { el.scrollIntoView({ block: 'center' }); return Math.round(el.getBoundingClientRect().top); });
+        await resized(360, 752);
+        const now = await slipGo.evaluate((el) => Math.round(el.getBoundingClientRect().top));
+        check(Math.abs(now - at) <= 1, `${id}에 친 뒤 [접수]까지 내려가 키보드를 닫으니 화면이 ${now - at}px 움직였어요`);
+      }
+      await clean(step);
+
+      step = '42c. 글자를 크게 쓰는 폰에서도 치던 칸이 아래 띠에 안 가려요(EMUREV-3)';
+      for (const [w, tall, low, k] of [[360, 708, 376, 1.7], [320, 641, 355, 1.3]]) {
+        await page.setViewportSize({ width: w, height: tall });
+        await toSlip();
+        await grow(k);
+        await resized(w, low);
+        const hidden = [];
+        for (let n = 0; ; n += 1) {
+          // 칸을 띠 뒤에 두고, 키보드가 올라와 낮아졌다는 알림을 줘요. 초점이 옮겨 가면 다시 그리는 칸도 있어서 그때마다 다시 세요. 날짜 칸은 키보드를 안 써요.
+          const at = await page.evaluate((i) => {
+            const el = [...document.querySelectorAll('#inv-consult input, #inv-consult textarea')].filter((e) => e.offsetParent && !e.disabled && !['checkbox', 'radio', 'date'].includes(e.type))[i];
+            if (!el) return null;
+            el.focus({ preventScroll: true });
+            window.scrollBy(0, el.getBoundingClientRect().bottom - window.innerHeight + 4);
+            window.dispatchEvent(new Event('resize'));
+            const r = el.getBoundingClientRect();
+            return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el ? '' : el.id || el.className || el.tagName;
+          }, n);
+          if (at === null) {
+            check(n > 8, `너비 ${w}px: 상담과 접수의 칸이 ${n}개뿐이라 시험이 되지 않아요`);
+            break;
+          }
+          if (at) hidden.push(at);
+        }
+        check(!hidden.length, `너비 ${w}px · 글자 ${Math.round(k * 100)}%: 키보드가 올라오면 칸 ${hidden.length}개가 가려요(${hidden.slice(0, 5).join(', ')})`);
+        const bar = await page.evaluate(() => document.querySelector('#inv-consult .bar').getBoundingClientRect().height / window.innerHeight);
+        check(bar <= 0.41, `너비 ${w}px · 글자 ${Math.round(k * 100)}%: 아래 띠가 화면의 ${Math.round(bar * 100)}%를 차지해요`);
+      }
+      await clean(step);
+
+      step = '42d. 글자를 크게 쓰는 폰에서도 시트의 단추가 화면 안에 있어요(EMUREV-8)';
+      for (const [w, tall, low, k] of [[360, 708, 376, 1.3], [320, 641, 355, 1.3], [360, 708, 376, 2]]) {
+        const name = `너비 ${w}px · 글자 ${Math.round(k * 100)}%`;
+        await page.setViewportSize({ width: w, height: tall });
+        await open('shared');
+        await visible('inv-home');
+        await grow(k);
+        await page.evaluate(() => {
+          const real = window.__fake.inv_status;
+          window.__fake.inv_status = () => ({ ...real(), recent_names: ['가상하나', '가상둘', '가상셋', '가상넷', '가상다섯'] });
+          window.__emit('inv://changed', window.__fake.inv_status());
+        });
+        await button('입고').click();
+        await page.locator('#person-recent button').nth(4).waitFor();
+        await page.locator('#person-name').click();
+        await page.evaluate(() => { const m = document.getElementById('person-msg'); m.hidden = false; m.textContent = '이름이나 비밀번호가 맞지 않아요. 출퇴근 앱의 이름과 비밀번호를 넣어 주세요'; });
+        await resized(w, low);
+        check(await reach('#btn-person-ok'), `${name}: 이름 · 비밀번호 시트의 [확인]이 화면 밖이에요`);
+        await page.locator('#btn-person-cancel').click();
+        await resized(w, tall);
+        const asked = await page.evaluate(async () => {
+          const { confirmOnce } = await import('/inv/dom.js');
+          window.__asked = confirmOnce(`받기 40대를 처리할까요?\n${Array.from({ length: 40 }, (_, i) => `가상폰 ${i + 1} 블랙 256GB 1`).join(' · ')}`);
+          const t = document.getElementById('confirm-text');
+          return { scrolls: t.scrollHeight > t.clientHeight, top: Math.round(t.getBoundingClientRect().top) };
+        });
+        check(await reach('#btn-confirm-ok') && await reach('#btn-confirm-cancel'), `${name}: 모델이 많으면 물음의 단추가 화면 밖이에요`);
+        check(asked.top >= 0, `${name}: 모델이 많으면 물음의 첫 줄이 화면 밖이에요(${asked.top}px)`);
+        await page.locator('#btn-confirm-cancel').click();
+      }
+      await clean(step);
+
+      step = '42e. 뒤로 나갔다 온 공용 폰에 앞 사람이 찾던 번호와 치던 비밀번호가 안 남아요(EMUREV-5)';
+      await page.setViewportSize(vp);
+      await open('home');
+      await visible('inv-home');
+      await button('번호 찾기').click();
+      await visible('inv-lookup');
+      await page.locator('#lookup-text').fill('GPTEST0001');
+      await page.locator('#btn-lookup-go').click();
+      await page.locator('#lookup-results .answer').first().waitFor();
+      await page.locator('#inv-lookup .back').click();
+      await visible('inv-home');
+      await button('번호 찾기').click();
+      await visible('inv-lookup');
+      check((await page.locator('#lookup-text').inputValue()) === '', '[번호 찾기]를 새로 열었는데 앞에서 찾던 번호가 남아 있어요');
+      check((await page.locator('#lookup-results > *').count()) === 0, '[번호 찾기]를 새로 열었는데 앞에서 찾은 답이 남아 있어요');
+      await open('login');
+      await visible('inv-login');
+      await page.locator('#login-name').fill('김시험');
+      await page.locator('#login-pin').fill('0420');
+      const seen = (state) => page.evaluate((v) => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v });
+        document.dispatchEvent(new Event('visibilitychange'));
+      }, state);
+      await seen('hidden');
+      await seen('visible');
+      check((await page.locator('#login-pin').inputValue()) === '', '앱에서 나갔다 왔는데 치던 비밀번호가 남아 있어요');
+      check((await page.locator('#login-name').inputValue()) === '김시험', '앱에서 나갔다 왔는데 치던 이름까지 지웠어요');
       await clean(step);
     }
 

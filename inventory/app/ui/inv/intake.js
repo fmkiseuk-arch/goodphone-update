@@ -102,7 +102,7 @@ async function save(msgEl) {
     return true;
   } catch (e) {
     const msg = msgEl || $('intake2-msg');
-    // 보이는 글이 같은 까닭으로 시작하면 그대로 둬요: 찍다가 꺼진 목록 알림의 뒷말('앱을 껐다 켜면 …')이 지워지지 않게(LEFT-6).
+    // 보이는 글이 같은 까닭으로 시작하면 그대로 둬요: 찍다가 꺼진 목록 알림의 뒷말('앱을 완전히 껐다가 …')이 지워지지 않게(LEFT-6).
     if (msg.hidden || !msg.textContent.startsWith(e.message)) say(msg, e.message);
     return false;
   }
@@ -835,7 +835,7 @@ export async function resumeScan(d) {
     } catch (e) {
       // 붙이기를 못 했으면(폰 저장 공간이 꽉 참 등) 말없이 첫 화면으로 가지 않고 입고 화면에서 알려요. 받았다고 알리지 않고
       // scanning도 그대로 둬서, 다음에 앱을 켤 때 다시 붙여 봐요(3차 점검 A2-scan-1).
-      const note = [e.message, '앱을 껐다 켜면 찍던 목록을 다시 불러와요'].filter(Boolean).join(' · ');
+      const note = [e.message, '앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜면 찍던 목록을 불러와요'].filter(Boolean).join(' · ');
       const two = Array.isArray(draft.phones) && draft.phones.length > 0;
       return async () => {
         if (!two) return openStep1(note);

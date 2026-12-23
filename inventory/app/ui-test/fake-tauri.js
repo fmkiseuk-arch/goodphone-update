@@ -863,7 +863,7 @@
   }
   if (CASE === 'off') {
     // 재고 쪽을 열지 못한 앱(src-tauri가 inv_off로 답해요). 0단계 명령은 그대로예요.
-    const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };
+    const off = { code: 'inv_off', message: '재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요', retry_after_s: null };
     for (const name of Object.keys(fake)) if (name.startsWith('inv_')) fake[name] = () => reject(off);
   }
   if (CASE === 'waitretry') {

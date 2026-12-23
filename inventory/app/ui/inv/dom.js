@@ -102,11 +102,17 @@ export function dropSecondTap(ev) {
   tapped = { el: ev.target, x: ev.clientX, y: ev.clientY, at: ev.timeStamp, sign };
 }
 
+/** 앞에서 본 화면 높이(showTyped). */
+let high = globalThis.innerHeight;
 /**
  * 치던 칸이 가려졌으면 화면 가운데로 데려와요. 키보드가 올라오면 화면이 그만큼 낮아지는데(MainActivity), 웹뷰는 화면 밖으로 나간 칸만
- * 데려와요. 맨 아래 띠(.bar) 뒤에 들어간 칸은 보이는 줄 알고 그대로 둬요.
+ * 데려와요. 맨 아래 띠(.bar) 뒤에 들어간 칸은 보이는 줄 알고 그대로 둬요. 화면이 높아졌으면(키보드를 닫음) 아무것도 안 해요: 치던 칸을 두고
+ * 아래로 내려가 보던 사람이 그 자리에서 단추를 누르려는 참이에요(EMUREV-1).
  */
 export function showTyped() {
+  const was = high;
+  high = globalThis.innerHeight;
+  if (high > was) return;
   const el = document.activeElement;
   if (!el || !el.matches('input, textarea')) return;
   const r = el.getBoundingClientRect();

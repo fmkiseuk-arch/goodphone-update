@@ -79,10 +79,13 @@ async function scanFind() {
   }
 }
 
+/** 앞에서 찾던 번호와 답은 치워요: 뒤로 나가도 앱은 그대로 있어서, 다음 날 다시 열면 어제의 상태를 오늘 것으로 읽어요(EMUREV-5). */
 export function openLookup() {
   gen += 1;
   show('inv-lookup');
+  $('lookup-text').value = '';
   say($('lookup-msg'), '');
+  fill($('lookup-results'));
 }
 
 // ---- 최근 입고 ----

@@ -864,7 +864,55 @@ async function debugStage() {
     await bars('접수 화면');
     await typeWeb('#slip-cust-rrn', '주민번호 칸', '900101', { keep: true });
     await phone.shot('접수 주민번호 칸과 키보드');
+    // 키보드를 띄운 채 아래로 내려가 단추를 누르려고 키보드를 닫으면, 보던 자리가 그대로여야 해요(치던 칸으로 튀면 딴것을 눌러요)
+    const sendAt = (bring) => web.page.eval((go) => {
+      const all = [...document.querySelectorAll('#inv-consult section.slip button')].filter((b) => b.textContent.trim() === '접수');
+      const el = all[all.length - 1];
+      if (go) el.scrollIntoView({ block: 'center' });
+      const root = document.scrollingElement;
+      return { top: el.getBoundingClientRect().top, y: root.scrollTop, max: root.scrollHeight - window.innerHeight };
+    }, bring);
+    await sendAt(true);
+    await sleep(500);
+    const before = await sendAt(false);
     await phone.hideKeyboard();
+    await sleep(1000);
+    const after = await sendAt(false);
+    // 맨 아래까지 내려가 있었으면 화면이 높아진 만큼은 저절로 내려와요
+    const moved = Math.round(after.top - before.top - Math.max(0, before.y - after.max));
+    say(`  키보드를 닫은 뒤 [접수] 단추의 자리: ${moved}px 움직임`);
+    if (Math.abs(moved) > 4) await issue(`키보드를 닫으니 보던 화면이 ${moved}px 움직였어요([접수] 단추를 보던 자리)`);
+  });
+
+  await step('나13 폰의 글자를 크게(130%) 해도 상담과 접수에서 치던 칸이 가려지지 않아요', async () => {
+    await phone.stop();
+    await phone.sh('settings put system font_scale 1.3');
+    try {
+      await restart();
+      await go('#btn-consult', '[상담]', 'inv-consult');
+      await until('기준 날짜 줄', async () => (await textOf('#inv-consult .cs-asof')).includes('기준'), 60_000);
+      const big = await web.page.eval(() => {
+        const e = document.createElement('span');
+        e.style.fontSize = '16px'; e.textContent = '가'; document.body.append(e);
+        const got = parseFloat(getComputedStyle(e).fontSize);
+        e.remove();
+        return got;
+      });
+      say(`  16px로 적은 글자가 ${big}px로 보여요`);
+      await typeWeb('#devq', '단말 칸', '시험폰', { korean: true, keep: true });
+      await phone.shot('큰 글자의 상담');
+      await tapWeb('#inv-consult .cs-list .cs-list-item', '단말 목록의 시험폰', { text: '시험폰' });
+      await phone.hideKeyboard();
+      await tapWeb('#inv-consult section.slip button', '[접수]', { text: '접수' });
+      await until('접수 칸', () => web.page.eval(() => !!document.querySelector('#slip-cust-name')), 20_000);
+      await phone.hideKeyboard();
+      await typeWeb('#slip-cust-name', '고객명 칸', '가상손님', { korean: true, keep: true });
+      await phone.shot('큰 글자의 접수와 키보드');
+      await phone.hideKeyboard();
+    } finally {
+      await phone.stop();
+      await phone.sh('settings put system font_scale 1.0');
+    }
   });
 
   await step('나10 어두운 모드에서도 시계와 아래 단추가 보이고, 옆으로 돌렸다 와도 자리가 맞아요', async () => {

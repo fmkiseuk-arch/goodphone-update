@@ -597,3 +597,12 @@ button.tile { display: flex; align-items: center; justify-content: center; gap: 
 .card details.tech { margin-top: 6px; }
 .card details.tech > summary { padding: 6px 0; color: var(--muted); font-size: 14px; cursor: pointer; }
 .card details.tech[open] > summary { margin-bottom: 4px; }
+
+/* 폰의 글자를 크게 쓰는 사람(EMUREV-3 · 8): 아래 띠가 길어져 치던 칸을 덮지 않게 화면의 40%까지만 쓰고(넘치면 띠 안에서 굴려요), 월 납부 금액은 한 줄을 다 써요.
+   시트는 글만 굴리고 단추는 늘 보여요. */
+.bar { max-height: 40vh; overflow-y: auto; }
+.cs-band { flex-wrap: wrap; }
+.cs-band-sum { flex: 1 1 7.5em; }
+#confirm-sheet .sheet-box { display: flex; flex-direction: column; }
+#confirm-text { overflow-y: auto; min-height: 0; }
+#person-sheet .row-buttons { position: sticky; bottom: 0; background: var(--card); }

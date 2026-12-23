@@ -171,7 +171,11 @@ function wire() {
     app.goHome();
   });
   document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible') {
+      // 뒤로 나가도 앱은 그대로 있어요. 폰을 넘겨받은 사람이 앞 사람이 치던 비밀번호로 들어가지 않게 지워요(EMUREV-5).
+      for (const id of ['login-pin', 'person-pin']) $(id).value = '';
+      return;
+    }
     redrawIntake(); // 밤새 1/3·3/3을 열어 뒀으면 새 답을 기다리지 않고 어제 매장을 치우고 찍기 시작한 날을 보여요
     // 상담 화면이 보이면 자료를 확인해요(60초 규칙은 consult.js가 지켜요).
     const again = recheck();

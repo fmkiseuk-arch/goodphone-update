@@ -1102,6 +1102,14 @@ const CSS_SINCE = [
 // 이미 챙긴 것: replaceChildren은 old-webview.js가 채우고, randomUUID는 slip.js가 있을 때만 불러요.
 const COVERED = { '.replaceChildren(': /P\.replaceChildren = function/, '.randomUUID(': /if \(typeof crypto\.randomUUID === 'function'\) return crypto\.randomUUID\(\);/ };
 
+test('inv_off_words_match_the_app', () => {
+  // 재고 쪽을 못 열었을 때의 글은 앱(inv.rs)과 가짜 타우리에 따로 있어요. 뒤로 나갔다 오는 것으로는 다시 열어 보지 않아서, 완전히 끄는 법까지 말해요(EMUREV-6).
+  const word = (text) => (/(?:INV_OFF: &str = "|code: 'inv_off', message: ')([^"']+)/.exec(text) || [])[1] || '';
+  const real = word(readFileSync(join(APP, 'src-tauri/src/inv.rs'), 'utf8'));
+  assert.ok(real.includes('앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜 주세요'), real);
+  assert.equal(word(readFileSync(join(APP, 'ui-test/fake-tauri.js'), 'utf8')), real);
+});
+
 test('needs_webview: README에 적은 가장 낮은 웹뷰가 화면 코드가 쓰는 것과 같아요', () => {
   const need = [];
   for (const p of walk(UI).filter((x) => /\.(js|css)$/.test(x))) {

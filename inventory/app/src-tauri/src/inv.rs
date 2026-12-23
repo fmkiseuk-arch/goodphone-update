@@ -26,7 +26,7 @@ type Core<'a> = State<'a, Inv>;
 type Answer = Result<Value, Value>;
 
 /// 재고 쪽을 열지 못했을 때 명령의 답 글(0단계는 그대로 써요).
-const INV_OFF: &str = "재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요";
+const INV_OFF: &str = "재고 앱을 열지 못했어요. 폰 저장 공간을 비우고 앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜 주세요. [그냥 찍기(0단계 시험)]는 쓸 수 있어요";
 
 /// 재고 쪽. 열지 못했으면 `None`이고, 그때 재고 명령은 모두 `{code: "inv_off", message}`로 답해요(앱은 멈추지 않아요).
 pub struct Inv(pub Option<Arc<AppCore>>);
