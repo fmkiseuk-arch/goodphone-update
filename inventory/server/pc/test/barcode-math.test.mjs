@@ -931,20 +931,30 @@ test('다 읽힌 라벨은 다시 세워 보지 않고, 번호나 상품 바코�
   assert.ok((await readWith(two, both.slice(0, 1))).times('level') > (await readWith(two, both)).times('level') + 7);
 });
 
-test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 찾아요: 번호가 없는 라벨은 2배로도, 상품 바코드만 읽혔으면 그 둘레에서도', async () => {
-  // 통째로 보는 것(폭이 사진과 같아요)과 라벨만 보는 것을 갈라요.
-  const squares = async (w, h, first) => {
+test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 찾아요: 번호가 없는 라벨은 2배로도, 상품 바코드만 읽혔으면 그 둘레에서도. 흰 네모는 검은 라벨에서만 찾아요', async () => {
+  // 처음 통째로 본 것과 반으로 줄여 본 것은 빼고, 통째로 다시 보는 것(폭이 사진과 같아요)과 라벨만 보는 것을 갈라요.
+  const again = async (w, h, first, { black = false, spots = [[w / 2, h / 2]], unit } = {}) => {
     const img = D.paper(w, h);
-    const marks = labelOn(img, w / 2, h / 2, 0);
-    return (await readWith(img, first(marks))).asked.filter(a => a.what === 'squares').map(a => (a.w === w ? '통째로' : '라벨만'));
+    const marks = spots.flatMap(([x, y]) => labelOn(img, x, y, 0, unit));
+    if (black) img.px.forEach((v, i) => { img.px[i] = 255 - v; });
+    const { asked } = await readWith(img, first(marks));
+    return asked.filter(({ what }) => what === 'squares' || what === 'inverted').slice(2).map(a => `${a.w === w ? '통째로' : '라벨만'} ${a.what}`);
   };
+  const none = () => [];
   const product = m => m.raw.length === 13;
-  assert.deepEqual(await squares(1500, 1300, marks => marks), []);
-  assert.deepEqual(await squares(1500, 1300, () => []), ['통째로', '라벨만']);
-  assert.deepEqual(await squares(1500, 1300, marks => marks.filter(m => !product(m))), ['통째로'], '번호가 읽힌 라벨은 네모를 더 안 찾아요');
-  assert.deepEqual(await squares(1500, 1300, marks => marks.filter(product)), ['통째로', '라벨만', '라벨만']);
-  // 큰 사진은 그대로 봐도 네모가 넉넉히 커요. 맨 처음 통째로 본 것이 하나 더 있어요(작은 사진은 그때 흰 네모까지 찾아서 여기 안 나와요).
-  assert.deepEqual(await squares(2400, 1800, () => []), ['통째로', '통째로']);
+  assert.deepEqual(await again(1500, 1300, marks => marks), []);
+  assert.deepEqual(await again(1500, 1300, none), ['라벨만 squares', '통째로 squares']);
+  assert.deepEqual(await again(1500, 1300, marks => marks.filter(m => !product(m))), ['통째로 squares'], '번호가 읽힌 라벨은 네모를 더 안 찾아요');
+  assert.deepEqual(await again(1500, 1300, marks => marks.filter(product)), ['라벨만 squares', '통째로 squares', '라벨만 squares']);
+  // 검은 라벨은 가장자리도 자리로 잡혀서, 무엇을 어떤 차례로 시켰는지만 봐요.
+  const kinds = async (w, h, first, how) => [...new Set(await again(w, h, first, { black: true, ...how }))];
+  assert.deepEqual(await kinds(1500, 1300, none), ['라벨만 inverted', '통째로 squares']);
+  // 4백만 픽셀을 넘는 사진은 네모가 넉넉히 커서 흰 종이의 라벨은 2배로 안 봐요. 검은 라벨은 봐요: 처음에 흰 네모를 안 찾았어요.
+  assert.deepEqual(await again(2400, 1800, none), ['통째로 squares']);
+  assert.deepEqual(await kinds(2400, 1800, none), ['라벨만 inverted', '통째로 squares']);
+  // 검은 라벨이 너무 많아 2배로 다 못 보면, 통째로 볼 때 흰 네모까지 찾아요.
+  const spots = [500, 1500, 2500].flatMap(y => [650, 2000, 3350].map(x => [x, y]));
+  assert.deepEqual(await kinds(4000, 3000, none, { unit: 5, spots }), ['라벨만 inverted', '통째로 inverted']);
 });
 
 test('바코드 하나만 가까이서 크게 찍은 사진은 그 짝을 찾느라 오래 보지 않아요: 엔진에 주는 그림을 다 더해도 사진의 몇 배뿐이에요', async () => {
@@ -1070,11 +1080,11 @@ test('사진을 가득 채운 줄무늬 천은 라벨처럼 보여도 원래 크
   assert.ok(!asked.includes(twice));
 });
 
-test('네모는 그림마다 보지 않아요: 통째로 한 번, 작은 사진은 2배로 한 번 더, 반으로 줄여서 한 번. 흰 네모는 줄인 것과 작은 사진에서만 찾아요', async () => {
+test('네모는 그림마다 보지 않아요: 통째로 한 번, 작은 사진은 2배로 한 번 더, 반으로 줄여서 한 번. 큰 사진을 통째로 볼 때만 흰 네모를 안 찾아요', async () => {
   const squares = async (w, h) => (await readWith(D.paper(w, h), [])).asked.filter(a => a.what === 'squares' || a.what === 'inverted').map(a => [a.what, a.w, a.h]);
   assert.deepEqual(await squares(2400, 1800), [['squares', 2400, 1800], ['inverted', 1200, 900]]);
   assert.deepEqual(await squares(1600, 1300), [['inverted', 1600, 1300], ['inverted', 800, 650]]);
-  assert.deepEqual(await squares(700, 500), [['inverted', 700, 500], ['squares', 1400, 1000], ['inverted', 350, 250]]);
+  assert.deepEqual(await squares(700, 500), [['inverted', 700, 500], ['inverted', 1400, 1000], ['inverted', 350, 250]]);
 });
 
 test('못 여는 파일은 쉬운 말로 까닭을 알려요', () => {

@@ -1270,6 +1270,27 @@ export function labelViews(views, strips, k) {
 const SURE_BAR = 0.8;
 /** view 안에 막대가 뚜렷이 보이는데 못 읽은 줄이 있는지. view는 사진을 k분의 1로 줄인 그림의 자리예요. */
 const hasUnread = (view, k, read, bars) => bars.some(b => b.clear > SURE_BAR && b.w > 3 * b.h && inView(view, b.cx / k, b.cy / k) && !read.some(f => onBar({ x: b.cx, y: b.cy }, f.way, b.h)));
+/**
+ * view 안에 번호가 없는 라벨이 있는지. 쌓은 상자는 라벨 여럿이 한 자리로 보여서, 하나가 읽혔다고 다 읽은 것이 아니에요. 그래서 길고 얇은 막대 줄마다 같은 라벨의
+ * 번호가 읽혔는지도 봐요: 번호는 줄의 연장선에서 위아래로 줄 길이의 3분의 1쯤, 짧은 상품 바코드에서는 번호 길이의 3분의 1쯤 안에 있어요(다음 상자의 것은 더 멀어요).
+ * numbers는 읽힌 번호들, bars는 사진에서 찾은 막대 줄들이에요.
+ */
+function lacksNumber(view, numbers, bars) {
+  const beside = (b, f) => inView({ ...b, w: 5 * b.w, h: Math.max(0.7 * b.w, (TWO_D.includes(f.format) ? 12 : 1.4) * f.way.half) }, f.way.x, f.way.y);
+  return !numbers.some(f => inView(view, f.way.x, f.way.y)) || bars.some(b => b.w > 3 * b.h && inView(view, b.cx, b.cy) && !numbers.some(f => beside(b, f)));
+}
+/** 바탕이 검은 라벨일 수 있는지: view 안에 고르게 찍은 점 가운데 까만 것이 흰 것의 5분의 1은 돼요. 흰 종이의 글씨와 표는 대개 그보다 적어요. */
+function mayBeDark({ w, px }, view) {
+  const [c, s] = [Math.cos(view.deg * RAD), Math.sin(view.deg * RAD)];
+  let [dark, light] = [0, 0];
+  for (let i = 0; i < 576; i += 1) {
+    const [u, v] = [view.w * (((i % 24) + 0.5) / 24 - 0.5), view.h * ((Math.floor(i / 24) + 0.5) / 24 - 0.5)];
+    const p = px[Math.round(view.cy + u * s + v * c) * w + Math.round(view.cx + u * c - v * s)];
+    dark += p < 64;
+    light += p > 192;
+  }
+  return 5 * dark >= light;
+}
 /** 다 읽은 라벨인지: 번호와 상품 바코드가 둘 다 읽혔고, 못 읽은 줄이 없어요. */
 function isDone(view, k, read, bars) {
   const [products, numbers] = [true, false].map(want => read.some(f => isProduct(f) === want && inView(view, f.way.x / k, f.way.y / k)));
@@ -1293,7 +1314,7 @@ export function clipTo(view, { w, h }) {
   return { ...view, cx: view.cx + u * c - v * s, cy: view.cy + u * s + v * c, w: u1 - u0, h: v1 - v0 };
 }
 
-/** 네모를 더 꼼꼼히 찾는 사진의 넓이(픽셀) 한도. 흰 네모를 줄이지 않고도 찾고, 번호가 없는 라벨은 2배로도 봐요. 더 큰 사진은 네모가 넉넉히 커요. */
+/** 네모를 더 꼼꼼히 찾는 사진의 넓이(픽셀) 한도. 처음 통째로 볼 때 흰 네모까지 찾고, 번호가 없는 라벨은 흰 종이여도 2배로 봐요. */
 const SMALL_AREA = 4e6;
 
 /** 사진 한 장에서 바코드를 모두 읽어요: { codes, unsure }(settle의 답). decode는 엔진(engineOf의 답)이에요. */
@@ -1338,7 +1359,7 @@ export async function readLuma(img, decode) {
 
   const small = img.w * img.h <= SMALL_AREA;
   await look(img, [whole], ['bars', small ? 'inverted' : 'squares']);
-  await look(even, parts.length ? parts : [whole], zoomed ? ['bars', 'squares'] : ['bars'], { crisp: zoomed });
+  await look(even, parts.length ? parts : [whole], zoomed ? ['bars', 'inverted'] : ['bars'], { crisp: zoomed });
   await look(half, plainViews(half.w, half.h).slice(0, 1), ['inverted', 'bars'], { k: 2 });
   // 막대는 줄마다, 그리고 라벨마다 곧게 세워서도 봐요. 라벨 하나를 사진 가득 찍으면 막대가 굵어서 원래 크기로는 토막 나 보이고, 많이 흐린 사진은 줄여야
   // 막대가 보여요. 그래서 반으로, 또 반으로 줄인 그림에서도 막대 줄을 찾아요.
@@ -1356,7 +1377,8 @@ export async function readLuma(img, decode) {
   const bars = strips.filter(b => b.k === 1);
   let [twice, left] = [LABELS_MAX, LABELS_MAX];
   for (const [from, k] of [[even, 1], [evenHalf, 2]]) {
-    const labels = labelViews(tiltViews(from).filter(view => !isDone(view, k, read, bars)), strips, k);
+    const spots = tiltViews(from).filter(view => !isDone(view, k, read, bars));
+    const labels = labelViews(spots, strips, k);
     for (const { view, first, more } of labels) {
       const how = { crisp: true, k, level: 1 };
       const area = view.w * view.h;
@@ -1367,16 +1389,19 @@ export async function readLuma(img, decode) {
       left -= area;
       if (left >= 0) await look(from, more, ['level'], how);
     }
-    // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 덜 읽힌 라벨이 있을 때만 한 번 더 보고, 작은 사진에서 번호를 못 읽은 라벨은 2배로도 봐요.
-    if (k === 1 && labels.length) {
-      await look(even, [whole], ['squares'], { crisp: true });
-      const numbers = sure(reads, check).filter(f => !isProduct(f));
-      let room = small && !zoomed ? LABELS_MAX : 0;
-      for (const { view } of labels.filter(({ view }) => !numbers.some(f => inView(view, f.way.x, f.way.y)))) {
-        room -= view.w * view.h;
-        if (room >= 0) await look(even, [{ ...view, scale: 2 }], ['squares'], { crisp: true });
-      }
+    // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 번호가 없는 라벨은 2배로 봐요(짧은 변이 작은 사진은 이미 2배로 봤어요). 바탕이 검으면 흰 네모까지 찾고, 막대가
+    // 너무 가늘어 막대 줄로 안 보이는 자리도 봐요: 막대까지 흰 줄인 검은 라벨은 네모뿐이고, 안 읽혀도 흐림으로 안 세어져요. 그다음 덜 읽힌 라벨이 있을 때만
+    // 통째로 한 번 더 봐요. 큰 사진에 검은 라벨이 너무 많아 2배로 다 못 봤으면 거기서도 흰 네모를 찾아요.
+    if (k > 1) continue;
+    const numbers = sure(reads, check).filter(f => !isProduct(f));
+    const dark = spots.filter(view => mayBeDark(even, view));
+    const light = small ? labels.map(({ view }) => view).filter(view => !dark.includes(view)) : [];
+    let room = LABELS_MAX;
+    for (const view of zoomed ? [] : [...dark, ...light].filter(view => lacksNumber(view, numbers, bars)).sort((p, q) => p.w * p.h - q.w * q.h)) {
+      room -= view.w * view.h;
+      if (room >= 0) await look(even, [{ ...view, scale: 2 }], [dark.includes(view) ? 'inverted' : 'squares'], { crisp: true });
     }
+    if (labels.length) await look(even, [whole], [!small && room < 0 ? 'inverted' : 'squares'], { crisp: true });
   }
 
   // 라벨은 보이는데 번호나 상품 바코드 가운데 한쪽만 읽혔으면, 읽힌 것이 누운 대로 그 둘레만 조금씩 달리 세워 한 번 더 봐요. 네모도 거기서는

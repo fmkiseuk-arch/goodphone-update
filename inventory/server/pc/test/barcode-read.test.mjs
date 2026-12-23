@@ -194,6 +194,38 @@ test('막대와 네모를 따로 시켜도 네모 바코드가 안 빠져요: �
   }
 });
 
+/** 막대까지 흰 줄로 찍힌 검은 갤럭시 라벨. 엔진이 흰 막대를 못 읽어서 번호는 네모 코드뿐이에요. cell은 네모의 한 칸(막대 한 칸의 몇 배)이에요. */
+const blackLabel = matrix => {
+  const one = D.galaxyBox('SMA175AA1234567Z', matrix, EAN);
+  const { box } = one.marks.find(m => m.raw === matrix);
+  return Object.assign(one, { ink: 235, ground: 30, cell: (box[2] - box[0]) / D.dataMatrix(matrix).length });
+};
+
+test('막대까지 흰 줄인 검은 라벨이 작게 찍혀도 흰 네모로 읽어요: 카톡 사진 · 화면 캡처 · 그보다 조금 큰 사진 · 떨어져서 찍은 원본 사진', async () => {
+  // 상자 둘레를 넉넉히 두고 찍으면 네모 한 칸이 이만큼 작아요. 2배로 키우거나 또렷하게 한 그림에서 흰 네모를 안 찾으면 빠지는데, 흐림으로도 안 세어져서 말없이 빠져요.
+  const one = blackLabel(MATRIX);
+  for (const [w, h, cell, degs] of [
+    [1280, 960, 1.4, [7, -70]], [1280, 960, 1.7, [0, 7]], [1080, 2340, 1.4, [7, -70]], [1080, 2340, 1.7, [0, 7]],
+    [1600, 1200, 1.5, [7, -70]], [2200, 1700, 2, [0, 7]], [4032, 3024, 2.5, [4]], [3024, 4032, 3, [4]], [4032, 3024, 1.7, [4]],
+  ]) {
+    for (const deg of degs) {
+      const { img } = photo(one, { w, h, unit: cell / one.cell, deg, ink: 235, ground: 30 });
+      assert.deepEqual(values(await readImage(D.noise(D.blur(img, 0.35 * cell), 3))), [MATRIX], `${w}x${h} 한 칸 ${cell}픽셀 ${deg}도`);
+    }
+  }
+});
+
+test('검은 상자를 위아래로 쌓아 라벨들이 한 덩어리로 보여도, 하나가 읽혔다고 나머지를 지나치지 않아요', async () => {
+  const img = D.paper(1920, 1440, 60);
+  const want = ['AXE1234567%', 'AXE2234567%', 'AXE3234567%', 'AXE4234567%'];
+  // 맨 위의 것만 크게 찍혀서 처음 볼 때 읽히고, 나머지는 2배로 키워야 읽혀요.
+  want.forEach((matrix, i) => {
+    const one = blackLabel(matrix);
+    D.paste(img, one, { cx: 960, cy: 380 + i * 170 + (i ? 60 : 0), unit: (i ? 1.8 : 3.2) / one.cell, deg: -3, n: 3 });
+  });
+  assert.deepEqual(values(await readImage(D.noise(D.blur(img, 0.6), 3))), want);
+});
+
 test('라벨 하나를 가까이서 아주 비스듬히 찍어도(먼 쪽이 훨씬 좁게 보여도) 다 읽어요', async () => {
   // far는 막대 한 칸을 0.25mm로 보면 23cm · 15cm · 11cm예요. 가까울수록 먼 쪽이 더 좁아 보여요.
   for (const [tilt, deg, far] of [[42, 0, 900], [-42, 0, 600], [45, 8, 600], [42, 0, 450], [-45, -8, 450]]) {
