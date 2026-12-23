@@ -683,6 +683,24 @@ test('birth_twice: 읽개가 못 알아본 두 글자 손님이 예금주로 한
   ]) assert.equal(form().paste(text).cells.rrn, undefined, text);
 });
 
+test('swapped_pair: 번호를 이름보다 먼저 적어 부모와 아이의 번호가 바뀌어 읽힌 글은 넣지 않고 한 사람씩 붙이라고 말해요', () => {
+  const twin = '두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요';
+  for (const [text, kind] of [
+    ['주민등록번호 800101-2234567\nHP 010-3333-4444\n대리인 고은\n주민번호 200101-4234567\n전화번호 010-1111-2222\n학생 김새봄', '미성년자'],
+    ['연락처 010-3333-4444\n주민등록번호 800101-2234567\n모 이준\n생년월일 200101-4234567\n이름 박찬', '미성년자'],
+    ['번호 : 010-3333-4444  생년월일 : 800101-2234567  학부모 남궁민  HP : 010-1111-2222  주민번호 : 200101-4234567  고객명 : 최하나', '개인'],
+  ]) {
+    const f = form({ kind }).paste(text);
+    assert.deepEqual([f.cells.phone, f.cells.rrn, f.cells.agent_phone, f.cells.agent_rrn], [undefined, undefined, undefined, undefined], text);
+    assert.deepEqual(f.lines, [twin], text);
+  }
+  // 어른 손님의 글에 아이의 번호가 같이 있어도 부모라는 말이 없으면 손님의 것이에요
+  assert.equal(form().paste('이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678\n결합가족 김새봄 200101-4234567').cells.rrn, '900101-1234567');
+  // 바르게 읽은 글은 그대로예요
+  const ok = form({ kind: '미성년자' }).paste('이름: 김새봄\n주민번호: 200101-4234567\n연락처: 010-1111-2222\n엄마 이가온\n주민번호: 800101-2234567\n연락처: 010-3333-4444').cells;
+  assert.deepEqual([ok.rrn, ok.phone, ok.agent_rrn, ok.agent_phone], ['200101-4234567', '010-1111-2222', '800101-2234567', '010-3333-4444']);
+});
+
 test('pupil_adult: 구분이 개인이어도 부모와 같이 적은 아이 · 학생은 손님이고, 학부모의 번호는 손님 칸에 안 들어가요', () => {
   const kid = { name: '김새봄', phone: '010-1111-2222', rrn: '200101-4234567' };
   for (const parent of ['엄마', '학부모', '보호자']) for (const who of ['이가온', '이준']) for (const child of ['아이', '학생', '자녀']) for (const sep of [', ', '\n', '  ', ' / ']) {

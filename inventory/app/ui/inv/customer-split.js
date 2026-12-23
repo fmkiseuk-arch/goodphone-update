@@ -710,6 +710,10 @@ function readCustomer(text, at, now) {
   const chief = new RegExp(`대표(?:자|이사)?님?(?:\\s?(?:성함|성명|이름|명))?[^가-힣\\d]{0,9}${quote(values.agent || '-')}|${quote(values.agent || '-')}[^\\S\\n]{0,3}\\(\\s?대표`).test(plain);
   const rel = kind === '법인' && values.agent !== undefined && values.agent_rel === undefined && (boss || chief) ? '대표' : '';
   if (rel) rest = rest.filter(line => !/^\(?대표(?:자|이사)?님?\)?$/.test(bare(line)));
+  // 부모와 아이를 같이 적었는데 손님의 주민번호가 어른의 것이면, 번호를 이름보다 먼저 적은 글이라 두 사람의 것이 바뀌어 읽혔어요
+  if (kind !== '법인' && !corp.length && grown(values.rrn, today) && (values.agent !== undefined || PARENT.test(plain)) && (plain.match(new RegExp(ID13, 'g')) || []).some(rrn => young(rrn, today))) {
+    return { values: {}, lost: [], rest: [], missing: new Set(), note, boss: false, rel: '', sign: '', twin: true };
+  }
   // 구분이 '개인'은 아닌 뚜렷한 증거: 법인번호가 있고 손님의 주민번호는 없거나, 어린 손님에게 대리인이 있어요
   let sign = '';
   if (kind === '개인' && corp.length) sign = values.rrn === undefined && corp.some(number => CORP_HEAD.test(number)) ? '법인' : '';
