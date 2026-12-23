@@ -205,7 +205,8 @@ function byHead(rows, head, unit) {
       if (!cells[cost]) return { why: NO_WON };
       if (full) return { why: `입고가 칸이 여러 개라(${head.cells[cost]} · ${full}) 넣지 않았어요. 하나만 남기고 붙여 주세요` };
       // 비고 칸의 'VAT별도'와 부가세 칸의 '별도' · 'X' · '아니오'는 그 폰의 입고가 이야기예요
-      const less = cells.some((c, i) => taxOut(c) || (taxes[i] && !WON_CELL.test(c) && (LESS.test(c) || taxOut(`부가세 포함 ${c}`))));
+      const less = cells.some((c, i) => taxOut(c) || (LESS.test(c) && (head.cells[i] || '').match(VAT))
+        || (taxes[i] && !WON_CELL.test(c) && taxOut(`부가세 포함 ${c.replace(/^포함/, '')}`)));
       return less ? { why: LESS_WON } : put(cells[no], cells[cost], unit);
     }),
   };
