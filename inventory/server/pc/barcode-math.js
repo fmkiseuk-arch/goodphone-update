@@ -226,6 +226,8 @@ const DENSE = 0.12;
 const SAME_WAY = 6;
 /** 라벨만 가를 때는 가장 뚜렷한 칸(막대 한가운데)과 이만큼 안에서 같은 쪽을 봐야 해요. */
 const SAME_LABEL = 2.5;
+/** 사진에서 가장 뚜렷한 칸에 이만큼도 못 미치면 라벨이 아니에요. 재 보니 상자 모서리의 가는 선은 0.16을 안 넘고, 라벨은 흐려도 0.4를 넘어요. */
+const FAINT = 0.25;
 /** 바코드 사이 빈 줄을 건너뛰어 잇는 칸 수. */
 const REACH = 2;
 const CELLS_MIN = 4;
@@ -347,12 +349,14 @@ export function spotsOf(img, cross = true, { nx, ny, cells } = cellsOf(img)) {
     return apart(p.way, q.way, round) < (cross ? SAME_WAY : SAME_LABEL) && (round === 180 || (p.dense && q.dense));
   };
   // 라벨과 종이의 경계에 있는 칸은 두 기울기의 가운데로 재져요. 이웃끼리만 견주면 그런 칸을 거쳐 조금씩 다 이어져요.
+  const clear = k => ways[k]?.clear ?? 0;
   const order = [...ways.keys()];
-  if (!cross) order.sort((p, q) => (ways[q]?.clear ?? 0) - (ways[p]?.clear ?? 0));
+  if (!cross) order.sort((p, q) => clear(q) - clear(p));
+  const least = cross ? 0 : FAINT * clear(order[0]);
   const out = [];
   for (const first of order) {
     const top = ways[first];
-    if (!top) continue;
+    if (!top || clear(first) < least) continue;
     const found = [{ k: first, one: top }];
     ways[first] = null;
     for (const { k, one } of found) {

@@ -290,6 +290,16 @@ test('세워 볼 자리: 이미 2배로 본 작은 사진의 곧은 라벨은 �
   assert.equal(M.tiltViews(large).length, 1);
 });
 
+test('세워 볼 자리: 책상 위 라벨 하나는 한 번만 세워 봐요(상자 모서리의 가는 선까지 따로 보면 느려지기만 해요)', () => {
+  for (const [desk, deg] of [[150, 6], [60, -11]]) {
+    const img = D.paper(1600, 1300, desk);
+    const marks = labelOn(img, 800, 650, deg, 3);
+    const views = M.tiltViews(M.evenLight(D.noise(D.blur(img, 0.8), 4)));
+    assert.equal(views.length, 1, `책상 밝기 ${desk}`);
+    for (const { raw, quad: at } of marks) assert.ok(holds(views[0], at), raw);
+  }
+});
+
 test('세워 볼 자리: 가까이 찍은 큰 라벨의 긴 바코드도 잘리지 않고 한 자리에 통째로 들어요', () => {
   for (const unit of [5, 7, 9, 12, 15]) {
     const img = D.paper(4000, 3000);
