@@ -6,9 +6,14 @@ import { h, clear, toast, askYes } from './dom.js';
 import { fmtWon, parseMoney, modelText, carrierText, costAskText, pasteAskText } from './logic.js';
 import { mergeCostGroups, lostZero, costChanged, costDoneText } from './intake-extra.js';
 import { badTexts, costPlan, isOneCell, pasteInto, zeroFilled } from './cost-paste.js';
+import { isGuest, stayText } from './paste-everywhere.js';
 
 /** 무리의 묶음 링크는 5개까지 보여요. */
 const LINKS = 5;
+
+/** 넣을 줄이 하나도 없는 손님 글인지: 붙여넣기 칸에도 서버에도 안 보내고 말만 해요. 손님 칸이 같이 있는 입고가 표는 번호와 입고가만 보내요. */
+const onlyGuest = said => isGuest(said) && !costPlan(said).text.trim();
+const GUEST_SAID = stayText('guest', '');
 
 /** 붙인 글을 붙여넣기 칸의 from~to 자리에 넣고 바로 미리 보여요. */
 function addPaste(box, from, to, said) {
@@ -22,6 +27,10 @@ function addPaste(box, from, to, said) {
 export function costHand(said) {
   const box = document.getElementById('cost-paste');
   if (!box) return false;
+  if (onlyGuest(said)) {
+    toast(GUEST_SAID);
+    return true;
+  }
   addPaste(box, box.value.length, box.value.length, said);
   box.focus();
   box.scrollIntoView(); // 미리 본 것이 칸 아래에 나와요
@@ -146,6 +155,11 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
   });
   text.addEventListener('paste', ev => {
     const said = ev.clipboardData ? ev.clipboardData.getData('text/plain') : '';
+    if (onlyGuest(said)) {
+      ev.preventDefault();
+      toast(GUEST_SAID);
+      return;
+    }
     if (isOneCell(said)) return; // 브라우저가 커서 자리에 넣어요
     ev.preventDefault();
     addPaste(text, text.selectionStart, text.selectionEnd, said);
@@ -216,6 +230,10 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
     applied = false;
     turn += 1;
     const mine = turn;
+    if (onlyGuest(text.value)) {
+      result.append(h('p', { class: 'error' }, GUEST_SAID));
+      return;
+    }
     let plan = { ...costPlan(text.value), short: [] };
     try {
       let a = await send(plan, false);

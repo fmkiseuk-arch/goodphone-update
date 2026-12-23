@@ -367,12 +367,17 @@ const NO_HEAD = '입고가인지 출고가인지 알 수 없어서 넣지 않았
 const TWO_NO = '번호가 여러 개로 보여서 넣지 않았어요. 머리줄(일련번호 · 입고가)까지 같이 복사해 붙여 주세요';
 const ASIDE = "괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요";
 const LESS = "'부가세 별도' 같은 말이 있어서 입고가인지 알 수 없어요. 입고가가 맞으면 그 말을 빼고 붙여 주세요";
+const NOT_WON = '입고가가 숫자가 아니에요';
+const TOO_MUCH = '입고가가 너무 커요';
 
-test('원가 붙여넣기: 번호와 입고가 두 칸은 지금처럼 읽고, 못 읽는 것은 서버가 까닭을 말하게 그대로 보내요', () => {
+test('원가 붙여넣기: 번호와 입고가로 읽은 줄만 서버로 보내고, 못 읽은 줄은 여기서 까닭을 말해요', () => {
   assert.deepEqual(costPlan(`1234567\t1,250,000 원\r\n\r\n일련번호\t입고가\n${APPLE} 900000\n 0000-002 \t ₩ 1 000 원\nT101\t0`), {
     text: `1234567\t1250000\n\n\n${APPLE}\t900000\n0000-002\t1000\nT101\t0`, bad: [],
   });
-  for (const line of ['T101\t없음', '101\t300000', APPLE, '1234567\t999999999999', 'T101\t-1000']) assert.deepEqual(costPlan(line), { text: line, bad: [] }, line);
+  for (const line of ['T101\t300000', '101\t300000', '12345\t300000', '1234567\t100000000']) assert.deepEqual(costPlan(line), { text: line, bad: [] }, line);
+  for (const [line, why] of [['T101\t없음', NOT_WON], ['T101\t-1000', NOT_WON], [`${APPLE}\tabc`, NOT_WON], ['1234567\t100000001', TOO_MUCH], ['1234567\t999999999999', TOO_MUCH], [APPLE, '입고가가 없어요'], ['12345', '입고가가 없어요'], ['T101', '입고가가 없어요'], ['감사합니다', '번호가 없어요'], ['오늘 넣어 주세요', '번호가 없어요']]) {
+    assert.deepEqual(costPlan(line), { text: '', bad: [{ line: 1, why }] }, line);
+  }
   assert.deepEqual(costPlan(''), { text: '', bad: [] });
 });
 
@@ -391,8 +396,8 @@ test('원가 붙여넣기: 시트의 줄을 통째로 붙여도 머리줄을 보
     '12/01\t가상거래처\tSM-S942N_256G\t블랙\t1234567\t1353000\t900000\t급함', '\t\t\t\t\t\t\t',
     '12/02\t가상거래처\tSM-S942N_256G\t블랙\t7654321\t1353000\t\t', '합계\t\t\t\t\t2,903,000\t2,150,000\t',
   ].join('\n')), {
-    text: `12월\t입고\n\n${APPLE}\t1250000\n1234567\t900000\n\n\n`,
-    bad: [{ line: 6, why: '입고가가 없어요' }, { line: 7, why: '번호가 없어요' }],
+    text: `\n\n${APPLE}\t1250000\n1234567\t900000\n\n\n`,
+    bad: [{ line: 1, why: '번호가 없어요' }, { line: 6, why: '입고가가 없어요' }, { line: 7, why: '번호가 없어요' }],
   });
 });
 
@@ -502,10 +507,14 @@ test('원가 붙여넣기: 앞 칸의 순번 · 용량 · 날짜를 입고가로
     [`128\t${APPLE2}`, small(128)], ['256\t1234567', small(256)], [`5,000\t${APPLE2}`, small('5,000')],
     [`20261223\t${APPLE2}`, day('20261223')], [`${APPLE2}\t20261223`, day('20261223')], [`${APPLE2}\t261223`, day('261223')],
     // 번호 같은 일곱 자리가 둘이거나 둘 다 금액 같으면 어느 쪽인지 몰라요
-    [`${APPLE2}\t1234567`, TWO_NO], ['1234567\t7654321', TWO_NO], ['300000\t1250000', WHICH], ['12345\t67890', WHICH], [`12345\t${APPLE2}`, WHICH],
+    [`${APPLE2}\t7654321`, TWO_NO], ['T101\t1136364', TWO_NO], ['1136364\tGPTEST0001', TWO_NO], ['1234567\t7654321', WHICH], ['1234567\t1136364', WHICH], ['300000\t1250000', WHICH], ['12345\t67890', WHICH], [`12345\t${APPLE2}`, WHICH],
     ['1,250,000\t1,550,000', '번호가 없어요'], ['합계\t2,500,000', '번호가 없어요'],
   ]) assert.deepEqual(took(text), [{}, [[1, why]]], text);
   assert.deepEqual(took(`5,000원\t${APPLE2}`), [{ [APPLE2]: 5000 }, []], '원이라고 적었으면 금액이에요');
+});
+
+test('원가 붙여넣기: 확실한 번호(글자가 섞였거나 0으로 시작해요) 뒤의 일곱 자리는 부가세를 뺀 금액이에요', () => {
+  assert.deepEqual(took(`${APPLE2}\t1136364\n0001026\t1045455\n${APPLE} 1136364`), [{ [APPLE2]: 1136364, '0001026': 1045455, [APPLE]: 1136364 }, []]);
 });
 
 test('원가 붙여넣기: 입고가가 먼저인 갤럭시 줄(쉼표 없이)도 읽어요. 끝이 00인 번호는 다른 줄을 보고 알아요', () => {
@@ -589,6 +598,52 @@ test('원가 붙여넣기: 문장의 금액이 둘이거나 바뀐다는 말이 
     [`${N} 입고가 125`, '입고가로 보기에는 너무 작아요(125원). 125만처럼 단위까지 적어 붙여 주세요'], [`${N} 입고가 미정`, '입고가가 없어요'], [`${N}\t입고가\t\t1550000`, NO_HEAD], [`${N} 총 입고가 250만`, NO_HEAD],
     [`${N} 입고 가능 125만`, NO_HEAD],
   ]) assert.deepEqual(took(line), [{}, [[1, why]]], line);
+});
+
+test('원가 붙여넣기: 만 뒤에 띄어 쓴 나머지 금액을 말없이 빼지 않아요. 문장도 표의 칸도 같아요. 용량 · 날짜 · 대수 · 세대는 금액이 아니에요', () => {
+  const N = 'GPTEST0009';
+  for (const said of ['125만 7300', '95만 8000', '95만 8500', '125만 7,300', '125만 5백원', '125만 5백', '125만 5천 300원', '125만 5천 300', '125만 5천 3백원', '1,250천 500', '125만원 5천원', '125만원 300원']) {
+    for (const text of [`${N} 입고가 ${said}`, `${N} 입고가 ${said} 자급제`, `입고가는 ${said}입니다 ${N}`, `아이폰17\t${N}\t입고가 ${said}`, `${N}\t${said}`, `일련번호\t입고가\n${N}\t${said}`]) {
+      assert.deepEqual(took(text), [{}, [[text.split('\n').length, unread(said)]]], text);
+    }
+  }
+  assert.deepEqual(took(`${N} 입고가 125만 오천원`), [{}, [[1, unread('125만 오천원')]]]);
+  for (const said of ['256', '256 블랙', '512GB', '1024', '12/23', '12.23', '12월 23일', '261223', '20261223', '2026-12-23', '3대', '3 대', '17 프로 256', '17 256', '17프로', 'S26 256', '010-1234-5678', '5G', '천안점']) {
+    assert.deepEqual(took(`${N} 입고가 125만 ${said}`), [{ [N]: 1250000 }, []], said);
+  }
+  assert.deepEqual(took(`${N} 입고가 125만원 17 블랙`), [{ [N]: 1250000 }, []], '원으로 끝난 금액 뒤의 숫자는 따로예요');
+});
+
+test("원가 붙여넣기: '최종입고가'처럼 말이 더 붙은 입고가 칸이 또 있으면 어느 것이 맞는지 몰라서 넣지 않아요", () => {
+  const read = head => took(`${head}\n${head.split('\t').map((_, i) => (i ? 1250000 + i * 10000 : APPLE2)).join('\t')}`);
+  for (const head of ['입고가\t최종입고가', '최종 입고가(원)\t입고가', '입고가\t실입고가', '입고가\t변경 입고가', '입고가\t할인후입고가', '입고가\t입고가 변경', '입고가\t입고가2', '매입가\t최종매입가', '단가\t실입고단가']) {
+    const why = `입고가 칸이 여러 개라(${head.replace('\t', ' · ')}) 넣지 않았어요. 하나만 남기고 붙여 주세요`;
+    assert.deepEqual(read(`일련번호\t${head}`), [{}, [[2, why]]], head);
+  }
+  assert.deepEqual(took(`일련번호\t입고가\t할인\t최종입고가\n${APPLE2}\t1300000\t50000\t1250000`)[0], {});
+  for (const head of ['출고가', '출고단가', '원가', '입고일', '입고처', '입고가 합계']) assert.deepEqual(read(`일련번호\t입고가\t${head}`), [{ [APPLE2]: 1260000 }, []], head);
+});
+
+test('원가 붙여넣기: 손님의 이름 · 주민번호 · 전화 · 주소는 어떻게 붙여도 서버로 보낼 글에 안 들어가요', () => {
+  const RRN = '900101-1234567', TEL = '010-1234-5678', HOME = '서울시 가상구 가상로 12';
+  for (const text of [
+    `이름: 김가상\n주민번호: ${RRN}\n연락처: ${TEL}\n기종: S26 256 블랙 0000001`, `김가상 ${RRN} ${TEL}`, `김가상\t${RRN}\t${TEL}\t${HOME}`, `김가상\t${RRN}`, `김가상\t${TEL}`, `이름\t김가상`, HOME, RRN, TEL,
+    `${RRN}\t1250000`, `${TEL}\t1250000`, '9001011234567\t1250000', '01012345678\t1250000', `1234567\t${RRN}`, '1234567\t9001011234567', `1234567\t${TEL}`, '1234567\t01012345678', `${APPLE2}\t김가상`,
+    `이름\t일련번호\t입고가\n김가상\t${TEL}\t1250000`, `번호\t입고가\n${TEL}\t1250000`, `일련번호\t입고가\n${RRN}\t1250000\n1234567\t${TEL}`, `일련번호\t입고가\n김가상 1990\t1250000`,
+  ]) {
+    const { text: sent, bad } = costPlan(text);
+    assert.equal(sent.trim(), '', JSON.stringify(text));
+    assert.ok(bad.length, `말이 없어요: ${JSON.stringify(text)}`);
+  }
+  assert.deepEqual(costPlan(`${TEL}\t1250000`).bad, [{ line: 1, why: '일련번호가 아니에요. 일련번호와 입고가를 붙여 주세요' }]);
+  // 손님 칸이 같이 있는 입고가 표는 번호와 입고가만 가요
+  assert.deepEqual(costPlan(`손님\t연락처\t일련번호\t입고가\n김가상\t${TEL}\t${APPLE2}\t1250000`), { text: `\n${APPLE2}\t1250000`, bad: [] });
+});
+
+test('원가 붙여넣기: 까닭 글의 조사가 칸 이름에 맞아요', () => {
+  for (const [name, said] of [['입고금액', '입고금액이'], ['단가', '단가가'], ['매입가(원)', '매입가(원)가']]) {
+    assert.deepEqual(took(`일련번호\t${name}\t부가세\n${APPLE2}\t1136364\t113636`), [{}, [[2, `부가세 칸이 따로 있어서 ${said} 입고가인지 알 수 없어요. 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요`]]]);
+  }
 });
 
 test("원가 붙여넣기: '위와 같음' 따옴표 칸이 있어도 폰이 말없이 빠지지 않아요", () => {
@@ -2050,6 +2105,48 @@ test('[원가 대기] 붙여넣기: 머리줄을 손으로 적고 그 아래에 
   await page.write(costBox(), '입고가\t일련번호\n');
   await page.paste(`1250000\t${APPLE}\n900000\t1234567`);
   assert.equal(previews().at(-1).trim(), `${APPLE}\t1250000\n1234567\t900000`);
+});
+
+test('[원가 대기] 붙여넣기: 넣을 줄이 하나도 없는 손님 글은 칸에도 서버에도 안 보내고 손님 글이라고 말해요', async () => {
+  const told = '손님 정보가 든 글이에요. 접수의 손님 칸에 붙여 주세요';
+  const clean = () => { for (const said of ['900101', '1234-5678', '김가상']) assert.ok(!JSON.stringify(page.calls).includes(said), JSON.stringify(page.posts())); };
+  for (const text of [
+    '이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678\n기종: S26 256 블랙 0000001', '김가상 900101-1234567 010-1234-5678 서울시 가상구 가상로 12\nS26 256 블랙 0000001 870,000',
+    '김가상\t900101-1234567\t010-1234-5678\tS26 256 블랙\t0000001\t870,000',
+  ]) {
+    for (const where of ['칸 밖', '칸 안']) {
+      await enter('office', '#cost', []);
+      more['POST /cost-wait/paste'] = answerPaste;
+      if (where === '칸 안') costBox().focus();
+      await page.paste(text, where === '칸 밖' ? away() : costBox());
+      assert.deepEqual([page.hash(), costBox().value, page.posts(), tellings()], ['#cost', '', [], [told]], `${where} ${text}`);
+      clean();
+    }
+  }
+  // 칸 안에는 일련번호가 없는 글이나 주민번호 하나를 붙여도 같아요. 앞에 붙인 것은 그대로예요
+  await enter('office', '#cost', []);
+  more['POST /cost-wait/paste'] = answerPaste;
+  await page.paste(`${APPLE}\t1250000`, away());
+  page.calls.length = 0;
+  for (const text of ['김가상 900101-1234567 010-1234-5678', '900101-1234567']) await page.paste(text, costBox());
+  assert.deepEqual([costBox().value, page.posts(), page.$$('.paste-result td').length], [`${APPLE}\t1250000\n`, [], 3]);
+  // 끌어다 놓거나 손으로 적은 글을 [미리 보기]로 봐도 같아요
+  await page.write(costBox(), '이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678');
+  await page.click(page.button('미리 보기'));
+  assert.deepEqual([page.posts(), page.text('.paste-result')], [[], told]);
+  clean();
+});
+
+test('[원가 대기] 붙여넣기: 손님 칸이 같이 있는 입고가 표는 번호와 입고가만 보내요. 못 읽은 줄의 까닭은 화면이 말해요', async () => {
+  const sheet = `손님\t연락처\t주민번호\t일련번호\t입고가\n김가상\t010-1234-5678\t900101-1234567\t${APPLE}\t1250000\n이시험\t010-9876-5432\t910101-2234567\t1234567\t없음`;
+  for (const where of ['칸 밖', '칸 안']) {
+    await enter('office', '#cost', []);
+    more['POST /cost-wait/paste'] = answerPaste;
+    await page.paste(sheet, where === '칸 밖' ? away() : costBox());
+    assert.deepEqual(previews(), [`\n${APPLE}\t1250000\n\n`], where);
+    assert.ok(page.text('.paste-result').startsWith('맞음 1 · 이미 있음 0 · 못 찾음 0 · 못 읽음 1'), page.text('.paste-result'));
+    assert.deepEqual(page.$$('.paste-result li').map(n => n.textContent), ['3번째 줄: 입고가가 숫자가 아니에요']);
+  }
 });
 
 test('[원가 대기] 붙여넣기: 출고가를 모르는 폰의 너무 작거나 큰 입고가는 [넣기] 전에 물어요', async () => {
