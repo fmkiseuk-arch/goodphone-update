@@ -2511,6 +2511,37 @@ test('undo: 붙이기를 되돌리면 넣은 줄 · 채운 칸 · 위 칸 · 못
   assert.deepEqual(d.bad.map(x => x.text), was);
 });
 
+test('undo: 이름으로 갈래를 모르는 모델을 고정하고 다른 갈래의 번호를 잘못 붙였으면, 되돌린 뒤에는 제 번호에 붙어요', () => {
+  const id = (list, x) => (L.modelOf(list, row(list, x)) || { model: {} }).model.model_id;
+  const odd = model_id => ({ model: { model_id, model_name: `예시폰${model_id} 256G`, pet_name: null, colour: '블랙', capacity: null } });
+  const made = () => {
+    const list = L.newList();
+    L.setPin(list, odd(40));
+    const { token } = L.track(list, () => paste(list, '1234567'));
+    assert.equal(id(list, '1234567'), 40);
+    return [list, token];
+  };
+  const [list, token] = made();
+  L.undo(list, token);
+  paste(list, APPLE1);
+  look(list);
+  assert.deepEqual([id(list, APPLE1), texts(list, APPLE1)], [40, '']);
+  shoot(list, '7654321');
+  assert.equal(id(list, '7654321'), undefined, '아이폰에 붙인 모델이 갤럭시 번호에도 붙었어요');
+  // 그사이 같은 갈래의 번호에 또 붙었으면 그 갈래 그대로예요
+  const [more, first] = made();
+  shoot(more, '7654321');
+  L.undo(more, first);
+  shoot(more, APPLE1);
+  assert.deepEqual([id(more, '7654321'), id(more, APPLE1)], [40, undefined]);
+  // 그사이 다른 모델을 고정했으면 그 고정은 안 건드려요
+  const [other, old] = made();
+  L.setPin(other, odd(41), 'samsung');
+  L.undo(other, old);
+  shoot(other, APPLE1);
+  assert.equal(id(other, APPLE1), undefined);
+});
+
 test('undo: 되돌리면 찍던 차례도 돌아와서, 이어 찍는 것이 앞의 것과 짝이 돼요', () => {
   // 상품 바코드를 먼저 찍고 번호를 이어 찍다가, 엉뚱한 글을 붙였어요
   const list = L.newList();

@@ -1548,7 +1548,7 @@ const cellsOf = row => copy(Object.fromEntries(CELLS.map(k => [k, row[k] ?? null
 /** run이 목록에서 바꾼 것을 적어 둬요: {out: run이 돌려준 것, token}. undo(list, token)이 그것만 되돌려요. 바뀐 것이 없으면 token은 null이에요. */
 export function track(list, run) {
   const rows = new Map(list.rows.map(r => [r.id, cellsOf(r)]));
-  const kept = () => copy({ head: list.head, scans: list.scans, papers: list.papers });
+  const kept = () => copy({ head: list.head, scans: list.scans, papers: list.papers, pin: list.pin });
   const was = kept();
   const notes = { bad: list.bad, tips: list.tips };
   const had = new Set([list.rows, list.bad, list.tips].flat().map(x => x.id));
@@ -1557,7 +1557,7 @@ export function track(list, run) {
   const cells = list.rows.filter(r => rows.has(r.id)).map(r => [r.id, rows.get(r.id), cellsOf(r)]).filter(([, a, b]) => !same(a, b));
   const gone = Object.entries(notes).flatMap(([k, items]) => items.map((item, at) => [k, at, item]).filter(([, , item]) => !list[k].includes(item)));
   const now = kept();
-  const token = added.length || cells.length || gone.length || !same(was, now) ? { rows: [], added, cells, gone, head: [was.head, now.head], scans: [was.scans, now.scans], papers: [was.papers, now.papers] } : null;
+  const token = added.length || cells.length || gone.length || !same(was, now) ? { rows: [], added, cells, gone, head: [was.head, now.head], scans: [was.scans, now.scans], papers: [was.papers, now.papers], pin: [was.pin, now.pin] } : null;
   return { out, token };
 }
 
@@ -1569,7 +1569,7 @@ function putCells(at, was, now) {
   return keys;
 }
 
-export function undo(list, { rows, keep, added = [], cells = [], head, scans, papers, gone = [] }) {
+export function undo(list, { rows, keep, added = [], cells = [], head, scans, papers, pin, gone = [] }) {
   const mine = new Set(added);
   list.rows = list.rows.filter(r => r.send || !mine.has(r.id));
   for (const [id, was, now] of cells) {
@@ -1583,6 +1583,8 @@ export function undo(list, { rows, keep, added = [], cells = [], head, scans, pa
     const ids = new Set(papers[1].map(p => p.id));
     list.papers = [...papers[0], ...list.papers.filter(p => !ids.has(p.id))];
   }
+  // 고정한 모델의 갈래도요(pinFor가 정해요). 그 모델이 붙은 번호가 남아 있으면 그 갈래 그대로예요
+  if (pin && same(list.pin, pin[1]) && !list.rows.some(r => same(r.pin, list.pin))) [list.pin] = pin;
   for (const k of ['bad', 'tips']) list[k] = list[k].filter(x => !mine.has(x.id));
   for (const [k, at, item] of gone) if (!list[k].some(x => x.id === item.id)) list[k].splice(at, 0, item);
   for (const { at, row } of rows) {
