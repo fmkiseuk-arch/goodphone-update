@@ -1845,6 +1845,20 @@ test('shops: 한 줄에 매장이 둘이면 매장은 비워 두고, 말없이 �
   assert.deepEqual(into(`가상1호점 1대 + 가상2호점 1대\n가상1호점\nUIP17PR-256 실버 ${APPLE1}\n가상2호점\nUIP17PR-256 실버 ${APPLE2}`), [[], [], [1, 2]]);
 });
 
+test('unplaced: 글에 적은 매장이 어느 폰의 것인지 모르면, 말없이 기본 매장으로 넣지 않고 노란 글로 말해요', () => {
+  const into = (text, env = ENV) => {
+    const list = L.newList();
+    L.defaults(list, env);
+    const out = L.addRead(list, readStock(text, { ...OPT, places: env.places.map(p => p.name) }), 'paste', env);
+    return [L.tipsOf(list, env).map(t => t.text), out.warn, list.rows.map(r => L.placeOf(list, r, env))];
+  };
+  const phones = `UIP17PR-256 실버\n${APPLE1}\n${APPLE2}`, said = "글에 매장 '가상2호점'이 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 매장을 확인해 주세요";
+  for (const line of ['가상2호점 사장님 물건 보냅니다', '가상2호점 \u2192 가상거래처']) for (const env of [ENV, STAFF]) assert.deepEqual(into(`${line}\n${phones}`, env), [[said], [said], [1, 1]], line);
+  // 폰이 들어가는 매장이면 말할 것이 없어요. 받침이 없는 이름은 '가'예요
+  assert.deepEqual(into(`가상1호점 사장님 물건 보냅니다\n${phones}`), [[], [], [1, 1]]);
+  assert.deepEqual(into(`가상나루 사장님 물건 보냅니다\n${phones}`, { ...ENV, places: [...ENV.places, { place_id: 3, name: '가상나루' }] })[0], ["글에 매장 '가상나루'가 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 매장을 확인해 주세요"]);
+});
+
 test("place: 매장 칸이나 줄에 '점 · 지점 · 매장'을 붙이거나 빼고 적어도 하나에만 맞으면 그 매장이고, 둘에 맞으면 비워 두고 말해요", () => {
   const into = (text, env = ENV) => {
     const list = L.newList(), opt = { ...OPT, places: env.places.map(p => p.name) };
@@ -4217,8 +4231,11 @@ test('supplier: 목록에 없는 거래처가 폰들 사이의 제목 줄에 적
   const two = line => read(`가상거래처\n${phone(APPLE1)}\n\n${line}\n${phone(APPLE2)}`);
   const told = (name, ids = [1, 1]) => [ids, [`글에 적힌 '${name}'은(는) 거래처 목록에 없어요. 그 아래 폰은 가상거래처 것으로 읽었어요. 다르면 빼고 따로 붙여 주세요`], [`거래처 '${name}'은(는) 목록에 없어요`]];
   for (const line of ['누리통신', '[누리통신]', '<누리통신>', '★누리통신★', '----누리통신----', '2. 누리통신', '(주)누리통신', '누리 통신', '누리통신 2대', '누리통신 입고', '누리통신 물건입니다', '누리통신꺼', '누리통신입니다', '누리통신 박과장님', '누리통신 12/23',
-    '거래처 누리통신', '누리통신 SKT 2대', '누리통신 가상2호점', '누리통신\t\t', '[김시험] [오후 3:12] 누리통신']) assert.deepEqual(two(line), told('누리통신'), line);
+    '거래처 누리통신', '누리통신 SKT 2대', '누리통신\t\t', '[김시험] [오후 3:12] 누리통신']) assert.deepEqual(two(line), told('누리통신'), line);
   for (const name of ['누리텔레콤', '누리모바일', '누리유통', '누리상사', '누리상회', '누리네트웍스', '누리샵', '라온', '새벽']) assert.deepEqual(two(name), told(name), name);
+  // 매장까지 적은 줄이면, 그 매장이 어느 폰의 것인지 모른다는 말도 해요
+  const [ids, tips, warn] = told('누리통신'), shop = "글에 매장 '가상2호점'이 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 매장을 확인해 주세요";
+  assert.deepEqual(two('누리통신 가상2호점'), [ids, [shop, ...tips], [shop, ...warn]]);
 
   // 앞말이 매장 이름과 같아도 '통신 · 유통'까지가 거래처 이름이에요. 매장 이름을 다 적었으면(본점 모바일) 거래처가 아니에요
   for (const places of [['본점', '누리점'], ['본점', '누리']]) for (const name of ['누리 통신', '누리 유통 2대', '[누리 통신]', '누리 모바일 물건입니다']) assert.deepEqual(read(`가상거래처\n${phone(APPLE1)}\n${name}\n${phone(APPLE2)}`, places), told(name.match(/누리 (?:통신|유통|모바일)/)[0].replace(' ', '')), `${places} ${name}`);

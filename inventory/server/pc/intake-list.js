@@ -1222,6 +1222,7 @@ const tell = (list, where, item) => {
 
 /** 알려 줄 글 하나. file은 그 글이 말하는 파일의 이름이에요. stay: 앞의 것을 넣은 뒤에도 남겨 둘 때 짧게 한 말(안 들어간 것이 있어요). */
 export const addTip = (list, text, file, stay) => tell(list, 'tips', { text, file, stay });
+const endsShut = s => /[가-힣]$/.test(s) && (s.charCodeAt(s.length - 1) - 0xAC00) % 28 > 0; // 받침으로 끝나는지
 const placeText = (said, to) => `글에 적힌 매장: ${said}. ${to ? `${to}(으)로` : '오늘 근무 매장으로'} 넣어요`;
 /** 보일 알림들. 글에 적힌 매장(place)의 말은 직원이 매장을 바꾸면 따라 바뀌고, 그 매장으로 바꿨으면 없어져요. 거래처를 확인하라는 말(who)은 고르면 없어져요. */
 export function tipsOf(list, env) {
@@ -1274,6 +1275,13 @@ export function addRead(list, read, via, env) {
       tell(list, 'tips', { text: `글에 적힌 매장이 목록에 없어요: ${p}` });
       warn.push(`매장이 목록에 없어요: ${p}`);
     }
+  }
+  // 매장을 비운 폰은 기본 매장으로 가요. 그 매장이 아닌 매장이 글에 적혀 있으면 말없이 넣지 않아요
+  const ids = [placeOf(list, {}, env), ...places.map(p => placeIn(env, p))], stray = (read.unplaced || []).filter(p => !ids.includes(placeIn(env, p)));
+  if (stray.length) {
+    const text = `글에 매장 '${stray.join(' · ')}'${endsShut(stray[stray.length - 1]) ? '이' : '가'} 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 매장을 확인해 주세요`;
+    tell(list, 'tips', { text });
+    warn.push(text);
   }
   const left = Object.fromEntries(opens(list, env));
   const followed = Object.fromEntries(open.map(([field, ids]) => [field, ids.filter(id => !left[field].includes(id) && !told(field).has(keyOf(byId(list, id))))]));

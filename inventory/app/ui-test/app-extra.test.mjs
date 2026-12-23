@@ -1126,6 +1126,13 @@ test('pastePlan: 한 줄에 매장이 둘이면, 매장이 따로 안 적힌 폰
   assert.deepEqual([warns('본점/창동\n본점\n1234567'), warns('본점/창동\n1234567 본점\n7654321', { phones: had })], [[], []]);
 });
 
+test('pastePlan: 글에 적은 매장이 어느 폰의 것인지 모르면 말해요. 지금 들어갈 위치면 말하지 않아요', () => {
+  const warns = (text, d = {}) => plan(text, emptyDraft({ supplier_id: 5, declared_count: 9, ...d }), { here: 1 }).warns;
+  assert.deepEqual(warns('창동점 사장님 물건 보냅니다\n1234567\n7654321'), ["글에 매장 '창동'이 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 위치를 확인해 주세요"]);
+  const had = [{ phone: { brand: '갤럭시', number: '7654321', source: '자동' }, carrier: 'KT' }];
+  assert.deepEqual([warns('본점 사장님 물건 보냅니다\n1234567'), warns('창동점 사장님 물건 보냅니다\n1234567 본점\n7654321', { phones: had })], [[], []]);
+});
+
 test('applyPaste · undoPaste: 넣은 만큼만 되돌리고, 그 뒤에 찍은 폰 · 고친 칸은 그대로예요', () => {
   const d = emptyDraft({ created_at: 5 });
   const p = plan('가상부가1 SM-S942N_256G 블랙\n1234567\n7654321\n송장 1234-5678-9012', d);

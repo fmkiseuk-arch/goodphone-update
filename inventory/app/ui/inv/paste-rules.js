@@ -97,7 +97,8 @@ function oldInfos(marks, skipped, all) {
 }
 
 /** 이름 뒤의 '였어요'/'이었어요'. */
-const was = (word) => ((word.charCodeAt(word.length - 1) - 0xac00) % 28 > 0 && /[가-힣]$/.test(word) ? '이었어요' : '였어요');
+const endsShut = (word) => (word.charCodeAt(word.length - 1) - 0xac00) % 28 > 0 && /[가-힣]$/.test(word); // 받침으로 끝나는지
+const was = (word) => (endsShut(word) ? '이었어요' : '였어요');
 
 // ---- 통신사(PA-통신사) ----
 
@@ -741,6 +742,9 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   if (place) warns.push(place);
   const shops = put.some((r) => !squeeze(r.place)) ? read.shops : [];
   if (shops.length) warns.push(`매장이 ${shops.length > 2 ? '여럿' : '둘'} 적혀 있어요: ${shops.join(' · ')}. 위치를 확인하고, 나눠 갈 폰은 따로 붙여 주세요`);
+  // 매장을 비운 폰은 지금 위치로 가요. 그 위치가 아닌 매장이 글에 적혀 있으면 말해요
+  const at = (((lists && lists.places) || []).find((p) => p.place_id === here) || {}).name, stray = put.some((r) => !squeeze(r.place)) ? read.unplaced.filter((n) => squeeze(n) !== squeeze(at)) : [];
+  if (stray.length) warns.push(`글에 매장 '${stray.join(' · ')}'${endsShut(stray[stray.length - 1]) ? '이' : '가'} 적혀 있는데 어느 폰의 매장인지 몰라서 안 넣었어요. 위치를 확인해 주세요`);
   if (put.some((r) => r.cost != null)) infos.push('입고가는 개통실이 PC에서 넣어요. 빼고 읽었어요');
   const { texts, guest, price, asks } = cleanTexts(put, lines);
   if (guest || odd || old.guest) infos.push('손님 정보로 보이는 글은 빼고 넣어요');
