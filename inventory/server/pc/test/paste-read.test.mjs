@@ -4215,6 +4215,17 @@ test('S52 비고에 줄여 적은 원가(원가 95 · 단가 117 · 원가 백�
   }
 });
 
+test('noteCell: 표의 비고 칸에서 온 비고에만 표가 붙어요. 줄에 덧붙인 말과 빈 비고 칸에는 이 칸이 없어요', () => {
+  const rows = text => P.readStock(text).rows.map(r => [r.number, r.note, r.noteCell]);
+  assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t박스 찌그러짐\nUIP17PR-256 실버\tGPTEST0002\t\nUIP17PR-256 실버\tGPTEST0003\t-'),
+    [['GPTEST0001', '박스 찌그러짐', true], ['GPTEST0002', '', undefined], ['GPTEST0003', '', undefined]]);
+  assert.deepEqual(rows('모델명,일련번호,메모\nUIP17PR-256 실버,GPTEST0001,박스 교체함'), [['GPTEST0001', '박스 교체함', true]]);
+  assert.deepEqual(rows('UIP17PR-256 실버 GPTEST0001 박스 찌그러짐'), [['GPTEST0001', '박스 찌그러짐', undefined]]);
+  // 같은 번호가 표에 두 번이면 먼저 적힌 비고이고, 비어 있던 것은 뒤의 것이에요
+  assert.deepEqual(rows('모델명\t일련번호\t비고\nUIP17PR-256 실버\tGPTEST0001\t\nUIP17PR-256 실버\tGPTEST0001\t박스 교체함'), [['GPTEST0001', '박스 교체함', true]]);
+  assert.ok(!('noteCell' in P.readStock('UIP17PR-256 실버 GPTEST0001 급함').rows[0]));
+});
+
 test('huesIn: 비고 · 모델 글에서 색을 적힌 그대로 골라요. 두 낱말인 색은 하나예요', () => {
   for (const [text, hues, rest] of [
     ['딥블루', ['딥블루'], []], ['실버 딥 블루 번', ['실버', '딥 블루'], ['번']], ['코스믹 오렌지 아님', ['코스믹 오렌지'], ['아님']], ['메탈릭실버', ['메탈릭실버'], []], ['deep blue', ['deep blue'], []],

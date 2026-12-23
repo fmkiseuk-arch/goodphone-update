@@ -438,6 +438,40 @@ test('fill: 모델이 다르게 적힌 글의 입고가는 그 모델의 값이�
   assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', 1170000], '']);
 });
 
+test('fill: 비고만 고쳐 보낸 표도 다르다고 말하고, 누르면 비고만 바뀌어요. 카톡 줄에 덧붙인 말은 다르다고 하지 않아요', () => {
+  const table = note => `모델명\t일련번호\t통신사\t비고\nUIP17PR-256 실버\t${APPLE1}\tKT\t${note}`;
+  const go = (how, ...all) => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    for (const t of all) { L.addRead(list, L.readLong(t, OPT), 'paste', ENV); look(list, how); }
+    return list;
+  };
+  const list = go(hued, table('박스 찌그러짐'), table('박스 교체함'));
+  const now = () => { const { note, look: seen } = row(list, APPLE1); return [note, seen, L.changedText(list)]; };
+  const asked = ['박스 찌그러짐', 'ok', `${APPLE1}이(가) 새로 붙인 글과 달라요: 비고`];
+  assert.deepEqual(now(), asked);
+  assert.match(texts(list, APPLE1), /새로 붙인 글: 비고 박스 교체함/);
+  const { token } = L.track(list, () => L.takeChanged(list));
+  assert.deepEqual(now(), ['박스 교체함', 'ok', ''], '모델까지 다시 물었어요');
+  L.undo(list, token);
+  assert.deepEqual(now(), asked);
+  // 또 고쳐 보냈으면 그것과 견줘요. 앞의 것으로 돌아왔으면 다른 것이 없어요
+  L.addRead(list, L.readLong(table('박스 찌그러짐'), OPT), 'paste', ENV);
+  assert.equal(L.changedText(list), '');
+  // 띄어쓰기만 다르거나, 비고 칸이 비었거나, 카톡 줄이 끼었으면 안 물어요
+  const chat = more => `UIP17PR-256 실버 ${APPLE1} KT ${more}`;
+  for (const all of [[table('박스 찌그러짐'), table('박스찌그러짐')], [table('박스 찌그러짐'), table('')], [table('박스 찌그러짐'), chat('급함')], [chat('급함'), table('박스 교체함')], [chat('급함'), chat('외상')]]) {
+    assert.equal(L.changedText(go(hued, ...all)), '', JSON.stringify(all));
+  }
+  // 비어 있던 비고를 표로 채운 뒤에도 견줘요
+  assert.equal(L.changedText(go(hued, table(''), table('박스 찌그러짐'), table('박스 교체함'))), asked[2]);
+  // 확인 대기의 폰: 묶음에서 적으라고 하는 비고가 옛것이면 안 돼요. 안 바꾸고 넣었으면 알림에 둘 다 남아요
+  const at = go(r => ({ ...hued(r), ...waits(11, ['model']) }), table('박스 찌그러짐'), table('박스 교체함'));
+  assert.equal(L.changedText(at), asked[2]);
+  L.putFilled(at, L.startFill(at, ENV)[0].puts, { filled: [{ unit_id: 11, model: true }], batches: ['b1'] }, ENV);
+  assert.match(at.tips[0].text, /비고\(박스 찌그러짐\): QW3RT5YU8P \/ 비고\(새로 붙인 글은 박스 교체함\): QW3RT5YU8P$/);
+});
+
 test('fill: 색만 고쳐 보낸 글은 비고가 아니라 모델이 다르다고 말하고, 새 값으로 바꾸면 줄의 글에서 색만 바뀌어요', () => {
   const start = (name = '17프로 256 실버', see = hued) => {
     const list = L.newList();
