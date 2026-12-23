@@ -3947,14 +3947,18 @@ fn phones_that_followed_a_pick_sent_back_are_told() {
         // 셋째도 둘째가 아니라 맨 앞의 폰을 따라간 것이에요
         told(&second, &[b, c]);
         told(&third, &[e]);
-        // 반려한 뒤에 다시 넣은 것은 그 폰을 따라간 것이 아니에요
+        // 그 뒤에 다시 넣은 것은 둘째를 따라간 것이라, 둘째가 따라간 폰이 없어진 것을 같이 알려요
         let again = put_by(&staff, vec![ultra_of(f, gtin)]);
-        told(&again, &[]);
+        told(&again, &[f]);
         // 고치거나, 맞다고 같은 모델을 다시 고르면 바코드가 말해 줘요
         let right = if reject_it { black } else { ultra };
         ok(&name_unit(&ts, &office, b, right, false));
         told(&second, &[]);
         told(&third, &[if reject_it { e } else { d }]);
+        match reject_it {
+            true => told(&again, &[f]),
+            false => told(&again, &[]),
+        }
     }
 
     // 맨 앞 묶음에 같은 모델의 폰이 남아 있으면 그 모델은 그대로예요
@@ -3993,6 +3997,125 @@ fn phones_that_followed_a_pick_sent_back_are_told() {
     let second = put_by(&staff, vec![ultra_of("1000046", GTIN3)]);
     send_back(&second);
     told(&first, &[]);
+}
+
+/// 앞 묶음을 반려한 뒤에 온 묶음도 같아요: [입고하기]가 그 묶음을 따라간 폰을 보고 같은 모델을 또 저절로 채워요. 그 묶음만 아무 말이 없으면
+/// 먼저 [확인]해서 틀린 모델이 바코드에 기억되고, 앞에서 알리던 폰의 표시까지 없어져요.
+#[test]
+fn phones_that_follow_a_follower_are_told() {
+    let ts = TestServer::start();
+    let ultra = seed::model(&ts, "SM-S948N_256G", "블랙", Some("256G"), None);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let later = || ts.advance(Duration::from_secs(60));
+    let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
+    // 읽은 답에 모델이 없어서 직원이 울트라를 골라 넣은 묶음
+    let pick = |number: &str, gtin: &str| {
+        let unit = boxed(number, gtin);
+        assert_eq!(found(&staff, &unit).0, None, "{number}");
+        let b = parcel(&ts, vec![chosen(unit, ultra)]);
+        ok(&put(&staff, &b));
+        later();
+        b
+    };
+    // 최근에 온 폰을 보고 울트라가 저절로 붙은 묶음
+    let follow = |number: &str, gtin: &str| {
+        let unit = boxed(number, gtin);
+        let how = found(&staff, &unit);
+        assert_eq!(how, (Some(ultra), "recent".to_string()), "{number}");
+        let b = parcel(&ts, vec![chosen(unit, ultra)]);
+        ok(&put(&staff, &b));
+        later();
+        b
+    };
+    let send_back = |b: &Value| {
+        assert_eq!(reject(&office, b).status, 200);
+        later();
+    };
+
+    let first = pick("1000001", GTIN);
+    let second = follow("1000002", GTIN);
+    send_back(&first);
+    let third = follow("1000003", GTIN);
+    let fourth = follow("1000004", GTIN);
+    told(&second, &["1000002"]);
+    told(&third, &["1000003"]);
+    told(&fourth, &["1000004"]);
+    // 둘째까지 반려해도 뒤의 묶음은 그대로 알리고, 셋째를 보고 온 다섯째도 알려요
+    send_back(&second);
+    let fifth = follow("1000005", GTIN);
+    told(&third, &["1000003"]);
+    told(&fourth, &["1000004"]);
+    told(&fifth, &["1000005"]);
+    // 사람이 보고 [확인]한 모델은 바코드가 기억해서 더 말하지 않아요
+    assert_eq!(confirm(&office, &fourth).status, 200);
+    told(&third, &[]);
+    told(&fifth, &[]);
+
+    // 기다리는 묶음이 없을 때 반려하면 다시 물어요. 사람이 다시 고른 모델과 그것을 따라간 폰은 말하지 않아요
+    send_back(&pick("1000011", GTIN2));
+    let picked = pick("1000012", GTIN2);
+    let next = follow("1000013", GTIN2);
+    told(&picked, &[]);
+    told(&next, &[]);
+    // 그 사람이 고른 것도 반려하면 그때는 알려요
+    send_back(&picked);
+    told(&next, &["1000013"]);
+
+    // 바코드에 기억한 것을 반려하며 잊었으면 기다리는 폰이 있어도 다시 물어요: 잊기 전에 온 폰은 [입고하기]가 따라가지 않아요
+    let first = pick("1000021", GTIN3);
+    ok(&name_unit(&ts, &office, "1000021", ultra, false));
+    let second = parcel(&ts, vec![boxed("1000022", GTIN3)]);
+    ok(&put(&staff, &second));
+    assert_eq!(model_of(&ts, "1000022"), Some(ultra));
+    later();
+    send_back(&first);
+    let picked = pick("1000023", GTIN3);
+    let next = follow("1000024", GTIN3);
+    told(&second, &["1000022"]);
+    told(&picked, &[]);
+    told(&next, &[]);
+}
+
+/// 거래처 글이 모델을 그대로 말하는 폰은 상자 바코드까지 찍었어도 앞의 폰을 따라간 것이 아니에요. 앞 묶음이 다른 까닭으로 반려돼도 그 폰과 그 폰을
+/// 따라간 폰은 말하지 않아요. 바코드만 있거나 글이 모자란 폰은 앞의 폰을 따라간 것이라 알려요.
+#[test]
+fn phones_whose_text_says_the_model_followed_nobody() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
+    let black_by = |unit: Value, how: &str| {
+        assert_eq!(found(&staff, &unit), (Some(black), how.to_string()));
+        chosen(unit, black)
+    };
+    let put_now = |units: Vec<Value>| {
+        let b = parcel(&ts, units);
+        ok(&put(&staff, &b));
+        ts.advance(Duration::from_secs(60));
+        b
+    };
+    let says = |number: &str, name: &str| coded(galaxy(number, name), GTIN);
+
+    let first = put_now(vec![chosen(boxed("1000001", GTIN), black)]);
+    let second = put_now(vec![
+        black_by(says("1000002", "SM-S942N_256G 블랙"), "name"),
+        black_by(boxed("1000003", GTIN), "recent"),
+        black_by(says("1000004", "S26 256"), "recent"),
+        black_by(boxed("1000005", GTIN), "recent"),
+    ]);
+    told(&second, &[]);
+    assert_eq!(reject(&office, &first).status, 200);
+    ts.advance(Duration::from_secs(60));
+    told(&second, &["1000003", "1000004", "1000005"]);
+    let third = put_now(vec![black_by(boxed("1000006", GTIN), "recent")]);
+    told(&third, &[]);
+    // 글이 말해 준 폰이 빠지면 셋째가 따라간 폰이 없어진 것이라 그때는 알려요
+    assert_eq!(reject(&office, &second).status, 200);
+    told(&third, &["1000006"]);
 }
 
 /// 잘못 가르친 바코드를 고친 뒤에 그 묶음을 반려하거나 폰을 빼거나 바코드를 잊으면, 잊은 줄에 적힌 것은 고친 모델이에요. 고치기 전의 모델로 온

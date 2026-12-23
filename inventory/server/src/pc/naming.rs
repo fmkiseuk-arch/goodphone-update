@@ -140,6 +140,38 @@ impl Held {
         })
     }
 
+    /// 바코드를 빼고 붙인 글만으로 찾아도 그 모델인지. 그런 폰의 모델은 글이 말한 것이라 같은 바코드로 먼저 온 폰을 따라간 것이 아니에요.
+    fn says(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let Some(text) = self.name_text.as_deref() else {
+            return Ok(false);
+        };
+        let keys = Keys {
+            gtin: None,
+            gtin_doubt: false,
+            label_key: None,
+            code: None,
+            code_one_colour: false,
+        };
+        let ask = Ask {
+            brand: &self.brand,
+            keys,
+            name: Some(text),
+            supplier: None,
+            carrier: None,
+        };
+        // 폰은 알아도 폰클 이름이 여럿이면(`phone`) 어느 이름인지는 거래처가 정해요. 같은 폰이면 글이 말한 거예요
+        let found = finder.resolve(conn, &ask)?;
+        match found.model.map(|hit| hit.model_id).or(found.phone) {
+            Some(told) => Ok(told == model_id || finder.only_named_apart(conn, told, model_id)?),
+            None => Ok(false),
+        }
+    }
+
     /// `unit_keys` 가운데 그 모델을 말하는 것. 글은 세대 · 용량 · 색까지 그 모델과 같게 말할 때만이에요: '실버'라고 적힌 폰을 사람이
     /// 블랙으로 고쳤다고 그 글을 블랙으로 기억하면 다음 실버가 블랙이 돼요.
     fn keys_like(
@@ -565,15 +597,15 @@ pub(crate) fn key_differs(
              AND at >= (SELECT received_at FROM batches WHERE batch_id = ?4)",
     )?;
     let mut out = Vec::new();
-    // 한 묶음에는 같은 바코드가 많아요
-    let mut done: HashMap<(Vec<(String, String)>, Option<String>, i64), bool> = HashMap::new();
+    // 한 묶음에는 같은 바코드와 글이 많아요
+    let mut done: HashMap<_, bool> = HashMap::new();
     for u in units {
         let Some(model_id) = u.model_id else {
             continue;
         };
         let mut keys = u.unit_keys();
         keys.retain(|(kind, _)| kind != TEXT);
-        let same = (keys, u.code.clone(), model_id);
+        let same = (keys, u.brand.clone(), u.code.clone(), u.name_text.clone(), model_id);
         let differs = match done.get(&same) {
             Some(differs) => *differs,
             None => match models::find_by_keys(conn, &u.barcodes())? {
@@ -601,9 +633,8 @@ pub(crate) fn key_differs(
 }
 
 /// 폰 `u`가 따라간 앞의 폰이, 이 묶음이 온 뒤에 이 모델이 아니게 되었는지. 바코드의 잊은 줄에는 안 남는 두 가지예요. 하나는 앞의 폰에서
-/// 바코드를 다른 모델로 고친 것이에요: 그 뒤에 잊으면 잊은 줄에 적힌 것은 고친 모델이에요. 또 하나는 앞의 폰을 반려하거나 뺀 것이에요: 직원이
-/// 고른 모델은 [확인]하기 전까지 기억하지 않아서 잊을 것이 없는데, 같은 바코드로 뒤에 온 폰은 그 폰을 보고 정해요(`names`의 90일 안의 같은
-/// 것: 저절로 붙거나 맨 앞 후보예요). 사이에 온 묶음도 그 폰을 따라간 것이라, 이 묶음이 올 때 맨 앞에 있던 묶음만 봐요.
+/// 바코드를 다른 모델로 고친 것이에요: 그 뒤에 잊으면 잊은 줄에 적힌 것은 고친 모델이에요. 또 하나는 앞의 폰을 반려하거나 뺀 것이에요
+/// (`front_gone`).
 fn source_gone(
     conn: &Connection,
     finder: &mut Finder,
@@ -636,20 +667,46 @@ fn source_gone(
             }
         }
     }
-    let gone: Option<bool> = conn
+    front_gone(conn, finder, u, gtin, model_id, batch_id)
+}
+
+/// 폰 `u`가 따라간 앞의 폰을 이 묶음이 온 뒤에 반려하거나 뺐는지. 직원이 고른 모델은 [확인]하기 전까지 기억하지 않아서 잊을 것이 없는데, 같은
+/// 바코드로 뒤에 온 폰은 그 폰을 보고 정해요(`names`의 90일 안의 같은 것: 저절로 붙거나 맨 앞 후보예요. 바코드를 잊었으면 잊은 뒤에 온 폰만
+/// 봐요). 사이에 온 묶음도 맨 앞의 폰을 따라간 것이라, 이 묶음이 올 때 맨 앞에 있던 묶음만 봐요. 그 묶음이 남아 있으면 그 묶음이 따라간 폰을 물어요:
+/// 앞 묶음을 반려한 뒤에 온 폰은 남아 있는 묶음을 보고 같은 모델이 돼요. 글이 그 모델을 말하는 폰은 따라간 것이 아니에요.
+fn front_gone(
+    conn: &Connection,
+    finder: &mut Finder,
+    u: &Held,
+    gtin: &str,
+    model_id: i64,
+    batch_id: &str,
+) -> rusqlite::Result<bool> {
+    let front: Option<(String, i64, bool)> = conn
         .query_row(
-            "SELECT MIN(state = 'rejected') FROM units
-             WHERE gtin = ?1 AND gtin_doubt = 0 AND model_id = ?2 AND test = 0 AND deleted = 0
-                 AND unit_id <= ?4
-             GROUP BY batch_id
-             HAVING MAX(state <> 'rejected'
-                        OR rejected_at >= (SELECT received_at FROM batches WHERE batch_id = ?3))
-             ORDER BY MIN(unit_id) LIMIT 1",
+            "SELECT o.batch_id, MIN(o.unit_id), MIN(o.state = 'rejected')
+             FROM units o JOIN batches b ON b.batch_id = o.batch_id
+             JOIN batches me ON me.batch_id = ?3
+             WHERE o.gtin = ?1 AND o.gtin_doubt = 0 AND o.model_id = ?2 AND o.test = 0
+                 AND o.deleted = 0 AND o.unit_id <= ?4
+                 AND (o.state <> 'rejected' OR o.rejected_at >= me.received_at)
+                 AND NOT EXISTS(SELECT 1 FROM model_keys k
+                                WHERE k.kind = 'gtin' AND k.key = ?1 AND k.deleted = 1
+                                    AND k.at >= b.received_at AND k.at < me.received_at)
+             GROUP BY o.batch_id ORDER BY MIN(o.unit_id) LIMIT 1",
             params![gtin, model_id, batch_id, u.unit_id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(gone.unwrap_or(false))
+    // 앞에 아무도 없으면 사람이 고른 모델이에요
+    let Some((front, first, gone)) = front.filter(|(front, ..)| front != batch_id) else {
+        return Ok(false);
+    };
+    let gone = match held(conn, "unit_id = ?1", [first])?.first() {
+        Some(o) if !gone => front_gone(conn, finder, o, gtin, model_id, &front)?,
+        _ => gone,
+    };
+    Ok(gone && !u.says(conn, finder, model_id)?)
 }
 
 /// 개통실 · 관리자가 [입고하기]에서 고른 폰들(`unit_id` → 다른 모델에 붙은 것도 바꿀지)을 기억해요.
