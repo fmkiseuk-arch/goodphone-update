@@ -361,24 +361,33 @@ function unglue(w, names) {
 const AIM = /^\][A-Za-z]\d(?=.)/; // 찍개가 앞에 붙이는 바코드 종류(]C1 · ]d1). 사람은 줄을 ]로 시작하지 않아요
 // 대화를 복사한 글의 머리(보낸 사람 · 날짜 · 시각). 카톡 PC · 폰 · 텔레그램마다, 판마다 차례와 기호가 달라요
 const CLOCK = '(?:(?:오전|오후|AM|PM)\\s?)?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[AP]M)?';
-const CHAT_DAY = '(?:(?:20)?\\d{2}\\s?[년.\\-/]\\s?\\d{1,2}\\s?[월.\\-/]\\s?\\d{1,2}|\\d{1,2}[./-]\\d{1,2}[./-]20\\d{2})\\s?[일.]?\\s?(?:\\(?[월화수목금토일](?:요일)?\\)?)?,?\\s?';
+const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]{0,6}\\.?', EN_DAY = `(?:${MONTH}\\s\\d{1,2}|\\d{1,2}\\s${MONTH}),?\\s20\\d{2}(?:,|\\sat)?\\s`; // December 23, 2026 at · 23 Dec 2026 at
+const CHAT_DAY = `(?:${EN_DAY}|(?:(?:20)?\\d{2}\\s?[년.\\-/]\\s?\\d{1,2}\\s?[월.\\-/]\\s?\\d{1,2}|\\d{1,2}[./-]\\d{1,2}[./-]20\\d{2})\\s?[일.]?\\s?(?:\\(?[월화수목금토일](?:요일)?\\)?)?,?\\s?)`;
 // 앞의 숫자가 클수록 머리가 아닌 글일 수 있어서 이름 자리를 더 따져요(isNick). 4부터는 이름과 시각만 한 줄이라, 다른 모양의 머리가 있는 대화에서는 안
 // 봐요(도착 예정 오후 3:12)
 const CHAT_HEADS = [
   [0, `\\[([^\\n]{1,60}?)\\]\\s?\\[(?:${CHAT_DAY})?${CLOCK}\\]`], // [이름] [오후 3:12] 글
-  [1, `(?=\\d{4}\\s?[년.])${CHAT_DAY}${CLOCK}\\s?,\\s?([^:\\n]{1,60}?)\\s:`], // 2026. 12. 23. 오후 3:12, 이름 : 글
+  [1, `(?=\\d{4}\\s?[년.]|${EN_DAY})${CHAT_DAY}${CLOCK}\\s?,\\s?([^:\\n]{1,60}?)\\s:`], // 2026. 12. 23. 오후 3:12, 이름 : 글
   [1, `([^\\t\\n]{1,60}?),\\s\\[(?:${CHAT_DAY}|\\d[\\d.\\-/ ]{5,12}\\s)${CLOCK}\\](?:\\s?:(?=\\s|$))?`], // 이름, [2026. 12. 23. 오후 3:12] ↵ 글
   [2, `(?:\\[${CHAT_DAY}${CLOCK}\\]|${CHAT_DAY}${CLOCK}\\s?,)\\s?([^:\\t\\n]{1,60}?)(?:\\s:|:(?=\\s|$))`], // [2026. 12. 23. 오후 3:12] 이름: 글
   [2, `([^:\\t\\n]{1,60}?)\\s?,\\s?${CHAT_DAY}${CLOCK}\\s?:(?=\\s|$)`], // 이름, 2026. 12. 23. 오후 3:12 : 글
   [3, `(?:\\[${CLOCK}\\]|${CLOCK}\\s?,)\\s?([^:\\t\\n]{1,60}?)(?:\\s:|:(?=\\s|$))`], // [오후 3:12] 이름 : 글
   [3, `([^:\\t\\n]{1,60}?)(?:\\s?,\\s?|\\s)\\[(?:${CHAT_DAY})?${CLOCK}\\](?:\\s?:(?=\\s|$))?`], // 이름 [오후 3:12] 글
+  [3, `${CHAT_DAY}${CLOCK},"([^"\\n]{1,60})",`], // 맥 카톡의 저장본: 2026-12-23 15:12:05,"이름","글"
+  [3, `(?:${CHAT_DAY})?${CLOCK}\\t([^:\\t\\n]{1,60})\\t`, true], // 라인의 저장본(맥 카톡을 엑셀로 열어도 이래요): 15:12⇥이름⇥글. 대화인 줄 알 때만 봐요(isSaved)
   [4, `([^:\\t\\n]{1,60}?)\\s?,\\s?${CHAT_DAY}${CLOCK}$`], // 이름, 2026. 12. 23. 오후 3:12 ↵ 글
   [5, '([^\\t\\n]{1,60}?)\\s(?:오전|오후)\\s?\\d{1,2}:\\d{2}$'], // 이름 오후 3:12 ↵ 글(폰에서 복사하면 이래요)
-].map(([level, r]) => [level, new RegExp(`^${r}\\s?`, 'i')]);
+].map(([level, r, tab]) => [level, new RegExp(`^${r}\\s?`, 'i'), tab]);
+const SAVED = new RegExp(`^(?:${CHAT_DAY})?${CLOCK}\\t([^:\\t\\n]{1,60})\\t([^\\n]*)`, 'i'), SAVED_TOP = /^(?:\[LINE\]\s|Date\tUser\tMessage\s*$)/im;
+// 저장본은 여러 줄짜리 말을 따옴표로 싸요(15:12⇥이름⇥"글 ↵ 글")
+const WRAPPED = new RegExp(`^(${CHAT_DAY}${CLOCK},"[^"\\n]{1,60}",|(?:${CHAT_DAY})?${CLOCK}\\t[^\\t\\n]{1,60}\\t)"((?:[^"]|"")*)"(?=\\n|$)`, 'gim');
 // 손님 글에서는 틀림없는 머리만 떼요: 그 밖의 모양은 손님 칸의 이름표([오후 3:12] 연락처: …)일 수 있어요
 const CUST_HEADS = CHAT_HEADS.filter(([level]) => level < 2 || level > 4).map(([, r]) => r);
-// 카톡이 끼워 넣는 알림과 대화 제목. 누가 한 말이 아니에요
-const CHAT_NOTICE = /[^\s]님(?:이|을|께서) (?:.{1,120}님을 )?(?:들어왔|나갔|초대했|내보냈)습니다/, CHAT_TITLE = /님과 카카오톡 대화\s*$/;
+// 카톡이 끼워 넣는 알림(과 저장본의 칸 이름)과 대화 제목. 누가 한 말이 아니에요
+const CHAT_NOTICE = /[^\s]님(?:이|을|께서) (?:.{1,120}님을 )?(?:들어왔|나갔|초대했|내보냈)습니다|^Date([,\t])User\1Message\s*$/i, CHAT_TITLE = /님과 카카오톡 대화\s*$|KakaoTalk Chats?(?:\s|$)|^\[LINE\]\s/;
+// 폰에서 저장한 대화는 알림에도 날짜가 붙어요(2026. 12. 23. 오후 3:11, 이가상님이 들어왔습니다). 누가 한 말이면 이름 뒤에 콜론이 있어요
+const CHAT_STAMP = new RegExp(`^(?=\\d{4}\\s?[년.]|${EN_DAY})${CHAT_DAY}${CLOCK}\\s?,\\s?`, 'i');
+const isNotice = (l) => { const rest = l.replace(CHAT_STAMP, ''); return (rest === l ? CHAT_NOTICE.test(l) : !rest.includes(':')) && !/\d{4}/.test(rest); };
 const OUR_HEAD = /^굳폰 재고 (\d+)대(?:\s?\(|$)/;
 const SAID = /(?:^|[\s([])(?:총|합계|이상|전체|모두|입고)\s?(\d{1,3})\s?대/;
 const OUR_SUM = '모델별 대수';
@@ -1346,20 +1355,22 @@ function readAll(text, opt, box) {
   const names = new Set((opt.names || []).flatMap((n) => [n, String(n).split('(')[0], ...String(n).split(/[\s()]+/).filter((w) => w.length > 4)]).map(squeeze).filter((w) => w && !SIZE.test(w)));
   const known = knownIn({ supplier: opt.suppliers, place: opt.places });
   let all = sheeted(tidy(text).slice(0, 1000000).replace(/[\uE000-\uF8FF]/g, ' '));
+  const saved = isSaved(all, names, known);
+  if (all.includes('"')) all = all.replace(WRAPPED, (m, head, said) => { const h = headOfChat(`${head}.`, names, known, true, true, saved); return h && h.n ? head + said.replace(/""/g, '"') : m; });
   // 시트의 칸 안 줄바꿈: 따옴표로 싸인 칸이라 한 줄로 이어요
   if (all.includes('\t')) all = all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m, a, b) => a + b.trim().replace(/\s*\n\s*/g, NEWLINE).replace(/""/g, '"'));
   // turns: 줄마다 몇 번째 사람 차례인지(카톡 대화에서 말한 사람이 바뀔 때마다 하나씩 늘어요), whos: 줄마다 보낸 사람(대화 제목은 undefined)
   const turns = [], whos = [], notices = [], rough = all.split('\n').map((l) => l.replace(AIM, ''));
   let who = null, turn = 0, from = null, last = rough.length - 1;
   while (last > 0 && !rough[last].trim()) last -= 1;
-  const headed = (l, i, sure) => headOfChat(l, names, known, sure, i < last), sure = rough.some((l, i) => { const head = headed(l, i, false); return head && head.n && head.level < 4; });
+  const headed = (l, i, sure) => headOfChat(l, names, known, sure, i < last, saved), sure = rough.some((l, i) => { const head = headed(l, i, false); return head && head.n && head.level < 4; });
   const lines = unnumber(rough.map((l, i) => {
     const head = headed(l, i, sure);
     if (head && head.n) {
       if (who !== null && head.who !== who) turn += 1;
       who = head.who;
       l = l.slice(head.n);
-    } else if (CHAT_NOTICE.test(l) && !/\d{4}/.test(l)) notices.push(i);
+    } else if (isNotice(l)) notices.push(i);
     if (head) from = head.level === 5 && head.who.includes(':') ? '' : head.who;
     turns.push(turn);
     whos.push(!head && CHAT_TITLE.test(l) ? undefined : from);
@@ -2109,11 +2120,11 @@ const unmark = (s) => s.replace(/[\uE000-\uF8FF]+/g, ' ').replace(/\(\s*\)|\[\s*
 const clean = (s) => s.slice(0, 4000).replace(/[\uE000-\uF8FF]/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ').trim().replace(/\s+/g, ' ').slice(0, NAME_MAX);
 
 /** 대화 줄의 머리 → `{who, n, level}`(보낸 사람, 머리의 길이). 머리 같은데 이름 자리가 이상하면 글을 그대로 두고(`n` 0) 누가 보냈는지는 모르는 것으로 해요. */
-function headOfChat(l, names, known, sure, more) {
+function headOfChat(l, names, known, sure, more, saved) {
   if (!/\d:\d\d/.test(l.slice(0, 150))) return null;
   let odd = null;
-  for (const [level, r] of CHAT_HEADS) {
-    const m = level > 3 && sure ? null : l.match(r);
+  for (const [level, r, tab] of CHAT_HEADS) {
+    const m = (level > 3 && sure) || (tab && !saved) ? null : l.match(r);
     if (!m) continue;
     // 글이 이어지지 않는 맨 끝 줄은 보낸 사람이 아니라 덧붙인 말이에요(가상통신, 2026. 12. 23. 오후 3:12)
     const ended = !more && level > 1 && level < 5 && m[0].length === l.length;
@@ -2132,8 +2143,21 @@ function isNick(name, level, sure, names, known) {
   return !/\d{4}/.test(name) && ws.every((w) => (w.k === 'known' ? w.key === 'supplier' || sure : w.k === 'cut' || (w.k === 'name' && (w.c === 'O' || (w.c === 'W' && /^[가-힣]/.test(w.text))) && !STATE.test(w.text))));
 }
 
-// 거래처 이름 바로 뒤에 붙여 쓴 직함(가상통신김과장)
-const SENDER_END = '()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:과장|차장|부장|팀장|실장|본부장|지사장|소장|점장|대리|주임|사원|직원|이사|상무|전무|대표|사장|매니저|담당자?|영업|본사)님?(?![가-힣]))';
+// 직함과, 거래처 이름 바로 뒤에 붙여 쓴 직함(가상통신김과장)
+const RANK = '과장|차장|부장|팀장|실장|본부장|지사장|소장|점장|대리|주임|사원|직원|이사|상무|전무|대표|사장|매니저', RANKED = new RegExp(`[가-힣]\\s?(?:${RANK})님?$`);
+const SENDER_END = `()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:${RANK}|담당자?|영업|본사)님?(?![가-힣]))`;
+/** 탭으로 나뉜 줄이 라인이 저장한 대화(15:12 | 이름 | 글)인지. 시각 칸이 있는 시트(15:12 | 액정파손 | S26 1234567)와 꼴이 같아서, 파일의 첫 줄이 있거나, 머리줄이 없고 세 칸짜리 줄의
+ *  이름 칸에 거래처나 직함이 들었거나 글 칸이 숫자 없는 말일 때만요. 아니면 시트의 칸에 적힌 말이 말없이 빠져요. */
+function isSaved(all, names, known) {
+  if (!all.includes('\t')) return false;
+  if (SAVED_TOP.test(all)) return true;
+  let talk = false;
+  for (const l of all.split('\n')) {
+    const m = l.includes('\t') && l.match(SAVED);
+    if (!m) { if (l.includes('\t') && headOf(l.split('\t'))) return false; } else if (!talk && !m[2].includes('\t')) talk = (RANKED.test(m[1]) || !!(known && known.all(m[1]).length) || (/\p{L}/u.test(m[2]) && !/\d/.test(m[2]))) && once(names, 'nick3', `false ${m[1]}`, () => isNick(m[1], 3, false, names, known));
+  }
+  return talk;
+}
 // 거래처라고 적은 말과 그 뒤의 말(거래처는 새업체입니다 · 매입처 새업체)
 const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입|도매)처|업체명)(?:명|이름)?(?:\s?(?:[:=→]|-+>?)\s?|[은는]? )([^\n\t,|]{1,60})/g;
 // 회사 이름의 앞뒤에 붙는 말. 등록한 이름과 카톡 이름의 한쪽에만 적기도 해요

@@ -554,6 +554,13 @@ test('sender: 사람이 고른 거래처는 바뀌지 않고, 다르면 물어�
     L.setHead(same, 'supplier', { id: 2 }, ENV);
     assert.deepEqual([suppliersOf(same), L.changedText(same)], [[{ id: 2 }], ''], name);
   }
+  // 영어로 쓰는 폰 · 맥 카톡과 라인의 저장본도 같아요. 우리 직원이 보낸 폰은 고른 것 그대로고, 사람 이름은 비고에 안 남아요
+  for (const head of [(at, who) => s => `December 23, 2026 at ${at} PM, ${who} : ${s}`, (at, who) => s => `2026-12-23 1${at}:05,"${who}","${s}"`, (at, who) => s => `1${at}\t${who}\t${s}`]) {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    const out = paste(list, [head('5:12', '시험 도매 김과장')('S26 256 블랙 1234567'), head('5:13', '김직원')('S26 256 화이트 7654321')].join('\n'));
+    assert.deepEqual([suppliersOf(list), list.head.supplier, out.differ.length, list.rows.map(r => r.note), L.changedText(list)], [[{ id: 1 }, { id: 1 }], { id: 1 }, 1, ['', ''], '1대는 거래처가 카톡 보낸 사람(시험 도매)과 달라요']);
+  }
   // 같은 번호를 다르게 적은 글을 또 붙이면 그것까지 말해요: 단추 하나로 같이 바뀌어요
   const more = L.newList();
   L.setHead(more, 'supplier', { id: 1 }, ENV);
