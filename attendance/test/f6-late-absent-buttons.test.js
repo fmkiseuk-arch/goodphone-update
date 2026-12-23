@@ -145,6 +145,74 @@ test('[늦어요]: 그 매장 점장과 사장님께 소리 없이 알리고, �
   assert.match(missingFor(g, '김민우').at(-1), /아직 출근을 안 찍었어요/);
 });
 
+// 왕십리(10:00 시작) 사람이 오늘은 가산(12:00 시작)에 지원 가요. 출근을 찍으면 가산 시간으로 세니까, 찍기 전 알림과 화면도 가산 시간이에요
+test('다른 매장에 지원 가는 날: 출근 전 · 미출근 알림, [늦어요], 직원 · 사장님 화면이 그 매장 시간이에요', () => {
+  const day = '2026-11-16', g = shop();
+  tgOn(g, ['박점장', '최유나', '김민우']);
+  g.gs.setMark_(day, '김민우', () => '가산');
+  g.setKst(day + ' 09:30');
+  const home = () => { g.gs.MEMO_ = {}; return plain(g.gs.getHome('김민우', PINS.김민우)); };
+  const seen = () => { g.gs.MEMO_ = {}; return g.gs.adminToday(ADMIN).list.find((x) => x.name === '김민우'); };
+  assert.deepEqual([home().today.sIn, home().today.sOut], ['12:00', '21:00'], '직원 화면의 오늘 근무');
+  for (const n of ['박점장', '정하나', '최유나', '이지은']) punch(g, n);
+  // 왕십리 시간(10:00)으로는 아무 알림도 안 가요
+  for (const at of ['09:45', '10:20', '10:40']) {
+    g.setKst(day + ' ' + at);
+    g.gs.checkMissing();
+    assert.deepEqual([sentTo(g, '김민우').length, missingFor(g, '사장님').length], [0, 0], at);
+  }
+  assert.deepEqual([seen().sIn, seen().sOut, seen().status], ['12:00', '21:00', '출근 전'], '사장님 화면');
+  g.setKst(day + ' 11:40');
+  g.gs.checkMissing();
+  assert.match(texts(g, '김민우').at(-1), /곧 출근이에요\n[\s\S]*오늘 12:00 출근 \(가산\)/);
+  // [늦어요] 20분: 12:20쯤
+  const r = plain(late(g, '김민우', 20));
+  assert.equal(r.late.until, '12:20');
+  assert.match(texts(g, '최유나').at(-1), /\[가산\] 김민우 약 20분 늦어요\n오늘 12:00 출근 → 12:20쯤 와요/);
+  g.setKst(day + ' 12:20');
+  g.gs.checkMissing();
+  assert.equal(missingFor(g, '사장님').length, 0, '12:20');
+  g.setKst(day + ' 12:30');
+  g.gs.checkMissing();
+  assert.match(missingFor(g, '사장님').at(-1), /\[가산\] 김민우 \(출근 예정 12:00\)/);
+  assert.match(missingFor(g, '최유나').at(-1), /\[가산\] 김민우 \(출근 예정 12:00\)/);
+});
+
+test('다른 매장에 지원 가는 날의 [오늘 못 나가요]와 알림 칸도 그 매장 시간이고, 시간을 따로 정한 날은 그 시간이에요', () => {
+  const day = '2026-11-16';
+  let g = shop();
+  tgOn(g, ['최유나', '김민우']);
+  g.gs.setMark_(day, '김민우', () => '가산');
+  g.setKst(day + ' 09:30');
+  assert.deepEqual(plain(g.gs.getHome('김민우', PINS.김민우).pre), { from: '11:35', start: '12:00' });
+  off(g, '김민우', '병가');
+  assert.match(texts(g, '최유나').at(-1), /\[가산\] 김민우 오늘 못 나와요 \(병가\)\n11\/16\(월\) 12:00-21:00 근무/);
+  // 사장님이 그날 시간을 따로 정해 뒀으면 그 시간 그대로
+  g = shop();
+  tgOn(g, ['최유나', '김민우']);
+  g.gs.setMark_(day, '김민우', () => '가산');
+  g.sheet('근무변경').getRange(2, 1, 1, 4).setValues([[day, '김민우', '11:00-18:00', '오후만']]);
+  g.setKst(day + ' 09:30');
+  assert.deepEqual([g.gs.getHome('김민우', PINS.김민우).today.sIn, plain(late(g, '김민우', 20)).late.until], ['11:00', '11:20']);
+});
+
+test('공휴일에 다른 매장에 지원 가는 사람: 그날 일하는 매장이 열었을 때만 미출근 알림을 보내요', () => {
+  for (const [opener, alarm] of [['이지은', 1], ['정하나', 0]]) { // 이지은은 가산, 정하나는 왕십리를 열어요
+    const day = '2026-11-16', g = shop();
+    tgOn(g, []);
+    g.gs.setSetting_('공휴일추가', day + ' 회사창립일');
+    g.gs.adminSetPlace(ADMIN, '가산', 37.58, 126.978);
+    g.gs.setMark_(day, '김민우', () => '가산');
+    g.setKst(day + ' 09:30');
+    g.gs.MEMO_ = {};
+    if (opener === '정하나') punch(g, opener);
+    else g.gs.punch({ name: opener, pin: PINS[opener], type: 'in', lat: 37.58, lng: 126.978, acc: 10, device: PHONE[opener], label: 'iPhone 사파리', agree: true });
+    g.setKst(day + ' 12:20');
+    g.gs.checkMissing();
+    assert.equal(missingFor(g, '사장님').filter((t) => t.includes('김민우')).length, alarm, opener);
+  }
+});
+
 test('[늦어요] 뒤 출근: 지각은 평소처럼 적히고, 기록 메모에 "미리 알림"이 남아요', () => {
   const g = shop();
   tgOn(g, ['박점장']);

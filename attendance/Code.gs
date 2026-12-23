@@ -6241,7 +6241,7 @@ function renameEverywhere_(from, to) {
   }
   var w = props.getProperty('wishFor:' + from);
   if (w) { props.setProperty('wishFor:' + to, w); props.deleteProperty('wishFor:' + from); }
-  ['stores', 'reqs', 'sub', 'changes'].forEach(forget_);
+  ['stores', 'reqs', 'sub', 'change'].forEach(forget_);
   return n;
 }
 
@@ -8136,10 +8136,14 @@ function invLedgerVal_(v) {
   return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31;
 }
 
-/** 장부 칸에 쓸 값: 글이 =·+·-·@로 시작하면 앞에 '를 붙여 글로 남기고(시트가 식으로 읽지 않게), 날짜는 한국 그날 0시 Date. */
-function invLedgerCell_(v) {
+/**
+ * 장부 칸에 쓸 값: 글이 =·+·-·@로 시작하면 앞에 '를 붙여 글로 남기고(시트가 식으로 읽지 않게), 날짜는 한국 그날 0시 Date.
+ * 장부 파일의 시간대(tz)가 서울이 아니면 그 시간대의 그날 0시예요(한국 0시를 넣으면 그 장부에는 하루 전날로 보여요).
+ */
+function invLedgerCell_(v, tz) {
   if (typeof v === 'string') return /^[=+\-@]/.test(v) ? "'" + v : v;
   if (typeof v === 'number') return v;
+  if (tz && tz !== 'Asia/Seoul') return Utilities.parseDate(v.date, tz, 'yyyy-MM-dd');
   var p = v.date.split('-');
   return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
 }
@@ -8209,7 +8213,7 @@ function invLedgerCheck_(sh, rid, mark, missing) {
  * → 마지막에 B칸 rid. 그래서 중간에 실패하면 already가 되지 않고 다음 번에 그 줄을 마저 채워요. 쓴 뒤 확인은 invLedgerCheck_.
  */
 function invLedgerPut_(sh, heads, rid, row) {
-  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i;
+  var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i, tz = sh.getParent().getSpreadsheetTimeZone();
   // 쓸 칸: 칸 번호 → 값. 머리글에 없는 이름과 B칸(줄 번호)에는 쓰지 않아요
   Object.keys(row).forEach(function (n) {
     var k = invLedgerCol_(heads, n);
@@ -8255,7 +8259,7 @@ function invLedgerPut_(sh, heads, rid, row) {
           while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
           sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
         }
-        vals.push(invLedgerCell_(want[cols[k]]));
+        vals.push(invLedgerCell_(want[cols[k]], tz));
       }
       sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
       i = j + 1;
@@ -12664,7 +12668,7 @@ function offDayKnown_(p, date, changes) {
   });
   if (chg !== null) return !parseSchedule_(chg) && (OFF_RE.test(chg) || /off/i.test(chg));
   var mark = dayMark_(p.name, date);
-  if (mark) return offMark_(mark, p.name, date) && !/반차/.test(mark) && !WISH_RE.test(mark); // 고른 것('휴무?'·'병가?' 등)은 아직 확정 전
+  if (mark) return offMark_(mark, p.name, date) && !/반차/.test(mark) && !WISH_RE.test(mark.split(' ')[0]); // 고른 것('휴무?'·'병가?' 등. 다른 매장에 나왔으면 '휴무? 가산')은 아직 확정 전
   var w = String(p.week[dowOf_(date)] || '').trim();
   return !!w && (OFF_RE.test(w) || /off/i.test(w));
 }

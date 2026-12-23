@@ -219,6 +219,17 @@ test('ledger_add: adds_after_last_b — B칸이 찬 마지막 줄(5) 다음 6줄
   assert.equal(g.lockHeld, false, '잠금을 놓아요');
 });
 
+test('ledger_add: dates_stay_the_same_day_in_any_time_zone — 장부 파일의 시간대가 서울이 아니어도 그 장부에서 그날로 보여요', () => {
+  for (const [tz, start] of [['Asia/Seoul', '2026-12-17T15:00:00.000Z'], ['America/Los_Angeles', '2026-12-18T08:00:00.000Z'], ['GMT', '2026-12-18T00:00:00.000Z']]) {
+    const g = world();
+    const sh = fullLedger(g);
+    sh.getParent().tz = tz;
+    setLedger(g);
+    assert.equal(add(g).ok, true, tz);
+    assert.equal(at(sh, 6, '판매일자').toISOString(), start, tz + '의 2026-12-18 0시');
+  }
+});
+
 test('ledger_add: same_rid_is_already — 다른 req로 같은 rid면 넣지 않고 그 줄', () => {
   const g = world();
   const sh = fullLedger(g);

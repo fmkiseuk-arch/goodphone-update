@@ -3135,7 +3135,7 @@ STEP_FAILS_.push({ what: what, msg: String(err && err.message || err).slice(0, 2
 }
 
 
-var CODE_VER = 'aef5fe6e';
+var CODE_VER = '329d13a2';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000;
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5344,7 +5344,7 @@ if (o.away[from]) { o.away[to] = o.away[from]; delete o.away[from]; }
 }
 var w = props.getProperty('wishFor:' + from);
 if (w) { props.setProperty('wishFor:' + to, w); props.deleteProperty('wishFor:' + from); }
-['stores', 'reqs', 'sub', 'changes'].forEach(forget_);
+['stores', 'reqs', 'sub', 'change'].forEach(forget_);
 return n;
 }
 
@@ -6912,9 +6912,10 @@ var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.date);
 return !!m && Number(m[2]) >= 1 && Number(m[2]) <= 12 && Number(m[3]) >= 1 && Number(m[3]) <= 31;
 }
 
-function invLedgerCell_(v) {
+function invLedgerCell_(v, tz) {
 if (typeof v === 'string') return /^[=+\-@]/.test(v) ? "'" + v : v;
 if (typeof v === 'number') return v;
+if (tz && tz !== 'Asia/Seoul') return Utilities.parseDate(v.date, tz, 'yyyy-MM-dd');
 var p = v.date.split('-');
 return new Date(Date.UTC(Number(p[0]), Number(p[1]) - 1, Number(p[2])) - 9 * 3600 * 1000);
 }
@@ -6967,7 +6968,7 @@ return at < 0 ? null : { row: at + 2, missing: missing, already: false };
 }
 
 function invLedgerPut_(sh, heads, rid, row) {
-var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i;
+var width = Math.max(heads.names.length, INV_LEDGER_.ridCol), mark = INV_LEDGER_.pend + rid, want = {}, i, tz = sh.getParent().getSpreadsheetTimeZone();
 Object.keys(row).forEach(function (n) {
 var k = invLedgerCol_(heads, n);
 if (row[n] !== '' && k && k !== INV_LEDGER_.ridCol) want[k] = row[n];
@@ -7008,7 +7009,7 @@ var e = k;
 while (e + 1 <= j && typeof want[cols[e + 1]] === 'string') e++;
 sh.getRange(to, cols[k], 1, e - k + 1).setNumberFormat('@');
 }
-vals.push(invLedgerCell_(want[cols[k]]));
+vals.push(invLedgerCell_(want[cols[k]], tz));
 }
 sh.getRange(to, cols[i], 1, j - i + 1).setValues([vals]);
 i = j + 1;
@@ -10816,7 +10817,7 @@ if (parseDate_(r[0]) === date && String(r[1]).trim() === p.name) chg = String(r[
 });
 if (chg !== null) return !parseSchedule_(chg) && (OFF_RE.test(chg) || /off/i.test(chg));
 var mark = dayMark_(p.name, date);
-if (mark) return offMark_(mark, p.name, date) && !/반차/.test(mark) && !WISH_RE.test(mark);
+if (mark) return offMark_(mark, p.name, date) && !/반차/.test(mark) && !WISH_RE.test(mark.split(' ')[0]);
 var w = String(p.week[dowOf_(date)] || '').trim();
 return !!w && (OFF_RE.test(w) || /off/i.test(w));
 }
@@ -11703,4 +11704,4 @@ var PAGES = {
     "    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n" +
     "    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 aef5fe6e) ─────
+// ───── 여기가 끝이에요 (코드 버전 329d13a2) ─────

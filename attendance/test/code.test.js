@@ -2648,6 +2648,31 @@ test('대체휴무: 쉬는 날 출근하면 쌓이고(반차 날은 빼요), 신
   assert.equal(g.gs.getToday('김민우').sIn, '', '대체로 쉬는 날은 근무 없음');
 });
 
+test('고른 휴무(휴무?)인 채로 다른 매장에 나온 날도 자기 매장에 나온 날처럼 대체휴무를 안 쌓아요', () => {
+  const g = v3({ email: 'owner@example.com' });
+  const day = '2026-11-17';
+  g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+  g.gs.setMark_(day, '박점장', () => '휴무?');
+  g.setKst(day + ' 11:55');
+  punch(g, '박점장', '246813', 'in', { ...GASAN, acc: 10 });
+  g.setKst(day + ' 21:00');
+  punch(g, '박점장', '246813', 'out', { ...GASAN, acc: 10 });
+  g.setKst(day + ' 23:40');
+  g.gs.checkMissing();
+  const cell = mark(g, '박점장', day);
+  assert.equal(g.sheet('대체휴무').getLastRow(), 1, '칸 ' + cell + ': 확정 전이라 쉬는 날 출근이 아니에요');
+  assert.doesNotMatch(g.mails.at(-1).body, /쉬는 날 출근/);
+});
+
+test('이름을 바꾼 바로 그 실행에서도 [근무변경]을 새 이름으로 읽어요', () => {
+  const g = v3();
+  g.sheet('근무변경').getRange(2, 1, 1, 4).setValues([['2026-11-18', '김민우', '휴무', '집안일']]);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.changes_().length, 1);
+  g.gs.renameEverywhere_('김민우', '김민우B');
+  assert.deepEqual(plain(g.gs.changes_().map((r) => r[1])), ['김민우B']);
+});
+
 test('대체휴무 쌓기 설정: 휴무날·공휴일이면 공휴일 출근도(4시간 미만 0.5일), 안함이면 안 쌓아요', () => {
   const g = v3();
   g.gs.setSetting_('공휴일추가', '2026-11-18 회사창립일');

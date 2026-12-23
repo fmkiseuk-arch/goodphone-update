@@ -367,7 +367,9 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
       sh.getRange(1, 1, rows.length, width).setNumberFormat('@').setValues(rows.map((r) => { const x = r.slice(); while (x.length < width) x.push(''); return x; }));
       return sh;
     });
-    const b = { getSheetByName: (n) => list.find((x) => x.name === n) || null, getSheets: () => list.slice(), getName: () => title || '예전 파일', read: [] };
+    // b.tz: 그 파일의 시간대(파일 → 설정). 바꾸면 날짜 칸이 그 시간대의 날짜로 보여요
+    const b = { getSheetByName: (n) => list.find((x) => x.name === n) || null, getSheets: () => list.slice(), getName: () => title || '예전 파일', read: [], tz: 'Asia/Seoul', getSpreadsheetTimeZone: () => b.tz };
+    list.forEach((s) => { s.getParent = () => b; });
     others.set(id, b);
     return b;
   }
@@ -628,6 +630,13 @@ function createGas({ now, file = process.env.GAS_FILE || path.join(__dirname, '.
     // 진짜 Apps Script처럼 바이트는 -128~127 숫자 배열이에요(받을 때도 그 밖의 값은 오류, jbytes)
     Utilities: {
       getUuid: () => require('crypto').randomUUID(),
+      // 글을 그 시간대의 날짜로(진짜는 자바 SimpleDateFormat). 여기서 쓰는 'yyyy-MM-dd'만 알아요
+      parseDate: (text, tz, fmt) => {
+        if (fmt !== 'yyyy-MM-dd' || !/^\d{4}-\d{2}-\d{2}$/.test(text)) throw new Error('Utilities.parseDate: ' + fmt);
+        const utc = Date.parse(text + 'T00:00:00Z');
+        const wall = (ms) => Date.parse(new Intl.DateTimeFormat('sv-SE', { timeZone: tz, dateStyle: 'short', timeStyle: 'medium' }).format(ms).replace(' ', 'T') + 'Z');
+        return new Date(utc - (wall(utc) - utc));
+      },
       sleep: (ms) => { tg.slept = (tg.slept || 0) + ms; }, // 진짜로 기다리지 않고 기다린 시간만 적어요
       DigestAlgorithm: { SHA_256: 'SHA_256' },
       computeDigest: (alg, v) => s8(require('crypto').createHash('sha256').update(jbytes('computeDigest', v)).digest()),
