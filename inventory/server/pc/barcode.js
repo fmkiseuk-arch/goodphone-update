@@ -3,17 +3,22 @@
 
 /** 한 번에 읽는 사진 수. 서버가 한 번에 받는 수(설계 3-6)와 같아요. */
 export const PHOTOS_MAX = 20;
+/** 사진 한 장의 시간. Worker들이 CPU를 나눠 쓰니까, 함께 읽은 Worker 수만큼(길어도 SHARE배) 늘려요. */
 const PHOTO_MS = 20_000;
-/** 엔진(1MB쯤)을 받는 시간. 사진 시간과 따로 재요. */
+const SHARE = 3;
+/** 엔진(1MB쯤)을 기다리는 시간. 조금이라도 올 때마다 다시 재요. */
 const START_MS = 30_000;
 const IDLE_MS = 60_000;
+/** 이보다 큰 파일(바이트)은 한 번에 하나만 읽어요. 2억 화소 사진은 하나만 펼쳐도 1GB쯤 들어서, 여럿을 함께 펼치면 화면이 통째로 꺼질 수 있어요. */
+const BIG = 12 * 2 ** 20;
 
 const WHY = {
   many: `한 번에 ${PHOTOS_MAX}장까지만 읽어요. 이 사진은 따로 넣어 주세요`,
   file: '파일을 열 수 없어요. 사진 파일을 다시 골라 주세요',
-  slow: '20초 안에 다 못 읽었어요. 상자를 몇 개씩 나눠서 더 가까이 찍어 주세요',
+  slow: '너무 오래 걸려서 그만 읽었어요. 상자를 몇 개씩 나눠서 더 가까이 찍어 주세요',
   broke: '이 사진을 읽다가 멈췄어요. 한 번 더 넣어 보고, 또 그러면 다시 찍어 주세요',
   start: '사진 읽는 도구를 서버에서 못 받았어요. 서버가 켜져 있는지 보고 다시 넣어 주세요',
+  late: '인터넷이 느려서 사진 읽는 도구를 다 못 받았어요. 잠깐 뒤 다시 넣어 주세요',
   browser: '이 브라우저에서는 사진을 못 읽어요. 크롬이나 엣지로 열어 주세요',
   quit: '사진 읽기를 그만둬서 안 읽었어요. 필요하면 다시 넣어 주세요',
 };
@@ -25,12 +30,14 @@ const WHY = {
 const seats = () => Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1, navigator.deviceMemory <= 4 ? 2 : 4));
 
 /**
- * 띄운 Worker들: { worker, ready: 엔진을 받았는지, now: 읽고 있는 사진 { id, file, signal, end } 아니면 null, timer }. timer는 저마다 지금 재는
- * 시간 하나예요: 엔진을 받는 시간, 사진 한 장, 쉬는 시간 가운데 하나예요.
+ * 띄운 Worker들: { worker, ready: 엔진을 열었는지, now: 읽고 있는 사진 { id, file, signal, end, share: 함께 읽은 Worker 수 } 아니면 null, timer }.
+ * timer는 저마다 지금 재는 시간 하나예요: 엔진을 기다리는 시간, 사진 한 장, 쉬는 시간 가운데 하나예요.
  */
 let crew = [];
 let waiting = [];
 let lastId = 0;
+/** 첫 Worker가 받아 온 엔진 파일. 나머지와 나중에 뜨는 Worker는 이것을 나눠 받아서 다시 안 받아요(느린 인터넷에서 넷이 함께 받으면 넷 다 늦어요). */
+let engine = null;
 /** 하나라도 못 뜬 뒤로는 더 안 띄워요(뜬 것만으로 읽어요). 다 끄고 나면 다시 띄워 봐요. */
 let short = false;
 
@@ -75,44 +82,74 @@ function start() {
     return;
   }
   crew.push(one);
-  const lost = () => {
+  const lost = why => {
     if (!crew.includes(one)) return;
     stop(one);
     if (one.now) finish(one, { why: WHY.broke });
     else if (one.ready) go();
     else if (crew.length) short = true; // 다른 Worker가 떠 있으면 남은 사진은 그것들이 읽어요.
-    else giveUp(WHY.start);
+    else giveUp(why);
   };
-  one.worker.onerror = lost;
-  one.worker.onmessageerror = lost;
+  const hold = () => {
+    clearTimeout(one.timer);
+    one.timer = setTimeout(lost, START_MS, WHY.late);
+  };
+  one.worker.onerror = () => lost(WHY.start);
+  one.worker.onmessageerror = () => lost(WHY.start);
   one.worker.onmessage = ({ data }) => {
     if (!crew.includes(one)) return; // 이미 끈 Worker의 늦은 답
-    if (data.ready === false || data.broken) lost();
+    if (data.ready === false || data.broken) lost(WHY.start);
+    else if (data.coming) hold();
     else if (data.ready) {
       one.ready = true;
+      engine = data.engine ?? engine;
       go();
     } else if (data.id === one.now?.id) finish(one, data);
   };
-  one.timer = setTimeout(lost, START_MS);
+  one.worker.postMessage({ engine });
+  hold();
+}
+
+/** 줄에서 지금 읽어도 되는 사진들. 아주 큰 사진은 읽고 있는 것까지 쳐서 하나만이에요. */
+function readable() {
+  let big = crew.some(o => o.now?.file.size > BIG);
+  return waiting.filter(({ file }) => {
+    if (file.size <= BIG) return true;
+    if (big) return false;
+    big = true;
+    return true;
+  });
+}
+
+/** 사진 한 장의 시간을 재요. turn번째 PHOTO_MS예요. */
+function clock(one, turn = 1) {
+  one.timer = setTimeout(() => {
+    if (turn < Math.min(SHARE, one.now.share)) clock(one, turn + 1);
+    else {
+      stop(one);
+      finish(one, { why: WHY.slow });
+    }
+  }, PHOTO_MS);
 }
 
 /** 할 수 있는 일을 모두: 노는 Worker마다 다음 사진 보내기, 일손이 모자라면 Worker 더 띄우기, 할 일이 없으면 쉬는 시간 재기. */
 function go() {
   for (const one of crew.filter(o => o.ready && !o.now)) {
     clearTimeout(one.timer);
-    if (!waiting.length) {
+    const [next] = readable();
+    if (!next) {
       one.timer = setTimeout(stop, IDLE_MS, one);
       continue;
     }
-    one.now = waiting.shift();
-    one.timer = setTimeout(() => {
-      stop(one);
-      finish(one, { why: WHY.slow });
-    }, PHOTO_MS);
-    one.worker.postMessage({ id: one.now.id, file: one.now.file });
+    waiting = waiting.filter(p => p !== next);
+    one.now = next;
+    clock(one);
+    one.worker.postMessage({ id: next.id, file: next.file });
   }
-  // 뜨는 중인 것은 곧 한 장씩 맡아요. 그보다 많이 남았을 때만 더 띄워요.
-  while (!short && crew.length < seats() && waiting.length > crew.filter(o => !o.ready).length) start();
+  const busy = crew.filter(o => o.now);
+  for (const { now } of busy) now.share = Math.max(now.share, busy.length);
+  // 뜨는 중인 것은 곧 한 장씩 맡아요. 그보다 많이 남았을 때만 더 띄워요. 엔진이 없으면 하나만 띄워서 받아 오게 해요.
+  while (!short && crew.length < (engine ? seats() : 1) && readable().length > crew.filter(o => !o.ready).length) start();
 }
 
 /** 사진 한 장을 줄에 세워요. 답은 { codes, unsure } 아니면 { why }예요. */
@@ -122,7 +159,7 @@ const read = (file, signal) => new Promise(end => {
     return;
   }
   lastId += 1;
-  waiting.push({ id: lastId, file, signal, end });
+  waiting.push({ id: lastId, file, signal, end, share: 1 });
   go();
 });
 

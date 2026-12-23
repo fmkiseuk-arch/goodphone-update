@@ -123,14 +123,14 @@ const values = codes => codes.map(c => c.raw).sort();
   try {
     browser = await chromium.launch({ proxy: { server: trap.server, bypass: '127.0.0.1' } });
     const errors = [];
-    const requests = new Set();
+    const requests = [];
     const open = async () => {
       const page = await (await browser.newContext()).newPage();
       await page.addInitScript(() => document.addEventListener('securitypolicyviolation', e => console.error(`CSP 위반 ${e.violatedDirective} ${e.blockedURI}`)));
       page.on('pageerror', e => errors.push(`화면 오류: ${e.message}`));
       // 로그인하지 않은 화면이라 처음에 401 하나는 늘 나와요.
       page.on('console', m => { if (m.type() === 'error' && !m.text().includes('status of 401')) errors.push(`기록: ${m.text()}`); });
-      page.on('request', r => requests.add(r.url()));
+      page.on('request', r => requests.push(r.url()));
       assert.equal((await page.goto(`${server.base}/pc`)).status(), 200);
       return page;
     };
@@ -218,6 +218,9 @@ const values = codes => codes.map(c => c.raw).sort();
     assert.deepEqual(quit.next.photos.map(values), [[UPC, IMEI, SERIAL].sort()]);
     assert.deepEqual(errors, []);
 
+    // 여기까지 Worker가 여러 번 새로 떴지만 엔진은 맨 처음 한 번만 받았어요.
+    assert.equal(requests.filter(u => u.endsWith('/pc/zxing_reader.wasm')).length, 1);
+
     // 엔진을 못 받으면 까닭을 말하고 끝나고, 다시 받을 수 있으면 다시 돼요.
     const other = await open();
     await other.route('**/zxing_reader.wasm', r => r.abort());
@@ -228,9 +231,7 @@ const values = codes => codes.map(c => c.raw).sort();
     assert.deepEqual((await readIn(other, [['1.png', pngBytes]])).photos.map(values), [[UPC, IMEI, SERIAL].sort()]);
 
     // 바깥으로 나간 요청이 없어요: 화면과 Worker가 부른 주소는 모두 이 서버이고, 대리 서버가 받은 것도 없어요.
-    const outside = [...requests].filter(u => !u.startsWith(`${server.base}/`));
-    assert.deepEqual(outside, []);
-    assert.ok([...requests].some(u => u.endsWith('/pc/zxing_reader.wasm')), 'Worker가 부른 것도 보여야 해요');
+    assert.deepEqual(requests.filter(u => !u.startsWith(`${server.base}/`)), []);
     assert.deepEqual(trap.asked, []);
     await other.goto('http://outside.invalid/').catch(() => null);
     assert.ok(trap.asked.length > 0, '바깥 요청을 잡는 대리 서버가 일을 안 해요');

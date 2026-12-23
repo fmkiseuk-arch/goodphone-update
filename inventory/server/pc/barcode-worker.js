@@ -1,9 +1,10 @@
 // 사진 속 바코드를 읽는 Worker(설계 4-5)예요. barcode.js가 띄우고 사진을 한 장씩 보내요. 사진은 여기서 풀고 읽기만 해요.
 // 엔진(wasm)을 돌려도 되는 CSP는 이 파일의 답에만 있어요(src/pc/files.rs의 WORKER_CSP).
 //
-// 받는 것: { id, file }
-// 보내는 것: 처음에 { ready }(엔진을 못 받았으면 false), 사진마다 { id, codes, unsure }(unsure는 또렷하지 않아 뺀 막대 바코드의 수) ·
-//           { id, why }(못 여는 파일이거나 바코드가 너무 많음) · { id, broken: true }(읽다가 엔진이 망가졌어요. 새 Worker로 바꿔야 해요)
+// 받는 것: 맨 처음에 { engine }(화면이 들고 있던 엔진 파일. 없으면 null이고, 여기서 서버에 받으러 가요), 그다음부터 { id, file }
+// 보내는 것: 엔진을 받는 동안 { coming: true }(조금씩 올 때마다), 열면 { ready: true, engine }(engine은 새로 받았을 때만), 못 열면 { ready: false }.
+//           사진마다 { id, codes, unsure }(unsure는 또렷하지 않아 뺀 막대 바코드의 수) · { id, why }(못 여는 파일이거나 바코드가 너무 많음) ·
+//           { id, broken: true }(읽다가 엔진이 망가졌어요. 새 Worker로 바꿔야 해요)
 import { prepareZXingModule } from './zxing-reader.js';
 import { answerOf, engineOf, lumaInto, readLuma, toPhoto, whyNotOpen, workSize } from './barcode-math.js';
 
@@ -44,9 +45,35 @@ async function read(file) {
   return answerOf(toPhoto(codes, img, photo), unsure);
 }
 
+/** 엔진 파일을 서버에서 받아요. 조금씩 올 때마다 알려서, 느린 인터넷에서 아직 오는 것을 화면이 끊지 않게 해요. */
+async function download() {
+  const answer = await fetch(new URL('./zxing_reader.wasm', import.meta.url));
+  if (!answer.ok) throw new Error(`엔진 파일의 답이 ${answer.status}이에요`);
+  const tell = new TransformStream({
+    transform(piece, out) {
+      self.postMessage({ coming: true });
+      out.enqueue(piece);
+    },
+  });
+  return new Response(answer.body.pipeThrough(tell)).arrayBuffer();
+}
+
+const open = async wasmBinary => engineOf(await prepareZXingModule({ overrides: { wasmBinary }, fireImmediately: true }));
+
+const given = await new Promise(end => { self.onmessage = ({ data }) => end(data.engine); });
 self.onmessage = async ({ data: { id, file } }) => {
   self.postMessage({ id, ...(await read(file).catch(() => ({ broken: true }))) });
 };
 
-decode = await prepareZXingModule({ fireImmediately: true }).then(engineOf, () => null);
-self.postMessage({ ready: decode !== null });
+decode = given && await open(given).catch(() => null);
+if (decode) self.postMessage({ ready: true });
+else {
+  // 들고 있던 것이 없거나 망가졌으면 한 번만 받아요.
+  try {
+    const engine = await download();
+    decode = await open(engine);
+    self.postMessage({ ready: true, engine });
+  } catch {
+    self.postMessage({ ready: false });
+  }
+}

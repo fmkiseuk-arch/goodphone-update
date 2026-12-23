@@ -77,6 +77,61 @@ test('엔진은 아무 말 없이 불러도 옆 파일만 받아요(바깥으로
   assert.deepEqual(asked, [WASM.href]);
 });
 
+let workers = 0;
+/** 진짜 barcode-worker.js를 띄워요. engine은 화면이 들고 있던 엔진 파일, answer는 서버의 답이에요. 화면에 한 말(said)과 서버에 물은 주소(asked)를 돌려줘요. */
+async function openWorker(engine, answer) {
+  const [said, asked, before] = [[], [], globalThis.fetch];
+  globalThis.self = { postMessage: message => said.push(message) };
+  globalThis.fetch = async url => {
+    asked.push(String(url));
+    return answer();
+  };
+  try {
+    workers += 1;
+    const opened = import(`../barcode-worker.js?${workers}`);
+    while (!globalThis.self.onmessage) await new Promise(setImmediate);
+    globalThis.self.onmessage({ data: { engine } });
+    await opened;
+  } finally {
+    globalThis.fetch = before;
+    delete globalThis.self;
+    purgeZXingModule();
+  }
+  return { said, asked };
+}
+
+test('Worker는 엔진을 서버에서 받을 때 조금씩 올 때마다 알리고, 다 받은 것을 화면에 줘요. 화면이 들고 있던 것을 주면 서버에 안 물어요', { timeout: 60_000 }, async () => {
+  const pieces = new ReadableStream({
+    start(out) {
+      for (let i = 0; i < 4; i += 1) out.enqueue(new Uint8Array(bytes.subarray(i * 250_000, (i + 1) * 250_000)));
+      out.close();
+    },
+  });
+  const { said, asked } = await openWorker(null, () => new Response(pieces));
+  assert.deepEqual([asked, said.slice(0, -1)], [[WASM.href], Array(4).fill({ coming: true })]);
+  const { ready, engine } = said.at(-1);
+  assert.equal(ready, true);
+  assert.ok(Buffer.from(engine).equals(bytes));
+  assert.deepEqual(await openWorker(engine, () => new Response(bytes)), { said: [{ ready: true }], asked: [] });
+});
+
+test('화면이 준 엔진이 망가졌으면 버리고 한 번만 새로 받아서 바꿔 줘요. 서버가 안 주면 되풀이하지 않고 바로 못 연다고 말해요', { timeout: 60_000 }, async () => {
+  const bad = new ArrayBuffer(100);
+  const { said, asked } = await openWorker(bad, () => new Response(bytes));
+  assert.deepEqual([asked, said.at(-1).ready], [[WASM.href], true]);
+  assert.ok(Buffer.from(said.at(-1).engine).equals(bytes));
+  for (const [given, answer] of [
+    [bad, () => new Response(bad)],
+    [null, () => new Response(bad)],
+    [null, () => new Response('없어요', { status: 404 })],
+    [null, () => new Response('', { status: 500 })],
+    [null, () => { throw new TypeError('서버가 꺼졌어요'); }],
+  ]) {
+    const got = await openWorker(given, answer);
+    assert.deepEqual([got.asked.length, got.said.at(-1)], [1, { ready: false }]);
+  }
+});
+
 test('똑바른 사진: 줄 바코드 · 상품 바코드 · 네모 바코드를 이름과 자리까지 읽어요', async () => {
   for (const [one, want] of [
     [phoneLabel(), { [SERIAL]: 'CODE_128', [IMEI]: 'CODE_128', [EID]: 'CODE_128', [UPC]: 'EAN_13' }],
