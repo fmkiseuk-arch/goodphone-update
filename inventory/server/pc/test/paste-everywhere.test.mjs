@@ -270,10 +270,14 @@ test('찍개: 끝 글쇠가 안 온 글은 잘린 것일 수 있는 만큼만 �
   // 앞부분만으로도 번호나 상품 바코드처럼 보이는 글: 찍개가 가운데서 0.28초까지 멈칫해도 안 잘려요
   // 옛 아이폰 원문(S + 12자)의 앞 열한 자도 'S + 열 자'예요
   for (const text of [APPLE, `S${APPLE}`, EAN, IMEI, '123456789012']) assert.equal(E.restFor(text, 5), 400, text);
-  // 검사 글자가 빈칸이라 안 보이는 원문은 아직 검사 글자가 안 온 것일 수도 있어요
-  assert.equal(E.restFor('SMF724NZ1563745', 5), 600);
-  // 더 긴 바코드의 앞부분도 번호처럼 보여요: 상품 바코드의 앞 7자리 · S 다음 아홉 자 · 갤럭시 원문의 앞 열 자와 열한 자(한글 자판으로 와도요)
-  for (const text of ['8806097', ']E08806097', ']C01234567', 'SQW3RT5YU8', 'ㄴㅂㅈ3ㄱㅅ5ㅛㅕ8', 'SMA175AA12', 'sma175aa123']) assert.equal(E.restFor(text, 5), 600, text);
+  // 보통의 갤럭시 번호는 1초까지 안 기다려요
+  for (const text of ['1234567', '7654321', ']C01234567', '3012345']) assert.equal(E.restFor(text, 5), 600, text);
+  // 더 긴 바코드의 앞부분일 수 있는 글은 한 번 찍은 것이 갈라질 수 있는 1초까지 기다려요: 상품 바코드 · IMEI · 유심 번호의 앞 7자리 · S 다음 아홉
+  // 자 · 갤럭시 원문의 앞(한글 자판으로 와도요. 검사 글자가 빈칸이라 안 보이는 것도요) · 아직 무엇인지 모르는 긴 숫자
+  for (const text of [
+    '8806097', ']E08806097', '0880609', '0190199', '1901990', '8859099', '0885909', '6941234', '3567890', '8612345', '0112345', '8982123', 'SQW3RT5YU8', 'ㄴㅂㅈ3ㄱㅅ5ㅛㅕ8',
+    'SMA175AA12', 'sma175aa123', 'SMF724NZ1563745', '88060976', '12345678', '49015420323751', '12345678901',
+  ]) assert.equal(E.restFor(text, 5), 1000, text);
   endKey.sends = true;
   assert.equal(E.restFor('SMA175AA1234567Z', 5), 1000);
   assert.equal(E.restFor('SMA175AA1234567Z', 5, true), 120, '앞의 것도 끝 글쇠가 없었으면 다른 찍개로 바꾼 것이에요');
@@ -2223,20 +2227,26 @@ test('찍기: 끝에 Enter를 안 보내는 찍개로 [번호 찾기] · 모델�
   assert.deepEqual([serial().value, note()], ['', '상품 바코드예요. 일련번호 바코드를 찍어 주세요']);
 });
 
-test('찍기: 끝 글쇠를 기다리는 사이 상품 바코드가 멈칫해도(0.12 ~ 0.28초) 잘린 7자리가 번호로 안 들어가요', async () => {
+test('찍기: 끝 글쇠를 기다리는 사이 상품 바코드가 멈칫해도(0.12 ~ 0.95초) 잘린 7자리가 번호로 안 들어가요', async () => {
+  const PHONE = '356789012345675';
   for (const at of ['#intake-text', '#intake-supplier', null]) {
-    for (const wait of [120, 200, 280, 330]) {
-      for (const [text, cut] of [[EAN, 7], [EAN, 6], [IMEI, 7], [IMEI, 12], [`S${APPLE}`, 10], ['SMA175AA1234567Z', 11], ['SMA175AA1234567Z', 10]]) {
+    for (const wait of [120, 200, 280, 330, 450, 650, 800, 950]) {
+      for (const [text, cut] of [
+        [EAN, 7], [EAN, 6], [EAN, 8], ['0190199098022', 7], ['190199098022', 7], [PHONE, 7], [PHONE, 8], [IMEI, 12],
+        [`S${APPLE}`, 10], ['SMA175AA1234567Z', 11], ['SMA175AA1234567Z', 10], ['SMA175AA1234567Z', 15],
+      ]) {
         await enter('office', '#intake', []);
         newScanner();
         if (at) page.$(at).focus(); else away();
         page.scan(text.slice(0, cut), null);
-        await page.ring(wait);
+        // 타이머가 울리는 때를 그대로 지나요: 처음 살펴보는 0.12초, 그 뒤로 남은 시간
+        await page.ring(120);
+        if (wait > 120) await page.ring(wait - 120);
         page.clock -= 5;
         [...text.slice(cut)].forEach(c => page.key(c, 5));
-        await page.ring(650);
-        await page.ring(650);
-        assert.deepEqual(listed(), text === EAN || text === IMEI ? [] : [text.startsWith('SMA') ? '1234567' : APPLE], `${at} ${wait}ms ${text.slice(0, cut)}|${text.slice(cut)}`);
+        await page.ring(1000);
+        await page.ring(1000);
+        assert.deepEqual(listed(), /^\d+$/.test(text) ? [] : [text.startsWith('SMA') ? '1234567' : APPLE], `${at} ${wait}ms ${text.slice(0, cut)}|${text.slice(cut)}`);
         assert.equal(page.$('#intake-text').value, '');
       }
     }

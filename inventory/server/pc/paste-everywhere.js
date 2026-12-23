@@ -24,10 +24,12 @@ export function wholeScan(text) {
 
 /** 끝 글쇠가 안 온 찍기를 처음 살펴보는 때이자 가장 짧은 기다림이에요. */
 export const LOOK_MS = 120;
+/** 더 긴 바코드의 앞부분일 수 있는 글: 상품 바코드(880 · 019 · 088[58] · 69, 앞의 0이 빠지기도 해요) · IMEI · 유심 번호의 앞 일곱 자리 · 애플 'S' + 아홉 자 · 갤럭시 원문의 앞. */
+const FRONT = /^(?:(?=\d{7}$)(?:0?880|0?19|0?88[58]|69|35|86|01|49|99|89)\d+|S.{9}|SM[A-Z]\d.*)$/;
 /**
- * 끝 글쇠가 안 온 글을 얼마나 조용할 때 넣을지(ms). 찍개는 바쁜 PC에서 가운데가 0.3초까지 멈칫해요. 끝의 검사 글자까지 온 갤럭시 원문은 잘린 것일
- * 수 없어서 짧게, 나머지는 0.4초, 더 긴 바코드의 앞부분도 번호처럼 보이는 글(숫자 일곱 자리 · 애플 'S' + 아홉 자 · 갤럭시 원문의 앞)은 더 오래
- * 기다려요. 끝 글쇠를 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요).
+ * 끝 글쇠가 안 온 글을 얼마나 조용할 때 넣을지(ms). 끝의 검사 글자까지 온 갤럭시 원문은 잘린 것일 수 없어서 짧게, 나머지는 0.4초, 숫자 일곱
+ * 자리는 0.6초예요. 더 긴 바코드의 앞부분일 수 있는 글은 한 번 찍은 것이 갈라질 수 있는 1초까지 기다려요: 먼저 넣으면 틀린 번호예요. 끝 글쇠를
+ * 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요).
  */
 export function restFor(text, pace, again = false) {
   if (endKey.sends && !again) return 1_000;
@@ -35,7 +37,8 @@ export function restFor(text, pace, again = false) {
   // 앞뒤의 별표(Code 39)까지 온 것도 다 온 글이에요. 검사 글자가 빈칸이라 안 보이는 원문은 아직 안 온 것일 수도 있어요
   if ((got.brand === 'samsung' && /[A-Z]\d{7}\S$/i.test(got.raw || '')) || /\*.+\*$/.test(text)) return Math.min(REST_MS, Math.max(LOOK_MS, pace * 4));
   const bare = unHangul(text).toUpperCase().replace(/^\][A-Z]\d/, '');
-  return /^(?:\d{7}|S.{9}|SM[A-Z]\d.*)$/.test(bare) ? 600 : 400;
+  if (FRONT.test(bare) || (/^\d{8,}$/.test(bare) && wholeScan(text) < 2)) return 1_000;
+  return /^\d{7}$/.test(bare) ? 600 : 400;
 }
 
 /** 글쇠의 글자. 한글 자판이면(자모나 'Process'로 와요) 눌린 자리의 영어 글자예요. 글자가 아니면 ''. */
