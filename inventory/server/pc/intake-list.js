@@ -1,7 +1,7 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
 import { LINE_MAX, carrierOf, pair, readStock, scan, tidy } from './paste-read.js';
-import { GUESS_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
+import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
 /** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
 export const MAX_UNITS = LINE_MAX;
@@ -124,7 +124,7 @@ const PICK_CARRIER = '통신사를 골라 주세요';
 const heardText = heard => `글에 ${heard.slice(0, 3).join(' · ')}${heard.length > 3 ? ' 등이' : /^[A-Z]/.test(heard.at(-1)) ? '가' : iga(heard.at(-1).replace(/'/g, ''))} 적혀 있어요`;
 
 /**
- * 통신사가 맞는지 물을 말. 없으면 ''. 모델로 짐작한 것이면 그렇다고 하고, 글에 적히거나 사람이 고르거나 지난번에 넣은 것이면 사람이 정한 거래처의 기본,
+ * 통신사가 맞는지 물을 말. 없으면 ''. 모델이나 다른 거래처의 지난번 것으로 짐작한 것이면 그렇다고 하고, 글에 적히거나 사람이 고르거나 지난번에 넣은 것이면 사람이 정한 거래처의 기본,
  * 없으면 거래처의 평소와 견줘요. 통신사는 거래처로 정해져서, 거래처로 모를 때만 모델과 견줘요.
  */
 function oddCarrier(list, row, env, of) {
@@ -134,7 +134,7 @@ function oddCarrier(list, row, env, of) {
   // 모르는 말('알뜰')은 사람이 고른 것이 답이에요
   if (heard.length && by !== 'said' && !heard.some(w => w.startsWith("'") || carrierIn(env, w) === carrier)) return `${heardText(heard)}. 통신사가 맞나요?`;
   // 거래처를 아직 안 골랐으면 고른 뒤에 달라져요
-  if (by === 'model') return own.key ? GUESS_CARRIER : '';
+  if (by === 'model' || by === 'guess') return !own.key ? '' : by === 'model' ? GUESS_CARRIER : LAST_CARRIER;
   if (!['row', 'head', 'last', 'said'].includes(by)) return '';
   const set = !own.default_auto && carrierIn(env, own.default_carrier);
   const model = modelUsual(list, row, env);
@@ -267,6 +267,16 @@ function found(list, field, value, told) {
     head[field] = value;
   }
   head[sure] = true;
+}
+/** 거래처 · 매장이 비어 있는 줄들의 id. 직원의 매장은 위 줄 하나뿐이라 세지 않아요. */
+const opens = (list, env) => ['supplier', 'place'].map(field => [field, field === 'place' && env.role === 'staff' ? [] : live(list).filter(r => EMPTY[field](list, r, env)).map(r => r.id)]);
+/** 글의 거래처 · 매장을 따라온 앞의 줄들(addRead의 followed)을 다시 비워요. 위 칸도 비어서, 고르면 이 줄들과 뒤에 넣는 번호에 들어가요. */
+export function unfollow(list, followed) {
+  for (const [field, ids] of Object.entries(followed)) {
+    if (!ids.length) continue;
+    for (const row of loose(list)) if (!ids.includes(row.id)) row[field] ??= list.head[field];
+    Object.assign(list.head, { [field]: null, [`${field}Sure`]: false });
+  }
 }
 
 /** 위 줄에 보일 값: 넣을 번호가 모두 같으면 그 값, 다르면 mixed예요. */
@@ -808,7 +818,10 @@ export function tipsOf(list, env) {
 /** 못 넣은 글 하나. */
 export const addBad = (list, text, why) => tell(list, 'bad', { text, why });
 
-/** readStock이 읽은 글 하나를 목록에 합쳐요(못 읽은 줄 · 대수가 다름 · 겹친 번호도 모아 둬요). warn: 모아 두기만 하지 않고 바로 말할 것들이에요. */
+/**
+ * readStock이 읽은 글 하나를 목록에 합쳐요(못 읽은 줄 · 대수가 다름 · 겹친 번호도 모아 둬요). warn: 모아 두기만 하지 않고 바로 말할 것들이에요.
+ * followed: 비어 있다가 이 글의 거래처 · 매장을 따라온 앞의 줄들 {supplier: [id], place: [id]}(이 글에 든 번호는 빼고).
+ */
 export function addRead(list, read, via, env) {
   const warn = [];
   // 붙인 번호는 찍은 차례에 안 들어가요. 번호를 먼저 찍는 중이면 이어지고, 상품 바코드를 먼저 찍던 것은 붙인 뒤의 번호에 안 붙어요
@@ -817,6 +830,7 @@ export function addRead(list, read, via, env) {
   const told = field => new Set(read.rows.filter(r => squeeze(r[field])).map(keyOf));
   const names = uniq(read.rows.map(r => r.supplier).filter(s => squeeze(s)));
   const known = new Set(likeSuppliers(list, env).map(x => x.name));
+  const open = opens(list, env);
   if (names.length === 1) found(list, 'supplier', supplierIn(env, names[0]), told('supplier'));
   const places = uniq(read.rows.map(r => r.place).filter(p => squeeze(p)));
   if (env.role === 'staff') {
@@ -829,6 +843,8 @@ export function addRead(list, read, via, env) {
       warn.push(`매장이 목록에 없어요: ${p}`);
     }
   }
+  const left = Object.fromEntries(opens(list, env));
+  const followed = Object.fromEntries(open.map(([field, ids]) => [field, ids.filter(id => !left[field].includes(id) && !told(field).has(keyOf(byId(list, id))))]));
   // 손으로 적은 운송장은 줄의 것보다 먼저라서, 번호마다 옮겨 적지 않으면 이 글의 운송장이 말없이 빠져요
   if (read.tracking && read.rows.length) settleTracking(list);
   const trackings = read.tracking && !read.rows.length ? addTracking(list, read.tracking, env) : null;
@@ -853,7 +869,7 @@ export function addRead(list, read, via, env) {
     addTip(list, `${why}${stay}. ${when}${from}붙여 주세요`, undefined, stay);
     warn.push(stay);
   }
-  return { ...out, bad: read.bad.length, trackings, warn };
+  return { ...out, bad: read.bad.length, trackings, warn, followed };
 }
 
 export function dropBad(list, id) {
@@ -1537,7 +1553,7 @@ function unitBody(list, row, env, { carrier, by }) {
     brand: row.brand, number: row.number, via: row.via, raw: row.raw, format: row.format, gtin: row.gtin, gtin_doubt: row.gtin_doubt,
     code: row.code, code_one_colour: row.code_one_colour, name: row.name || null,
     model_id: m && m.model ? m.model.model_id : null, picked: Boolean(m && m.from === 'group' && m.bind && !oddPick(list, row)), new_model: fresh,
-    carrier, ...(by === 'model' ? { carrier_guess: true } : {}), defect: row.defect, note: row.note || null, ...(env.role === 'staff' ? {} : { cost: row.cost }),
+    carrier, ...(['model', 'guess'].includes(by) ? { carrier_guess: true } : {}), defect: row.defect, note: row.note || null, ...(env.role === 'staff' ? {} : { cost: row.cost }),
   };
 }
 

@@ -576,7 +576,7 @@ fn a_default_set_by_a_person_comes_before_the_usual_one() {
     assert_eq!(seen(&h, &id), (vec![usual, same()], marks(1, 0)));
 }
 
-/// [입고하기]가 거래처로 몰라서 모델로 짐작해 넣은 통신사(`carrier_guess`)는 확인 화면에서도 그렇다고 말해요: 고치거나, 거래처로 알게 되거나,
+/// [입고하기]가 거래처로 몰라서 짐작으로 넣은 통신사(`carrier_guess`)는 확인 화면에서도 그렇다고 말해요: 고치거나, 거래처로 알게 되거나,
 /// 확인하면 없어져요. 직원이 넣은 것도 같고, 사람이 고른 것에는 말하지 않아요.
 #[test]
 fn a_carrier_guessed_from_the_model_is_told_until_confirmed() {

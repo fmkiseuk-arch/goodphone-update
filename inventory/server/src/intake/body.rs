@@ -45,7 +45,7 @@ pub struct UnitIn {
     pub via: Option<String>,
     /// 같이 온 모델 글(앞뒤 빈칸은 뺐어요. 빈칸뿐이면 없는 것이에요).
     pub name_text: Option<String>,
-    /// PC [입고하기]가 거래처로 몰라서 모델로 짐작한 통신사인지(확인 화면이 그렇다고 말해요).
+    /// PC [입고하기]가 거래처로 몰라서 짐작으로 넣은 통신사인지(확인 화면이 그렇다고 말해요).
     pub carrier_guess: bool,
 }
 

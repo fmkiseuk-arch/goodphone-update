@@ -541,7 +541,7 @@ test('undo: 잘못 붙인 글은 [되돌리기]나 Ctrl+Z로 넣은 줄 · 채�
     await page.paste(`거래처: 시험 도매\n운송장 1234-5678-9012\nUIP17PR-256 실버 ${APPLE1} KT\nUIP17PR-256 실버 ${APPLE3} KT\nSM-S942N 블랙 1234567\nUIP17PR-256 실버 GPTEST001`);
     assert.deepEqual([page.numbers(), page.$('#intake-supplier').value], [[APPLE1, APPLE2, APPLE3, '1234567'], '2']);
     // 막힌 번호로 밝혀진 말이 저절로 와도 단추는 그대로 있어요
-    assert.equal(page.status(), '2대를 읽었어요 · 1대는 빈 칸을 채웠어요 · 못 읽은 줄 1개는 아래에 있어요 · 1234567은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    assert.equal(page.status(), '2대를 읽었어요 · 1대는 빈 칸을 채웠어요 · 못 읽은 줄 1개는 아래에 있어요 · 앞에 넣은 1대도 시험도매 것으로 넣어요 · 1234567은(는) 못 넣어요: 창동 재고에 이미 있어요');
     await page.click(page.button('되돌리기'));
     assert.deepEqual([now(), page.status(), page.active()], [was, '되돌렸어요', page.box()]);
     assert.deepEqual(backs(page).map(b => b.textContent), ['하나 더 되돌리기(붙인 글)']);
@@ -810,6 +810,35 @@ test('paste: 운송장 · 거래처 · 매장이 저절로 들어가고, 손으�
   });
 });
 
+test('paste: 거래처 없이 먼저 붙인 번호가 뒤에 붙인 글의 거래처로 들어가면 몇 대인지 말하고, 단추 하나로 다시 비워 둘 수 있어요', async () => {
+  const at = page => page.rows().map(r => `${r.number} ${r.tr.querySelector('.it-own-supplier').value}`);
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    await page.paste(`거래처: 시험 도매\nUIP17PR-256 실버 ${APPLE3} SKT`);
+    assert.equal(page.$('#intake-supplier').value, '2');
+    assert.equal(page.status(), '1대를 읽었어요 · 앞에 넣은 2대도 시험도매 것으로 넣어요');
+    await page.click(page.button('앞의 2대는 비워 두기'));
+    assert.deepEqual([page.status(), page.active()], ['앞의 2대는 거래처를 비워 뒀어요. 위에서 골라 주세요', page.box()]);
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.deepEqual(at(page), [`${APPLE1} 1`, `${APPLE2} 1`, `${APPLE3} 2`]);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.units.length]), [[1, 2], [2, 1]]);
+  });
+  // [되돌리기]를 누르면 다시 따라가고, 앞의 번호가 없거나 거래처가 정해져 있었으면 아무 말도 안 해요
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} SKT`);
+    await page.paste(`거래처: 시험 도매\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    await page.click(page.button('앞의 1대는 비워 두기'));
+    await page.click(page.button('되돌리기'));
+    assert.equal(page.$('#intake-supplier').value, '2');
+    await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE3} SKT`);
+    assert.equal(page.status(), '1대를 읽었어요');
+    assert.deepEqual(at(page), [`${APPLE1} 2`, `${APPLE2} 2`, `${APPLE3} 1`]);
+  });
+});
+
 test('paste: 목록에 없는 거래처면 이름을 그대로 적어 두고, 비우면 넣을 수 없어요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(`거래처: 처음거래처\nUIP17PR-256 실버 ${APPLE1} KT`);
@@ -1037,7 +1066,7 @@ test('paste: 직원은 오늘 근무 매장이 글로 보이고, 글에 적힌 �
     await page.paste(COST_SHEET);
     assert.match(page.text('#intake-bad'), /글에 적힌 매장: 가상2호점/);
     // 입고가 칸을 뺀 것은 말해 주되, 값은 안 보여요
-    assert.equal(page.status(), '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요');
+    assert.equal(page.status(), '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요 · 앞에 넣은 1대도 가상거래처 것으로 넣어요');
     assert.doesNotMatch(page.body.textContent, /1,550,000|1550000/, '직원 화면에 입고가가 보여요');
     // 글에 적힌 매장으로 바꾸면 그 말도 없어져요
     await page.click(page.button('매장이 달라요'));

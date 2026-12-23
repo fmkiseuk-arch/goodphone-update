@@ -22,7 +22,7 @@ pub const MODEL_SQL: &str = "
     ORDER BY u.confirmed_at DESC, u.unit_id DESC LIMIT 30";
 
 /// 확인 대기 묶음(`?1`)의 확인할 폰(`pending`과 확인 전으로 나간 폰)마다: 통신사 · 모델 · 거래처 · 그 거래처에 사람이 정한 기본 ·
-/// [입고하기]가 모델로 짐작해 넣은 통신사 그대로인지. 그 묶음의 폰만 읽게 상태는 `+`로 적어요(`view::ROW_SELECT`처럼).
+/// [입고하기]가 짐작으로 넣은 통신사 그대로인지. 그 묶음의 폰만 읽게 상태는 `+`로 적어요(`view::ROW_SELECT`처럼).
 pub const LOOK_SQL: &str = "
     SELECT u.unit_id, u.carrier, u.model_id, b.supplier_id, s.default_carrier,
            EXISTS (SELECT 1 FROM events e WHERE e.unit_id = u.unit_id AND e.kind = 'batch_registered'
@@ -57,7 +57,7 @@ pub struct Look {
     pub unit_id: i64,
     /// 통신사를 모르는 폰인지(목록은 '통신사 모름'으로 따로 세요).
     pub unknown: bool,
-    /// 이것과 달라요. 없으면 다르지는 않은데 모델로 짐작해 넣은 그대로예요.
+    /// 이것과 달라요. 없으면 다르지는 않은데 짐작으로 넣은 그대로예요.
     pub expected: Option<Expected>,
 }
 

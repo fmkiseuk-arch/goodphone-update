@@ -545,7 +545,7 @@ test('markText: 0이 아닌 표시만', () => {
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 3 }),
     '원가 대기 3');
   assert.equal(markText({ carrier_unknown: 1, carrier_odd: 1, carrier_guess: 2, cost_wait: 3 }),
-    '통신사 모름 1대 · 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 2대 · 원가 대기 3');
+    '통신사 모름 1대 · 통신사가 평소와 달라요 1대 · 통신사를 짐작으로 넣었어요 2대 · 원가 대기 3');
   assert.equal(markText({ carrier_odd: 0, carrier_guess: 0 }), '');
 });
 

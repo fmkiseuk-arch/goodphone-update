@@ -472,6 +472,10 @@ export function carrierText(carrier) {
 
 /** 거래처로 몰라서 모델의 평소 통신사로 채운 폰의 말. */
 export const GUESS_CARRIER = '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?';
+/** 거래처로도 모델로도 몰라서 다른 거래처에 지난번에 넣은 통신사로 채웠을 때. */
+export const LAST_CARRIER = '거래처로도 모델로도 몰라서 지난번 통신사로 넣었어요. 통신사가 맞나요?';
+/** 확인 화면이 하는 말: 서버는 짐작이라는 것만 알고, 무엇으로 짐작했는지는 몰라요. */
+export const GUESSED_CARRIER = '거래처로는 몰라서 짐작으로 넣은 통신사예요. 맞나요?';
 
 /**
  * 통신사가 평소(usual)와 다를 때의 말. by: 무엇과 다른지 'default'(사람이 정한 거래처의 기본) · 'supplier'(거래처의 평소) · 'model'(모델의 평소).
@@ -498,7 +502,7 @@ export function markText(marks) {
   if (m.manual) out.push(`손입력 ${m.manual}`);
   if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
   if (m.carrier_odd) out.push(`통신사가 평소와 달라요 ${m.carrier_odd}대`);
-  if (m.carrier_guess) out.push(`통신사를 모델로 짐작했어요 ${m.carrier_guess}대`);
+  if (m.carrier_guess) out.push(`통신사를 짐작으로 넣었어요 ${m.carrier_guess}대`);
   if (m.photos_want > 0) out.push(`사진 ${m.photos_have ?? 0}/${m.photos_want}`);
   if (m.cost_wait) out.push(`원가 대기 ${m.cost_wait}`);
   return out.join(' · ');

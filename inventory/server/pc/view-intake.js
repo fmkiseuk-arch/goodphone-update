@@ -1345,6 +1345,20 @@ function readEan(gtin) {
   }
 }
 
+/** 거래처 · 매장 없이 먼저 넣은 번호가 이 글의 것을 따라왔을 때의 [말, 단추들]. 다른 거래처의 폰이었을 수 있어서 말없이 두지 않아요. */
+function followedRows(followed, e) {
+  const { supplier, place } = followed;
+  const n = new Set([...supplier, ...place]).size;
+  if (!n) return ['', []];
+  const next = L.nextOf(S.list, e);
+  const whose = [supplier.length && next.supplierName, place.length && next.placeName].filter(Boolean).join(' · ');
+  const what = !place.length ? '거래처를' : supplier.length ? '거래처와 매장을' : '매장을';
+  return [`앞에 넣은 ${n}대도 ${whose} 것으로 넣어요`, [[`앞의 ${n}대는 비워 두기`, () => {
+    doBack('비워 둔 것', () => L.unfollow(S.list, followed), () => `앞의 ${n}대는 ${what} 비워 뒀어요. 위에서 골라 주세요`);
+    cur.box.focus();
+  }]]];
+}
+
 function readLines(text, how, lines) {
   const e = env();
   const kept = typeof text !== 'string';
@@ -1367,9 +1381,11 @@ function readLines(text, how, lines) {
   if (r.bad) bits.push(`못 읽은 줄 ${r.bad}개는 아래에 있어요`);
   if (r.differ.length) bits.push(`${r.differ.length}대는 적힌 값이 달라요`);
   bits.push(...r.warn);
+  const [ahead, leave] = followedRows(r.followed, e);
+  if (ahead) bits.push(ahead);
   noteTurn(was);
   if (!bits.length && read.tracking) sayTracking(read.tracking, r.trackings, token);
-  else sayBack(bits.join(' · ') || '붙인 글에 폰 번호가 없어요', { paste: '붙인 글', typed: '친 글', scan: '찍은 글' }[how], token, ...(r.differ.length ? [TAKE_NEW] : []));
+  else sayBack(bits.join(' · ') || '붙인 글에 폰 번호가 없어요', { paste: '붙인 글', typed: '친 글', scan: '찍은 글' }[how], token, ...leave, ...(r.differ.length ? [TAKE_NEW] : []));
   changed();
   const at = r.added[0] ?? r.filled[0] ?? r.same[0];
   if (at) show(at);

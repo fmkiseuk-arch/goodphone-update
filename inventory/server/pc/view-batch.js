@@ -8,7 +8,7 @@ import { h, clear, askText, askYes, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
   unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText, costAskText, usualCarrierText,
-  GUESS_CARRIER,
+  GUESSED_CARRIER,
 } from './logic.js';
 import { landOn, openNaming } from './view-naming.js';
 import {
@@ -25,9 +25,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 /** 모델 칸의 작은 글(modelNotes)의 모양. 붙인 글이 있는 표만 비고 칸을 줄여요(style.css). */
 const NOTE_CLASS = { '': 'muted', said: 'muted unit-paste', differs: 'unit-paste differs' };
 
-/** 통신사 칸 밑의 노란 글: 서버가 평소와 다르거나 모델로 짐작한 것이라고 한 폰만이에요. */
+/** 통신사 칸 밑의 노란 글: 서버가 평소와 다르거나 짐작으로 넣은 것이라고 한 폰만이에요. */
 function usualNote(u) {
-  const text = u.carrier_usual ? usualCarrierText(u.carrier_usual, u.carrier_usual_by, u.carrier_usual_how) : u.carrier_guess ? GUESS_CARRIER : '';
+  const text = u.carrier_usual ? usualCarrierText(u.carrier_usual, u.carrier_usual_by, u.carrier_usual_how) : u.carrier_guess ? GUESSED_CARRIER : '';
   return h('div', { class: 'unit-usual' }, text ? h('span', { class: 'it-note warn' }, text) : null);
 }
 

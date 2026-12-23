@@ -1515,16 +1515,16 @@ test('batch_carrier_note_says_the_usual_one', async () => {
       return sel;
     };
     const marks = () => page.root.querySelector('.marks').textContent;
-    const rest = [[], [['이 모델은 지난번에 KT였어요', true]], [['거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?', true]]];
+    const rest = [[], [['이 모델은 지난번에 KT였어요', true]], [['거래처로는 몰라서 짐작으로 넣은 통신사예요. 맞나요?', true]]];
     assert.deepEqual(notes(), [[['이 거래처는 지금까지 늘 LG U+였어요', true]], ...rest]);
-    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 1대');
+    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 짐작으로 넣었어요 1대');
     const sel = await pick('#u1-carrier', 'LG U+');
     assert.equal(globalThis.document.activeElement, sel, '고르던 칸을 화면에서 뗐어요');
     assert.deepEqual(notes(), [[], ...rest]);
-    assert.equal(marks(), '표시: 통신사를 모델로 짐작했어요 1대');
+    assert.equal(marks(), '표시: 통신사를 짐작으로 넣었어요 1대');
     await pick('#u1-carrier', 'SKT');
     assert.deepEqual(notes()[0], [['이 거래처는 지금까지 거의 LG U+였어요', true]]);
-    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 1대');
+    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 짐작으로 넣었어요 1대');
     await pick('#b-supplier', '5');
     assert.deepEqual(notes()[0], [['이 거래처의 기본은 KT예요', true]]);
   });
@@ -3597,7 +3597,7 @@ test('pending_list_says_when_nothing_is_left_to_do', async () => {
   await withPage(listRoute(() => rows), async page => {
     await renderList(page.root, { ...LIST_CTX, tab: 'pending' });
     assert.deepEqual(marks(page), [
-      '모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대', '통신사가 평소와 달라요 1대', '통신사를 모델로 짐작했어요 2대',
+      '모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대', '통신사가 평소와 달라요 1대', '통신사를 짐작으로 넣었어요 2대',
     ]);
   });
   // 이미 확인한 묶음에는 그 말이 없어요.

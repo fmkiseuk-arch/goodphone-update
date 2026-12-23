@@ -4821,7 +4821,7 @@ async function main() {
       const marksOf = who => ob.locator('table.list tbody tr', { hasText: who }).locator('td:last-child');
       await marksOf('가상짐작거래처').waitFor();
       const marks = [...await marksOf('가상짐작거래처').allTextContents(), ...await marksOf('가상평소거래처').allTextContents()].join('/');
-      check(marks === `통신사를 모델로 짐작했어요 1대 · 원가 대기 1${'/통신사가 평소와 달라요 1대 · 원가 대기 1'.repeat(2)}`, `확인 대기 목록의 표시가 '${marks}'예요`);
+      check(marks === `통신사를 짐작으로 넣었어요 1대 · 원가 대기 1${'/통신사가 평소와 달라요 1대 · 원가 대기 1'.repeat(2)}`, `확인 대기 목록의 표시가 '${marks}'예요`);
       /** 확인 화면의 통신사 칸 밑에 그 노란 글이 있고, 흔한 화면 폭에서 표가 옆으로 밀리지 않는지. */
       const noted = async text => {
         await ob.locator('table.units .unit-usual .it-note.warn', { hasText: text }).waitFor();
@@ -4833,7 +4833,7 @@ async function main() {
       };
       const [guessed] = await pendingOf('가상짐작거래처');
       await ob.goto(`${base}/pc/#batch/${encodeURIComponent(guessed.batch_id)}`);
-      await noted(guess);
+      await noted('거래처로는 몰라서 짐작으로 넣은 통신사예요. 맞나요?');
       await call('POST', `/batches/${guessed.batch_id}/reject`, { reason: '시험' });
       // 개통실이 확인하면 그 거래처의 평소 통신사가 돼요.
       for (const b of await pendingOf('가상평소거래처')) {

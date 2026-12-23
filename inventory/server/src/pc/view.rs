@@ -343,7 +343,7 @@ fn count_texts(
     Ok(())
 }
 
-/// 줄마다 확인하기 전에 통신사를 살펴볼 폰의 수를 더해요: 평소와 다른 폰(`marks.carrier_odd`)과 모델로 짐작해 넣은 그대로인 폰
+/// 줄마다 확인하기 전에 통신사를 살펴볼 폰의 수를 더해요: 평소와 다른 폰(`marks.carrier_odd`)과 짐작으로 넣은 그대로인 폰
 /// (`marks.carrier_guess`). 확인 화면의 노란 글과 같은 폰이고, '모름'은 `carrier_unknown`이 세요. 같은 거래처 · 모델은 한 번만 물어요.
 fn count_carriers(conn: &Connection, rows: &mut [Value]) -> Result<(), ApiError> {
     let mut usual = Usual::new(settings::carriers_in(conn)?);
@@ -488,7 +488,7 @@ pub fn batch_view(
 }
 
 /// 한 묶음의 폰들(`unit_json`) 가운데 확인하기 전에 통신사를 살펴볼 폰에만 할 말을 더해요: 다르면 견준 것(`carrier_usual`) · 무엇의
-/// 것인지(`carrier_usual_by`) · 평소면 얼마나 늘 그랬는지(`carrier_usual_how`), 모델로 짐작해 넣은 그대로면 `carrier_guess`. 알림일
+/// 것인지(`carrier_usual_by`) · 평소면 얼마나 늘 그랬는지(`carrier_usual_how`), 짐작으로 넣은 그대로면 `carrier_guess`. 알림일
 /// 뿐 [확인]을 막지 않고, 확인이 끝난 묶음에는 할 일이 없어서 말하지 않아요.
 pub fn tell_usual_carrier(conn: &Connection, units: &mut [Value]) -> Result<(), ApiError> {
     let Some(first) = units.first() else {

@@ -606,6 +606,32 @@ test('carrier: 거래처로 모를 때, 그 거래처 폰들의 모델이 늘 �
   assert.deepEqual([L.notesOf(out, out.rows[0], ENV), L.startSends(out, ENV, uuid)[0].body.units[0].carrier_guess], [[], undefined]);
 });
 
+test('carrier: 거래처로도 모델로도 몰라서 다른 거래처에 지난번에 넣은 통신사로 채웠으면 그렇다고 말하고, 서버에도 짐작이라고 알려요', () => {
+  const LAST = '거래처로도 모델로도 몰라서 지난번 통신사로 넣었어요. 통신사가 맞나요?';
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'KT', method: null } };
+  const notes = (list, number) => L.notesOf(list, row(list, number), env).map(t => t.text);
+  const list = L.newList();
+  L.defaults(list, env);
+  paste(list, `거래처: 마루시험\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2} SKT`, env);
+  look(list);
+  assert.deepEqual(list.rows.map(r => L.carrierOfRow(list, r, env)), ['KT', 'SKT']);
+  assert.deepEqual([notes(list, APPLE1), notes(list, APPLE2)], [[LAST], []]);
+  assert.equal(L.lacking(list, env), null);
+  const [s] = L.startSends(list, env, uuid);
+  assert.deepEqual(s.body.units.map(u => [u.carrier, u.carrier_guess]), [['KT', true], ['SKT', undefined]]);
+  L.releaseSend(list, s.batch_id);
+  // 사람이 고르면 짐작이 아니에요. 그 거래처에 지난번에 넣은 것이거나, 거래처를 아직 안 골랐으면 안 물어요
+  L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([notes(list, APPLE1), L.startSends(list, env, uuid)[0].body.units[0].carrier_guess], [[], undefined]);
+  for (const text of [`거래처: 시험 도매\n${APPLE3}`, APPLE3]) {
+    const one = L.newList();
+    if (text !== APPLE3) L.defaults(one, env);
+    paste(one, text, env);
+    look(one);
+    assert.deepEqual([L.carrierOfRow(one, one.rows[0], env), L.notesOf(one, one.rows[0], env)], ['KT', []], text);
+  }
+});
+
 test('carrier: 지난번 통신사로 보이던 번호는, 앞서 보낸 묶음이 들어가서 지난번 것이 바뀌어도 그대로예요', () => {
   const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: null } };
   const list = L.newList();
@@ -2222,6 +2248,34 @@ test('setHead: 직접 적으려다 이름을 비워 두면 안 정한 것이에�
   assert.deepEqual(suppliers(list), [['가상거래처', 2]]);
 });
 
+test('supplier: 거래처 없이 먼저 넣은 번호가 뒤에 붙인 글의 거래처 · 매장을 따라가면 어느 줄인지 알려 주고, 그 줄만 다시 비워 둘 수 있어요', () => {
+  const env = { ...ENV, default_place_id: null };
+  const start = (text, first = `${APPLE1} SKT`) => {
+    const list = L.newList();
+    L.defaults(list, env);
+    paste(list, first, env);
+    return [list, paste(list, text, env).followed];
+  };
+  const own = (list, field = 'supplier') => list.rows.map(r => ({ supplier: L.supplierOf(list, r), place: L.placeOf(list, r, env) })[field]);
+  const [list, followed] = start(`거래처: 가상거래처\n매장: 가상2호점\n${APPLE2} SKT`);
+  assert.deepEqual([own(list), own(list, 'place')], [[{ id: 1 }, { id: 1 }], [2, 2]]);
+  assert.deepEqual(followed, { supplier: [row(list, APPLE1).id], place: [row(list, APPLE1).id] });
+  L.unfollow(list, followed);
+  assert.deepEqual([own(list), own(list, 'place')], [[null, { id: 1 }], [null, 2]]);
+  assert.equal(L.lacking(list, env).at, 'supplier');
+  // 위에서 고르면 비워 둔 줄에만 들어가고, 뒤에 넣는 번호도 고른 것이에요
+  assert.equal(L.setHead(list, 'supplier', { id: 2 }, env).filled, 1);
+  assert.equal(L.setHead(list, 'place', 1, env).filled, 1);
+  shoot(list, APPLE3, env);
+  assert.deepEqual([own(list), own(list, 'place')], [[{ id: 2 }, { id: 1 }, { id: 2 }], [1, 2, 1]]);
+  // 이 글에 든 번호, 거래처가 정해져 있던 번호, 거래처가 없거나 여럿인 글은 따라간 것이 아니에요
+  const none = { supplier: [], place: [] };
+  assert.deepEqual(start(`거래처: 가상거래처\n${APPLE1} SKT`)[1], none);
+  assert.deepEqual(start(`거래처: 가상거래처\n${APPLE2} SKT`, `거래처: 시험 도매\n${APPLE1} SKT`)[1], none);
+  assert.deepEqual(start(`${APPLE2} SKT`)[1], none);
+  assert.deepEqual(start(`번호\t거래처\n${APPLE2}\t가상거래처\n${APPLE3}\t시험 도매`)[1], none);
+});
+
 test('supplier: 글의 거래처가 목록의 것과 조금 다르면 비슷한 거래처를 알려 주고, 그것으로 바꾸거나 새 거래처로 둘 수 있어요', () => {
   const env = { ...ENV, suppliers: [...ENV.suppliers, { supplier_id: 3, name: '시험도매2', default_carrier: null }, { supplier_id: 4, name: '가나', default_carrier: null }] };
   const like = list => L.likeSuppliers(list, env).map(x => [x.name, x.like.map(s => s.supplier_id)]);
@@ -2262,10 +2316,12 @@ test('carrier: 직접 적은 거래처가 목록에 있는 이름이면 넣을 �
   const typed = name => { L.renameSupplier(list, name, env); return at(); };
   L.setHead(list, 'supplier', { name: '' }, env);
   assert.deepEqual(at(), [['KT', []], ['SKT', []]]);
-  assert.deepEqual(typed('가상거래'), [['KT', []], ['SKT', []]]);
+  // 새 거래처면 통신사를 몰라서, 지난번 것으로 채운 줄은 맞는지 물어요
+  const LAST = ['거래처로도 모델로도 몰라서 지난번 통신사로 넣었어요. 통신사가 맞나요?'];
+  assert.deepEqual(typed('가상거래'), [['KT', LAST], ['SKT', []]]);
   assert.deepEqual(typed('가상 거래처'), [['LG U+', []], ['SKT', ['이 거래처는 지금까지 늘 LG U+였어요']]]);
   assert.deepEqual(L.batchesOf(list, env).map(b => b.supplier), [{ id: 1 }]);
-  assert.deepEqual(typed('가상거래처둘'), [['KT', []], ['SKT', []]], '이어서 치면 그 거래처가 아니에요');
+  assert.deepEqual(typed('가상거래처둘'), [['KT', LAST], ['SKT', []]], '이어서 치면 그 거래처가 아니에요');
 });
 
 test('batches: 직접 적은 거래처가 목록에 있는 이름이면 그 거래처로 넣어요', () => {
