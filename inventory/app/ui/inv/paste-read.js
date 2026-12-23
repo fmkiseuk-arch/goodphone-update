@@ -3257,6 +3257,8 @@ const rrnText = (v) => {
 const ACCOUNT = /(?<![\d-])(?:\d{2,8}(?:\s?-\s?\d{1,8}){1,5}|\d{8,16}|\d{2,8}(?:\s\d{2,8}){1,4})(?!\d|,\d{3}(?![\d-])|-\d|원|\s?만?\s?원(?![가-힣])|\s?만(?![가-힣]))/g;
 const DAY = /^(?:19|20)\d\d\s?-\s?\d{1,2}\s?-\s?\d{1,2}$/;
 const CARD = /^\d{4}([\s-])\d{4}\1\d{4}\1\d{4}$/;
+// 은행 이름 곁에 있어도 계좌가 아닌 숫자(농협 010-… · 우체국 1588-…): 그 은행이 있는 건물이에요
+const NOT_ACCOUNT = new RegExp(`^(?:${MOBILE}|${LAND}|1[568]\\d\\d[\\s-]?\\d{4}|(?=[\\d\\s]{6,8}-)${RRN})$`);
 // 뒤에 아무 글자나 붙이면 '강원○' · '전라○' 같은 이름이 주소에 들어가요
 const REGION = '(?:서울|부산|대구|인천|광주|대전|울산|세종|경기|강원|충북|충남|충청|전북|전남|전라|경북|경남|경상|제주)(?:(?:특별|광역)?(?:자치)?[시도]|[남북]도)?(?:[가-힣]{1,5}[시군구])?';
 // 도 이름 없이 시작하는 주소(○○시 · ○○구). '다시' · '친구'는 아니에요
@@ -3305,7 +3307,7 @@ function nameIn(t, sure) {
 function bundleIn(t, labelled) {
   for (const m of t.matchAll(ACCOUNT)) {
     const [a, b] = [m.index, m.index + m[0].length], n = m[0].replace(/\D/g, '').length;
-    if (n < 8 || n > 16 || DAY.test(m[0]) || (!labelled && CARD.test(m[0]))) continue;
+    if (n < 8 || n > 16 || DAY.test(m[0]) || (!labelled && (CARD.test(m[0]) || NOT_ACCOUNT.test(m[0])))) continue;
     const from = b + (t.slice(b).match(/^\s*\d[\d,.]*\s?만?\s?원(?=\s)/) || [''])[0].length; // 300,000원 김가상
     const before = t.slice(0, a).match(/[^\d\uE000-\uF8FF]*$/)[0], after = t.slice(from).match(/^[^\d\uE000-\uF8FF]*/)[0];
     const got = { account: [a, b, m[0].replace(/\s*-\s*/g, '-').replace(/\s+/g, ' ')] };
@@ -3335,7 +3337,8 @@ function bundleIn(t, labelled) {
       const w = after.slice(p).match(/^[가-힣A-Za-z]+(?:\s은행(?![가-힣]))?/);
       if (w && bankOf(w[0])) { got.bank = [from + p, from + p + w[0].length, bankOf(w[0])]; p += w[0].length; } else p = 0;
     } else p = 0;
-    if (!got.bank && !labelled) continue;
+    // 은행을 닮은 말 곁의 짧은 숫자는 아파트의 동 · 호수예요(삼성 1101-1202)
+    if (!labelled && (!got.bank || (n < 10 && !/은행|뱅크|금고/.test(t.slice(got.bank[0], got.bank[1]))))) continue;
     if (!got.holder) {
       const gap = after.slice(p).match(/^[\s,/|:()·-]*/)[0], x = after.slice(p + gap.length), one = x.split(/[/|,)\t]/)[0];
       const h = (labelled || /^[ (]*$/.test(gap)) && !KIN.test(one) && personAt(x, false);
@@ -3355,7 +3358,7 @@ function addrIn(t, labelled, sure) {
   else if (!sure || !(new RegExp(`[로길동리읍면가]\\s?\\d|\\d\\s?${UNIT}|^\\s*(?:\\(?\\d{5}\\)?\\s)?(?:${REGION}|${TOWN})\\s+\\S`).test(t.slice(a).split(/[|\t\uE000-\uF8FF]/)[0]))) return null;
   const line = t.slice(from).match(/^(?:[^/|;\t\uE000-\uF8FF]|\/(?=\s?(?:[가-힣A-Za-z0-9]{1,12}\s)?\d{1,5}\s?(?:동|호|층)))*/)[0], id = line.search(ANY_ID);
   // 이름표가 있어도 이어 적은 은행 · 계좌부터는 주소가 아니에요
-  const money = sure && bundleIn(line, false), stop = from + Math.min(id < 0 ? line.length : id, ...(money ? [money.account, money.bank, money.holder] : []).filter(Boolean).map(([at]) => at));
+  const money = sure && bundleIn(line, false), stop = from + Math.min(id < 0 ? line.length : id, ...(money ? [money.account[0], money.bank[0]] : []));
   let b = from;
   for (let x; (x = t.slice(b, stop).match(ADDR_STEP)) && x[0].trim();) b += x[0].length;
   let tail = t.slice(b, stop);
