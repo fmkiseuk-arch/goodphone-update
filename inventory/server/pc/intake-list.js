@@ -1173,7 +1173,7 @@ const SLOW_MS = 90;
 const SLOW_LEN = 8;
 const EVEN_MS = 40;
 /** 0.3초 넘게 쉬었어도 이만큼 안에 이어지면 한 번 찍은 것이 갈라진 것일 수 있어요. */
-const SEAM_MS = 1_000;
+export const SEAM_MS = 1_000;
 
 /**
  * 끝 글쇠(Enter · Tab)에 대해 아는 것. 글 칸 밖과 칸들이 같이 써요. sends: 마지막에 찍은 것이 끝 글쇠를 보냈는지(아직 모르면 null) ·

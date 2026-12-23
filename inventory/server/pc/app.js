@@ -18,11 +18,12 @@ import { cartClear, consultClear, consultStarted } from './view-consult.js';
 import { costHand } from './view-cost.js';
 import { lookupHand } from './view-lookup.js';
 import { manySending } from './lookup-many.js';
-import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
-import { REST_MS } from './intake-list.js';
+import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft, intakeTorn } from './view-intake.js';
+import { HAND_MS, REST_MS, SEAM_MS } from './intake-list.js';
+import { unHangul } from './paste-read.js';
 import {
-  LOOK_CELL, LOOK_MS, NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
-  toIntakeText, typeAhead, wholeScan,
+  LOOK_CELL, LOOK_MS, NO_ENTER, TORN, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
+  toIntakeText, tornScan, typeAhead, wholeScan,
 } from './paste-everywhere.js';
 
 const REFRESH_MS = 30_000;
@@ -721,6 +722,7 @@ window.addEventListener('keydown', ev => {
     noWait();
     look(quiet);
   }
+  if (frame) hearRest(ev);
   const cell = noScanCell(ev.target);
   // 다른 글 칸과 [입고하기]는 스스로 들어요. 다른 데서 시작된 찍기만 끝까지 들어요
   const own = Boolean(frame) && !cell && (typingIn(ev.target) || intakeHears());
@@ -768,6 +770,36 @@ function waitEnd(look, ms = LOOK_MS) {
 /** 화면이 바빠서 아직 못 들은 글쇠가 있는지: 찍개가 아직 치는 중일 수 있어요. */
 const unheard = () => Boolean(navigator.scheduling && navigator.scheduling.isInputPending && navigator.scheduling.isInputPending());
 
+/**
+ * 끝 글쇠 없이 우리가 끝낸 찍기 {text, at: 마지막 글자의 때, more: 그 뒤에 이어 온 글자들}. 멈칫한 찍개의 나머지가 뒤늦게 오면 먼저 넣은 것은 긴
+ * 바코드의 앞부분이라 틀린 번호예요: 도로 빼고 다시 찍으라고 해요.
+ */
+let ended = null;
+let tearing = null;
+function endedWith(text, quiet) {
+  clearTimeout(tearing);
+  ended = { text: unHangul(text), at: armed - quiet, more: '' };
+}
+/** 끝낸 찍기에 찍개 빠르기로 이어 온 글쇠를 모아요. 사람의 글쇠나 1초 넘게 지난 것이면 그만 봐요. */
+function hearRest(ev) {
+  if (!ended || ['Shift', 'CapsLock', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
+  clearTimeout(tearing);
+  const char = ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat ? '' : keyChar(ev);
+  const near = ev.timeStamp - ended.at < (ended.more ? HAND_MS : SEAM_MS);
+  if (char && near) {
+    Object.assign(ended, { more: ended.more + char, at: ev.timeStamp });
+    tearing = setTimeout(torn, SEAM_MS);
+  } else if (near && ended.more && ['Enter', 'Tab'].includes(ev.key)) torn();
+  else ended = null;
+}
+function torn() {
+  const { text, more } = ended || {};
+  ended = null;
+  if (!frame || !text || !tornScan(text, more)) return;
+  if (!intakeHears() || !intakeTorn(text, more)) toast(TORN);
+  buzz();
+}
+
 /** 끝 글쇠를 안 보내는 찍개예요: 조용해지면 끝 글쇠가 온 것과 똑같이 해요. quiet: 다음 글쇠가 이미 와서 아는, 그동안 조용했던 시간이에요. */
 function scanEnded(quiet = 0) {
   // 찍는 사이에 로그아웃했어요
@@ -783,7 +815,10 @@ function scanEnded(quiet = 0) {
   if (got.keep) {
     toast(LOOK_CELL);
     buzz();
-  } else scanned(got, composed);
+  } else {
+    endedWith(got.text, quiet);
+    scanned(got, composed);
+  }
   tellNoEnter();
 }
 
@@ -797,6 +832,7 @@ function boxEnded(quiet = 0) {
     waitEnd(boxEnded, left);
     return;
   }
+  endedWith(got.text, quiet);
   meter.end();
   tellNoEnter();
 }

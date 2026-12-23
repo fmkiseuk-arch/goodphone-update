@@ -9,6 +9,7 @@ import { readStock, scan } from './paste-read.js';
 import { readPhotos } from './barcode.js';
 import * as L from './intake-list.js';
 import { button, cutScan, findModels, letter, onEnter, onLetters, pickBox } from './intake-pick.js';
+import { TORN } from './paste-everywhere.js';
 import { copyOut, zeroNote } from './view-batch.js';
 
 const LISTS_MS = 15_000;
@@ -1638,8 +1639,24 @@ function movedText(ids) {
   return text(rows.filter(r => r.gtin), '를 다시 맞췄어요') + text(rows.filter(r => !r.gtin), '는 이제 몰라요');
 }
 
+/**
+ * 끝 글쇠 없이 저절로 넣은 글(text)이 긴 바코드의 앞부분이었어요(그 뒤에 more가 이어 왔어요). 방금 그것으로 넣은 줄이면 빼고 참이에요. 큰 칸에 남은
+ * more도 지워요.
+ */
+export function intakeTorn(text, more) {
+  if (cur.box.value.endsWith(more)) cur.box.value = cur.box.value.slice(0, -more.length);
+  keys.reset();
+  const { number } = scan(text) || {};
+  const row = S.newest && S.newest.number === number ? rowOf(S.newest.id) : null;
+  if (!row || !L.removeRow(S.list, row.id)) return false;
+  say(`${TORN} · ${number}은(는) 뺐어요`);
+  changed();
+  return true;
+}
+
 function readUnit(hit, via) {
   const r = L.scanUnit(S.list, hit, via, env());
+  S.newest = via === 'scan' && r.what === 'new' ? { id: r.id, number: hit.number } : null;
   if (via === 'scan' && r.what !== 'new') buzz();
   if (r.what === 'full') {
     L.addBad(S.list, hit.number, 'full');
