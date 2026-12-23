@@ -671,6 +671,26 @@ test('bullet_same: 글머리만 다른 글은 답도 같아요. 두 글자 이�
   }
 });
 
+test('pupil_adult: 구분이 개인이어도 부모와 같이 적은 아이 · 학생은 손님이고, 학부모의 번호는 손님 칸에 안 들어가요', () => {
+  const kid = { name: '김새봄', phone: '010-1111-2222', rrn: '200101-4234567' };
+  for (const parent of ['엄마', '학부모', '보호자']) for (const who of ['이가온', '이준']) for (const child of ['아이', '학생', '자녀']) for (const sep of [', ', '\n', '  ', ' / ']) {
+    const mine = [`${child} 김새봄`, kid.rrn, kid.phone], his = [`${parent} ${who}`, '850505-2234567', '010-3333-4444'];
+    for (const text of [[...his, ...mine], [...mine, ...his]].map(all => all.join(sep))) {
+      const f = form().paste(text);
+      assert.deepEqual([f.cells, f.button], [{ kind: '개인', ...kid }, '미성년자로 바꾸고 넣기'], text);
+      f.press();
+      assert.deepEqual([f.cells.name, f.cells.agent, f.cells.agent_phone, f.cells.agent_rrn], ['김새봄', who, '010-3333-4444', '850505-2234567'], text);
+    }
+  }
+  // 이름표를 붙인 번호도요. 학부모의 '생년월일'도 그 사람의 것이에요
+  for (const [a, b] of [['주민번호 ', '전화번호 '], ['생년월일: ', '연락처: '], ['주민등록번호 ', '']]) for (const parent of ['학부모', '모']) for (const child of ['이름: ', '학생 ']) for (const sep of [', ', '\n', '\n\n']) for (const kind of ['개인', '미성년자']) {
+    const text = [`${parent} 이가온`, `${a}850505-2234567`, `${b}010-3333-4444`, `${child}김새봄`, `${a}200101-4234567`, `${b}010-1111-2222`].join(sep), f = form({ kind }).paste(text);
+    if (kind === '개인') f.press();
+    assert.deepEqual([f.cells.name, f.cells.phone, f.cells.rrn, f.cells.agent, f.cells.agent_phone, f.cells.agent_rrn], ['김새봄', kid.phone, kid.rrn, '이가온', '010-3333-4444', '850505-2234567'], text);
+  }
+  assert.equal(form().paste('이름: 김가상\n연락처: 010-1234-5678\n학생 할인 신청').cells.name, '김가상');
+});
+
 test('split_id_name: 이름 뒤의 괄호에 적은 24 ~ 29년 생일은 주민번호의 앞자리예요. 모델이나 색 뒤면 폰이 들어온 날이에요', () => {
   const kid = { kind: '미성년자', name: '김새봄', phone: '010-1111-2222' };
   for (const [text, rrn] of [

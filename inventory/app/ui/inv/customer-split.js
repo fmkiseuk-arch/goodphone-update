@@ -202,8 +202,10 @@ const BOSS_LINE = /대표(?:(?:자|이사|님)(?:님|의)?[^\S\n]{0,9}(?:전화|
 const TIE_LABEL = /^\s{0,9}(?:[가-힣]{1,9} ?)?(?:관계|신청[자인]|명의자|가입자|개통자|예금주|보호자|대리인)\s{0,9}$/;
 const TIE_VALUE = /^\s{0,9}(?:모친?|부친?|부모|엄마|아빠|어머[니님]|아버[지님]|친권자|(?:법정 ?)?대리인|보호자|대표(?:자|이사)?|본인)\s{0,9}$/;
 const TIE_UNDER = /^\s{0,9}(?:모친?|부친?|부모|엄마|아빠|어머[니님]|아버[지님]|본인)\s{0,9}$/;
-/** 미성년자의 글에서만: 학생 · 아이는 손님이고, 학부모는 보호자예요. 부모 대신 온 할머니 · 할아버지도요('학생 할인' · '할머니 댁으로' · '할머니 명의로'는 아니에요). */
-const LABELED = '(?=\\s?(?:이름|성함|성명|연락처|전화|휴대폰|핸드폰|번호|주민|생년월일)|\\s{0,9}[:=]|\\s(?!요금|할인|댁|집|(?:명의|전용)의?(?![가-힣])|[가-힣]{1,3}로(?![가-힣]))[가-힣]{2,4}\\s{0,9}(?:\\d{6}|01\\d))';
+/** 학부모는 보호자예요(학부모회는 아니에요). */
+const CARER = /(?<![가-힣])학부[모형]님?(?!회|모임|\s?(?:할인|요금|상담|총회))/g;
+/** 미성년자나 부모도 적힌 글에서: 학생 · 아이는 손님이에요. 미성년자면 부모 대신 온 할머니 · 할아버지도 보호자예요('학생 할인' · '할머니 댁으로' · '할머니 명의로'는 아니에요). */
+const LABELED = '(?=\\s?(?:이름|성함|성명|연락처|전화|휴대폰|핸드폰|번호|주민|생년월일)|\\s{0,9}[:=]|\\s(?!요금|할인|댁|집|(?:명의|전용)의?(?![가-힣])|[가-힣]{1,3}로(?![가-힣])|엄마|아빠|어머|아버|부모|모친|부친|보호자)[가-힣]{2,4}[\\s,/|·-]{0,9}(?:\\d{6}|01\\d|주민|생년월일|연락처|전화|휴대폰|핸드폰))';
 const PUPIL = new RegExp(`(?<![가-힣])(?:학생|아이)${LABELED}`, 'g');
 const GRAND = new RegExp(`(?<![가-힣])((?:외|친)?할(?:머니|머님|아버지|아버님))${LABELED}`, 'g');
 const PARENT = /대리인|보호자|부모|친권|모친|부친|엄마|아빠|어머[니님]|(?<!할)아버[지님]/;
@@ -500,7 +502,7 @@ function shortNames(plain) {
 
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
-  let plain = birthIds(shortNames(inLines(joinIds(text, Number(now.today.slice(0, 4))))), now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
+  let plain = birthIds(shortNames(inLines(joinIds(text.replace(CARER, '보호자'), Number(now.today.slice(0, 4))))), now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
   plain = tieCells(plain).replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
   plain = sureCorp(plain);
@@ -514,8 +516,9 @@ function ready(text, at, now) {
     const [guest, job] = [plain.replace(FIRM, '상호'), plain.replace(FIRM, word => (/^회 ?사 ?명$/.test(word) ? word : '회사 이름'))];
     plain = !firm && isJob(job, guest, now) ? job : guest;
   }
+  // 부모와 같이 적은 아이 · 학생은 구분을 바꾸기 전에도 손님이에요
+  if (now.kind === '미성년자' || (now.kind === '개인' && (PARENT.test(plain) || /(?:^|[\n\t,/|]|\s{2})\s?[모부]\s?[:\s]\s?[가-힣]{2,4}(?![가-힣])/.test(plain)))) plain = plain.replace(PUPIL, '자녀');
   if (now.kind === '미성년자') {
-    plain = plain.replace(/(?<![가-힣])학부[모형]님?(?!회|모임)/g, '보호자').replace(PUPIL, '자녀');
     const grand = !PARENT.test(plain) && plain.match(GRAND);
     if (grand) plain = `${plain.replace(GRAND, '보호자')}\n관계: ${grand[0]}`;
   }
