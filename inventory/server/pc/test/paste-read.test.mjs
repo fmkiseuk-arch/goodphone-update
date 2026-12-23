@@ -208,6 +208,14 @@ test('시트: 머리줄이 없어도 칸마다 세어 일련번호 칸을 알아
   assert.deepEqual(cost, [null, null, null]); // 칸 이름이 없으면 금액으로 넣지 않아요
 });
 
+// 2단계 안내가 이대로 말해요(t57_guide). 규칙을 바꾸면 안내서도 같이 고쳐요
+test('카톡 글에 적힌 금액은 입고가로 안 읽어요: 머리줄이 있는 시트의 입고가 칸만 읽어요', () => {
+  const cost = (t) => P.readStock(t).rows.map((u) => [u.number, u.cost]);
+  for (const said of ['입고가 950,000원', '입고가 95만', '950,000원', '95만']) assert.deepEqual(cost(`UIP17PR-256 실버 ${APPLE1} SKT ${said}`), [[APPLE1, null]], said);
+  assert.deepEqual(cost(`UIP17PR-256 실버\n${APPLE1}\n입고가: 950,000원`), [[APPLE1, null]]);
+  assert.deepEqual(cost(`모델명\t일련번호\t입고가\nUIP17PR-256 실버\t${APPLE1}\t950,000`), [[APPLE1, 950000]]);
+});
+
 test('시트: 번호만 한 칸, 따옴표로 싸인 칸, 소수점이 붙은 번호', () => {
   assert.deepEqual(brief(P.readStock('1234567\n7654321\n')), [['S', '1234567', ''], ['S', '7654321', '']]);
   assert.deepEqual(brief(P.readStock(`"UIP17PR-256"\t"실버"\t"${APPLE1}"`)), [['A', APPLE1, 'UIP17PR-256 실버']]);

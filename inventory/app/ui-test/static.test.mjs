@@ -373,8 +373,8 @@ test('stage2_guide_buttons_exist: 안내서의 **[단추]**는 화면 글에 그
   assert.ok(labels.length > 30, `단추가 너무 적어요: ${labels.length}`);
   for (const label of labels) {
     for (const part of label.split('→').map((x) => x.trim())) {
-      // 안내의 'n건'은 화면 코드에서 수가 들어가는 자리(`${n}건`)예요(화면 U4 강제 로그아웃 단추).
-      const coded = part.replace(/(^|\s)n(?=건)/g, '$1${n}');
+      // 안내의 'n건' · 'n대'는 화면 코드에서 수가 들어가는 자리(`${n}건`)예요(화면 U4 강제 로그아웃 단추, [입고하기]의 [이번만 n대]).
+      const coded = part.replace(/(^|\s)n(?=[건대])/g, '$1${n}');
       assert.ok(screens.includes(part) || (coded !== part && screens.includes(coded)), `화면에 없는 단추: [${label}]`);
     }
   }

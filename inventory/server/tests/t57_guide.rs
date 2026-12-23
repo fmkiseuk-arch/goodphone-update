@@ -2606,15 +2606,22 @@ fn guides_teach_paste_intake() {
     let step = |n: usize| steps.get(n - 1).copied().unwrap_or("");
     m.want("1 열기", step(1), &["**[입고하기]**", "직원은 화면 맨 위", "개통실·관리자는 왼쪽 메뉴 '입고' 묶음"]);
     m.want("2 붙이기", step(2), &["카톡", "시트", "엑셀", "폰클", "**Ctrl+V**", "커서는 이미 큰 칸에", "줄을 맞추지 않아도 돼요"]);
-    m.want("3 보기", step(3), &["빨간 글", "노란 글"]);
+    m.want("3 보기", step(3), &["위 '거래처' · '매장' 칸", "빨간 글", "노란 글"]);
     assert!(pc_has("`입고 완료 (${sum.send}대)`") && pc_has("ok ? `${ok}대를 넣었어요`"));
     assert!(pc_has("if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {"));
     m.want("4 넣기", step(4), &["**[입고 완료]**", "**Ctrl+Enter**", "'n대를 넣었어요'", "[확인 대기]", "[확인]하면 재고"]);
 
     // 머리줄이 있어야 입고가를 읽어요: 머리줄 없는 금액은 무슨 돈인지 몰라요.
-    m.want("머리줄", line_in(part, "**머리줄"), &["일련번호", "입고가", "같이** 복사해요", "머리줄이 없으면 입고가는 읽지 않아요"]);
+    m.want("머리줄", line_in(part, "**머리줄"), &["일련번호", "입고가", "같이** 복사해요", "머리줄이 없으면 입고가는 읽지 않아요", "카톡 글에 적힌 금액도 읽지 않아요"]);
+    // 거래처 · 매장이 안 적힌 글은 위 칸에 미리 든 것으로 들어가요: 지난번 거래처와 기본 매장이에요. 칸이 비어 있을 때만 [입고 완료]가 멈춰요.
+    assert!(pc_has("head.supplier = { id: last.supplier_id };") && pc_has("head.place = env.default_place_id;"));
+    m.want("미리 든 칸", line_in(part, "글에 거래처나 매장이 없으면"), &["**위 칸에 미리 들어 있는 것으로 들어가요.**", "위 '거래처' · '매장' 칸을 꼭 보고"]);
+    assert!(pc_has("S.last = JSON.parse(recall(pc, LAST_KEY + who));") && code_has("work.rs", "Ok(head_office(conn)?.map(|(id, _)| id))"));
+    m.want("미리 든 것", line_in(part, "- 미리 들어 있는 거래처는"), &["이 PC에서 내가 지난번에 넣은 거래처", "지금 근무하는 매장이나 본점"]);
+    assert!(pc_has("['new', '목록에 없어요(직접 적기)']"));
+    m.want("새 거래처", line_in(part, "'목록에 없어요(직접 적기)'"), &["목록에 없는 새 거래처", "못 알아볼 수 있어요"]);
     assert!(pc_has("return { at: 'supplier', text: '거래처를 골라 주세요' };"));
-    m.want("빠진 칸", line_in(part, "'거래처를 골라 주세요'"), &["거래처 · 통신사 · 매장", "한 번 고르면"]);
+    m.want("빈 칸", line_in(part, "'거래처를 골라 주세요'"), &["위 칸이 비어 있을 때만", "한 번 고르면"]);
     assert!(pc_has("`묶음 ${parts.length}개로 들어가요: "));
     m.want("섞인 글", line_in(part, "'묶음 2개로 들어가요: …'"), &["거래처와 매장마다"]);
     assert!(pc_has("`${name} 것으로`") && pc_has("'다음 번호: '"));
@@ -2698,21 +2705,37 @@ fn guides_say_what_fills_itself() {
         ("모델 · 색", &["폰클 이름(`UIP17PR-256 실버`)", "부르는 이름", "상품 바코드", "전에 골라 준 글", "'골라 주세요'"][..]),
         ("거래처", &["글에 적힌 거래처", "지난번에 넣은 거래처"]),
         ("통신사", &["글에 적힌 것", "기본 통신사", "'통신사도 ○○(으)로 바뀌었어요'"]),
-        ("매장", &["오늘 출근한 매장", "글에 적힌 매장"]),
+        ("매장", &["오늘 출근한 매장", "글에 적힌 매장", "지금 근무하는 매장이나 본점으로 시작해요"]),
         ("운송장 번호", &["송장번호", "**[더 적기]**"]),
-        ("입고가", &["개통실·관리자만", "'알림' 칸"]),
+        ("비고 · 불량", &["시트의 칸과 글의 말", "'알림' 칸"]),
+        ("입고가(개통실·관리자만)", &["머리줄이 있는 시트의 입고가 칸만", "'알림' 칸"]),
     ] {
         m.want(what, auto.lines().find(|l| l.starts_with(&format!("| {what}"))).unwrap_or(""), words);
     }
     assert!(pc_has("`통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`") && pc_has("button('더 적기'") && pc_has("field('운송장 번호'"));
 
+    // 카톡 글의 금액은 말없이 빠져요. 비워 두고 [확인]하면 출고가가 들어가서 [원가 대기]에도 안 나와요.
+    assert!(repo_has("inventory/server/pc/test/paste-read.test.mjs", "test('카톡 글에 적힌 금액은 입고가로 안 읽어요"));
+    m.want("카톡 금액", line_in(auto, "**카톡 글에 적힌 금액은"), &["[확인 대기]", "입고가 칸에 적거나", "시트를 붙여요"]);
+    assert!(code_has("pc/batches.rs", "(Some(\"release_price\"), Some(price)) = (rule.as_deref(), price)") && pc_has("'입고가 정하는 법'"));
+    assert!(pc_has("const RULE_TEXT = { release_price: '출고가', ") && pc_has("return `확인하면 ${fmtWon(price)}`;"));
+    m.want("빈 입고가", line_in(auto, "'확인하면 ○○원'"), &["비워 두고 [확인]하면", "'입고가 정하는 법'이 '출고가'인 거래처", "[원가 대기]에도 안 나와요"]);
+
     // 모델은 한 번만: 개통실 · 관리자가 고르면 바로, 직원이 고른 것은 개통실이 [확인]할 때 기억해요. 안 골라도 들어가요.
     assert!(pc_has("한 번 고르면 같은 글 · 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요."));
     assert!(pc_has("안 골라도 돼요. 개통실이 확인할 때 정해요."));
     m.want("한 번만", line_in(auto, "**모델은 한 번만 골라요.**"), &["'골라 주세요'", "다음부터 저절로 붙어요", "직원이 고른 것은 개통실이 [확인]할 때 기억해요"]);
+    // 용량 · 색이 빠졌거나 모델 칸에 다른 말이 섞인 글은 [다음부터도]라고 해도 기억하지 않아요(설계 3-7, 서버 시험은 t103).
+    assert!(repo_has("inventory/server/tests/t103_intake_pc.rs", "fn always_never_teaches_a_text_with_a_name_or_without_a_colour()"));
+    let design = read(&format!("{SPECS}/2026-12-23-paste-intake-design.md"));
+    m.want("설계 3-7", part_of(&design, "3-7. "), &["빠진 말이 있거나 모르는 말", "기억하지 않고 폰마다 물어요"]);
+    m.want("기억 안 하는 글", line_in(auto, "기억하지 않아요. 다음에"), &["용량이나 색이 빠진 글(`S26 블랙`)", "사람 이름", "또 물어요"]);
     m.want("안 골라도", line_in(auto, "**안 골라도 넣을 수 있어요.**"), &["개통실이 [확인]할 때"]);
-    assert!(pc_has("`다음부터도 이 모델로 할까요?${") && pc_has("'이번만'") && pc_has("'다음부터도'"));
+    // 모델이 이미 붙은 폰을 바꿀 때 같은 글의 폰이 여러 대면 단추가 셋이에요: 그 폰만 · 이번에만 다 · 다음부터도.
+    let asks = "[[n > 1 ? '이 번호만' : '이번만', null], ...(n > 1 ? [[`이번만 ${n}대`, all('group')]] : []), ['다음부터도', all('always')]]";
+    assert!(pc_has("`다음부터도 이 모델로 할까요?${") && pc_has(asks));
     m.want("물음", line_in(auto, "'다음부터도 이 모델로 할까요?'"), &["**[이번만]**", "**[다음부터도]**"]);
+    m.want("여러 대 물음", line_in(auto, "**[이 번호만]**"), &["모델이 이미 붙은 폰을 바꿀 때", "같은 글의 폰이 여러 대면", "**[이번만 n대]**"]);
     assert!(pc_has("'새 모델 만들기'"));
     m.want("새 모델", line_in(auto, "**[새 모델 만들기]**"), &["개통실·관리자가"]);
     // 펫네임을 적어 둔 갤럭시는 부르는 이름만 적은 글도 처음부터 맞아요(t102가 봐요).
@@ -2736,8 +2759,8 @@ fn guides_explain_red_and_yellow_notes() {
     assert!(judge("\"{} {}에 이미 있어요({} 입고)\"") && judge("이동 중이에요({}에서)") && judge("{} 고객분출이에요") && judge("\"번호 규칙에 안 맞아요\""));
     assert!(judge("\"예전에 나감: {} {}\"") && judge("\"{} 반려: {}\""));
     for (what, words) in [
-        ("창동 재고에 이미 있어요(12/4 입고)", &["확인 대기에 이미 있어요", "그 번호만 빠져요", "**[찍어서 처리]**"][..]),
-        ("다산으로 이동 중이에요(창동에서)", &["창동 고객분출이에요", "**[찍어서 처리]**"]),
+        ("○○ 재고에 이미 있어요(12/4 입고)", &["○○ 확인 대기에 이미 있어요", "그 번호만 빠져요", "**[찍어서 처리]**"][..]),
+        ("△△으로 이동 중이에요(○○에서)", &["○○ 고객분출이에요", "**[찍어서 처리]**"]),
         ("번호 규칙에 안 맞아요", &["**[빼기]**", "다시"]),
         ("예전에 나감: 12/4 판매", &["12/4 반려: …", "다시 들어온 폰이 맞으면 그대로"]),
     ] {
@@ -2799,8 +2822,12 @@ fn guides_teach_the_office_side_of_paste() {
     let name = line_in(office, "'붙인 글: …'");
     m.want("이름", name, &["**[다음 이름 붙이기]**", "색을 누르면 바로 붙어요", "'새로 만들기'", "채워져 있어요", "**[만들고 붙이기]**", "같은 글의 폰"]);
     assert!(pc_has("'바로 확인하면 돼요'") && pc_has("`글과 다른 모델이에요 · 붙인 글: ${said}`"));
-    m.want("바로 확인", line_in(office, "'바로 확인하면 돼요'"), &["**[확인]**"]);
-    m.want("글과 다름", line_in(office, "'글과 다른 모델이에요 · 붙인 글: …'"), &["**[이름 붙이기]**"]);
+    // [확인]이 출고가로 채울 입고가는 채울 것으로 안 세요(`cost_left`). 카톡의 금액은 빠졌을 수 있어서 그 값은 보고 눌러요.
+    assert!(pc_has("'cost_left', 'sold_unconfirmed'"));
+    m.want("바로 확인", line_in(office, "'바로 확인하면 돼요'"), &["'확인하면 ○○원'이 보이면 그 값이 맞는지만 보고", "**[확인]**"]);
+    // 이미 이름이 있는 폰의 단추는 [이름 바꾸기]예요.
+    assert!(pc_has("u.model ? '이름 바꾸기' : '이름 붙이기'"));
+    m.want("글과 다름", line_in(office, "'글과 다른 모델이에요 · 붙인 글: …'"), &["**[이름 바꾸기]**"]);
     assert!(pc_has("대에 넣었어요`"));
     m.want(
         "입고가 붙이기",
@@ -2896,14 +2923,17 @@ fn sales_guides_follow_paste_intake() {
     let two = section(&sales2, "\n## 2. ");
     let whole = line_in(two, "통째로 붙이면");
     assert!(pc_has("}넣었어요`") && pc_has("이미 적혀 있어서 그대로 뒀어요") && pc_has("이 글은 못 넣었어요: "));
-    let app = "inventory/app/ui/inv/slip-paste.js";
-    assert!(repo_has(app, "나눠 ") && repo_has(app, "이미 적혀 있어서 그대로 뒀어요") && repo_has(app, "이 글은 못 넣었어요: "));
+    // 앱의 손님 글 규칙은 slip-paste.js에 있다가 PC와 같이 쓰는 customer-split.js로 옮겨 가요. 어느 쪽에 있어도 돼요.
+    let ui = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/ui/inv");
+    let app_has = |words: &str| ["slip-paste.js", "customer-split.js"].iter().any(|file| fs::read_to_string(format!("{ui}/{file}")).is_ok_and(|js| js.contains(words)));
+    assert!(app_has("나눠 ") && app_has("이미 적혀 있어서 그대로 뒀어요") && app_has("이 글은 못 넣었어요: "));
     m.want(
         "손님 글",
         whole,
         &["이름 · 전화 · 주민번호 · 주소", "폰 앱 · PC 같아요", "**[되돌리기]**", "이미 적은 칸은 그대로", "'이 글은 못 넣었어요: …'", "특이사항 · 판매 메모"],
     );
-    assert!(pc_has("한 대만 붙여 주세요`") && repo_has(app, "팔 폰의 번호 하나만 붙여 주세요"));
+    m.want("다른 손님의 글", line_in(two, "적힌 손님과 다른 사람의 글"), &["하나도 안 넣고", "새 손님이면 칸을 비우고 다시 붙여요"]);
+    assert!(pc_has("한 대만 붙여 주세요`") && app_has("팔 폰의 번호 하나만 붙여 주세요"));
     m.want("앱 일련번호", line_in(two, "일련번호 칸에 그대로 붙여도"), &["번호만", "두 대"]);
     m.want("PC 일련번호", line_in(two, "매장 카운터 PC에 직원으로 로그인하면"), &["찍개로 찍거나", "붙이거나", "손으로 적어요(갤럭시 7자리 숫자, 아이폰 10자리)"]);
     m.done();
@@ -2917,11 +2947,13 @@ fn guides_carry_the_notes_of_the_paste_bundles() {
     let part = pc_intake(&two);
     let any = part_of(part, "다른 화면에서");
     let mut m = Missing::default();
-    assert!(pc_has("Ctrl+Enter는 [찾기]예요. 사람이 친 Enter는 지금처럼 새 줄이고"));
+    // Ctrl+Enter는 바로 찾고, 사람이 친 Enter(찍개처럼 빠르지 않아요)는 막지 않아서 그대로 새 줄이에요.
+    assert!(pc_has("if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {\n      e.preventDefault();\n      find();\n"));
+    assert!(pc_has("if (!keys.fast(e.timeStamp, whole)) return;\n      e.preventDefault();\n"));
     m.want("PX-3", line_in(any, "- **[번호 찾기]**:"), &["[찾기]를 안 눌러도", "**Enter**가 새 줄", "**Ctrl+Enter**가 [찾기]"]);
     assert!(pc_has("같이 할 수 있는 일이 없어요. 상태가 같은 폰만 골라 주세요") && pc_has("중간에 멈췄어요. "));
     // 찾은 폰은 모두 체크된 채로 나와요(체크를 뺀 번호만 기억해요). 모르고 누르면 다 바뀌어요.
-    assert!(pc_has("off: 체크를 뺀 번호들"));
+    assert!(pc_has("let off = new Set();") && pc_has("box.checked = !off.has(number);"));
     m.want("PX-6", line_in(any, "처음부터 다 체크돼 있어요"), &["안 바꿀 폰은 체크를 빼고", "다 같이 할 수 있는 단추만"]);
     m.want("PX-6", line_in(any, "한꺼번에 500대까지"), &["바꾸는 중에 다른 메뉴로 가면 거기서 멈춰요"]);
     assert!(pc_has("머리줄(일련번호 · 입고가)까지 같이 복사해 붙여 주세요"));
@@ -2944,7 +2976,8 @@ fn paste_design_follows_the_code() {
     let design = read(&format!("{SPECS}/2026-12-23-paste-intake-design.md"));
     let mut m = Missing::default();
     // 2장: 용량으로 끝나는 열 글자의 보기는 진짜로 묻는 글이에요. 색과 용량을 붙여 쓴 `BLACK128GB`는 이름이라 안 물어요.
-    assert!(pc_has("// 용량으로 끝나는 열 글자는 모르는 모델명(OPPOX8P256)일 수 있어서 물어요"));
+    assert!(pc_has("...(capEnd(u) && { doubt: ['ask'] })"));
+    assert!(repo_has("inventory/server/pc/test/paste-read.test.mjs", "`OPPOX8P256[${P1}] ?ask`"));
     m.want("2장", section(&design, "\n## 2. "), &["끝이 용량인 열 글자(`OPPOX8P256`)"]);
 
     // 3-4 · 3-5 · 3-6: 꼭 있어야 하는 칸, 답의 `split`, 못 찾았을 때의 찾기, 긴 원문.
@@ -3048,7 +3081,8 @@ fn contracts_know_the_paste_intake() {
     assert!(code_has("pc/view.rs", "\"name_text\": ") && code_has("pc/view.rs", "\"to_name\".to_string(),") && code_has("pc/view.rs", "[\"name_kinds\"]"));
     m.want("2-9", line_in(part_of(&contracts, "2-9. "), "폰의 `via` · `name_text`"), &["`to_name`", "`text_differs`", "`name_kinds`", "`cost_left`", FROM]);
     assert!(code_has("pc/naming.rs", "\"same_text_unit_ids\": left,") && code_has("pc/naming.rs", "ApiError::of(Code::Changed)"));
-    m.want("2-11", line_in(part_of(&contracts, "2-11. "), "`same_text_unit_ids`"), &["`same`", "`was`", "409 `changed`", "`text`", FROM]);
+    // 이미 이름이 있는 폰들도 물어요: 그 폰들의 지금 모델(`same_text_model_id`)을 받은 그대로 다시 보내야 붙어요.
+    m.want("2-11", line_in(part_of(&contracts, "2-11. "), "`same_text_unit_ids`"), &["`same`", "`same_text_model_id`", "바꾸기 전과 같은 모델", "`was`", "409 `changed`", "`text`", FROM]);
 
     // 직원 메뉴와 문지기: [상담] · [내 접수]만이던 옛 말에 [입고하기]를 붙여요.
     assert!(pc_has("{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }"));
