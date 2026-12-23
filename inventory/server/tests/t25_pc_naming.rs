@@ -1396,6 +1396,47 @@ fn moving_a_barcode_keeps_the_label_of_another_colour() {
     assert_eq!(differs(&h, &batch), json!([one]));
 }
 
+/// [입고하기]에서 고른 모델로 상품 바코드를 배울 때도 같아요: 그 모델로 돌아온 폰은 의심이 풀리고, 코드가 다른 폰은 뒤에 코드를 못 읽은 폰에 이름을 붙여도 안 따라가요.
+#[test]
+fn a_barcode_learned_at_intake_frees_and_leaves_phones_too() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let h = ts.pc_office("박시험");
+    let picked = |number: &str, code: Value, model: i64| {
+        let mut unit = shot(number, code);
+        unit["model_id"] = json!(model);
+        unit["picked"] = json!(true);
+        unit
+    };
+    let forget = || {
+        let gtin = json!({ "kind": "gtin", "key": GTIN });
+        assert_eq!(h.post("/pc/api/model-keys/forget", &gtin).status, 200);
+    };
+    let units = vec![labelled("0000001", "SMA175AK", "SM-A175NZKA"), boxed("0000002", Value::Null)];
+    ts.app_batch("이시험", "1357", units);
+    for (number, model) in [("0000001", black), ("0000002", grey)] {
+        let r = name(&h, unit_id(&ts, number), &json!({ "model_id": model, "gtin": "move" }));
+        assert_eq!(r.status, 200, "{}", r.code());
+    }
+    assert_eq!(unsure(&ts), 1);
+    forget();
+    pc_batch(&ts, &h, false, vec![picked("0000003", Value::Null, black)]);
+    assert_eq!((unsure(&ts), key_model(&ts, "label_key", "SM-A175NZKA")), (0, Some(black)));
+
+    let forget_code = json!({ "kind": "code", "key": "SMA175AK" });
+    assert_eq!(h.post("/pc/api/model-keys/forget", &forget_code).status, 200);
+    forget();
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let units = vec![picked("0000004", json!("SMA175AK"), black), shot("0000005", Value::Null)];
+    pc_batch(&ts, &staff, true, units);
+    pc_batch(&ts, &h, false, vec![picked("0000006", json!("SMA175AA"), grey)]);
+    let [four, five] = ["0000004", "0000005"].map(|n| unit_id(&ts, n));
+    let r = name(&h, five, &json!({ "model_id": grey }));
+    assert_eq!((r.status, &r.json()["applied_unit_ids"]), (200, &json!([five])), "{}", r.code());
+    assert_eq!(model_of(&ts, four), Some(black));
+}
+
 /// 반려한 폰은 되돌린 바코드로도 제 라벨을 다시 가르치지 못해요.
 #[test]
 fn a_rejected_phone_does_not_bring_its_label_back() {
