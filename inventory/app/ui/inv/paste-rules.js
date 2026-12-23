@@ -338,8 +338,7 @@ function withSpaced(bad, lines, rows) {
 function typedIn(pasted, read) {
   const got = new Set(read);
   const whole = pasted.toUpperCase();
-  const joined = whole.replace(/(?<=\d)[ \t-]+(?=\d)/g, '');
-  return (n) => !got.has(n) && ![whole, joined].some((s) => new RegExp(`(?<![A-Z0-9])${n}(?![A-Z0-9])`).test(s));
+  return (n) => !got.has(n) && !new RegExp(`(?<![A-Z0-9])${[...n].join('[ \\t-]*')}(?![A-Z0-9])`).test(whole);
 }
 const never = () => false;
 
@@ -390,8 +389,10 @@ function placeWarn(put, places, here, picked) {
   const list = names.map((n) => `${n} ${others.filter((r) => squeeze(r.place) === squeeze(n)).length}대`).join(' · ');
   if (!at) return `글에 적힌 매장은 ${list}예요. ${names.length > 1 ? '한 입고는 한 매장이라, 매장마다 나눠서 붙이고 위치를' : '위치는 저절로 안 바뀌니'} 골라 주세요`;
   const into = `${at}${roParticle(at)} 들어가요. ${names.join(' · ')} 것`;
-  const how = picked ? '위치를 바꿔서' : '[매장이 달라요]로';
-  return others.length < put.length ? `${list}도 ${into}은 나눠서 붙이고 ${how} 넣어 주세요` : `글에 적힌 ${list}가 ${into}이면 ${how} 넣어 주세요`;
+  const apart = names.length > 1 ? '매장마다 나눠서 붙이고 ' : '나눠서 붙이고 '; // 한 입고는 한 매장이에요
+  const how = `${picked ? '위치를 바꿔서' : '[매장이 달라요]로'} 넣어 주세요`;
+  if (others.length < put.length) return `${list}도 ${into}은 ${apart}${how}`;
+  return `글에 적힌 ${list}가 ${into}이면 ${names.length > 1 ? apart : ''}${how}`;
 }
 
 const carrierText = (c) => (!c || c === 'unknown' ? '모름' : c);

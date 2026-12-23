@@ -582,6 +582,9 @@ test('pastePlan: 창의 칸에 손으로 치거나 고친 번호는 직접 친 �
   // 번호는 그대로고 다른 글이나 빈칸만 고쳤으면 붙인 번호예요. 채운 0 · 소문자도 같아요.
   assert.deepEqual(src('SM-S942N_256G 1234567', 'SM-S942N_256G 1234567 판매'), [pasted('1234567')]);
   assert.deepEqual(src('7654321', '765 4321'), [pasted('7654321')]);
+  for (const spaced of ['QW3RT 5YU8P', 'QW3 RT5-YU8P', 'qw3rt - 5yu8p', '아이폰17 QW3RT 5YU8P 급함']) assert.deepEqual(src('QW3RT5YU8P', spaced), [pasted('QW3RT5YU8P')], spaced);
+  // 이은 조각이 그 번호와 똑같을 때만이에요: 다른 번호의 조각이나 두 줄을 이은 것은 친 번호예요.
+  for (const [now, was] of [['QW3RT5YU8P', 'QW3RT 5YU8PX'], ['QW3RT5YU8P', 'AQW3RT 5YU8P'], ['QW3RT5YU8P', 'QW3RT\n5YU8P'], ['1234567', '1234 5678'], ['1234567', '01234 567']]) assert.deepEqual(src(now, was), [typed(now)], was);
   assert.deepEqual(src('SM-S942N_256G\n234567', 'SM-S942N_256G\n234567\n'), [pasted('0234567', '앞의 0이 빠진 것 같아 채웠어요')]);
   assert.deepEqual(src('아이폰17\nqw3rt5yu8p', '아이폰17 \nqw3rt5yu8p'), [pasted('QW3RT5YU8P')]);
   // 고치지 않은 글이면 모두 붙인 번호예요.
@@ -801,7 +804,11 @@ test('pastePlan: 다른 매장의 폰이 섞여 있으면 몇 대가 어느 매�
   assert.deepEqual(warns(mixed, 1, { place_id: 1 }), ['창동 1대도 본점으로 들어가요. 창동 것은 나눠서 붙이고 위치를 바꿔서 넣어 주세요']);
   // 모두 다른 매장 것이에요. 목록에 없는 매장도 말해요.
   assert.deepEqual(warns('본점\n1234567\n7654321', 3), ['글에 적힌 본점 2대가 창동으로 들어가요. 본점 것이면 [매장이 달라요]로 넣어 주세요']);
-  assert.deepEqual(warns('매장\t일련번호\n가상점\t1234567\n본점\t7654321\n창동\t3456789', 3), ['가상점 1대 · 본점 1대도 창동으로 들어가요. 가상점 · 본점 것은 나눠서 붙이고 [매장이 달라요]로 넣어 주세요']);
+  // 모두 다른 매장 것이어도 두 곳이 넘으면 나눠서 붙이라고 해요: 한 곳을 고르면 나머지가 틀린 매장의 재고가 돼요.
+  const two = '매장\t일련번호\n본점\t1234567\n가상점\t7654321';
+  assert.deepEqual(warns(two, 3), ['글에 적힌 본점 1대 · 가상점 1대가 창동으로 들어가요. 본점 · 가상점 것이면 매장마다 나눠서 붙이고 [매장이 달라요]로 넣어 주세요']);
+  assert.deepEqual(warns(two, 3, { place_id: 3 }), ['글에 적힌 본점 1대 · 가상점 1대가 창동으로 들어가요. 본점 · 가상점 것이면 매장마다 나눠서 붙이고 위치를 바꿔서 넣어 주세요']);
+  assert.deepEqual(warns('매장\t일련번호\n가상점\t1234567\n본점\t7654321\n창동\t3456789', 3), ['가상점 1대 · 본점 1대도 창동으로 들어가요. 가상점 · 본점 것은 매장마다 나눠서 붙이고 [매장이 달라요]로 넣어 주세요']);
   // 어느 매장으로 들어갈지 아직 모르면 고르라고 해요.
   assert.deepEqual(warns(mixed, null), ['글에 적힌 매장은 본점 2대 · 창동 1대예요. 한 입고는 한 매장이라, 매장마다 나눠서 붙이고 위치를 골라 주세요']);
   assert.deepEqual(warns('본점\n1234567', null), ['글에 적힌 매장은 본점 1대예요. 위치는 저절로 안 바뀌니 골라 주세요']);
