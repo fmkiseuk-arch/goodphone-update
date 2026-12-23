@@ -28,7 +28,9 @@ use crate::St;
 use axum::body::Body;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use goodphone_core::{analyze, classify, number_of, Brand, Kind, Read, UnitGuess};
+use goodphone_core::{
+    analyze, classify, label_gtins, number_of, same_model_gtins, Brand, Kind, Read,
+};
 use rusqlite::{params, params_from_iter, Connection, Transaction};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -366,26 +368,36 @@ fn barcodes_of(place: &str, photo: &Value) -> Result<Vec<Read>, ApiError> {
         let raw = one.get("raw").and_then(Value::as_str);
         let raw = raw.ok_or_else(|| bad(&at("raw")))?;
         let format = one.get("format").unwrap_or(&Value::Null);
+        // 없어도 돼요(그러면 상품 바코드가 의심이에요)
+        let axis = match one.get("axis") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(four(v).ok_or_else(|| bad(&at("axis")))?),
+        };
         out.push(Read {
             // 앞뒤 빈칸은 지우지 않아요: 갤럭시 바코드의 끝 검사 글자가 빈칸일 수 있어요
             raw: raw.trim_matches(|c: char| c.is_control()).to_string(),
             format: input::text(format, &at("format"), 40)?,
             bbox: corners(one.get("bbox")).ok_or_else(|| bad(&at("bbox")))?,
             t_ms: None,
-            axis: None,
+            axis,
         });
     }
     Ok(out)
 }
 
-/// `[x0, y0, x1, y1]`. 뒤집혀 와도 왼쪽 · 위가 먼저가 되게 바로잡아요.
-fn corners(v: Option<&Value>) -> Option<[f32; 4]> {
-    let list = v?.as_array().filter(|list| list.len() == 4)?;
+/// 숫자 넷.
+fn four(v: &Value) -> Option<[f32; 4]> {
+    let list = v.as_array().filter(|list| list.len() == 4)?;
     let mut at = [0f32; 4];
     for (at, v) in at.iter_mut().zip(list) {
         *at = v.as_f64().map(|n| n as f32).filter(|n| n.is_finite())?;
     }
-    let [a, b, c, d] = at;
+    Some(at)
+}
+
+/// `[x0, y0, x1, y1]`. 뒤집혀 와도 왼쪽 · 위가 먼저가 되게 바로잡아요(읽는 방향인 `axis`는 온 그대로 써요).
+fn corners(v: Option<&Value>) -> Option<[f32; 4]> {
+    let [a, b, c, d] = four(v?)?;
     Some([a.min(c), b.min(d), a.max(c), b.max(d)])
 }
 
@@ -476,37 +488,13 @@ fn product_code(raw: &str) -> Option<String> {
     }
 }
 
-/// 사진 한 장의 폰들(core가 가까운 바코드끼리 묶어요). 폰이 여럿인데 상품 바코드가 폰마다 하나씩이 아니거나 짝의 모양이 이상하면,
-/// 어느 상자 것인지 알 수 없어서 그 사진 것은 모두 의심이에요(설계 3-6).
+/// 사진 한 장의 폰들. 상품 바코드는 번호와 같은 라벨에 있는 것(core `label_gtins`, 한 모델뿐이면 `same_model_gtins`도)만 확실해요. 그런
+/// 것이 없으면 core가 묶어 준 가까운 것을 의심으로 줘요: 옆 상자 것일 수 있어요(설계 3-6).
 fn phones_of(reads: &[Read]) -> Vec<Phone> {
-    let units = analyze(reads).units;
-    let gtins: Vec<Vec<String>> = units
-        .iter()
-        .map(|u| {
-            let mut all = Vec::new();
-            add_new(&mut all, u.raws.iter().filter_map(|raw| product_code(raw)));
-            all
-        })
-        .collect();
-    let mut spots: Vec<(String, [f32; 4])> = Vec::new();
-    for r in reads {
-        if let Some(gtin) = product_code(&r.raw) {
-            if !spots.iter().any(|(g, at)| *g == gtin && meet(at, &r.bbox)) {
-                spots.push((gtin, r.bbox));
-            }
-        }
-    }
-    let pairs: Vec<Option<Pair>> = units
-        .iter()
-        .zip(&gtins)
-        .map(|(u, gtins)| Pair::of(u, gtins.first()?, reads))
-        .collect();
-    let mixed = (units.len() > 1
-        && (spots.len() != units.len() || gtins.iter().any(|gtins| gtins.is_empty())))
-        || !in_place(&units, &pairs);
-    let alone = units.len() == 1;
-    let mut out = Vec::with_capacity(units.len());
-    for ((u, gtins), pair) in units.into_iter().zip(gtins).zip(pairs) {
+    let mut own = label_gtins(reads);
+    own.extend(same_model_gtins(reads));
+    let mut out = Vec::new();
+    for u in analyze(reads).units {
         let mine: Vec<&Read> = reads
             .iter()
             .filter(|r| number_of(r).is_some_and(|(_, n)| Some(n) == u.rep_no))
@@ -519,22 +507,12 @@ fn phones_of(reads: &[Read]) -> Vec<Phone> {
         else {
             continue;
         };
-        // 갤럭시 상자에는 880, 아이폰 상자에는 019로 시작하는 바코드가 있어요
-        let stranger = if u.brand == Brand::Apple {
-            "880"
-        } else {
-            "019"
-        };
-        let sure = !mixed
-            && (alone || pair.is_some())
-            && gtins.len() == 1
-            && u.imeis.len() < 3
-            && !gtins.iter().any(|gtin| gtin.starts_with(stranger));
-        let (sure, unsure) = if sure {
-            (gtins, Vec::new())
-        } else {
-            (Vec::new(), gtins)
-        };
+        let near = u.raws.iter().filter_map(|raw| product_code(raw));
+        let (mut sure, mut unsure) = (Vec::new(), Vec::new());
+        match own.get(&number) {
+            Some(gtin) => sure.push(gtin.clone()),
+            None => add_new(&mut unsure, near),
+        }
         out.push(Phone {
             brand: u.brand,
             number,
@@ -546,107 +524,6 @@ fn phones_of(reads: &[Read]) -> Vec<Phone> {
         });
     }
     out
-}
-
-/// 두 자리가 겹치는지(같은 바코드가 두 번 읽힌 것).
-fn meet(a: &[f32; 4], b: &[f32; 4]) -> bool {
-    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
-}
-
-/// 붙은 상품 바코드가 모두 제 상자의 자리에 있는지. 개수만으로는 몰라요: 한 상자의 상품 바코드와 옆 상자의 번호를 하나씩 못 읽거나,
-/// 상자 하나가 거꾸로 놓이거나, 사진 끝이 잘려 한 칸씩 밀리면 개수는 맞는데 남의 것이 붙어요.
-fn in_place(units: &[UnitGuess], pairs: &[Option<Pair>]) -> bool {
-    [Brand::Apple, Brand::Samsung].iter().all(|brand| {
-        let pairs: Vec<&Pair> = units
-            .iter()
-            .zip(pairs)
-            .filter(|(u, _)| u.brand == *brand)
-            .filter_map(|(_, pair)| pair.as_ref())
-            .collect();
-        pairs.iter().enumerate().all(|(i, pair)| {
-            !pair.crossed(&pairs) && pairs[..i].iter().all(|other| pair.alike(other))
-        })
-    })
-}
-
-/// 번호 바코드와 거기 붙은 상품 바코드의 자리.
-struct Pair {
-    number: [f32; 4],
-    gtin: [f32; 4],
-}
-
-impl Pair {
-    /// 네모 코드로만 읽힌 번호는 라벨의 어디쯤인지 몰라서 없어요(폰이 여럿인 사진이면 그 폰의 것만 의심이에요).
-    fn of(u: &UnitGuess, gtin: &str, reads: &[Read]) -> Option<Pair> {
-        let numbers = reads.iter().filter(|r| {
-            r.format != "DATA_MATRIX" && number_of(r).is_some_and(|(_, n)| Some(n) == u.rep_no)
-        });
-        let far = |pair: &Pair| {
-            let (x, y) = pair.reach(&pair.gtin);
-            x.hypot(y)
-        };
-        // 같은 값이 여러 상자에 있으면(같은 모델) 가까운 것이에요
-        numbers
-            .flat_map(|n| {
-                let mine = reads
-                    .iter()
-                    .filter(|r| product_code(&r.raw).as_deref() == Some(gtin));
-                mine.map(|g| Pair {
-                    number: n.bbox,
-                    gtin: g.bbox,
-                })
-            })
-            .min_by(|a, b| far(a).total_cmp(&far(b)))
-    }
-
-    /// 번호 바코드의 가운데에서 그 자리의 가운데까지. 상품 바코드의 길이로 재서, 가까이 찍든 멀리 찍든 같아요.
-    fn reach(&self, to: &[f32; 4]) -> (f32, f32) {
-        let ((x0, y0), (x1, y1)) = (middle(&self.number), middle(to));
-        let (w, h) = size(&self.gtin);
-        let long = w.max(h).max(1.0);
-        ((x1 - x0) / long, (y1 - y0) / long)
-    }
-
-    /// 방향과 거리가 비슷한지. 모델마다 라벨이 조금씩 달라서 멀리 있는 것일수록 더 봐줘요.
-    fn alike(&self, other: &Pair) -> bool {
-        let ((ax, ay), (bx, by)) = (self.reach(&self.gtin), other.reach(&other.gtin));
-        let far = ax.hypot(ay).min(bx.hypot(by));
-        ax * bx + ay * by > 0.0 && (ax - bx).hypot(ay - by) <= (0.1 + 0.3 * far).min(0.5)
-    }
-
-    /// 옆 상자 쪽에 있는지. 진짜 라벨은 상품 바코드가 번호의 오른쪽 위(뒤집으면 왼쪽 아래)예요(앱의 `ModelLink`가 상자 사진에서
-    /// 잰 자리). 사진이 기운 만큼은 한 줄로 놓인 번호끼리 재서 빼고, 그런 번호가 없으면 번호 바코드가 기울어 보일 수 있는 만큼 봐줘요.
-    fn crossed(&self, all: &[&Pair]) -> bool {
-        let (w, h) = size(&self.number);
-        // 세워 찍은 사진은 눕혀서 봐요
-        let along = |to: &[f32; 4]| match self.reach(to) {
-            (x, y) if h > w => (y, -x),
-            at => at,
-        };
-        let (x, y) = along(&self.gtin);
-        let wrong = |y: f32, least: f32| x * y > 0.0 && y.abs() >= least;
-        let level: Vec<f32> = all
-            .iter()
-            .map(|p| along(&p.number))
-            .filter(|(dx, dy)| *dx != 0.0 && dy.abs() <= 0.2 * dx.abs())
-            .map(|(dx, dy)| y - x * dy / dx)
-            .collect();
-        let off = if level.is_empty() {
-            let lean = w.min(h) / w.max(h).max(1.0);
-            wrong(y, (x.abs() * lean - 0.2).max(0.12))
-        } else {
-            level.iter().any(|y| wrong(*y, 0.12))
-        };
-        x.abs() >= 0.25 && off
-    }
-}
-
-fn middle(b: &[f32; 4]) -> (f32, f32) {
-    ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
-}
-
-fn size(b: &[f32; 4]) -> (f32, f32) {
-    (b[2] - b[0], b[3] - b[1])
 }
 
 // ───────── [입고 완료] ─────────

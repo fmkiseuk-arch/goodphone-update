@@ -8,4 +8,4 @@ mod share;
 pub use codes::{classify, ean13_ok, luhn_ok, Kind};
 pub use report::report_file_name;
 pub use share::{share_text, Listed};
-pub use label::{analyze, analyze_live, analyze_photos, label_gtins, number_matches, number_of, number_ok, Analysis, Brand, Read, UnitGuess, LIVE_ATTACH_MS, RAW_FORMATS_TO_TRY};
+pub use label::{analyze, analyze_live, analyze_photos, label_gtins, number_matches, number_of, number_ok, same_model_gtins, Analysis, Brand, Read, UnitGuess, LIVE_ATTACH_MS, RAW_FORMATS_TO_TRY};

@@ -408,11 +408,17 @@ struct Cell {
 }
 
 /// 사장님 박스 사진에서 잰 자리(갤럭시 u 0.49~0.65 · v −0.38~−0.20 · 길이 0.53, 아이폰 u 1.89 · v −0.21 · 길이 0.91)를 넉넉히 감싸되, 쌓은
-/// 박스(간격 0.44부터)나 나란한 박스(3.5)의 것은 안 들어와요. 앱의 `ModelLink`와 같은 값이에요. 한쪽을 고치면 다른 쪽도 고쳐요.
-const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.62, -0.02], long: [0.30, 0.85] };
-const IPHONE_CELL: Cell = Cell { u: [0.90, 3.00], v: [-1.20, 0.80], long: [0.50, 1.60] };
+/// 박스(간격 0.44부터)나 나란한 박스(3.5)의 것은 안 들어와요. `v`만 앱의 `ModelLink`(갤럭시 −0.62~−0.02, 아이폰 −1.20~0.80)보다 좁아요: 라벨의
+/// 맨 윗줄 글씨가 갤럭시 −0.45 · 아이폰 −0.47이라 제 것은 그 위에 없는데, 얇은 박스를 쌓아 비스듬히 찍거나 아이폰을 계단처럼 겹쳐 쌓으면 옆 박스의
+/// 것이 앱의 칸에 들어와요. 앱은 영상 여러 장과 라벨 글씨로 한 번 더 가려내지만 여기는 사진 한 장이에요. 이 칸에는 40도로 비스듬히 봐도 안 들어와요.
+const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.47, -0.10], long: [0.30, 0.85] };
+const IPHONE_CELL: Cell = Cell { u: [0.90, 3.00], v: [-0.50, 0.30], long: [0.50, 1.60] };
 /// 두 바코드의 방향이 이보다(도) 더 다르면 같은 라벨이 아니에요.
 const LABEL_TURN_MAX: f32 = 20.0;
+
+/// 네모 코드의 자리(`same_model_gtins`). 네모 코드는 작아서 거꾸로 상품 바코드에서 재요(상품 바코드 길이의 배수, 매장 라벨에서 잰 자리로는 u 0.37~0.67 · v 0.43~0.87).
+/// 쌓은 박스의 것은 위 박스가 v 0.30까지, 아래 박스가 1.2부터예요(40도로 비스듬히 봐도 0.92).
+const SQUARE_CELL: Cell = Cell { u: [0.15, 0.95], v: [0.42, 0.88], long: [0.10, 0.35] };
 
 /// 바코드를 읽는 방향(길이 1), 가운데, 길이.
 struct Line {
@@ -427,6 +433,18 @@ fn line_of(read: &Read) -> Option<Line> {
     let [x0, y0, x1, y1] = read.axis?;
     let long = (x1 - x0).hypot(y1 - y0);
     (long > 1.0).then(|| Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux: (x1 - x0) / long, uy: (y1 - y0) / long, long })
+}
+
+/// 두 바코드가 나란한지(한 라벨의 바코드는 모두 나란해요).
+fn same_way(a: &Line, b: &Line) -> bool {
+    a.ux * b.ux + a.uy * b.uy >= LABEL_TURN_MAX.to_radians().cos()
+}
+
+/// 거울처럼 뒤집힌 사진(앞 카메라)인지. 쌓은 박스가 뒤집히면 아래 박스의 상품 바코드가 제자리에 있는 것처럼 보여요. 줄 바코드만으로는 모르고, 네모
+/// 코드가 같은 번호의 줄 바코드와 나란하지 않아요(엔진이 ㄴ자 모서리로 방향을 알아서 90도 달라요. 그대로인 사진에서는 3도 안쪽이에요).
+fn mirrored(reads: &[Read]) -> bool {
+    let lines: Vec<(String, bool, Line)> = reads.iter().filter_map(|r| Some((number_of(r)?.1, r.format == "DATA_MATRIX", line_of(r)?))).collect();
+    lines.iter().any(|(number, square, a)| *square && lines.iter().any(|(n, other, b)| !other && n == number && !same_way(a, b)))
 }
 
 /// 상품 바코드 13자리(UPC-A 12자리는 앞에 0). 상품 바코드가 아니면 None.
@@ -444,20 +462,37 @@ fn in_cell(brand: &Brand, number: &Line, gtin: &str, product: &Line) -> bool {
         (Brand::Apple, false) => &IPHONE_CELL,
         _ => return false,
     };
-    let (dx, dy) = (product.x - number.x, product.y - number.y);
-    let within = |v: f32, [least, most]: [f32; 2]| (least..=most).contains(&(v / number.long));
-    within(dx * number.ux + dy * number.uy, cell.u)
-        && within(dy * number.ux - dx * number.uy, cell.v)
-        && within(product.long, cell.long)
-        && product.ux * number.ux + product.uy * number.uy >= LABEL_TURN_MAX.to_radians().cos()
+    // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서(u 1.89) 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요. 상품
+    // 바코드의 방향으로 재도 그 높이여야 해요
+    fits(cell, number, product) && (*brand != Brand::Apple || within(below(number, product, product), number, cell.v))
+}
+
+/// `from`에서 보아 `to`가 그 칸에 있는지(자리 · 길이 · 방향).
+fn fits(cell: &Cell, from: &Line, to: &Line) -> bool {
+    within((to.x - from.x) * from.ux + (to.y - from.y) * from.uy, from, cell.u)
+        && within(below(from, to, from), from, cell.v)
+        && within(to.long, from, cell.long)
+        && same_way(from, to)
+}
+
+/// `way`의 방향으로 재서 `to`가 `from`보다 얼마나 아래에 있는지.
+fn below(from: &Line, to: &Line, way: &Line) -> f32 {
+    (to.y - from.y) * way.ux - (to.x - from.x) * way.uy
+}
+
+fn within(v: f32, unit: &Line, [least, most]: [f32; 2]) -> bool {
+    (least..=most).contains(&(v / unit.long))
 }
 
 /// 사진 한 장에서 번호마다 같은 라벨의 상품 바코드(번호 → 13자리). **확실한 것만** 있어요: 여기 없는 번호 옆에 있는 상품 바코드는 옆 박스
 /// 것일 수 있어요(`analyze`는 가장 가까운 것을 붙여서, 쌓은 박스를 기울여 찍으면 남의 것이 붙어요).
 ///
 /// 앱의 `ModelLink`와 같은 규칙이에요: 읽는 방향(`axis`)을 아는 번호 줄 바코드의 칸에 든 것만 그 폰의 것이에요. 한 상품 바코드가 두 번호의
-/// 칸에 들거나 한 칸에 다른 상품 바코드가 둘이면 어느 것인지 몰라요.
+/// 칸에 들거나 한 칸에 다른 상품 바코드가 둘이면 어느 것인지 몰라요. 거울처럼 뒤집힌 사진이면 아무것도 없어요(앱에는 아직 없는 규칙이에요).
 pub fn label_gtins(reads: &[Read]) -> BTreeMap<String, String> {
+    if mirrored(reads) {
+        return BTreeMap::new();
+    }
     let numbers: Vec<(Brand, String, Option<Line>)> = reads
         .iter()
         .filter_map(|r| {
@@ -469,13 +504,13 @@ pub fn label_gtins(reads: &[Read]) -> BTreeMap<String, String> {
     // 방향을 모르는 번호가 있으면 그 라벨의 칸을 몰라요. 그 박스의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 사진에서는
     // 같은 회사 것을 아무에게도 안 붙여요
     let placed = |number: &str| numbers.iter().any(|(_, n, line)| n == number && line.is_some());
-    let blind = |brand: &Brand| numbers.iter().any(|(b, n, _)| b == brand && !placed(n));
+    let blind: Vec<&Brand> = numbers.iter().filter(|(_, n, _)| !placed(n)).map(|(brand, _, _)| brand).collect();
     let mut found: BTreeMap<String, Option<String>> = BTreeMap::new(); // None: 어느 것인지 몰라요
     for r in reads {
         let (Some(gtin), Some(product)) = (gtin_of(r), line_of(r)) else { continue };
         let owners: BTreeSet<&String> = numbers
             .iter()
-            .filter(|(brand, _, line)| line.as_ref().is_some_and(|line| in_cell(brand, line, &gtin, &product)) && !blind(brand))
+            .filter(|(brand, _, line)| line.as_ref().is_some_and(|line| in_cell(brand, line, &gtin, &product)) && !blind.contains(&brand))
             .map(|(_, number, _)| number)
             .collect();
         for number in &owners {
@@ -484,4 +519,46 @@ pub fn label_gtins(reads: &[Read]) -> BTreeMap<String, String> {
         }
     }
     found.into_iter().filter_map(|(number, gtin)| Some((number, gtin?))).collect()
+}
+
+/// 사진 한 장에서 그 회사의 상품 바코드 값이 한 가지뿐일 때(같은 모델 박스를 쌓아 찍은 것) 번호마다 상품 바코드(번호 → 13자리). `label_gtins`처럼
+/// **확실한 것만** 있어요. 네모 코드로만 읽힌 박스가 섞여서 `label_gtins`가 답하지 못한 번호도 있어요.
+///
+/// 값이 한 가지면 어느 것이 어느 박스의 것이든 답이 같아요. 하지만 제 것이 안 보이는 박스는 다른 모델일 수 있어서, 제 칸에 그 번호만의 상품
+/// 바코드가 있는 번호만이에요. 수만 세면 틀려요: 쌓은 박스의 맨 위는 상품 바코드 쪽이, 맨 아래는 번호 쪽이 잘리면 수는 맞는데 맨 위 박스의 것은
+/// 없어요.
+pub fn same_model_gtins(reads: &[Read]) -> BTreeMap<String, String> {
+    let mut sure = BTreeMap::new();
+    if mirrored(reads) {
+        return sure;
+    }
+    for brand in [Brand::Samsung, Brand::Apple] {
+        let products: Vec<(String, Option<Line>)> =
+            reads.iter().filter_map(|r| Some((gtin_of(r)?, line_of(r)))).filter(|(gtin, _)| gtin.starts_with("880") == (brand == Brand::Samsung)).collect();
+        let Some((gtin, _)) = products.first() else { continue };
+        if products.iter().any(|(other, _)| other != gtin) {
+            continue;
+        }
+        // 번호, 네모 코드인지, 방향
+        let numbers: Vec<(String, bool, Option<Line>)> = reads
+            .iter()
+            .filter_map(|r| Some((number_of(r).filter(|(b, _)| *b == brand)?.1, r.format == "DATA_MATRIX", line_of(r))))
+            .collect();
+        let mut own: BTreeSet<&String> = BTreeSet::new();
+        for product in products.iter().filter_map(|(_, line)| line.as_ref()) {
+            let at_home = |square: bool, line: &Line| if square { fits(&SQUARE_CELL, product, line) } else { in_cell(&brand, line, gtin, product) };
+            let mut owners: BTreeSet<&String> =
+                numbers.iter().filter(|(_, square, line)| line.as_ref().is_some_and(|line| at_home(*square, line))).map(|(number, ..)| number).collect();
+            if owners.len() == 1 {
+                own.append(&mut owners);
+            }
+        }
+        // 방향을 아는 줄 바코드가 없는 번호는 제 것이 보여야 해요. 안 보이면 그것이 옆 번호의 칸에 들었는지 몰라서 `label_gtins`처럼 아무에게도
+        // 안 붙여요
+        let placed = |number: &String| numbers.iter().any(|(n, square, line)| n == number && !square && line.is_some());
+        if numbers.iter().all(|(number, ..)| own.contains(number) || placed(number)) {
+            sure.extend(own.into_iter().map(|number| (number.clone(), gtin.clone())));
+        }
+    }
+    sure
 }

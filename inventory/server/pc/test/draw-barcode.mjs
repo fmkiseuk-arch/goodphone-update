@@ -171,6 +171,47 @@ export function label(w, h) {
   return one;
 }
 
+/**
+ * 실제 상자 라벨에서 잰 자리(core `tests/same_label.rs`와 같은 수)대로 그린 라벨. bars: [원문, 무늬, 자리 [x0, y0, x1, y1]], 첫 바코드의 가는
+ * 줄 하나가 한 칸이에요. 서버가 같은 라벨의 상품 바코드를 자리로 알아봐서(core `label.rs`의 칸) 자리를 지어내면 안 돼요.
+ */
+function measured(...bars) {
+  const size = ([, bits, at]) => (at[2] - at[0]) / bits.length;
+  const px = size(bars[0]);
+  const edge = i => Math[i < 2 ? 'min' : 'max'](...bars.map(([, , at]) => at[i]));
+  const one = label((edge(2) - edge(0)) / px + 28, (edge(3) - edge(1)) / px + 28);
+  for (const bar of bars) {
+    const [raw, bits, at] = bar;
+    const [x, y] = [(at[0] - edge(0)) / px + 14, (at[1] - edge(1)) / px + 14];
+    if (Array.isArray(bits)) one.matrix(raw, bits, x, y, size(bar) / px);
+    else one.bars(raw, bits, x, y, (at[3] - at[1]) / px, size(bar) / px);
+  }
+  return one;
+}
+
+/** 아이폰 상자 라벨: 일련번호 · EID · IMEI 둘 · 상품 바코드(UPC-A). */
+export const iphoneBox = (serial, upc) => measured(
+  [serial, code128(serial), [237, 1210, 565, 1231]],
+  ['89049032000000000000000000000012', code128('89049032000000000000000000000012'), [243, 1127, 808, 1162]],
+  ['490154203237518', code128('490154203237518'), [233, 1275, 611, 1306]],
+  ['352593000000024', code128('352593000000024'), [870, 1209, 1247, 1237]],
+  [upc, ean13(upc), [871, 1137, 1169, 1165]],
+);
+
+/** 갤럭시 상자 라벨: 번호 줄 바코드 둘(같은 값) · 네모 코드 · 상품 바코드. */
+export const galaxyBox = (line, square, ean) => measured(
+  [line, code128(line), [306, 2298, 1980, 2400]],
+  [line, code128(line), [306, 2468, 1980, 2568]],
+  [square, dataMatrix(square), [2466, 2342, 2649, 2522]],
+  [ean, ean13(ean), [1783, 1888, 2671, 1994]],
+);
+
+/** 라벨의 그 바코드를 가려요(손가락 · 스티커). */
+export function cover(one, raw) {
+  one.boxes.push(...one.marks.filter(m => m.raw === raw).map(m => m.box));
+  return one;
+}
+
 /** 빈 종이(밝기 그림): {w, h, px}. 한 픽셀에 밝기 한 바이트예요. */
 export function paper(w, h, shade = 200) {
   return { w, h, px: new Uint8Array(w * h).fill(shade) };

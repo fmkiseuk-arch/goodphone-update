@@ -6,6 +6,7 @@ use goodphone_server::ids;
 use goodphone_server::testkit::{body, forbidden_keys_in, seed, Http, Opts, Resp, TestServer};
 use rusqlite::types::Value as Sql;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 const PRO: &str = "UIP17PR-256 (아이폰 17 프로 256G)";
@@ -914,14 +915,16 @@ fn url(s: &str) -> String {
 
 /// 사진 속 바코드 하나. `y`는 라벨의 자리예요.
 fn bar(raw: &str, format: &str, x: f64, y: f64) -> Value {
-    json!({"raw": raw, "format": format, "bbox": [x, y, x + 300.0, y + 40.0]})
+    json!({"raw": raw, "format": format, "bbox": [x, y, x + 300.0, y + 40.0],
+        "axis": [x, y + 20.0, x + 300.0, y + 20.0]})
 }
 
 /// 갤럭시 라벨 하나: 번호 · 상품 바코드 · IMEI.
 fn galaxy_label(number: &str, y: f64, gtin: Option<&str>) -> Vec<Value> {
-    let mut out = vec![bar(&galaxy_raw(number), "CODE_128", 0.0, y)];
-    out.extend(gtin.map(|g| bar(g, "EAN_13", 0.0, y + 60.0)));
-    out.push(bar("490154203237518", "CODE_128", 0.0, y + 120.0));
+    let [stripe, product] = box_label(number, gtin.unwrap_or(GTIN), 0.0, y, 0.0);
+    let mut out = vec![stripe];
+    out.extend(gtin.map(|_| product));
+    out.push(bar("490154203237518", "CODE_128", -150.0, y + 60.0));
     out
 }
 
@@ -939,7 +942,9 @@ fn box_label(number: &str, gtin: &str, x: f64, y: f64, turn: f64) -> [Value; 2] 
         let (x, y) = (x * c - y * s, x * s + y * c);
         let w = ((long * c).abs() + (high * s).abs()) / 2.0;
         let h = ((long * s).abs() + (high * c).abs()) / 2.0;
-        json!({"raw": raw, "format": format, "bbox": [x - w, y - h, x + w, y + h]})
+        let (dx, dy) = (long * c / 2.0, long * s / 2.0);
+        json!({"raw": raw, "format": format, "bbox": [x - w, y - h, x + w, y + h],
+            "axis": [x - dx, y - dy, x + dx, y + dy]})
     };
     if number.len() == 10 {
         [
@@ -954,12 +959,36 @@ fn box_label(number: &str, gtin: &str, x: f64, y: f64, turn: f64) -> [Value; 2] 
     }
 }
 
+/// 그 번호의 갤럭시 네모 코드 원문(끝은 검사 글자).
+fn galaxy_square(number: &str) -> String {
+    const MARKS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
+    let body = format!("AXE{number}");
+    let sum: usize = body.chars().map(|c| MARKS.find(c).unwrap()).sum();
+    format!("{body}{}", MARKS.as_bytes()[sum % 43] as char)
+}
+
+/// 그 갤럭시 라벨(`box_label`)의 네모 코드.
+fn square_code(number: &str, y: f64) -> Value {
+    json!({"raw": galaxy_square(number), "format": "DATA_MATRIX",
+        "bbox": [237.0, y - 1.0, 270.0, y + 32.0], "axis": [237.0, y + 15.0, 270.0, y + 15.0]})
+}
+
 /// 사진 한 장의 답에서 폰마다 상품 바코드와 의심.
 fn shot(h: &Http, photo: &[Value]) -> Vec<(Value, Value)> {
     let v = ok(&h.post("/pc/api/intake/photo", &json!({ "photos": [photo] })));
     let rows = v["rows"].as_array().unwrap();
     rows.iter()
         .map(|r| (r["gtin"].clone(), r["gtin_doubt"].clone()))
+        .collect()
+}
+
+/// 사진 한 장의 답: 번호마다 상품 바코드와 의심.
+fn by_number(h: &Http, photo: &[Value]) -> BTreeMap<String, (Value, Value)> {
+    let v = ok(&h.post("/pc/api/intake/photo", &json!({ "photos": [photo] })));
+    let rows = v["rows"].as_array().unwrap();
+    let pair = |r: &Value| (r["gtin"].clone(), r["gtin_doubt"].clone());
+    rows.iter()
+        .map(|r| (r["number"].as_str().unwrap().to_string(), pair(r)))
         .collect()
 }
 
@@ -980,7 +1009,7 @@ fn intake_photo_groups_barcodes_into_phones() {
         |h: &Http, photos: Value| ok(&h.post("/pc/api/intake/photo", &json!({ "photos": photos })));
     let apple = [
         bar("SQW3RT5YU8P", "CODE_128", 0.0, 0.0),
-        bar("195951419190", "UPC_A", 0.0, 60.0),
+        bar("195951419190", "UPC_A", 567.0, -63.0),
         bar("490154203237518", "CODE_128", 0.0, 120.0),
         bar("https://example.com/doc", "QR_CODE", 0.0, 180.0),
     ];
@@ -1042,7 +1071,7 @@ fn intake_photo_doubts_mixed_product_barcodes() {
     };
     let other = "8800000000046";
     let (yes, no) = (json!(true), json!(false));
-    // 폰마다 하나씩이면 믿어요
+    // 저마다 제 라벨에 있으면 믿어요
     assert_eq!(
         doubts(two(Some(GTIN), Some(other))),
         [(json!(GTIN), no.clone()), (json!(other), no.clone())]
@@ -1050,34 +1079,50 @@ fn intake_photo_doubts_mixed_product_barcodes() {
     assert_eq!(
         doubts(two(Some(GTIN), Some(GTIN))),
         [(json!(GTIN), no.clone()), (json!(GTIN), no.clone())],
-        "같은 상품 바코드 둘은 두 개로 세요"
+        "같은 모델 둘"
     );
-    // 하나만 읽혔으면 어느 상자 것인지 몰라요
+    // 옆 상자의 것을 못 읽었어도, 제 라벨에 있는 것은 제 것이에요
     assert_eq!(
         doubts(two(Some(GTIN), None)),
-        [(json!(GTIN), yes.clone()), (Value::Null, no.clone())]
+        [(json!(GTIN), no.clone()), (Value::Null, no.clone())]
     );
-    // 셋이면 하나는 다른 상자 것이에요
+    // 라벨 밖에 하나가 더 있어도 그대로예요
     let mut three = two(Some(GTIN), Some(other));
     three.push(bar(GTIN, "EAN_13", 0.0, 1300.0));
-    assert!(doubts(three).iter().all(|(_, doubt)| *doubt == yes));
-    // 둘이지만 한 상자에 몰렸으면 못 믿어요
-    let mut heaped = galaxy_label("1234567", 0.0, Some(GTIN));
-    heaped.push(bar(other, "EAN_13", 0.0, 110.0));
-    heaped.extend(galaxy_label("7654321", 3000.0, None));
-    assert!(doubts(heaped)
-        .iter()
-        .all(|(gtin, doubt)| gtin.is_null() || *doubt == yes));
-    // 갤럭시 번호에 아이폰 상자의 바코드
+    assert_eq!(
+        doubts(three),
+        [(json!(GTIN), no.clone()), (json!(other), no.clone())]
+    );
+    // 한 라벨에 서로 다른 것이 둘이면 어느 것인지 몰라요. 옆 상자는 그대로예요
+    let [_, close] = box_label("1234567", other, 0.0, 20.0, 0.0);
+    for (b, second) in [(None, Value::Null), (Some(GTIN), json!(GTIN))] {
+        let mut heaped = two(Some(GTIN), b);
+        heaped.push(close.clone());
+        let got = doubts(heaped);
+        assert_eq!((&got[0].1, &got[1]), (&yes, &(second, no.clone())));
+    }
+    let mut one = galaxy_label("1234567", 0.0, Some(GTIN));
+    one.push(close);
+    assert_eq!(doubts(one)[0].1, yes);
+    // 갤럭시 라벨에 아이폰 상자의 바코드
     assert_eq!(
         doubts(galaxy_label("1234567", 0.0, Some("0195951419190"))),
         [(json!("0195951419190"), yes.clone())]
     );
-    // 한 대에 서로 다른 상품 바코드 둘
-    let mut one = galaxy_label("1234567", 0.0, Some(GTIN));
-    one.push(bar(other, "EAN_13", 0.0, 200.0));
-    assert_eq!(doubts(one)[0].1, yes);
-    // 두 장에서 서로 다르게 읽혔을 때도
+    // 번호의 바로 아래에 있는 것은 아래 상자의 것일 수 있어요
+    let below = |gtin: &str| {
+        let mut out = galaxy_label("1234567", 0.0, None);
+        out.push(bar(gtin, "EAN_13", 0.0, 60.0));
+        out
+    };
+    assert_eq!(doubts(below(GTIN)), [(json!(GTIN), yes.clone())]);
+    // 읽는 방향이 없으면(옛 화면) 제 라벨에 있는지 몰라요
+    for cell in [0, 1] {
+        let mut lost = galaxy_label("1234567", 0.0, Some(GTIN));
+        lost[cell].as_object_mut().unwrap().remove("axis");
+        assert_eq!(doubts(lost), [(json!(GTIN), yes.clone())], "{cell}");
+    }
+    // 두 장에서 서로 다르게 읽혔을 때도 몰라요
     let v = ok(&h.post(
         "/pc/api/intake/photo",
         &json!({"photos": [
@@ -1087,58 +1132,43 @@ fn intake_photo_doubts_mixed_product_barcodes() {
     // 못 믿던 것이 다른 사진에서 또렷하면 그것을 써요
     let v = ok(&h.post(
         "/pc/api/intake/photo",
-        &json!({"photos": [two(Some(GTIN), None), galaxy_label("1234567", 0.0, Some(other))]}),
+        &json!({"photos": [below(GTIN), galaxy_label("1234567", 0.0, Some(other))]}),
     ));
     assert_eq!(v["rows"][0]["gtin"], other);
     assert_eq!(v["rows"][0]["gtin_doubt"], false);
 }
 
-/// 개수가 맞아도 남의 것일 수 있어요: 짝의 모양이 폰마다 다르면 의심이에요.
+/// 개수가 맞아도 남의 것일 수 있어요: 제 라벨에 없는 것은 의심이에요.
 #[test]
 fn intake_photo_doubts_a_barcode_of_the_next_box() {
     let ts = TestServer::start();
     let h = ts.pc_staff("김시험");
     let boxes = [("1234567", GTIN), ("7654321", GTIN2), ("1000006", GTIN3)];
-    // 위아래로 놓은 상자 셋(상품 바코드 아래에 번호)에서 1번의 상품 바코드와 2번의 번호를 못 읽었어요
-    for imeis in 0..3 {
-        for gap in [40.0, 100.0, 200.0, 300.0] {
-            let foot = 60.0 * f64::from(imeis + 1);
-            let mut photo = Vec::new();
-            for (i, (number, gtin)) in boxes.iter().enumerate() {
-                let y = i as f64 * (foot + 40.0 + gap);
-                if i != 0 {
-                    photo.push(bar(gtin, "EAN_13", 0.0, y));
-                }
-                for k in 1..=imeis {
-                    photo.push(bar(
-                        "490154203237518",
-                        "CODE_128",
-                        0.0,
-                        y + 60.0 * f64::from(k),
-                    ));
-                }
-                if i != 1 {
-                    photo.push(bar(&galaxy_raw(number), "CODE_128", 0.0, y + foot));
-                }
-            }
-            let got = shot(&h, &photo);
-            assert!(all_doubted(&got, 2), "IMEI {imeis}줄 · 사이 {gap}: {got:?}");
+    // 쌓은 상자 셋에서 1번의 상품 바코드와 2번의 번호를 못 읽었어요. 3번은 제 것이 보여요
+    for pitch in [132.0, 160.0, 195.0] {
+        for turn in [-20.0, -6.0, 0.0, 9.0, 90.0, 180.0] {
+            let [a, b, c] = [0, 1, 2].map(|i| {
+                let (number, gtin) = boxes[i];
+                box_label(number, gtin, 0.0, i as f64 * pitch, turn)
+            });
+            let got = by_number(&h, &[&a[..1], &b[1..], &c].concat());
+            let what = format!("사이 {pitch} · {turn}도: {got:?}");
+            assert_eq!(got["1234567"], (json!(GTIN2), json!(true)), "{what}");
+            assert_eq!(got["1000006"], (json!(GTIN3), json!(false)), "{what}");
         }
     }
-    // 나란한 두 상자 가운데 하나가 거꾸로예요: 서로 옆 상자의 것이 더 가까워요
-    for gap in [30.0, 75.0, 120.0] {
-        let photo = [
-            bar(GTIN, "EAN_13", 0.0, 0.0),
-            bar(&galaxy_raw("1234567"), "CODE_128", 0.0, 180.0),
-            bar(&galaxy_raw("7654321"), "CODE_128", 300.0 + gap, 0.0),
-            bar(GTIN2, "EAN_13", 300.0 + gap, 180.0),
-        ];
-        let got = shot(&h, &photo);
-        assert!(all_doubted(&got, 2), "사이 {gap}: {got:?}");
+    // 나란한 두 상자 가운데 하나가 거꾸로 놓였어도 저마다 제 라벨의 것이에요
+    for gap in [450.0, 480.0, 520.0] {
+        let a = box_label("1234567", GTIN, 0.0, 0.0, 0.0);
+        let b = box_label("7654321", GTIN2, -gap, 0.0, 180.0);
+        let got = by_number(&h, &[a, b].concat());
+        let what = format!("사이 {gap}: {got:?}");
+        assert_eq!(got["1234567"], (json!(GTIN), json!(false)), "{what}");
+        assert_eq!(got["7654321"], (json!(GTIN2), json!(false)), "{what}");
     }
 }
 
-/// 진짜 라벨은 상품 바코드가 번호의 오른쪽 위예요. 사진 끝이 잘려서 짝이 모두 한 칸씩 밀리면 모양이 서로 같아도 의심이에요.
+/// 진짜 라벨은 상품 바코드가 번호의 오른쪽 위예요. 사진 끝이 잘려서 보이는 짝이 한 칸씩 밀려도 남의 것은 의심이에요.
 #[test]
 fn intake_photo_doubts_pairs_shifted_by_one_box() {
     const APPLE: &str = "0195951419190";
@@ -1156,8 +1186,11 @@ fn intake_photo_doubts_pairs_shifted_by_one_box() {
         .enumerate()
         .flat_map(|(i, (number, gtin))| box_label(number, gtin, i as f64 * 1050.0, 0.0, turn))
         .collect();
-        let got = shot(&h, &row[1..5]);
-        assert!(all_doubted(&got, 2), "아이폰 {turn}도: {got:?}");
+        // 가운데 상자는 제 것이 보이고, 오른쪽 상자는 제 것이 잘려서 가운데 상자의 것뿐이에요
+        let got = by_number(&h, &row[1..5]);
+        let what = format!("아이폰 {turn}도: {got:?}");
+        assert_eq!(got["GPTEST0001"], (json!(APPLE2), json!(false)), "{what}");
+        assert_eq!(got["GPTEST0002"], (json!(APPLE2), json!(true)), "{what}");
         // 쌓아 놓은 갤럭시: 위 상자의 상품 바코드와 아래 상자의 번호가 잘렸어요
         let [top, _] = box_label("1234567", GTIN, 0.0, 0.0, turn);
         let [_, bottom] = box_label("7654321", GTIN2, 0.0, 186.0, turn);
@@ -1168,20 +1201,51 @@ fn intake_photo_doubts_pairs_shifted_by_one_box() {
     let [_, left] = box_label("QW3RT5YU8P", APPLE, 0.0, 0.0, 0.0);
     let [right, _] = box_label("GPTEST0001", APPLE2, 1050.0, 0.0, 0.0);
     assert!(all_doubted(&shot(&h, &[left, right]), 1));
-    // 번호가 네모 코드로만 읽히면 라벨의 어디쯤인지 몰라서, 다른 폰이 또 있으면 그 폰의 것은 의심이에요
-    let square = |y: f64| {
-        json!({"raw": "AXE0000001F", "format": "DATA_MATRIX",
-            "bbox": [-30.0, y - 30.0, 30.0, y + 30.0]})
-    };
+    // 번호가 네모 코드로만 읽힌 상자가 있으면, 그 상자의 것이 옆 상자의 라벨에 있어 보일 수 있어서 모두 의심이에요
     let [_, own] = box_label("0000001", GTIN2, 0.0, 250.0, 0.0);
     let mut two = box_label("1234567", GTIN, 0.0, 0.0, 0.0).to_vec();
-    two.extend([square(250.0), own.clone()]);
-    assert_eq!(
-        shot(&h, &two),
-        [(json!(GTIN), json!(false)), (json!(GTIN2), json!(true))]
-    );
-    let one = [square(250.0), own];
-    assert_eq!(shot(&h, &one), [(json!(GTIN2), json!(false))]);
+    two.extend([square_code("0000001", 250.0), own]);
+    assert!(all_doubted(&shot(&h, &two), 2));
+}
+
+/// 한 회사의 상품 바코드 값이 한 가지뿐이면(같은 모델 상자를 쌓아 찍은 것) 네모 코드로만 읽힌 상자가 섞여도 묻지 않아요. 제 상품
+/// 바코드가 안 보이는 상자는 다른 모델일 수 있어서 그대로 의심이에요.
+#[test]
+fn intake_photo_asks_nothing_about_boxes_of_one_model() {
+    const APPLE: &str = "0195951419190";
+    let ts = TestServer::start();
+    let h = ts.pc_staff("김시험");
+    let numbers = ["1234567", "0000001", "7654321"];
+    // 쌓은 상자 셋. 둘째 상자는 흐려서 네모 코드로만 읽혔어요
+    let stack = |second: &str| -> Vec<Value> {
+        let [_, own] = box_label(numbers[1], second, 0.0, 160.0, 0.0);
+        let mut all = box_label(numbers[0], GTIN, 0.0, 0.0, 0.0).to_vec();
+        all.extend([square_code(numbers[1], 160.0), own]);
+        all.extend(box_label(numbers[2], GTIN, 0.0, 320.0, 0.0));
+        all
+    };
+    let mut photo = stack(GTIN);
+    let without = |lost: &[usize]| {
+        let seen = photo.iter().enumerate().filter(|(i, _)| !lost.contains(i));
+        let got = by_number(&h, &seen.map(|(_, b)| b.clone()).collect::<Vec<_>>());
+        numbers.map(|n| got.get(n).cloned())
+    };
+    let sure = Some((json!(GTIN), json!(false)));
+    let doubt = Some((json!(GTIN), json!(true)));
+    assert_eq!(without(&[]), [sure.clone(), sure.clone(), sure.clone()]);
+    assert_eq!(without(&[0, 1, 4, 5]), [None, sure.clone(), None]);
+    // 첫 상자의 상품 바코드가 사진 끝에 잘렸어요: 그 상자만 의심이에요
+    assert_eq!(without(&[1]), [doubt.clone(), sure.clone(), sure.clone()]);
+    // 끝 상자의 번호도 잘려서 번호 둘 · 상품 바코드 둘로 수가 맞을 때도 그래요
+    assert_eq!(without(&[1, 4]), [doubt, sure.clone(), None]);
+    // 회사마다 따로 봐요: 옆에 아이폰이 있어도 갤럭시는 한 모델이고, 서로의 것이 안 붙어요
+    photo.extend(box_label("QW3RT5YU8P", APPLE, 1000.0, 0.0, 0.0));
+    let got = by_number(&h, &photo);
+    assert!(numbers.iter().all(|n| got.get(*n) == sure.as_ref()));
+    assert_eq!(got["QW3RT5YU8P"], (json!(APPLE), json!(false)));
+    // 모델이 섞였으면, 네모 코드로만 읽힌 상자가 있을 때는 아무것도 확실하지 않아요
+    let mut mixed = by_number(&h, &stack(GTIN2)).into_values();
+    assert!(mixed.all(|(gtin, doubt)| gtin.is_null() || doubt == true));
 }
 
 /// 가지런히 찍은 사진은 기울거나 뒤집혀도 묻지 않아요.
@@ -1224,16 +1288,164 @@ fn intake_photo_trusts_real_labels_in_a_row_or_a_stack() {
             trusted(&one, &[gtin], &format!("{number} {turn}도"));
         }
     }
-    // 상품 바코드가 번호의 바로 아래에 있는 라벨
-    for x in [-20.0, 20.0] {
-        let two = [
-            bar(&galaxy_raw("1234567"), "CODE_128", 0.0, 0.0),
-            bar(GTIN2, "EAN_13", x, 60.0),
-            bar(&galaxy_raw("7654321"), "CODE_128", 0.0, 1000.0),
-            bar(GTIN3, "EAN_13", x, 1060.0),
-        ];
-        trusted(&two, &[GTIN2, GTIN3], "바로 아래");
+}
+
+/// 정해진 씨앗에서 나오는 아무 수. 시험할 때마다 같은 사진이에요.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, from: f64, to: f64) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        from + (to - from) * ((self.0 >> 11) as f64 / (1u64 << 53) as f64)
     }
+
+    fn one_in(&mut self, n: f64) -> bool {
+        self.roll(0.0, n) < 1.0
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.roll(0.0, of.len() as f64) as usize]
+    }
+}
+
+/// 진짜 라벨의 바코드들: 원문 · 형식 · 네모. 자리는 core의 `same_label.rs`와 같아요(상자 사진에서 잰 것).
+fn real_label(number: &str, gtin: &str) -> Vec<(String, &'static str, [f64; 4])> {
+    let line = |raw: &str, at: [f64; 4]| (raw.to_string(), "CODE_128", at);
+    let product = |at: [f64; 4]| (gtin.to_string(), "EAN_13", at);
+    if number.len() == 10 {
+        return vec![
+            product([871.0, 1137.0, 1169.0, 1165.0]),
+            line("490154203237518", [870.0, 1209.0, 1247.0, 1237.0]),
+            line(&format!("S{number}"), [237.0, 1210.0, 565.0, 1231.0]),
+            line("352593000000016", [233.0, 1275.0, 611.0, 1306.0]),
+        ];
+    }
+    vec![
+        product([1783.0, 1888.0, 2671.0, 1994.0]),
+        line(&galaxy_raw(number), [306.0, 2298.0, 1980.0, 2400.0]),
+        line(&galaxy_raw(number), [306.0, 2468.0, 1980.0, 2568.0]),
+        (
+            galaxy_square(number),
+            "DATA_MATRIX",
+            [2466.0, 2342.0, 2649.0, 2522.0],
+        ),
+    ]
+}
+
+/// 아무렇게나 찍은 사진 한 장: 갤럭시는 쌓고 아이폰은 늘어놓거나 계단처럼 겹쳐 쌓고, 아무 쪽으로나 돌리고 비스듬히 보고, 아무 데나
+/// 자르고, 몇 개는 못 읽어요. 번호마다 제 상품 바코드는 `own`에 적어요.
+fn any_photo(d: &mut Dice, first: usize, own: &mut BTreeMap<String, String>) -> Vec<Value> {
+    let apple = d.one_in(3.0);
+    // 겹쳐 쌓으면 위 상자의 끝(일련번호에서 edge만큼 아래)까지 가려져서, 아래 상자는 상품 바코드부터 안 보여요
+    let (stairs, edge) = (apple && d.one_in(2.0), d.roll(0.32, 0.6));
+    let (long, step, gtins) = if apple {
+        let gtins = ["0195951419190", "0195951419183", "0195951419176"];
+        let step = if stairs {
+            edge + d.roll(0.05, 0.6)
+        } else {
+            d.roll(3.5, 4.2)
+        };
+        (328.0, step, gtins)
+    } else {
+        (1674.0, d.roll(0.44, 0.65), [GTIN, GTIN2, GTIN3])
+    };
+    // 같은 모델만 있는 더미가 많고, 거기에 다른 모델이 하나 끼기도 해요
+    let (one_model, same, odd) = (d.one_in(2.0), d.pick(&gtins), d.roll(0.0, 12.0) as usize);
+    let miss = d.pick(&[0.0, 0.1, 0.25]);
+    let (s, c) = d.roll(-180.0, 180.0).to_radians().sin_cos();
+    let (wide, high, size) = (d.roll(0.94, 1.0), d.roll(0.94, 1.0), d.roll(0.2, 1.5));
+    let mut seen = Vec::new();
+    for i in 0..d.roll(2.0, 7.0) as usize {
+        let number = if apple {
+            format!("GPTEST{:04}", first + i)
+        } else {
+            (1_000_000 + first + i).to_string()
+        };
+        let gtin = if one_model && i != odd {
+            same
+        } else {
+            d.pick(&gtins)
+        };
+        own.insert(number.clone(), gtin.to_string());
+        // 손으로 놓아서 저마다 조금 삐뚤어요
+        let (off, lean) = (d.roll(-0.1, 0.1) * long, d.roll(-2.0, 2.0).to_radians());
+        let along = i as f64 * step * long;
+        let (x0, y0) = if apple && !stairs {
+            (along, off)
+        } else {
+            (off, along)
+        };
+        let spot = |x: f64, y: f64| {
+            let (x, y) = (x - 1500.0, y - 2200.0);
+            let x1 = (x * lean.cos() - y * lean.sin() + x0) * wide;
+            let y1 = (x * lean.sin() + y * lean.cos() + y0) * high;
+            ((x1 * c - y1 * s) * size, (x1 * s + y1 * c) * size)
+        };
+        // 줄 바코드가 흐려서 네모 코드로만 읽히는 상자도 있어요
+        let blurred = !apple && d.one_in(6.0);
+        for (raw, format, [l, t, r, b]) in real_label(&number, gtin) {
+            let hidden = stairs && i > 0 && t < 1220.5 + (edge - step) * long;
+            if hidden || d.roll(0.0, 1.0) < miss || (blurred && format == "CODE_128") {
+                continue;
+            }
+            let ends = [spot(l, (t + b) / 2.0), spot(r, (t + b) / 2.0)];
+            let four = [spot(l, t), spot(r, t), spot(r, b), spot(l, b)];
+            let least = |of: fn(&(f64, f64)) -> f64| four.iter().map(of).fold(f64::MAX, f64::min);
+            let most = |of: fn(&(f64, f64)) -> f64| four.iter().map(of).fold(f64::MIN, f64::max);
+            let at = [
+                [least(|p| p.0), most(|p| p.0)],
+                [least(|p| p.1), most(|p| p.1)],
+            ];
+            seen.push((raw, format, at, ends));
+        }
+    }
+    // 사진 끝에 걸린 바코드는 안 읽혀요
+    for way in [0, 1] {
+        if d.one_in(3.0) {
+            let from = seen.iter().map(|b| b.2[way][0]).fold(f64::MAX, f64::min);
+            let to = seen.iter().map(|b| b.2[way][1]).fold(f64::MIN, f64::max);
+            let cut = d.roll(from, to);
+            let (a, b) = d.pick(&[(from, cut), (cut, to)]);
+            seen.retain(|bar| a <= bar.2[way][0] && bar.2[way][1] <= b);
+        }
+    }
+    let shown = seen.iter().map(|(raw, format, [x, y], [a, b])| {
+        json!({"raw": raw, "format": format, "bbox": [x[0], y[0], x[1], y[1]],
+            "axis": [a.0, a.1, b.0, b.1]})
+    });
+    shown.collect()
+}
+
+/// 아무렇게나 찍은 사진 삼천 장에서, 묻지도 않고 남의 상품 바코드를 붙이는 일이 한 번도 없어요.
+#[test]
+fn intake_photo_never_gives_the_next_box_without_asking() {
+    let ts = TestServer::start();
+    let h = ts.pc_staff("김시험");
+    let mut d = Dice(0x9E37_79B9_7F4A_7C15);
+    let (mut right, mut asked, mut none, mut wrong) = (0, 0, 0, Vec::new());
+    for _ in 0..150 {
+        let mut own = BTreeMap::new();
+        let photos: Vec<Vec<Value>> = (0..20)
+            .map(|i| any_photo(&mut d, i * 8, &mut own))
+            .collect();
+        let v = ok(&h.post("/pc/api/intake/photo", &json!({ "photos": photos })));
+        for r in v["rows"].as_array().unwrap() {
+            let mine = &own[r["number"].as_str().unwrap()];
+            match (r["gtin"].as_str(), r["gtin_doubt"] == true) {
+                (None, _) => none += 1,
+                (_, true) => asked += 1,
+                (Some(gtin), _) if gtin == mine => right += 1,
+                _ => wrong.push(format!("{r} (제 것은 {mine})")),
+            }
+        }
+    }
+    let missed = wrong.len();
+    let counts = format!("맞음 {right} · 물음 {asked} · 없음 {none} · 틀림 {missed}");
+    println!("{counts}");
+    assert!(wrong.is_empty(), "{counts}: {}", wrong[0]);
+    assert!(right > 3_000, "{counts}");
 }
 
 #[test]
@@ -1260,6 +1472,11 @@ fn intake_photo_checks_its_body() {
         ("bbox", json!([0, 0, 1])),
         ("bbox", json!([0, 0, 1, "2"])),
         ("bbox", json!([0, 0, 1, 1e300])),
+        ("axis", json!([0, 0, 1])),
+        ("axis", json!([0, 0, 1, "2"])),
+        ("axis", json!([0, 0, 1, 1e300])),
+        ("axis", json!({"x0": 0})),
+        ("axis", json!("0,0,1,1")),
     ] {
         let mut b = one.clone();
         b[cell] = value.clone();
@@ -1277,8 +1494,9 @@ fn intake_photo_checks_its_body() {
     ));
     assert_eq!(v["rows"].as_array().unwrap().len(), 1);
     assert_eq!(v["skipped"], json!({"imei": 0, "other": 2}));
-    // 오른쪽부터 적힌 자리도 돼요
-    let flipped = json!({"raw": "SQW3RT5YU8P", "format": "CODE_128", "bbox": [300, 40, 0, 0]});
+    // 오른쪽부터 적힌 자리도 되고, 읽는 방향은 없어도 돼요
+    let flipped =
+        json!({"raw": "SQW3RT5YU8P", "format": "CODE_128", "bbox": [300, 40, 0, 0], "axis": null});
     let v = ok(&h.post(
         "/pc/api/intake/photo",
         &json!({"photos": [[flipped, bar("0195951419190", "EAN_13", 0.0, 60.0)]]}),
@@ -2553,14 +2771,14 @@ fn a_barcode_of_the_next_box_is_never_taught() {
     ts.work_today("김시험", "창동");
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
-    // 위아래로 놓은 상자 셋(상품 바코드 아래에 번호): 1번의 상품 바코드와 2번의 번호를 못 읽었어요
+    // 쌓은 상자 넷: 1번 · 3번의 상품 바코드와 2번 · 4번의 번호를 못 읽었어요
     let shot_units = |first: &str, third: &str| -> Vec<Value> {
-        let photo = [
-            bar(&galaxy_raw(first), "CODE_128", 0.0, 60.0),
-            bar(GTIN2, "EAN_13", 0.0, 200.0),
-            bar(GTIN, "EAN_13", 0.0, 400.0),
-            bar(&galaxy_raw(third), "CODE_128", 0.0, 460.0),
-        ];
+        let cut = |number: &str, y: f64, next: &str| {
+            let [stripe, _] = box_label(number, GTIN3, 0.0, y, 0.0);
+            let [_, product] = box_label(number, next, 0.0, y + 186.0, 0.0);
+            [stripe, product]
+        };
+        let photo = [cut(first, 0.0, GTIN2), cut(third, 372.0, GTIN)].concat();
         let v = ok(&staff.post("/pc/api/intake/photo", &json!({ "photos": [photo] })));
         let rows = v["rows"].as_array().unwrap();
         assert_eq!(rows[0]["gtin"], GTIN2, "2번 상자의 것이에요");

@@ -119,6 +119,17 @@ test('눕히거나 뒤집어 찍어도, 비스듬히 찍어도 다 읽고 자리
   }
 });
 
+test('네모 바코드의 방향도 그린 그대로이고, 거울처럼 뒤집힌 사진에서는 줄 바코드와 90도 달라요(core가 상품 바코드의 짝을 찾을 때 봐요)', async () => {
+  for (const deg of [0, 90, 180, 270, 20]) {
+    const { img, marks } = photo(D.galaxyBox('SMA175AA1234567Z', MATRIX, EAN), { deg, unit: 2.5, w: 900, h: 900 });
+    const got = await readImage(D.noise(D.blur(img, 0.8), 5));
+    for (const raw of [MATRIX, EAN]) isAlong(got.find(c => c.raw === raw), marks.find(m => m.raw === raw).quad, 4);
+    const mirrored = await readImage({ ...img, px: img.px.map((_, i) => img.px[i - (i % img.w) * 2 + img.w - 1]) });
+    const [line, square] = ['CODE_128', 'DATA_MATRIX'].map(f => mirrored.find(c => c.format === f).axis).map(([x0, y0, x1, y1]) => Math.atan2(y1 - y0, x1 - x0));
+    assert.ok(Math.abs(Math.cos(line - square)) < 0.07, `${deg}도를 뒤집은 것`);
+  }
+});
+
 test('라벨 하나를 가까이서 아주 비스듬히 찍어도(먼 쪽이 훨씬 좁게 보여도) 다 읽어요', async () => {
   // far는 막대 한 칸을 0.25mm로 보면 23cm · 15cm · 11cm예요. 가까울수록 먼 쪽이 더 좁아 보여요.
   for (const [tilt, deg, far] of [[42, 0, 900], [-42, 0, 600], [45, 8, 600], [42, 0, 450], [-45, -8, 450]]) {

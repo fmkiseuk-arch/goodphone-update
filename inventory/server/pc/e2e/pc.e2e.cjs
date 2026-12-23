@@ -350,6 +350,17 @@ function pkXlsx(rows) {
 const pkRow = (number, store, inDate) =>
   [inDate, '출고', number, '휴대폰', 'SM-Z900N_256G', '블루', '정상', '여신', '880000', '가상거래처', 'SKT', store, inDate, '', ''];
 
+/** 밝기 그림(pc/test/draw-barcode.mjs) → 사진 파일의 바이트(256색 BMP, 위에서 아래로). */
+function bmp({ w, h, px }) {
+  const wide = Math.ceil(w / 4) * 4;
+  const out = Buffer.alloc(1078 + wide * h);
+  out.write('BM');
+  for (const [at, v] of [[2, out.length], [10, 1078], [14, 40], [18, w], [22, -h], [26, 0x80001]]) out.writeInt32LE(v, at);
+  for (let i = 0; i < 256; i += 1) out.fill(i, 54 + i * 4, 57 + i * 4);
+  for (let y = 0; y < h; y += 1) out.set(px.subarray(y * w, (y + 1) * w), 1078 + y * wide);
+  return out;
+}
+
 /** 390px 검사 하나: 페이지가 가로로 밀리면 wide에, 본문에 'null'·'undefined'·'NaN' 글이 보이면 junk에 적어요. */
 async function narrowCheck(page, name, wide, junk) {
   const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -3626,6 +3637,44 @@ async function main() {
     await sa.page.locator('aside.side').waitFor({ state: 'hidden' });
     await sa.page.locator('nav.side a.on[data-tab="stock"]').waitFor({ state: 'attached' });
     await sa.page.setViewportSize({ width: 1280, height: 800 });
+
+    step = '18-2. [입고하기] 사진 한 장에 상자 여럿: 상품 바코드가 저마다 제 번호에 붙고, 상품 바코드가 가려진 상자만 물어요';
+    {
+      const D = await import('../test/draw-barcode.mjs');
+      await sa.page.locator('nav.side a[data-tab="intake"]').click();
+      // boxes: [라벨, 가운데 자리 x, y, 돌린 각도]. 자리는 바코드의 가는 줄(2.5픽셀) 수이고, 사진은 5도 기울여 찍은 것이에요.
+      const readPhoto = async (w, h, boxes) => {
+        const img = D.paper(w, h, 120);
+        for (const [one, x, y, deg] of boxes) {
+          D.paste(img, one, { cx: w / 2 + (x - y * 0.087) * 2.5, cy: h / 2 + (x * 0.087 + y) * 2.5, unit: 2.5, deg: deg + 5, n: 2 });
+        }
+        await sa.page.getByRole('button', { name: '비우기', exact: true }).click();
+        const answer = sa.page.waitForResponse(r => r.url().endsWith('/pc/api/intake/photo'));
+        await sa.page.locator('#intake-file').setInputFiles({ name: '상자.bmp', mimeType: 'image/bmp', buffer: bmp(D.noise(D.blur(img, 0.6), 5)) });
+        const { rows } = await (await answer).json();
+        await sa.page.waitForFunction(n => document.querySelectorAll('.it-table .number').length === n, rows.length);
+        await sa.page.waitForLoadState('networkidle');
+        const asked = await sa.page.locator('.it-table tr', { hasText: '어느 상자의 상품 바코드인지 몰라요' }).locator('.number').allTextContents();
+        return `${rows.map(r => `${r.number} ${r.gtin}${r.gtin_doubt ? '?' : ''}`).sort().join(' · ')} / 물음 ${asked.join(' · ')}`;
+      };
+      const three = next => [
+        [D.iphoneBox('SQW3RT5YU8P', '0195951419190'), -273, -165, 0],
+        [next, 273, -165, 0],
+        [D.galaxyBox('SMA175AA1234567Z', 'AXE1234567%', '8806097679431'), 94, 66, 90],
+      ];
+      const all = await readPhoto(2800, 1300, three(D.iphoneBox('SV7M2K9QXD4', '0195951419206')));
+      check(all === '1234567 8806097679431 · QW3RT5YU8P 0195951419190 · V7M2K9QXD4 0195951419206 / 물음 ', `상자 셋: ${all}`);
+      // 오른쪽 아이폰의 것이 가려지면 가장 가까운 것은 왼쪽 아이폰의 것이에요. 그 폰만 물어요
+      const hidden = await readPhoto(2800, 1300, three(D.cover(D.iphoneBox('SV7M2K9QXD4', '0195951419206'), '0195951419206')));
+      check(hidden === '1234567 8806097679431 · QW3RT5YU8P 0195951419190 · V7M2K9QXD4 0195951419190? / 물음 V7M2K9QXD4', `하나를 가린 상자 셋: ${hidden}`);
+      // 같은 모델만 쌓았으면 네모 코드로만 읽힌 상자(가운데)가 있어도 안 물어요
+      const stack = [['SMA175AA10000019', 'AXE1000001G'], ['SMA175AA1000002A', 'AXE1000002H'], ['SMA175AA1000003B', 'AXE1000003I']];
+      const same = await readPhoto(1000, 1100, stack.map(([line, square], i) => {
+        const one = D.galaxyBox(line, square, '8806097679431');
+        return [i === 1 ? D.cover(one, line) : one, 0, (i - 1) * 125, 0];
+      }));
+      check(same === '1000001 8806097679431 · 1000002 8806097679431 · 1000003 8806097679431 / 물음 ', `같은 모델 셋: ${same}`);
+    }
     await closeChecked(sa.context, sa.page, '관리 값 관리자');
 
     step = '12. staff login: 직원은 승인 뒤 [상담] 탭 하나';

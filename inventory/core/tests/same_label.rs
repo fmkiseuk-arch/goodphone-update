@@ -1,6 +1,7 @@
 //! 같은 라벨의 상품 바코드(label_gtins): 상자를 쌓거나 나란히 놓고 어떻게 기울여 찍어도, 사진 끝이 어디서 잘려도 옆 상자의 것을 안 붙여요.
 //! 자리는 2026-12-02 사장님이 보낸 실제 라벨에서 잰 것이고(numbers.rs의 배치), 번호는 같은 형식의 가짜 값이에요(공개 저장소).
-//! 규칙은 앱의 `ModelLink`와 같아야 해요. 앱의 시험은 boxscan의 ModelLinkTest예요.
+//! 규칙은 앱의 `ModelLink`와 같고 자리의 위아래가 더 좁아요(까닭은 label.rs의 GALAXY_CELL). 아이폰은 상품 바코드 쪽에서도 재요. 앱의 시험은 boxscan의
+//! ModelLinkTest예요.
 use goodphone_core::*;
 
 /// 사진 속 바코드 하나: 값, 형식, 반듯하게 놓였을 때의 네모.
@@ -44,9 +45,11 @@ fn iphone(serial: &str, upc: &str) -> Vec<Bar> {
 }
 
 /// 통째로 시계 방향으로 deg도 돌려서 찍은 사진.
-fn taken(bars: &[Bar], deg: f32) -> Vec<Read> {
+fn taken(bars: &[Bar], deg: f32) -> Vec<Read> { placed(bars, deg, [1500., 3000.], [0., 0.]) }
+/// pin을 축으로 시계 방향으로 deg도 돌리고 그 축을 to에 놓아요(상자마다 따로 놓을 때).
+fn placed(bars: &[Bar], deg: f32, pin: [f32; 2], to: [f32; 2]) -> Vec<Read> {
     let (s, c) = deg.to_radians().sin_cos();
-    let at = |x: f32, y: f32| ((x - 1500.) * c - (y - 3000.) * s, (x - 1500.) * s + (y - 3000.) * c);
+    let at = |x: f32, y: f32| ((x - pin[0]) * c - (y - pin[1]) * s + to[0], (x - pin[0]) * s + (y - pin[1]) * c + to[1]);
     bars.iter().map(|Bar { raw, format, at: [x0, y0, x1, y1] }| {
         let (from, to) = (at(*x0, (y0 + y1) / 2.), at(*x1, (y0 + y1) / 2.));
         let corners = [at(*x0, *y0), at(*x1, *y0), at(*x1, *y1), at(*x0, *y1)];
@@ -182,8 +185,8 @@ fn gtin_of(mine: &[(&str, String)], number: &str) -> String { mine.iter().find(|
     assert!(label_gtins(&taken(&more(&ean("019595140001"), 60.), 0.)).is_empty());
     // 같은 값이 두 번 읽힌 것은 하나예요.
     assert_eq!(label_gtins(&taken(&more("0195951419190", 60.), 0.)).len(), 1);
-    // 아이폰 라벨 둘이 번호 바코드 반 길이만 떨어져 있으면 상품 바코드 하나가 두 칸에 다 들어요.
-    let near: Vec<Bar> = label.iter().cloned().chain(moved(iphone("SV7M2K9QXD4", "0195951419190"), 0., 164.).into_iter().filter(|b| b.format != "EAN_13")).collect();
+    // 아이폰 라벨 둘이 번호 바코드 길이의 4분의 1만 떨어져 있으면 상품 바코드 하나가 두 칸에 다 들어요.
+    let near: Vec<Bar> = label.iter().cloned().chain(moved(iphone("SV7M2K9QXD4", "0195951419190"), 0., 82.).into_iter().filter(|b| b.format != "EAN_13")).collect();
     assert!(label_gtins(&taken(&near, 0.)).is_empty());
 }
 
@@ -199,19 +202,19 @@ fn linked(brand: Brand, u: f32, v: f32, long: f32, deg: f32) -> bool {
     !label_gtins(&[one(raw, "CODE_128", 0., 0., 1., 0.), one(gtin, "EAN_13", u, v, long, deg)]).is_empty()
 }
 
-#[test] fn the_place_on_the_label_is_the_same_as_in_the_app() {
-    // 앱의 ModelLinkTest.window_edges와 같은 값이에요. 한쪽을 고치면 다른 쪽도 고쳐요.
+#[test] fn the_place_on_the_label_has_these_edges() {
+    // 앱의 ModelLinkTest.window_edges와 같은 값이고 위아래만 더 좁아요. 앱을 고치면 여기도 고쳐요.
     let galaxy = |u, v, long, deg| linked(Brand::Samsung, u, v, long, deg);
     for (u, v, long, deg, want) in [
         (0.65, -0.27, 0.53, 0., true), (0.49, -0.30, 0.53, 0., true),
-        (0.65, -0.03, 0.53, 0., true), (0.65, -0.01, 0.53, 0., false), (0.65, -0.61, 0.53, 0., true), (0.65, -0.63, 0.53, 0., false),
+        (0.65, -0.11, 0.53, 0., true), (0.65, -0.09, 0.53, 0., false), (0.65, -0.46, 0.53, 0., true), (0.65, -0.48, 0.53, 0., false),
         (1.19, -0.27, 0.53, 0., true), (1.21, -0.27, 0.53, 0., false), (0.11, -0.27, 0.53, 0., true), (0.09, -0.27, 0.53, 0., false),
         (0.65, -0.27, 0.29, 0., false), (0.65, -0.27, 0.31, 0., true), (0.65, -0.27, 0.84, 0., true), (0.65, -0.27, 0.86, 0., false),
         (0.65, -0.27, 0.53, 19., true), (0.65, -0.27, 0.53, 21., false), (0.65, -0.27, 0.53, -19., true), (0.65, -0.27, 0.53, -21., false), (0.65, -0.27, 0.53, 180., false),
     ] { assert_eq!(galaxy(u, v, long, deg), want, "갤럭시 {u} {v} {long} {deg}"); }
     for (u, v, long, want) in [
         (1.89, -0.21, 0.91, true), (0.89, -0.21, 0.91, false), (0.91, -0.21, 0.91, true), (2.99, -0.21, 0.91, true), (3.01, -0.21, 0.91, false),
-        (1.89, 0.79, 0.91, true), (1.89, 0.81, 0.91, false), (1.89, -1.19, 0.91, true), (1.89, -1.21, 0.91, false),
+        (1.89, 0.29, 0.91, true), (1.89, 0.31, 0.91, false), (1.89, -0.49, 0.91, true), (1.89, -0.51, 0.91, false),
         (1.89, -0.21, 0.49, false), (1.89, -0.21, 0.51, true), (1.89, -0.21, 1.59, true), (1.89, -0.21, 1.61, false),
     ] { assert_eq!(linked(Brand::Apple, u, v, long, 0.), want, "아이폰 {u} {v} {long}"); }
 }
@@ -225,4 +228,191 @@ fn linked(brand: Brand, u: f32, v: f32, long: f32, deg: f32) -> bool {
     let upc: Vec<Read> = taken(&iphone("SQW3RT5YU8P", "195951419190"), 0.).into_iter().map(|r| if r.format == "EAN_13" { Read { format: "UPC_A".into(), ..r } } else { r }).collect();
     assert_eq!(label_gtins(&upc).get("QW3RT5YU8P").map(String::as_str), Some("0195951419190"));
     assert!(label_gtins(&[]).is_empty());
+}
+
+// 같은 모델만 찍은 사진(same_model_gtins): 상품 바코드의 값이 한 가지뿐이면 어느 것이 어느 상자의 것이든 답이 같아요.
+
+const SAME: &str = "8806097679431";
+/// 갤럭시 상자 셋을 쌓은 것(상자마다 바코드 넷). odd번째 상자만 모델이 달라요(없는 자리면 모두 같은 모델).
+fn one_model(pitch: f32, odd: usize) -> Vec<Bar> {
+    let other = ean("880609512345");
+    (0..3).flat_map(|i| moved(galaxy(SEVENS[i], if i == odd { &other } else { SAME }), 0., i as f32 * pitch * L)).collect()
+}
+/// 상자마다 상품 바코드 · 번호 줄 바코드 · 네모 코드가 읽혔는지를 모두 해 봐요(상자 셋이면 512가지).
+fn every_way(reads: &[Read]) -> impl Iterator<Item = Vec<Read>> + '_ {
+    (0..1usize << (reads.len() / 4 * 3)).map(|seen| {
+        reads.iter().enumerate().filter(|(i, _)| seen >> (i / 4 * 3 + [0, 1, 1, 2][i % 4]) & 1 == 1).map(|(_, r)| r.clone()).collect()
+    })
+}
+/// 거울처럼 뒤집힌 사진(앞 카메라). 엔진은 네모 코드의 방향을 ㄴ자 모서리로 알아서, 뒤집히면 줄 바코드와 90도 다르게 봐요(barcode-read.test.mjs).
+fn mirrored(reads: Vec<Read>) -> Vec<Read> {
+    reads.into_iter().map(|r| {
+        let [x0, y0, x1, y1] = r.axis.unwrap();
+        let (x, y, dx, dy) = ((x0 + x1) / 2., (y0 + y1) / 2., (x1 - x0) / 2., (y1 - y0) / 2.);
+        let (dx, dy) = if r.format == "DATA_MATRIX" { (dy, -dx) } else { (dx, dy) };
+        Read { bbox: [-r.bbox[2], r.bbox[1], -r.bbox[0], r.bbox[3]], axis: Some([dx - x, y - dy, -dx - x, y + dy]), ..r }
+    }).collect()
+}
+/// 비스듬히 봐서 가로나 세로가 눌려 보이는 사진(0.77배면 40도쯤이에요).
+fn pressed(reads: Vec<Read>, wide: f32, high: f32) -> Vec<Read> {
+    let press = |b: [f32; 4]| [b[0] * wide, b[1] * high, b[2] * wide, b[3] * high];
+    reads.into_iter().map(|r| Read { bbox: press(r.bbox), axis: r.axis.map(press), ..r }).collect()
+}
+
+#[test] fn one_model_needs_no_asking_when_boxes_are_read_only_by_their_square_code() {
+    for pitch in [0.44, 0.5, 0.55, 0.62, 0.65] {
+        for deg in (-180..180).step_by(7) {
+            let all = taken(&one_model(pitch, 9), deg as f32);
+            for lost in 1..8 { // 네모 코드로만 읽힌 상자들. 나머지는 번호 줄 바코드로만 읽혔어요.
+                let seen: Vec<Read> = all.iter().enumerate().filter(|(i, r)| i % 4 == 0 || (r.format == "DATA_MATRIX") == (lost >> (i / 4) & 1 == 1)).map(|(_, r)| r.clone()).collect();
+                assert!(label_gtins(&seen).is_empty());
+                let want: Vec<_> = SEVENS[..3].iter().map(|n| (n.to_string(), SAME.to_string())).collect();
+                assert_eq!(same_model_gtins(&seen).into_iter().collect::<Vec<_>>(), want, "간격 {pitch} {deg}도 {lost}");
+            }
+        }
+    }
+}
+
+#[test] fn an_odd_box_among_one_model_never_gets_the_others_barcode() {
+    // 제 상품 바코드가 안 읽힌 상자는 다른 모델일 수 있어요. 무엇이 안 읽히고(사진 끝이 어디서 잘리고), 어느 쪽으로 비스듬히 봐도 그 상자에는 안 줘요.
+    let (mut photos, mut own) = (0, 0);
+    for (pitch, odd) in [0.44, 0.5, 0.55, 0.65].into_iter().flat_map(|p| (0..3).map(move |odd| (p, odd))) {
+        for (deg, (wide, high)) in [0, 9, -33, 90, 178].into_iter().flat_map(|d| [(1., 1.), (0.77, 1.), (1., 0.77)].map(|w| (d, w))) {
+            for seen in every_way(&pressed(taken(&one_model(pitch, odd), deg as f32), wide, high)) {
+                photos += 1;
+                for (number, gtin) in label_gtins(&seen).into_iter().chain(same_model_gtins(&seen)) {
+                    own += 1;
+                    assert_eq!(gtin == SAME, number != SEVENS[odd], "간격 {pitch}, {odd}번 상자, {deg}도 {wide} {high}: {seen:?}");
+                }
+            }
+        }
+    }
+    assert!(own > photos / 4, "사진 {photos}장에서 {own}대");
+}
+
+#[test] fn a_square_code_whose_product_barcode_is_not_seen_stops_its_brand() {
+    let all = taken(&one_model(0.5, 9), 6.); // 상자마다 0 상품 바코드 · 1 · 2 번호 줄 바코드 · 3 네모 코드예요.
+    let without = |lost: &[usize]| all.iter().enumerate().filter(|(i, _)| !lost.contains(i)).map(|(_, r)| r.clone()).collect::<Vec<_>>();
+    // 둘째 상자가 네모 코드뿐이고 제 상품 바코드도 안 보여요. 그 상자의 것이 옆 번호의 자리에 든 것인지 모르니 아무에게도 안 줘요.
+    assert!(same_model_gtins(&without(&[4, 5, 6])).is_empty());
+    // 첫 상자의 상품 바코드만 잘렸어요: 그 상자만 모르고 나머지는 알아요.
+    assert_eq!(same_model_gtins(&without(&[0, 5, 6])).into_keys().collect::<Vec<_>>(), SEVENS[1..3]);
+    // 네모 코드의 자리는 상품 바코드에서 보아요. 상품 바코드의 방향을 모르거나 번호 줄 바코드의 방향만 모르면(옛 결과) 안 줘요.
+    let mut flat = without(&[5, 6]);
+    flat[4].axis = None;
+    assert!(same_model_gtins(&flat).is_empty());
+    let mut old = without(&[7]);
+    for r in &mut old[5..7] { r.axis = None; }
+    assert!(same_model_gtins(&old).is_empty());
+}
+
+#[test] fn a_mirrored_photo_never_gives_the_next_box() {
+    // 쌓은 상자가 뒤집히면 아래 상자의 상품 바코드가 제자리에 있는 것처럼 보여요. 네모 코드와 번호 줄 바코드가 같이 읽힌 상자가 하나라도 있으면 알아봐요.
+    for pitch in [0.44, 0.55, 0.65] {
+        for deg in (-180..180).step_by(9) {
+            let all = mirrored(taken(&stack(pitch).0, deg as f32));
+            for square in [3, 7, 15] {
+                let seen: Vec<Read> = all.iter().enumerate().filter(|(i, r)| r.format != "DATA_MATRIX" || *i == square).map(|(_, r)| r.clone()).collect();
+                assert_eq!(label_gtins(&seen), Default::default(), "간격 {pitch} {deg}도 {square}");
+            }
+        }
+    }
+    // 첫 상자만 다른 모델인데 그 상품 바코드를 못 읽었어요.
+    let mut seen = mirrored(taken(&one_model(0.55, 0), 0.));
+    seen.remove(0);
+    assert_eq!(same_model_gtins(&seen), Default::default());
+}
+
+#[test] fn two_values_are_not_one_model() {
+    let mut seen = taken(&one_model(0.5, 1), 0.);
+    seen.drain(5..7);
+    assert!(same_model_gtins(&seen).is_empty());
+    // 자리를 모르는 다른 값이 하나 더 있어도 한 모델이 아니에요.
+    let mut more = taken(&one_model(0.5, 9), 0.);
+    more.drain(5..7);
+    assert_eq!(same_model_gtins(&more).len(), 3);
+    more.push(Read { raw: ean("880609512345"), format: "EAN_13".into(), bbox: [9000., 9000., 9400., 9050.], t_ms: None, axis: None });
+    assert!(same_model_gtins(&more).is_empty());
+    // 회사마다 따로 세요: 옆에 있는 아이폰의 모델이 서로 달라도 갤럭시는 한 모델이에요.
+    more.pop();
+    let phones: Vec<Bar> = [("QW3RT5YU8P", "019595140001"), ("V7M2K9QXD4", "019595140002")].iter().enumerate()
+        .flat_map(|(i, (n, e))| moved(iphone(&format!("S{n}"), &ean(e)), 4000. + i as f32 * 1150., 0.)).collect();
+    more.extend(taken(&phones, 0.));
+    assert_eq!(same_model_gtins(&more).into_keys().collect::<Vec<_>>(), SEVENS[..3]);
+    assert!(same_model_gtins(&[]).is_empty());
+}
+
+#[test] fn overlapped_iphones_never_get_the_next_box() {
+    // 계단처럼 겹쳐 쌓은 아이폰 셋이고 한 상자만 다른 모델이에요. 위 상자가 아래 상자의 상품 바코드 줄을 가리면, 위 상자의 일련번호 하나만 못 읽어도
+    // 위 상자의 상품 바코드가 혼자 남아요. 무엇이 안 읽혀도 옆 상자의 것을 안 주고, 다 읽히면 안 물어요.
+    let numbers = ["QW3RT5YU8P", "V7M2K9QXD4", "K7QX2MPL4D"];
+    let (upc, other) = ("0195951419190", ean("019595140001"));
+    for (pitch, odd) in [0.45, 0.6, 0.65, 0.8, 1.0].into_iter().flat_map(|p| (0..3).map(move |odd| (p, odd))) {
+        let bars: Vec<Bar> = (0..3).flat_map(|i| moved(iphone(&format!("S{}", numbers[i]), if i == odd { &other } else { upc }), 0., i as f32 * pitch * 328.)).collect();
+        for (deg, (wide, high)) in (-180..180).step_by(24).flat_map(|d| [(1., 1.), (0.77, 1.), (1., 0.77)].map(|w| (d, w))) {
+            let all = pressed(taken(&bars, deg as f32), wide, high);
+            if pitch > 0.6 { assert_eq!(label_gtins(&all).len(), 3, "간격 {pitch} {deg}도 {wide} {high}"); }
+            // 상품 바코드와 일련번호가 읽혔는지를 모두 해 봐요. 0.6까지는 아래 두 상자의 상품 바코드가 늘 가려져요.
+            for lost in (0..64).filter(|lost| pitch > 0.6 || lost & 6 == 6) {
+                let seen: Vec<Read> = all.iter().enumerate().filter(|(i, _)| !(i % 5 == 1 && lost >> (i / 5) & 1 == 1 || i % 5 == 3 && lost >> (3 + i / 5) & 1 == 1)).map(|(_, r)| r.clone()).collect();
+                for (number, gtin) in label_gtins(&seen).into_iter().chain(same_model_gtins(&seen)) {
+                    assert_eq!(gtin == upc, number != numbers[odd], "간격 {pitch} {deg}도 {wide} {high}, {odd}번 상자, {lost}");
+                }
+            }
+        }
+    }
+}
+
+#[test] fn overlapped_iphones_turned_by_hand_never_get_the_next_box() {
+    // 손으로 겹쳐 쌓은 상자는 서로 조금 돌아가 있어요. 번호 바코드는 짧고 상품 바코드는 멀리 있어서, 몇 도만 돌아가도 옆 상자의 상품 바코드가 번호
+    // 바코드에서는 제자리에 있는 것처럼 보여요. 두 상자의 상품 바코드와 일련번호가 읽혔는지를 모두 해 봐요.
+    let (upper, lower) = (("QW3RT5YU8P", "0195951419190".to_string()), ("V7M2K9QXD4", ean("019595140001")));
+    let both = |(number, gtin): &(&str, String)| iphone(&format!("S{number}"), gtin).into_iter().skip(1).step_by(2).collect::<Vec<_>>();
+    let (mut photos, mut own) = (0, 0);
+    for (twist, edge) in (-20..=20).step_by(2).flat_map(|t| [0.36, 0.45, 0.6].map(|e| (t, e * 328.))) {
+        for (side, step) in [-0.6, -0.3, 0., 0.3, 0.6].into_iter().flat_map(|x| (6..26).map(move |y| (x * 328., y as f32 * 0.05 * 328.))) {
+            // 위 상자의 앞면은 일련번호의 edge만큼 아래까지예요. 아래 상자는 그 밑에 깔려서 거기 걸친 바코드가 안 보여요.
+            let all: Vec<Read> = placed(&both(&upper), 0., [401., 1220.5], [0., 0.]).into_iter()
+                .chain(placed(&both(&lower), twist as f32, [401., 1220.5], [side, step]).into_iter().filter(|r| r.bbox[1] > edge || r.bbox[0] > 2.81 * 328.)).collect();
+            for seen in 0..1usize << all.len() {
+                photos += 1;
+                let seen: Vec<Read> = all.iter().enumerate().filter(|(i, _)| seen >> i & 1 == 1).map(|(_, r)| r.clone()).collect();
+                for (number, gtin) in label_gtins(&seen).into_iter().chain(same_model_gtins(&seen)) {
+                    own += 1;
+                    assert_eq!(gtin, if number == upper.0 { &*upper.1 } else { &*lower.1 }, "{twist}도, 끝 {edge}, 간격 {step}, 옆 {side}: {number} {seen:?}");
+                }
+            }
+        }
+    }
+    assert!(own > photos / 3, "사진 {photos}장에서 {own}대");
+}
+
+/// 상품 바코드의 가운데에서 u · v(상품 바코드 길이의 배수)만큼 떨어지고 deg도 더 기운 네모 코드 하나. 둘뿐인 사진에서 같은 라벨로 보는지예요.
+fn square_at_home([u, v, long, deg]: [f32; 4]) -> bool {
+    let one = |raw: &str, format: &str, x: f32, y: f32, long: f32, deg: f32| {
+        let (s, c) = deg.to_radians().sin_cos();
+        let (dx, dy) = (150. * long * c, 150. * long * s);
+        Read { raw: raw.into(), format: format.into(), bbox: [x - 9., y - 9., x + 9., y + 9.], t_ms: None, axis: Some([x - dx, y - dy, x + dx, y + dy]) }
+    };
+    !same_model_gtins(&[one(SAME, "EAN_13", 0., 0., 1., 0.), one("AXE0000001F", "DATA_MATRIX", 300. * u, 300. * v, long, deg)]).is_empty()
+}
+
+#[test] fn the_place_of_the_square_code_leaves_the_next_box_out() {
+    // 위 상자의 것은 0.30까지, 아래 상자의 것은 1.2부터예요(비스듬히 40도면 0.92).
+    for (at, want) in [
+        ([0.37, 0.55, 0.21, 0.], true), ([0.37, 0.43, 0.21, 0.], true), ([0.37, 0.41, 0.21, 0.], false), ([0.37, -0.28, 0.21, 0.], false),
+        ([0.67, 0.87, 0.21, 0.], true), ([0.67, 0.89, 0.21, 0.], false),
+        ([0.14, 0.55, 0.21, 0.], false), ([0.16, 0.55, 0.21, 0.], true), ([0.94, 0.55, 0.21, 0.], true), ([0.96, 0.55, 0.21, 0.], false),
+        ([0.37, 0.55, 0.09, 0.], false), ([0.37, 0.55, 0.11, 0.], true), ([0.37, 0.55, 0.34, 0.], true), ([0.37, 0.55, 0.36, 0.], false),
+        // 옆 줄에 거꾸로 놓인 상자의 네모 코드가 바로 옆에 올 수도 있어요. 방향이 달라요.
+        ([0.90, 0.55, 0.21, 180.], false), ([0.37, 0.55, 0.21, 90.], false), ([0.37, 0.55, 0.21, 19.], true), ([0.37, 0.55, 0.21, 21.], false),
+    ] { assert_eq!(square_at_home(at), want, "{at:?}"); }
+}
+
+#[test] fn two_hundred_barcodes_in_one_place_are_answered_at_once() {
+    // 서버가 한 번에 받는 가장 많은 것(바코드 200개씩 사진 20장)이에요. 모두 한자리에 있어도 서버를 붙잡아 두지 않아요.
+    let crowd = taken(&(0..50).flat_map(|i| galaxy(&(1_000_000 + i).to_string(), SAME)).collect::<Vec<_>>(), 0.);
+    let from = std::time::Instant::now();
+    for _ in 0..20 { assert!(label_gtins(&crowd).is_empty() && same_model_gtins(&crowd).is_empty()); }
+    assert!(from.elapsed().as_secs() < 3, "{:?}", from.elapsed());
 }
