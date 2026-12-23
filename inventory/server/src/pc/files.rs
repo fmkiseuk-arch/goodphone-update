@@ -30,6 +30,11 @@ frame-src postcode.map.kakao.com; style-src 'self' 'unsafe-inline'; \
 img-src 'self' https://t1.kakaocdn.net data:; connect-src 'none'; form-action 'none'; base-uri 'none'; \
 frame-ancestors 'none'; object-src 'none'";
 
+/// 사진 속 바코드를 읽는 Worker(`barcode-worker.js`)의 CSP(설계 3-10): 엔진(wasm)을 풀어 돌리는 것과 같은 출처에서 받는
+/// 것만 허락해요. Worker는 제 파일의 답에 붙은 CSP를 따라서, 화면(`index.html`)의 CSP는 그대로 둬요.
+pub const WORKER_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; \
+connect-src 'self'; frame-ancestors 'none'";
+
 /// 화면 창 머리글(COOP): 다른 창(주소 찾기 창 같은)이 화면 파일을 새 창으로 열어도 그 창에 손대지 못해요(떨어져 나가요).
 /// 화면이 여는 주소 창은 같은 묶음에 두어 방송이 끊기지 않게 하고, 연 뒤 opener를 끊어요(same-origin이면 방송이 사라졌어요).
 const COOP: &str = "same-origin-allow-popups";
@@ -42,6 +47,9 @@ const HTML: &str = "text/html; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 const CSS: &str = "text/css; charset=utf-8";
 const SVG: &str = "image/svg+xml";
+/// 바코드 엔진(설계 3-10). 이 종류여야 브라우저가 받으면서 바로 풀어요.
+const WASM: &str = "application/wasm";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 /// 내장 화면 파일 하나.
 pub struct PcFile {
@@ -93,6 +101,12 @@ pub static FILES: &[PcFile] = &[
     pc_file!("intake-pick.js", JS),
     pc_file!("view-intake.js", JS),
     pc_file!("barcode.js", JS),
+    pc_file!("barcode-worker.js", JS),
+    pc_file!("barcode-math.js", JS),
+    pc_file!("zxing-reader.js", JS),
+    pc_file!("zxing-share.js", JS),
+    pc_file!("zxing_reader.wasm", WASM),
+    pc_file!("zxing-LICENSE.txt", TEXT),
     pc_file!("price-admin.js", JS),
     pc_file!("view-price.js", JS),
     pc_file!("view-stock.js", JS),
@@ -146,10 +160,15 @@ fn serve(name: &str) -> Response {
             .into_response();
         return nosniff(res);
     }
+    let csp = if f.path == "barcode-worker.js" {
+        WORKER_CSP
+    } else {
+        CSP
+    };
     let mut res = (
         [
             (CONTENT_TYPE, HeaderValue::from_static(f.content_type)),
-            (CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP)),
+            (CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp)),
         ],
         f.bytes,
     )

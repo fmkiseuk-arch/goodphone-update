@@ -1,6 +1,7 @@
 //! PC 화면 파일 시험(약속 0-2·11-6, 설계 11-6): `/pc`·`/pc/`·`/pc/{file}`은 로그인 없이 내장 파일을 주고, 모든
 //! 답에 CSP·`nosniff`·`no-store`가 붙어요. 모르는 파일은 404 JSON이에요. 화면 파일에는 HTML 끼워 넣기·인라인
-//! 스크립트·바깥 주소가 없고, 디스크의 `pc/` 파일과 내장 파일이 바이트까지 같아요.
+//! 스크립트·바깥 주소가 없고, 디스크의 `pc/` 파일과 내장 파일이 바이트까지 같아요. 글이 아닌 파일은 바코드 엔진
+//! (`zxing_reader.wasm`) 하나뿐이에요.
 
 use goodphone_server::db::settings;
 use goodphone_server::pc::files::{ADDR_CSP, CSP, FILES, POSTCODE_JS};
@@ -164,6 +165,72 @@ fn addr_page_headers() {
     assert_file_headers(&http.get("/pc/addr.js"), "text/javascript; charset=utf-8");
 }
 
+/// 사진 바코드(설계 3-10): wasm을 돌리는 일은 `barcode-worker.js` 한 파일의 답에만 허락해요. 화면과 다른 파일의 CSP는
+/// 예전 글자 그대로예요(상수끼리 견주면 상수를 잘못 고친 것을 못 잡아서, 여기서는 글자로 적어 견줘요).
+#[test]
+fn only_the_barcode_worker_may_run_wasm() {
+    const WORKER: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; \
+                          frame-ancestors 'none'";
+    const SCREEN: &str =
+        "default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'";
+    let ts = TestServer::start();
+    let http = ts.http();
+    let mut worker = 0;
+    for path in ["/pc", "/pc/"] {
+        assert_eq!(header(&http.get(path), "content-security-policy"), SCREEN);
+    }
+    for f in FILES {
+        let r = http.get(&format!("/pc/{}", f.path));
+        assert_eq!(r.status, 200, "{}", f.path);
+        assert_eq!(header(&r, "content-type"), f.content_type, "{}", f.path);
+        assert!(r.body == f.bytes, "{}의 답이 내장 파일과 달라요", f.path);
+        assert_eq!(header(&r, "x-content-type-options"), "nosniff", "{}", f.path);
+        assert_eq!(header(&r, "cache-control"), "no-store", "{}", f.path);
+        let csp = header(&r, "content-security-policy");
+        match f.path {
+            "barcode-worker.js" => {
+                worker += 1;
+                assert_eq!(csp, WORKER);
+                assert_eq!(f.content_type, "text/javascript; charset=utf-8");
+                assert_eq!(
+                    header(&r, "cross-origin-opener-policy"),
+                    "same-origin-allow-popups"
+                );
+            }
+            "addr.html" => assert_eq!(csp, ADDR_CSP),
+            other => assert_eq!(csp, SCREEN, "{other}"),
+        }
+        assert_eq!(csp.contains("wasm"), f.path == "barcode-worker.js", "{}", f.path);
+    }
+    assert_eq!(worker, 1, "barcode-worker.js가 없어요");
+}
+
+/// 바코드 엔진과 저작권 글(설계 3-10)의 종류. wasm은 종류가 틀리면 브라우저가 내려받으면서 바로 풀지 못해요.
+#[test]
+fn barcode_engine_files_have_their_own_types() {
+    let ts = TestServer::start();
+    let http = ts.http();
+    let wasm = http.get("/pc/zxing_reader.wasm");
+    assert_file_headers(&wasm, "application/wasm");
+    assert!(wasm.body.starts_with(b"\0asm\x01\0\0\0"));
+    let license = http.get("/pc/zxing-LICENSE.txt");
+    assert_file_headers(&license, "text/plain; charset=utf-8");
+    let text = String::from_utf8(license.body.clone()).unwrap();
+    // wasm 하나에 셋이 들어 있어요. 하나라도 글이 빠지면 나눠 줄 수 있는 조건을 어기게 돼요.
+    for (title, name) in [("1. zxing-wasm", "MIT License"), ("2. ZXing-C++", "Apache License"), ("3. libzueci", "BSD 3-Clause License")] {
+        let own = text.split("\n===== ").find(|part| part.starts_with(title));
+        assert!(own.is_some_and(|part| part.contains(name)), "{title}");
+    }
+    for lib in ["/pc/zxing-reader.js", "/pc/zxing-share.js"] {
+        let r = http.get(lib);
+        assert_file_headers(&r, "text/javascript; charset=utf-8");
+        // 원래 이름과 판, 무엇을 바꿨는지는 파일 머리에 적어 둬요.
+        let head: String = String::from_utf8(r.body.clone()).unwrap().chars().take(900).collect();
+        assert!(head.starts_with("//"), "{lib}");
+        assert!(head.contains("zxing-wasm 3.1.7") && head.contains("바꾼 곳"), "{lib}");
+    }
+}
+
 #[test]
 fn unknown_pc_file_is_404() {
     let ts = TestServer::start();
@@ -219,7 +286,14 @@ fn no_html_injection_in_pc_files() {
         "setAttribute('on",
         "setAttribute(\"on",
     ];
-    for f in FILES {
+    // 글이 아닌 파일은 바코드 엔진 하나뿐이에요(글을 다른 종류로 올려서 이 검사를 비켜 가지 못하게 이름까지 봐요).
+    let binary: Vec<&str> = FILES
+        .iter()
+        .filter(|f| f.content_type == "application/wasm")
+        .map(|f| f.path)
+        .collect();
+    assert_eq!(binary, ["zxing_reader.wasm"]);
+    for f in FILES.iter().filter(|f| !binary.contains(&f.path)) {
         let mut text = std::str::from_utf8(f.bytes)
             .unwrap_or_else(|_| panic!("{}가 UTF-8 글이 아니에요", f.path))
             .replace("xmlns=\"http://www.w3.org/2000/svg\"", "");

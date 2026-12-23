@@ -166,16 +166,17 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 
 ### 3-6. `POST /pc/api/intake/photo` (읽기로 쳐요)
 
-`{"photos":[[{"raw","format","bbox":[x0,y0,x1,y1]}]]}` 사진 20장까지, 사진마다 바코드 200개까지, `raw` 200자까지. `format`은 core의
-이름(`CODE_128` · `EAN_13` · `DATA_MATRIX` · `QR_CODE` …)이에요. core `analyze_photos`로 폰마다 묶어
+`{"photos":[[{"raw","format","bbox":[x0,y0,x1,y1],"axis":[x0,y0,x1,y1]}]]}` 사진 20장까지, 사진마다 바코드 200개까지, `raw` 200자까지.
+`format`은 core의 이름(`CODE_128` · `EAN_13` · `DATA_MATRIX` · `QR_CODE` …)이에요. `axis`는 읽는 방향이에요: 바코드의 시작 쪽 가운데에서 끝 쪽
+가운데까지(core `Read.axis`와 같아요). 없어도 되지만, 없으면 상품 바코드가 모두 의심이에요. core `analyze_photos`로 폰마다 묶어
 
 `{"rows":[{brand, number, raw, format, gtin, gtin_doubt, code, code_one_colour}], "skipped":{"imei":n,"other":n}}`
 
-- 한 장에 폰이 둘 이상이고 상품 바코드 수가 폰 수와 다르면 그 사진의 `gtin`은 모두 `gtin_doubt`예요.
-- 수가 맞아도 짝의 모양이 이상하면 그 사진의 `gtin`은 모두 `gtin_doubt`예요: 번호에서 상품 바코드까지의 방향 · 거리가 같은 회사
-  폰끼리 다르거나(하나씩 못 읽음 · 거꾸로 놓은 상자), 상품 바코드가 옆 상자 쪽에 있을 때예요(진짜 라벨은 번호의 오른쪽 위. 사진 끝이
-  잘려 한 칸씩 밀리면 왼쪽 위나 오른쪽 아래예요). 폰이 여럿인 사진에서 네모 코드로만 읽힌 번호는 그 폰의 것만 의심이에요.
-- 의심인 `gtin`은 모델을 찾거나 기억하는 데 쓰지 않아요.
+- 상품 바코드는 번호와 **같은 라벨 칸**에 있는 것만 확실해요(core `label_gtins`, 앱의 `ModelLink`와 같은 규칙이에요: 재고 설계 2026-12-02).
+  번호 줄 바코드의 `axis`에서 보아 정해진 자리에 하나뿐이어야 하고, 한 상품 바코드가 두 번호의 칸에 들거나 같은 회사에 방향을 모르는
+  번호(네모 코드로만 읽힘)가 있으면 몰라요.
+- 확실하지 않으면 가장 가까운 상품 바코드를 주되 `gtin_doubt`예요. 폰이 하나뿐인 사진도 같아요(제 것은 잘리고 옆 상자 것만 보일 수
+  있어요). 상자를 쌓아 두고 조금만 기울여 찍어도 가장 가까운 것이 옆 상자의 것이라, 네모 자리(`bbox`)나 개수로는 정하지 않아요.
 - 줄은 그대로 3-4에 보낼 수 있는 모양이에요.
 
 ### 3-7. `POST /pc/api/intake` (쓰기 · 직원 · 개통실 · 관리자)
@@ -304,10 +305,19 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 
 ### 4-5. 사진 바코드 (`barcode.js` · `barcode-worker.js`)
 
-화면은 `barcode.js`의 `readPhotos(files, { onProgress(done, total) }) → { photos: [[{raw, format, bbox}]], failed: [{ name, why }] }`만
-불러요(`photos`는 읽은 사진마다 한 목록, 바코드가 없으면 빈 목록). zxing-wasm 3.1.7(MIT) 읽기 전용. 모듈 Worker 하나를 처음 쓸 때 띄워요. 사진마다: 전체 → 짧은 변이 1,200보다 작으면 2배로 키워 한 번 더 →
-긴 변이 3,000보다 크면 겹치는 조각으로 나눠 한 번 더. 같은 값 · 같은 자리는 한 번만 남겨요. 결과는 `{raw, format, bbox}`(사진 좌표)이고
-3-6으로 보내요. 한 장에 20초를 넘으면 그 장은 그만두고 까닭을 말해요.
+화면은 `barcode.js`의 `readPhotos(files, { onProgress(done, total), signal }) → { photos: [[{raw, format, bbox, axis}]], failed: [{ name, why }],
+unsure: [{ name, count }] }`만 불러요(`photos`는 읽은 사진마다 한 목록, 바코드가 없으면 빈 목록). zxing-wasm 3.1.7(MIT) 읽기 전용. 모듈 Worker 하나를 처음 쓸 때 띄워요. 사진마다: 전체 → 짧은 변이 1,200보다 작으면 2배로 키워 한 번 더 →
+긴 변이 3,000보다 크면 겹치는 조각으로 나눠 한 번 더 → 막대나 글씨가 기운 곳을 찾아 곧게 세워 한 번 더(검은 라벨의 흰 칸에 찍힌
+바코드도요). 검은 바탕에 흰 막대로 찍힌 줄 바코드는 이 엔진도 앱의 엔진도 못 읽어요(네모 코드는 읽어요). 같은 값 · 같은 자리는 한 번만 남겨요. 결과는 `{raw, format, bbox, axis}`(사진 좌표)이고
+그대로 3-6으로 보내요. 한 장에 20초를 넘으면 그 장은 그만두고 까닭을 말해요.
+
+`signal`은 `AbortController`의 신호예요. 멈추면 읽던 사진도 기다리던 사진도 바로 끝나고(안 읽은 것은 `failed`), 같은 때 다른 데서 부른 사진은
+그대로 읽어요. 화면은 [사진 그만 읽기] · 목록 비우기 · 로그아웃 때 꼭 멈춰요. 답만 버리면 버린 사진을 끝까지 읽느라 새로 넣은 사진이 수십 초씩
+기다려요.
+
+엔진은 흐린 막대 바코드를 다른 값으로 읽기도 해서, 읽힌 값의 막대를 그려 사진과 견주고 안 맞으면 빼요. 값을 하나도 못 준 바코드가 있는 사진은
+`unsure`에 몇 개인지 있어요. 화면은 이것을 꼭 말해요(여러 상자를 찍었으면 한 대가 빠진 것일 수 있어요). 그런 사진은 너무 가까이서 비스듬히
+찍은 것이 많아서, '더 가까이'가 아니라 '조금 떨어져서 곧게' 다시 찍으라고 해요.
 
 ### 4-6. 개통실 확인 화면 (`view-batch.js` · `view-naming.js`, 주소 `#batch/<묶음>`)
 

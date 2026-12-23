@@ -8,6 +8,8 @@
 //!
 //! 규칙은 2026-12-02 실제 박스 4개(아이폰 18 Pro 2, 갤럭시 A17, 갤럭시 S947N)로 확인했어요.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::codes::{classify, Kind};
@@ -395,4 +397,91 @@ fn merge_unit(have: &mut UnitGuess, more: UnitGuess) {
     if have.imeis.len() >= 3 {
         push_unique(&mut have.problems, TOO_MANY_IMEIS.into());
     }
+}
+
+/// 같은 라벨 칸: 번호 줄 바코드에서 보아 그 폰의 상품 바코드가 있어야 할 자리. `u`는 번호 바코드를 읽는 쪽, `v`는 거기서 시계 방향으로
+/// 90도(라벨의 아래쪽), `long`은 상품 바코드의 길이예요. 모두 번호 바코드 길이의 배수라 가까이 찍든 멀리 찍든 같아요.
+struct Cell {
+    u: [f32; 2],
+    v: [f32; 2],
+    long: [f32; 2],
+}
+
+/// 사장님 박스 사진에서 잰 자리(갤럭시 u 0.49~0.65 · v −0.38~−0.20 · 길이 0.53, 아이폰 u 1.89 · v −0.21 · 길이 0.91)를 넉넉히 감싸되, 쌓은
+/// 박스(간격 0.44부터)나 나란한 박스(3.5)의 것은 안 들어와요. 앱의 `ModelLink`와 같은 값이에요. 한쪽을 고치면 다른 쪽도 고쳐요.
+const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.62, -0.02], long: [0.30, 0.85] };
+const IPHONE_CELL: Cell = Cell { u: [0.90, 3.00], v: [-1.20, 0.80], long: [0.50, 1.60] };
+/// 두 바코드의 방향이 이보다(도) 더 다르면 같은 라벨이 아니에요.
+const LABEL_TURN_MAX: f32 = 20.0;
+
+/// 바코드를 읽는 방향(길이 1), 가운데, 길이.
+struct Line {
+    x: f32,
+    y: f32,
+    ux: f32,
+    uy: f32,
+    long: f32,
+}
+
+fn line_of(read: &Read) -> Option<Line> {
+    let [x0, y0, x1, y1] = read.axis?;
+    let long = (x1 - x0).hypot(y1 - y0);
+    (long > 1.0).then(|| Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux: (x1 - x0) / long, uy: (y1 - y0) / long, long })
+}
+
+/// 상품 바코드 13자리(UPC-A 12자리는 앞에 0). 상품 바코드가 아니면 None.
+fn gtin_of(read: &Read) -> Option<String> {
+    match (read.format.as_str(), classify(&read.raw)) {
+        ("EAN_13" | "UPC_A", (Kind::Ean13, v)) => Some(v),
+        _ => None,
+    }
+}
+
+fn in_cell(brand: &Brand, number: &Line, gtin: &str, product: &Line) -> bool {
+    // 880은 한국에서 만든 물건이에요: 갤럭시 박스의 상품 바코드는 880으로 시작하고 아이폰은 아니에요
+    let cell = match (brand, gtin.starts_with("880")) {
+        (Brand::Samsung, true) => &GALAXY_CELL,
+        (Brand::Apple, false) => &IPHONE_CELL,
+        _ => return false,
+    };
+    let (dx, dy) = (product.x - number.x, product.y - number.y);
+    let within = |v: f32, [least, most]: [f32; 2]| (least..=most).contains(&(v / number.long));
+    within(dx * number.ux + dy * number.uy, cell.u)
+        && within(dy * number.ux - dx * number.uy, cell.v)
+        && within(product.long, cell.long)
+        && product.ux * number.ux + product.uy * number.uy >= LABEL_TURN_MAX.to_radians().cos()
+}
+
+/// 사진 한 장에서 번호마다 같은 라벨의 상품 바코드(번호 → 13자리). **확실한 것만** 있어요: 여기 없는 번호 옆에 있는 상품 바코드는 옆 박스
+/// 것일 수 있어요(`analyze`는 가장 가까운 것을 붙여서, 쌓은 박스를 기울여 찍으면 남의 것이 붙어요).
+///
+/// 앱의 `ModelLink`와 같은 규칙이에요: 읽는 방향(`axis`)을 아는 번호 줄 바코드의 칸에 든 것만 그 폰의 것이에요. 한 상품 바코드가 두 번호의
+/// 칸에 들거나 한 칸에 다른 상품 바코드가 둘이면 어느 것인지 몰라요.
+pub fn label_gtins(reads: &[Read]) -> BTreeMap<String, String> {
+    let numbers: Vec<(Brand, String, Option<Line>)> = reads
+        .iter()
+        .filter_map(|r| {
+            let (brand, number) = number_of(r)?;
+            // 데이터매트릭스는 작고 방향이 90도씩 헷갈려서 기준으로 안 써요
+            Some((brand, number, if r.format == "DATA_MATRIX" { None } else { line_of(r) }))
+        })
+        .collect();
+    // 방향을 모르는 번호가 있으면 그 라벨의 칸을 몰라요. 그 박스의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 사진에서는
+    // 같은 회사 것을 아무에게도 안 붙여요
+    let placed = |number: &str| numbers.iter().any(|(_, n, line)| n == number && line.is_some());
+    let blind = |brand: &Brand| numbers.iter().any(|(b, n, _)| b == brand && !placed(n));
+    let mut found: BTreeMap<String, Option<String>> = BTreeMap::new(); // None: 어느 것인지 몰라요
+    for r in reads {
+        let (Some(gtin), Some(product)) = (gtin_of(r), line_of(r)) else { continue };
+        let owners: BTreeSet<&String> = numbers
+            .iter()
+            .filter(|(brand, _, line)| line.as_ref().is_some_and(|line| in_cell(brand, line, &gtin, &product)) && !blind(brand))
+            .map(|(_, number, _)| number)
+            .collect();
+        for number in &owners {
+            let sure = owners.len() == 1 && found.get(*number).is_none_or(|have| have.as_ref() == Some(&gtin));
+            found.insert((*number).clone(), sure.then(|| gtin.clone()));
+        }
+    }
+    found.into_iter().filter_map(|(number, gtin)| Some((number, gtin?))).collect()
 }
