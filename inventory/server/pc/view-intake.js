@@ -37,6 +37,8 @@ const PICK = ['', '골라 주세요', true];
 const OWN = { supplier: '거래처', place: '매장' };
 /** [골라 주세요]에 한 번에 펴 두는 가짓수. 더 펴면 목록이 화면 밖으로 밀려요. */
 const GROUPS_MAX = 3;
+/** 아래 띠(.it-bar)의 위 여백. */
+const BAR_GAP = 10;
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
 const NO_LISTS = '목록을 못 받았어요';
@@ -286,7 +288,7 @@ function build(root, ctx) {
     groups: h('section', { id: 'intake-groups', class: 'it-groups', 'aria-label': '골라 주세요' }),
     groupRows: h('div', {}),
     groupsMore: h('p', { class: 'it-groups-more' }, button('', { class: 'link' }, () => { cur.allGroups = true; draw(); })),
-    allGroups: false,
+    allGroups: false, one: false, shot: null,
     rows: h('tbody', {}),
     open: null, pinBox: null, choosing: null,
     bad: h('section', { id: 'intake-bad', class: 'it-bad', 'aria-label': '못 읽은 줄' }),
@@ -325,6 +327,7 @@ function build(root, ctx) {
   cur.in = h('div', { class: 'it-in' },
     h('div', { class: 'it-box' }, h('label', { for: 'intake-text' }, '붙여넣기 · 찍기'), box),
     h('div', { class: 'it-tools' }, cur.photo, cur.file, button('모델 고정', {}, () => openPin('', null)), button('비우기', {}, clearList)));
+  cur.bar = h('div', { class: 'it-bar' }, cur.result, h('div', { class: 'row' }, cur.go, cur.out, cur.badGo, h('span', { class: 'muted it-keyhint' }, 'Ctrl+Enter')), cur.parts);
   root.append(
     cur.lists,
     cur.in,
@@ -335,8 +338,7 @@ function build(root, ctx) {
       field('통신사', cur.carrier), field('받은 방법', cur.method),
       h('div', { class: 'it-place' }, h('label', { for: 'intake-place' }, '매장'), cur.today, cur.place),
       h('div', { class: 'it-more-slot' }, cur.more), cur.reasonBox, cur.next),
-    cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad,
-    h('div', { class: 'it-bar' }, cur.result, h('div', { class: 'row' }, cur.go, cur.out, cur.badGo, h('span', { class: 'muted it-keyhint' }, 'Ctrl+Enter')), cur.parts),
+    cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad, cur.bar,
   );
 }
 
@@ -665,11 +667,13 @@ function afterPick(byKey) {
 function drawGroups() {
   const groups = L.openGroups(S.list);
   cur.groups.hidden = !groups.length;
-  const more = groups.length - GROUPS_MAX;
+  if (groups.length < 2) cur.one = false;
+  const most = cur.one ? 1 : GROUPS_MAX;
+  const more = groups.length - most;
   if (more <= 0) cur.allGroups = false;
   cur.groupsMore.hidden = more <= 0 || cur.allGroups;
   cur.groupsMore.children[0].textContent = `나머지 ${more}가지 더 보기`;
-  keyed(cur.groupRows, cur.allGroups ? groups : groups.slice(0, GROUPS_MAX), g => g.key, makeGroup, (el, g) => {
+  keyed(cur.groupRows, cur.allGroups ? groups : groups.slice(0, most), g => g.key, makeGroup, (el, g) => {
     el.querySelector('.it-group-n').textContent = `${g.count}대`;
     el.pick.update(g.candidates, g.suggest, g.split);
   });
@@ -1032,6 +1036,8 @@ function draw() {
   save();
   if (!onScreen()) return;
   const was = cur.root.contains(document.activeElement) ? document.activeElement : null;
+  // 찍기를 멈추고 다른 것을 만지면 목록은 처음 높이예요(showShot)
+  if (was !== cur.box) { cur.shot = null; setHigh(''); }
   drawLists();
   drawPin();
   drawHead();
@@ -1062,10 +1068,11 @@ function changed() {
 
 const rowAt = id => (onScreen() ? cur.rows.querySelector(`tr[data-row="${id}"]`) : null);
 
-/** 그 줄이 보이게 해요. 목록 칸 안에서만 굴려서, 큰 칸은 늘 그대로 보여요. */
-function show(id) {
-  const tr = rowAt(id);
-  if (!tr) return;
+/** 목록 칸의 가장 큰 높이. ''이면 처음 높이예요(style.css). */
+const setHigh = px => { cur.scroll.style.maxHeight = px; };
+
+/** 목록 칸 안에서만 굴려요: 큰 칸은 늘 그대로 보여요. */
+function roll(tr) {
   const box = cur.scroll;
   const top = tr.offsetTop;
   const head = cur.rows.offsetTop;
@@ -1073,10 +1080,40 @@ function show(id) {
   else if (top + tr.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + tr.offsetHeight - box.clientHeight;
 }
 
+/** 그 줄이 보이게 해요. */
+function show(id) {
+  const tr = rowAt(id);
+  if (!tr) return;
+  cur.shot = null;
+  setHigh('');
+  roll(tr);
+}
+
+/**
+ * 방금 찍은 줄이 보이게 해요. [골라 주세요]가 길면 목록이 아래 띠 밑으로 내려가 있어요. 화면을 굴리면 찍을 때마다 큰 칸이 오르내려서, 목록을 띠 위까지로
+ * 줄여요. 세 줄도 안 남으면 고를 것을 한 가지만 펴요(고르면 다음 것이 올라와요). 답이 와서 고를 것이 생기면 또 밀려서, 그때 한 번 더 불러요(cur.shot).
+ */
+function showShot(id) {
+  show(id);
+  const tr = rowAt(id);
+  if (!tr || document.activeElement !== cur.box) return;
+  cur.shot = id;
+  const top = el => el.getBoundingClientRect().top;
+  if (tr.getBoundingClientRect().bottom <= top(cur.bar)) return;
+  const room = () => Math.floor(top(cur.bar) - top(cur.scroll)) - BAR_GAP;
+  const rows = n => cur.rows.offsetTop + n * tr.offsetHeight;
+  if (room() < rows(3)) {
+    Object.assign(cur, { one: true, allGroups: false });
+    drawGroups();
+  }
+  if (room() < rows(1)) return;
+  setHigh(`${room()}px`);
+  roll(tr);
+}
+
 function flash(id) {
   const tr = rowAt(id);
   if (!tr) return;
-  show(id);
   tr.classList.remove('flash');
   void tr.offsetWidth;
   tr.classList.add('flash');
@@ -1134,6 +1171,7 @@ async function look() {
   }
   S.looking = false;
   changed();
+  if (onScreen() && cur.shot) showShot(cur.shot);
   goOn();
 }
 
@@ -1235,8 +1273,8 @@ function readUnit(hit, via) {
   say((r.what === 'new' ? `${hit.number} 넣었어요 · 모두 ${S.list.rows.length}대${to}` : had) + movedText(r.moved), ...acts);
   if (r.what === 'new') S.say.of = hit.number;
   changed();
-  if (r.what === 'new') show(r.id);
-  else flash(r.id);
+  showShot(r.id);
+  if (r.what !== 'new') flash(r.id);
 }
 
 function readEan(gtin) {
@@ -1257,7 +1295,10 @@ function readEan(gtin) {
     past: '목록에 없는 번호의 상품 바코드예요. 앞에서 넣었거나 뺀 번호라 붙이지 않았어요',
   }[r.what] + movedText(r.moved), ...(ask ? ask.acts : []), ...(paper ? [asTracking('운송장 번호로', paper, gtin)] : []));
   changed();
-  for (const id of r.ids) flash(id);
+  for (const id of r.ids) {
+    showShot(id);
+    flash(id);
+  }
 }
 
 function readLines(text, how, lines) {
@@ -1287,8 +1328,8 @@ function readLines(text, how, lines) {
   else sayBack(bits.join(' · ') || '붙인 글에 폰 번호가 없어요', { paste: '붙인 글', typed: '친 글', scan: '찍은 글' }[how], token, ...(r.differ.length ? [TAKE_NEW] : []));
   changed();
   const at = r.added[0] ?? r.filled[0] ?? r.same[0];
-  if (r.added.length) show(at);
-  else if (at) flash(at);
+  if (at) show(at);
+  if (at && !r.added.length) flash(at);
   return null;
 }
 

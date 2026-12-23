@@ -363,9 +363,9 @@ button.link.it-model.need { color: var(--primary); font-weight: 600; }
 #intake-go { min-width: 200px; padding: 9px 18px; font-size: 16px; }
 .it-out { color: var(--muted); }
 .it-parts { margin: 6px 0 0; font-size: 13px; }
-/* 좁은 화면: 표를 줄마다 상자로 풀어요(번호 · 통신사 · [빼기] / 모델 / 알림). */
+/* 좁은 화면: 표를 줄마다 상자로 풀어요(번호 · 통신사 · [빼기] / 모델 / 알림). 목록 칸은 안 굴러서, 찍을 때 줄인 높이(showShot)도 안 써요. */
 @container (max-width: 600px) {
-  .it-scroll { max-height: none; overflow: visible; }
+  .it-scroll { max-height: none !important; overflow: visible; }
   .it-table, .it-table tbody { display: block; }
   .it-table thead { display: none; }
   .it-table tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--line); }

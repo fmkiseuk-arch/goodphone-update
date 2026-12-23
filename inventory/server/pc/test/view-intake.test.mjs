@@ -28,6 +28,7 @@ class FakeNode {
   constructor(tag, text = null) {
     Object.assign(this, { tag, text, children: [], attrs: {}, handlers: {}, parent: null, said: '', selectionStart: 0, selectionEnd: 0, value: '', disabled: false, hidden: false, open: false, checked: false, tabIndex: 0, files: [], scrolled: 0 });
     const node = this;
+    this.style = {};
     this.classList = {
       contains: name => (node.attrs.class || '').split(/\s+/).includes(name),
       add: name => node.classList.toggle(name, true),
@@ -134,6 +135,12 @@ class FakeNode {
   select() {}
   setSelectionRange(from, to) { this.selectionStart = from; this.selectionEnd = to; }
   scrollIntoView() { this.scrolled += 1; }
+  /** 자리 [창에서 위, 높이, 칸 안에서 위]: 시험이 document.lay로 정해 둔 것이고, 없으면 모두 0이에요. */
+  get spot() { return (globalThis.document.lay && globalThis.document.lay(this)) || [0, 0, 0]; }
+  getBoundingClientRect() { const [top, high] = this.spot; return { top, bottom: top + high }; }
+  get offsetTop() { return this.spot[2] ?? 0; }
+  get offsetHeight() { return this.spot[1]; }
+  get clientHeight() { return this.spot[1]; }
   showModal() { this.open = true; }
   close() { this.open = false; }
   click() { if (!this.disabled) this.dispatchEvent(makeEvent('click', { bubbles: true, detail: 0 })); }
@@ -1791,6 +1798,70 @@ test('pick: 모르는 모델이 여러 가지면 앞의 셋만 펴서 목록이 
     // 다 펴 본 것은 그때뿐이에요: 다음에 붙인 것이 많으면 다시 셋만 펴요
     await page.paste('모델명\t일련번호\n가상폰6 블랙\t1000006\n가상폰7 블랙\t1000007');
     assert.deepEqual([shown().length, Boolean(page.button('나머지 2가지 더 보기'))], [3, true]);
+  });
+});
+
+/**
+ * 화면의 자리를 흉내 내요(진짜 화면에서 잰 것): 창의 높이는 high, 목록 위 236, [골라 주세요] 65 + 한 가지 79 + 더 보기 36, 머리줄 33, 줄 35, 아래 띠 61.
+ * 돌려주는 것은 그 번호가 목록 칸 안에, 아래 띠 위에 보이는지예요.
+ */
+function screen(page, high) {
+  const scroll = page.$('.it-scroll');
+  const trs = () => page.$$('tr[data-row]');
+  const top = () => {
+    const n = page.$$('.it-group').length;
+    return 236 + (n ? 65 + 79 * n + (page.$('.it-groups-more').hiddenUp() ? 0 : 36) : 0);
+  };
+  const tall = () => Math.min(33 + 35 * trs().length, parseInt(scroll.style.maxHeight, 10) || Math.max(240, high - 332));
+  const bar = () => Math.min(high - 61, top() + tall() + 10);
+  scroll.scrollTop = 0;
+  page.doc.lay = el => {
+    if (el === scroll) return [top(), tall()];
+    if (el.classList.contains('it-bar')) return [bar(), 61];
+    if (el.tag === 'tbody') return [top() + 33 - scroll.scrollTop, 35 * trs().length, 33];
+    const at = 33 + 35 * trs().indexOf(el);
+    return at < 33 ? null : [top() + at - scroll.scrollTop, 35, at];
+  };
+  return number => {
+    const row = page.rows().find(r => r.number === number).tr.getBoundingClientRect();
+    return row.top >= top() + 33 && row.bottom <= Math.min(top() + tall(), bar());
+  };
+}
+
+test('show: [골라 주세요]가 길어 목록이 아래 띠 밑으로 내려가도, 방금 찍은 줄은 보여요. 좁으면 한 가지씩만 펴요', async () => {
+  const four = head => [1, 2, 3, 4].map(i => `${head}${i} 블랙 ${head === '퀀텀' ? 1 : 2}00000${i}`).join('\n');
+  const scan = async (page, ...numbers) => { for (const x of numbers) { page.scan(x); page.rest(900); await page.settle(); } };
+  const some = n => Array.from({ length: n }, (_, i) => `GPTEST01${10 + i}`);
+  const open = page => page.$$('.it-group').length;
+  const fit = page => page.$('.it-scroll').style.maxHeight || '';
+  for (const [high, left] of [[768, 1], [1080, 3]]) {
+    await withPage(server({ see: () => ({ candidates: [M.s26] }) }), async page => {
+      const visible = screen(page, high);
+      await page.paste(four('퀀텀'));
+      assert.deepEqual([open(page), fit(page)], [3, ''], '붙인 뒤에는 고를 것부터 넉넉히 보여요');
+      for (const x of some(14)) {
+        await scan(page, x);
+        assert.ok(visible(x), `${high}: ${x}이(가) 가려졌어요`);
+      }
+      assert.equal(open(page), left);
+      // 이미 있는 번호를 또 찍어도 그 줄이 보여요
+      await scan(page, '1000001');
+      assert.ok(visible('1000001'));
+      // 찍기를 멈추고 줄을 고치면 목록은 처음 높이예요
+      await page.click(page.rows()[0].tr.querySelector('.it-model'));
+      assert.equal(fit(page), '');
+      // 다 고른 뒤에 또 붙이면 다시 셋씩 펴요
+      while (open(page)) await page.click(page.$('.it-group').querySelector('.it-cand'));
+      await page.paste(four('버디'));
+      assert.deepEqual([open(page), fit(page)], [3, '']);
+    });
+  }
+  // 찍은 번호의 답이 와서 고를 것이 새로 생겨도, 밀려난 줄이 다시 보여요
+  await withPage(server({ see: r => (r.gtin ? {} : { model: M.silver, how: 'name' }) }), async page => {
+    const visible = screen(page, 768);
+    await scan(page, ...some(12), EAN);
+    assert.equal(open(page), 1);
+    assert.ok(visible('GPTEST0121'));
   });
 });
 
