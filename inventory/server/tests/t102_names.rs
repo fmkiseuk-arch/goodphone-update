@@ -3185,6 +3185,25 @@ fn a_suggested_name_says_the_same_model() {
         ("apple", "12 UIP18PR-256 실버", "UIP18PR-256"),
         ("apple", "12 UIP18-256 블랙", "UIP18-256"),
         ("apple", "IP18PR-256 실버", "IP18PR-256"),
+        // 코드 옆의 이름이 같은 폰을 말해요. 이름을 모르는 코드이거나, 코드의 이름을 달리 부르기도 해요
+        ("apple", "UIP18PR 아이폰 18 프로 512 실버", "UIP18PR-512"),
+        ("apple", "UIP18 A급 5G 128 블랙", "UIP18-128"),
+        ("samsung", "SM-S952N S27 울트라 256 블랙", "SM-S952N_256G"),
+        ("samsung", "SM-S948N S26 울 1T 블랙", "SM-S948N_1T"),
+        ("samsung", "SM-A556S A55 5G 128 블랙", "SM-A556S_128G"),
+        // 만든 곳까지 한 말인 것
+        ("apple", "아이패드 11프 128 블랙", "아이패드 11 프로 128G"),
+        (
+            "samsung",
+            "갤탭 S11울 256 블랙",
+            "갤럭시 탭 S11 울트라 256G",
+        ),
+        // 이름이 아닌 말에 붙은 용량. 용량을 빼고 만들면 256도 1T도 그 모델이 돼요
+        (
+            "apple",
+            "UIPA-512 아이폰 17 에어 블랙",
+            "아이폰 17 에어 512G",
+        ),
     ] {
         assert_eq!(name(brand, text).as_deref(), Some(want), "{text:?}");
     }
@@ -3196,8 +3215,45 @@ fn a_suggested_name_says_the_same_model() {
         ("samsung", "S27울 플8 256 블랙"),
         ("samsung", "폴드9 플립9 256 네이비"),
         ("apple", "18 블랙 P 256"),
+        // 코드와 옆에 적은 이름이 다른 폰을 말해요. 코드대로 만들면 플러스가 일반으로 들어가요
+        ("apple", "UIP18플 128 블랙"),
+        ("apple", "UIP18 (아이폰 18 프로 256G) 블랙"),
+        ("samsung", "SM-S942N 플러스 512 블랙"),
+        ("samsung", "SM-S942N S26 울트라 512 블랙"),
+        ("samsung", "SM-S942N SM-S952N 512 블랙"),
+        ("samsung", "B14 갤럭시 울트라 256 블랙"),
+        ("samsung", "갤럭시 아이폰 18 128 블랙"),
+        ("samsung", "갤럭시 UIP18PR-256 실버"),
     ] {
         assert_eq!(name(brand, text), None, "{text:?}");
+    }
+}
+
+/// 두 낱말로 된 색을 적은 글에는 그 색이 먼저예요: 제트 블랙이라고 적었는데 블랙을 맨 위에 두면 잘못 누르기 쉬워요.
+#[test]
+fn a_two_word_colour_comes_before_its_part() {
+    let colours: &[&str] = &["블랙", "블루", "제트 블랙", "미스트 블루"];
+    let titanium: &[&str] = &["블랙", "티타늄 블랙", "티타늄 제트블랙"];
+    let c = table(&[
+        ("SM-F766N_256G", None, None, colours),
+        ("SM-S938N_256G", None, None, titanium),
+    ]);
+    for (text, first) in [
+        ("플립7 256 제트블랙 1", "SM-F766N_256G 제트 블랙"),
+        ("플립7 256 제트 블랙 신규", "SM-F766N_256G 제트 블랙"),
+        ("SM-F766N 256 미스트블루 A급", "SM-F766N_256G 미스트 블루"),
+        ("플립7 256 블랙 1", "SM-F766N_256G 블랙"),
+        ("플립7 256 블루 신규", "SM-F766N_256G 블루"),
+        ("S25 울트라 256 제트블랙 1", "SM-S938N_256G 티타늄 제트블랙"),
+        ("S25 울트라 256 티타늄블랙 1", "SM-S938N_256G 티타늄 블랙"),
+        ("S25 울트라 256 블랙 1", "SM-S938N_256G 블랙"),
+    ] {
+        let list = cands(&find(&c, "samsung", text));
+        assert_eq!(
+            list.first().map(String::as_str),
+            Some(first),
+            "{text:?}: {list:?}"
+        );
     }
 }
 

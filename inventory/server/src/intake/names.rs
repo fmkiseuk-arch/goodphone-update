@@ -837,7 +837,7 @@ fn starts_name(words: &[Word]) -> bool {
     match words {
         [Word::Name(name), Word::Num(n), ..] if NUMBERED.contains(&name.as_str()) => gen(n),
         [Word::Name(name), ..] => is_gen(name),
-        [Word::Maker(_) | Word::Letter(_), Word::Num(n), ..] => gen(n),
+        [Word::Maker(_) | Word::Letter(_) | Word::Lead(_), Word::Num(n), ..] => gen(n),
         [Word::Num(n), Word::Name(_) | Word::Short(_) | Word::Loose(Base, _), ..] => gen(n),
         [Word::Maker(_) | Word::Loose(Zed, _), rest @ ..] => starts_name(rest),
         _ => false,
@@ -2087,15 +2087,23 @@ fn capacity_rank(said: &BTreeSet<u32>, cap: Option<u32>) -> Option<u8> {
     }
 }
 
-/// 후보의 색이 글과 얼마나 맞나(작을수록 먼저). 3은 글에 없는 색이에요.
+/// 글에 없는 색의 `shade_rank`.
+const UNSAID: u8 = u8::MAX;
+
+/// 후보의 색이 글과 얼마나 맞나(작을수록 먼저). 글의 색 말을 덜 남긴 것, 그다음 글에 없는 말이 적은 것이 먼저예요: `제트 블랙`이라고
+/// 적은 글에 블랙을 맨 위에 두면 잘못 누르기 쉬워요.
 fn shade_rank(rest: &[&Word], shade: &Shade, picked: bool) -> u8 {
     let said: BTreeSet<String> = rest.iter().map(|w| plain(w)).collect();
     let both = said.intersection(&shade.words).count();
+    let left = |w: &&&Word| matches!(w, Word::Colour { .. }) && !shade.words.contains(&plain(w));
+    let left = rest.iter().filter(left).count();
     match both {
         _ if picked => 0,
-        0 => 3,
-        n if n == said.len() || n == shade.words.len() => 1,
-        _ => 2,
+        0 => UNSAID,
+        _ => {
+            let rank = u8::try_from(1 + 8 * left + shade.words.len() - both);
+            rank.unwrap_or(UNSAID).min(UNSAID - 1)
+        }
     }
 }
 
@@ -2370,9 +2378,9 @@ impl Table {
         // 글에 적힌 색이 있으면 그 색만 줘요. 가장 잘 맞는 줄에 그 색이 없으면 그 줄의 색을 모두 보여 줘요
         if whole.rest.iter().any(|w| matches!(w, Word::Colour { .. })) {
             let best = found.iter().map(|f| f.0).min().filter(|r| *r < APART);
-            let said = |rank: u8| found.iter().any(|f| f.0 == rank && f.1 < 3);
+            let said = |rank: u8| found.iter().any(|f| f.0 == rank && f.1 < UNSAID);
             let bare = best.filter(|rank| !said(*rank));
-            found.retain(|f| f.1 < 3 || Some(f.0) == bare);
+            found.retain(|f| f.1 < UNSAID || Some(f.0) == bare);
         }
         // 글이 이름 · 용량 · 색까지 그대로 말하는 모델이 맨 앞이에요
         found.sort_unstable_by_key(|f| (!out.exact.contains(&f.3), *f));
@@ -2422,7 +2430,7 @@ impl Table {
             return reading.coded.contains(&i);
         };
         let coloured = fit.rest.iter().any(|w| matches!(w, Word::Colour { .. }));
-        !coloured || shade_rank(&fit.rest, &row.shades[k], false) < 3
+        !coloured || shade_rank(&fit.rest, &row.shades[k], false) < UNSAID
     }
 }
 
@@ -2553,7 +2561,9 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
         [Word::Name(n), Word::Other(s)] => NUMBERED.contains(&n.as_str()) && has_digit(s),
         _ => false,
     };
-    let unsure = g.odd.is_some() || gens > 1 || folds > 1 || said.clipped().is_some();
+    let made_by = |maker: Maker, coded: bool| coded || g.makers.contains(&maker);
+    let makers = made_by(Apple, g.lead.is_some()) && made_by(Samsung, g.four.is_some());
+    let unsure = g.odd.is_some() || gens > 1 || folds > 1 || makers || said.clipped().is_some();
     if unsure || said.words.windows(2).any(late) || !rememberable(text) {
         return None;
     }
@@ -2582,7 +2592,8 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
                 Word::Lead(_) => format!("{}-{}", part.to_uppercase(), size.trim_end_matches('G')),
                 _ => continue,
             };
-            return Some(Suggest { model_name, colour });
+            let crossed = is_crossed(&words, &said.words);
+            return (!crossed).then_some(Suggest { model_name, colour });
         }
         let maker = words.iter().any(|w| matches!(w, Word::Maker(_)));
         // 이어 읽으면 아는 말(`S27 일반`)은 이름에 안 넣어요
@@ -2596,6 +2607,7 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
         // 만든 곳 앞과 용량 뒤의 모르는 말은 이름이 아니에요(사람 이름 · 매장)
         if maker && !known {
             name.clear();
+            (sized, dated) = (false, gens == 1);
         }
         if named || strange && !capped {
             // 세대와 용량을 붙여 적었으면(`S27256`) 용량은 떼고, 밑에서 바르게 붙여요
@@ -2623,16 +2635,49 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
     (same && short && dated).then_some(Suggest { model_name, colour })
 }
 
+/// 코드 옆에 적은 이름이 다른 폰을 말하는지(`UIP16플 128` · `SM-S942N 플러스`). 갤럭시 코드는 달리 부르기도 해서(퀀텀5는 A55예요)
+/// 다른 코드의 이름일 때만이에요.
+fn is_crossed(code: &[Word], said: &[Word]) -> bool {
+    let mut beside = said.to_vec();
+    for w in code {
+        if let Some(at) = beside.iter().position(|other| other == w) {
+            beside.remove(at);
+        }
+    }
+    beside.retain(|w| !matches!(w, Word::Name(n) if n == "5G" || n == "LTE"));
+    let beside = spelt(beside);
+    let (g, mine) = (Gist::of(&beside), Gist::of(code));
+    let own = match mine.four {
+        Some(four) => galaxy_names(four).unwrap_or_default(),
+        None => owned(&mine),
+    };
+    if g.four.is_some_and(|four| mine.four != Some(four)) {
+        return true;
+    }
+    if !g.named() || g.near_names(&own) {
+        return false;
+    }
+    let mut names = owned(&g);
+    if !names.iter().any(|n| is_gen(n)) {
+        names.extend(own.into_iter().filter(|n| is_gen(n)));
+    }
+    let other = |(four, _): &(&str, &str)| {
+        let its = galaxy_names(four).filter(|_| mine.four != Some(four));
+        its.is_some_and(|its| bare_names(&its) == bare_names(&names))
+    };
+    mine.four.is_none() || GALAXY_NAMES.iter().any(other)
+}
+
 /// 뜻이 하나뿐인 줄임말로 적은 이름을 풀어 쓴 것(`S27울` → S27 울트라). 줄임말 그대로 만들면 다음에 온 `S27 울트라`가 두 번째
 /// 모델이 돼요. 그런 줄임말이 없거나 이름에 모르는 말이 섞였으면(픽셀 9A의 A는 에어가 아니에요) `None`이에요.
 fn full_name(words: &[Word]) -> Option<String> {
     let mut out: Vec<&str> = Vec::new();
     let (mut short, mut capped, mut strange) = (false, false, false);
-    let galaxy = Gist::of(words).maker() == Some(Samsung);
+    let maker = Gist::of(words).maker();
     for w in words {
         let part = match w {
             // 갤럭시에는 에어가 없어요
-            Word::Short(["AIR"]) if galaxy => return None,
+            Word::Short(["AIR"]) if maker == Some(Samsung) => return None,
             Word::Maker(_) if out.is_empty() && !capped => {
                 strange = false;
                 if *w == Word::Maker(Apple) {
@@ -2641,7 +2686,18 @@ fn full_name(words: &[Word]) -> Option<String> {
                     "갤럭시"
                 }
             }
-            Word::Name(n) => spoken(n),
+            Word::Name(n) => {
+                let whole = |(_, is): &&(&[&str], Is)| matches!(is, KN(Apple, name) if name == n);
+                let whole = NAME_WORDS.iter().find(whole);
+                match whole.filter(|_| maker == Some(Apple)) {
+                    // 만든 곳까지 한 말이에요(아이패드 · 애플워치)
+                    Some((words, _)) => {
+                        out.retain(|part| *part != "아이폰");
+                        words[0]
+                    }
+                    None => spoken(n),
+                }
+            }
             Word::Short([one]) => {
                 short = true;
                 spoken(one)
