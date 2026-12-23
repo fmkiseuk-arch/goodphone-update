@@ -13182,7 +13182,7 @@ function takerNote_(r, b, s) {
 }
 
 /**
- * 직원 화면 대타 구함 목록 한 줄: 보는 사람이 다른 매장이고 그날 자기 매장 근무가 있으면 clash = {store, hours}.
+ * 직원 화면 대타 구함 목록 한 줄: 보는 사람이 그날 다른 매장에서 일하면(자기 매장이든 지원 매장이든) clash = {store, hours}.
  * 화면이 [제가 할게요]를 누를 때 '그날 가산 근무가 있어요. 대타를 하면 가산 근무가 빠져요'를 한 번 더 물어봐요.
  */
 function swapView_(v, viewer) {
@@ -13190,10 +13190,9 @@ function swapView_(v, viewer) {
   if (at) { v.store = at; v.what = swapTime_(v.what); } // 요청한 사람이 지원 가기로 한 날: 일할 매장은 앞의 매장 이름으로 보여요
   if (!me || !me.store || !v.store) return v;
   var w = workAt_(me, v.date, {});
-  var home = (w && w.home) || me.store; // 그날의 내 지점(지점 이동을 예약해 뒀으면 그날부터 새 지점)
-  if (home === v.store) return v;
-  var s = w && w.at === home ? dayHours_(me, v.date, null, home).s : null;
-  if (s) v.clash = { store: home, hours: fmtSched_(s) };
+  if (!w || !w.at || w.at === v.store) return v; // 쉬는 날이거나 그날 이미 그 매장에서 일해요
+  var s = dayHours_(me, v.date, null, w.home).s; // 지원 날은 그 매장 시간, 지점 이동을 예약해 뒀으면 새 지점 시간
+  if (s) v.clash = { store: w.at, hours: fmtSched_(s) };
   return v;
 }
 

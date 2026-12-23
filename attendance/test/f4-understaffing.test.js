@@ -294,6 +294,18 @@ test('직원 화면 대타 목록: 요청한 사람의 매장이 보이고, 다�
   assert.equal(g.gs.getHome('정하나', PIN.정하나).requests.swaps[0].clash.store, '왕십리');
 });
 
+test('직원 화면 대타 목록: 그날 또 다른 매장에 지원 가기로 한 사람에게는 그 지원이 빠진다고 물어요', () => {
+  // 승인하면 지원이 빠져요(supGone_). 누르기 전에 알아야 해요. 자기 매장 대타여도 그날 있을 곳은 지원 매장이에요.
+  const g = world();
+  req(g, '이지은', 'swap', { date: '2026-11-26' }); // 가산 12:00-21:00
+  put(g, '최유나', '2026-11-26', '왕십리');
+  assert.deepEqual(plain(g.gs.getRequests('최유나', PIN.최유나).swaps[0].clash), { store: '왕십리', hours: '10:00-20:00' }, '자기 매장(가산) 대타인데 그날은 왕십리에 지원');
+  put(g, '최유나', '2026-11-26', '대타 왕십리');
+  assert.equal(g.gs.getRequests('최유나', PIN.최유나).swaps[0].clash.store, '왕십리', '대타로 가기로 한 날도 같아요');
+  put(g, '정하나', '2026-11-26', '휴무');
+  assert.equal(g.gs.getRequests('정하나', PIN.정하나).swaps[0].clash, undefined, '쉬는 날은 그대로 안 물어요');
+});
+
 test('다른 매장 대타 승인: 자기 매장 근무는 빠지고 요청한 시간만, 휴무표에 "대타 가산", 두 매장 인원·지원 근무도 맞게', () => {
   const g = world({ min: { 왕십리: '2', 가산: '2' } });
   tgOn(g, { 정하나: '9004' });
