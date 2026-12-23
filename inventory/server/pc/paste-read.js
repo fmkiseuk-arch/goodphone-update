@@ -1778,7 +1778,9 @@ function readAll(text, opt, box) {
     const look = (s) => { const ws = wordsOf(s, names, known), some = (t) => ws.some(t); return { some, model: some((w) => w.c === 'M'), phone: some((w) => w.k === 'zero' || w.k === 'short' || (w.k === 'unit' && !isRound(w))) }; };
     let fit = false, clear = !headOf(row.cells), last = null;
     for (let k = 0; at.length > 1 && k < at.length; k++) {
-      const name = cell(k), value = titled(cell(k + 1)) ? '' : cell(k + 1), key = headKey(name) || (PEOPLE.test(squeeze(name)) && (isPerson(value) || value.includes(GONE)) ? 'other' : null);
+      const name = cell(k), value = titled(cell(k + 1)) ? '' : cell(k + 1);
+      // 모델이나 번호가 든 칸(S26 256 블랙 7654321 고객 김가상)은 '고객'이 적혔어도 이름표가 아니라 폰이에요
+      const key = headKey(name) || (PEOPLE.test(squeeze(name)) && (isPerson(value) || value.includes(GONE)) && !look(name).phone && !look(name).model ? 'other' : null);
       if (key && ((head && head[at[k]] === key) || (!value && at[k + 1] === at[k] + 1))) return null; // 칸 이름이 나란하면 머리줄이에요
       if (!key) {
         // 이름이 아닌 칸은 제목이나 모르는 이름(작성일 | 날짜), 거래처 뒤의 날짜만요. 값이 여럿이면(매장 | 1호점 | 2호점) 어느 것인지 몰라요

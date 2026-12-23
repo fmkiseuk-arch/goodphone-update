@@ -482,6 +482,16 @@ test('손님 글: [입고하기]에 넣을 글에서 주민번호를 뺄 때 곁
   }
 });
 
+test('손님 글: 폰과 손님을 한 칸에 적고 옆 칸에 주민번호를 적은 줄도 [입고하기]의 목록에서 안 빠져요', () => {
+  const S26 = 'S26 256 블랙';
+  const numbers = text => readStock(E.stockPart(text).text).rows.map(r => [r.number, r.name]);
+  const of = (...list) => list.map(n => [n, S26]);
+  assert.deepEqual(numbers(`${S26} 7654331 고객 김가상\t900101-1234567\n${S26} 7654332 예약자 박새봄\t910202-2234567\n${S26} 7654333`), of('7654331', '7654332', '7654333'));
+  assert.deepEqual(numbers(`${S26} 7654331 고객 김가상\t900101-1234567`), of('7654331'), '한 줄뿐이어도요');
+  assert.deepEqual(numbers(`모델\t주민번호\n${S26} 7654331 고객 김가상\t900101-1234567\n${S26} 7654332 고객 이가상\t910202-2234567`), of('7654331', '7654332'), '머리줄이 있어도요');
+  for (const row of ['손님폰\t900101-1234567', '명의자 상이\t900101-1234567', '고객 김가상\t900101\t1234567', '담당 박새봄\t900101-1234567']) assert.deepEqual(numbers(`${S26} 7654331 ${row}`), of('7654331'), row);
+});
+
 test('붙인 글: 이름 · 전화 · 주소처럼 두 가지가 넘으면 손님 글이에요. 거래처가 재고 글에 적은 제 연락처 · 계좌는 아니에요', () => {
   const guest = text => (E.readPaste(text) || {}).guest;
   for (const text of [
