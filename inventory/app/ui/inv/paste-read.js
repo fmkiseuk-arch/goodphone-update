@@ -196,6 +196,10 @@ function tailOf(text, sure) {
   return sure && !NOT_PHONE.test(text) ? [{ k: 'name', text, c: 'M' }] : null;
 }
 
+// 숫자로 적은 날짜 · 시각 · 층 · 차수(23일 · 12월분 · 26년형)와, 자리 · 상자 · 때에 매긴 번호(창고2 · 가상매장12 · 오전11). 처음 보는 모델이 아니라 비고예요
+const COUNTED = new RegExp('^\\d{1,2}(?:(?:년[도형식산]?|월[분말초중달자호]?|일[자분차날]?|시|차[분수]?|주차?|회차?)(?:입고|출고|도착|발송|개통|판매)?|개월분?|시[간경쯤반]|분|초|층|호[실기점차]?|번[째대방칸]?|기수?|칸|단|열|줄|행|구역|상자|박스|세트|묶음|팩|매장|창고|반|조|팀|급|도|점|명|건|장|통|부)$'
+  + '|^[가-힣]{0,4}(?:창고|매장|지점|본점|호점|진열[대장]?|상자|박스|선반|구역|서랍|테이블|책상|금고|층|칸|라인|자리|위치|팔레트|팔렛|묶음|봉투|가방|바구니|회차|차수|순번|오전|오후|저녁|재고|수량|입고|출고|반품|회수|주문|예약)\\d{1,3}$');
+
 /** 낱말 → 갈래마다의 조각들(`S26울트라256블랙` → S26 · 울트라 · 256 · 블랙). 이어 붙이면 적힌 그대로예요. 모르는 말이 섞였으면 통째로 하나. */
 function bitsOf(word, names) {
   if (!HANGUL.test(word) || names.has(squeeze(word))) {
@@ -233,7 +237,7 @@ function bitsOf(word, names) {
   }
   // 아이펀17 · 홍미14처럼 숫자로 끝나는 모르는 말은 처음 보는 모델일 수 있어요
   const novel = HUE_END.test(word) && !hueless(word);
-  return [{ k: 'name', text: word, c: PHONE_NAME.test(word) ? 'M' : /^[가-힣]{2,6}\d{1,2}$|^\d{2}[가-힣]{1,3}$/.test(word) ? 'W' : novel ? 'C' : 'O' }];
+  return [{ k: 'name', text: word, c: PHONE_NAME.test(word) ? 'M' : COUNTED.test(word) ? 'N' : /^[가-힣]{2,6}\d{1,2}$|^\d{2}[가-힣]{1,3}$/.test(word) ? 'W' : novel ? 'C' : 'O' }];
 }
 
 // 같은 낱말 · 칸이 줄마다 되풀이돼서 한 번 읽은 것은 기억해 둬요. 아는 모델명(names)이 다르면 답도 달라서 names마다 따로예요
@@ -1156,17 +1160,19 @@ const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE, NOT_PHONE
 const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(w.text) && !hueless(w.text);
 
 // 처음 보는 폰의 이름일 수 있는 말(엑스커버7 · ZEM폰). 색만 곁에 있으면 위 줄 모델인지 이 폰의 모델인지 몰라요
-const STRANGER = /^(?!창고|박스|상자|매장|구역|선반|팔레트|팔렛|묶음|회차)[가-힣]{2,6}\d{1,2}$|^(?!(?:해지|미납|법인|분실|공|새|세컨|업무|테스트|고객|선물|여분|예비|교환|반품)폰)[가-힣A-Z]{1,8}폰\d{0,2}$/i;
+const STRANGER = /^[가-힣]{2,6}\d{1,2}$|^(?!(?:해지|미납|법인|분실|공|새|세컨|업무|테스트|고객|선물|여분|예비|교환|반품)폰)[가-힣A-Z]{1,8}폰\d{0,2}$/i;
 
 // 상자 · 자리 표시(BOX1 · NO1 · A-1). 위에 모델 줄이 있으면(`under`) 모델이 아니에요
 const SPOT = /^[A-Z]{1,3}[-.]?\d{1,2}$/i, BOXED = /^(?:BOX|NO)[-.]?\d{1,3}$/i;
 
-/** 짝 하나를 마무리해요: 이름 · 비고 · 통신사를 가르고, 그 이름의 폰이 가질 수 없는 번호(아이폰 줄의 일곱 자리 …)를 빼요. */
-function finish({ words, units, sheet, under }) {
+/** 짝 하나를 마무리해요: 이름 · 비고 · 통신사를 가르고, 그 이름의 폰이 가질 수 없는 번호(아이폰 줄의 일곱 자리 …)를 빼요.
+ *  `titled`: 모델을 따로 한 줄에 적은 글의 번호 줄인지. 처음 보는 말만 곁에 있으면(엑스커버7 1234567) 그 말의 폰인지 위 모델인지 몰라서, 위 모델로 보고 물어요. */
+function finish({ words, units, sheet, under, titled }) {
   let xs = words.filter(isName);
   // 숫자 섞인 모르는 말은 용량 · 색과 같이 있거나 번호 옆에 그것만 있을 때 모델이에요(B1 창고 · GS25 택배는 아니에요)
   const maybe = !xs.some((x) => x.c === 'M') && (xs.some(hasCap) || (xs.some((x) => x.c === 'C') && xs.some((x) => x.c === 'W' && !HANGUL.test(x.text))) || (units.length > 0 && !xs.some((x) => x.c === 'O')));
-  const spot = (x) => BOXED.test(x.text) || (under && SPOT.test(x.text) && !xs.some(hasCap));
+  const vague = titled && units.length > 0 && xs.every((x) => x.c === 'W' || x.c === 'O' || x.c === 'N') && xs.some((x) => x.c === 'W' && HANGUL.test(x.text));
+  const spot = (x) => vague || BOXED.test(x.text) || (under && SPOT.test(x.text) && !xs.some(hasCap));
   let state = false;
   xs = xs.map((x) => (x.c === 'W' ? { ...x, c: spot(x) ? 'N' : maybe ? 'M' : 'O' } : x.c === 'O' && ((state = state || STATE.test(x.text)) || STORE.test(x.text) || PLAIN.test(x.text)) ? { ...x, c: 'N', state } : x));
   const known = xs.filter((x) => x.c !== 'O' && x.c !== 'N');
@@ -1207,7 +1213,7 @@ function finish({ words, units, sheet, under }) {
   const nets = [...new Set(words.filter((w) => w.k === 'carrier').map((w) => w.carrier))]; // 다른 통신사가 둘이면 어느 것인지 몰라요
   const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1));
   return {
-    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess || w.apart) ? ['ask'] : [])] })),
+    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess || w.apart) ? ['ask'] : []), ...(vague ? ['above'] : [])] })),
     name, text, model, part, novel, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
     carrier: nets.length === 1 ? nets[0] : null, nets,
     defect: bad >= 0 && !some,
@@ -1485,12 +1491,12 @@ function readAll(text, opt, box) {
   }
 
   /** 위에 모델이 적힌 줄이 있는지. 줄마다 묻는 것이라 이미 본 곳은 다시 안 봐요. */
-  let looked = 0, modelled = false, watch = false; // watch: 바로 위의 모델이 워치인지
+  let looked = 0, modelled = false, watch = false, titled = false; // watch: 바로 위의 모델이 워치인지, titled: 그 모델을 번호 없이 따로 한 줄에 적었는지
   function modelAbove() {
     for (; looked < seq.length; looked += 1) {
       const own = seq[looked].own || [];
       modelled = modelled || own.length > 0;
-      if (own.some((x) => x.c === 'M')) watch = own.some((x) => WATCH.test(x.text));
+      if (own.some((x) => x.c === 'M')) { watch = own.some((x) => WATCH.test(x.text)); titled = seq[looked].t === 'name'; }
     }
     return modelled;
   }
@@ -1534,7 +1540,7 @@ function readAll(text, opt, box) {
     const age = key === 'M' && !words.some(aged) ? words.find((w) => isName(w) && w.c === 'D' && AGE.test(w.text)) : null; // 모델: 17
     if (key) words = words.map((w) => (w.k === 'name' && (w.c === 'O' || w.c === 'W' || w === age) ? { ...w, c: key } : w));
     const under = words.some((w) => w.c === 'W' && SPOT.test(w.text)) && below;
-    const groups = groupsOf(words, watch).map((g) => finish({ ...g, sheet: !!box, under }));
+    const groups = groupsOf(words, watch).map((g) => finish({ ...g, sheet: !!box, under, titled: below && titled }));
     if (box) loosen(no, words, new Set(groups.flatMap((g) => g.gone)));
     if (place(no, groups, line, order || mixed || undefined)) return;
     // 모델이 적힌 줄이나 모델 아래 줄이면, 같은 모델이 다른 줄에 있어도 못 읽었다고 알려요
@@ -1841,10 +1847,13 @@ function readAll(text, opt, box) {
     const cutAt = (list) => [0, ...list].map((from, k) => all.slice(from, k < list.length ? list[k] : width));
     if (cutAt(starts).some((p) => !p.some((i) => kinds[i] === 'S') || !p.some((i) => kinds[i] === 'M'))) starts = [];
 
+    // 모델을 적는 칸: 모델 칸이거나, 이름이 없어도 다른 줄에 모델을 적은 칸. 여기에 숫자로만 적은 세대(17 · 16)는 모델이에요
+    const kin = new Set(all.filter((i) => keys[i] === 'model' || (!keys[i] && !isSerial.has(i) && some.some((r) => grown(r.words[i] || [])))));
     // 세대 숫자만 적은 열(아이폰 | 17 | 프로). 세대가 붙은 모델이 따로 있거나 하나씩 커지면(차례) 아니에요
     const digits = (i) => some.map((r) => r.cells[i]).filter((c) => c && !NOTHING.test(c));
-    const plain = !some.some((r) => r.words.some((ws, i) => !isSerial.has(i) && ws.some(aged)));
-    const ages = new Set(all.filter((i) => { const v = plain && !keys[i] ? digits(i) : []; return v.length > 0 && v.every((c) => AGE.test(c)) && !(v.length > 2 && v.every((c, k) => !k || c - v[k - 1] === 1)); }));
+    const plain = !some.some((r) => r.words.some((ws, i) => !isSerial.has(i) && grown(ws)));
+    const nth = all.find((i) => { const v = digits(i); return v.length > 2 && v.every((c, k) => !k || c - v[k - 1] === 1); }); // 차례를 적은 열
+    const ages = new Set(all.filter((i) => { const v = plain && !keys[i] && i !== nth ? digits(i) : []; return v.length > 0 && v.every((c) => AGE.test(c)); }));
 
     return cutAt(starts).map((cols) => {
       const at = {};
@@ -1860,7 +1869,7 @@ function readAll(text, opt, box) {
       const merged = {};
       for (const k of ['supplier', 'carrier', 'place']) merged[k] = (at[k] || []).length === 1 && !some.some((r, n) => n && r.cells[at[k][0]] && r.cells[at[k][0]] === some[n - 1].cells[at[k][0]]);
       const serial = cols.filter((i) => isSerial.has(i));
-      return { at, rest, merged, heads, ages, amounts: picked.amounts || [], serial: serial.map((i) => ({ i, unsure: again.has(i) || (picked.unsure.has(i) && (!picked.many || serial.length > 1)), cap: caps[i], named: named.includes(i) || maybe.includes(i) })) };
+      return { at, rest, merged, heads, kin, ages, amounts: picked.amounts || [], serial: serial.map((i) => ({ i, unsure: again.has(i) || (picked.unsure.has(i) && (!picked.many || serial.length > 1)), cap: caps[i], named: named.includes(i) || maybe.includes(i) })) };
     });
   }
 
@@ -1878,7 +1887,8 @@ function readAll(text, opt, box) {
     plan.forEach((part, k) => partRow(row, part, states[k], line));
   }
 
-  function partRow({ no, cells, words }, { at, rest, merged, heads, ages, serial, amounts }, state, line) {
+  function partRow({ no, cells, words }, { at, rest, merged, heads, kin, ages, serial, amounts }, state, line) {
+    if (!words.some(grown)) words = words.map((ws, i) => (kin.has(i) ? ws.map((w) => (w.k === 'name' && w.c === 'D' && AGE.test(w.text) ? { ...w, c: 'M' } : w)) : ws));
     const texts = (key) => (at[key] || []).map((i) => cells[i] || '').filter((c) => c && !NOTHING.test(c));
     const said = (key) => (at[key] || []).flatMap((i) => words[i] || []);
     if (![...Object.values(at).flat(), ...rest, ...serial.map((s) => s.i)].some((i) => cells[i])) return;
@@ -1892,11 +1902,11 @@ function readAll(text, opt, box) {
     const company = (i) => COMPANY.test(cells[i] || ''), makers = [...(at.kind || []), ...rest].filter(company).flatMap((i) => words[i] || []);
     const kind = (at.kind || []).filter((i) => !company(i)).flatMap((i) => words[i] || []);
     const inName = [...as(texts('model').length ? said('model') : kind, 'M'), ...as(said('capacity'), 'D'), ...as(said('colour'), 'C')];
-    // 숫자만 적은 칸은 줄 글처럼 읽어서(17 / 256 / 블랙 · 워치8 / 44) 세대나 워치의 크기일 때만 이름이에요
-    const bare = rest.filter((i) => ages.has(i) || DIAL.test(cells[i] || ''));
+    // 숫자만 적은 칸은 줄 글처럼 읽어서(17 / 256 / 블랙 · 워치8 / 44) 세대나 워치의 크기일 때만 이름이에요. 같은 숫자를 다른 칸(일 · 재고)에도 적을 수 있어서 칸(col)째 봐요
+    const bare = rest.filter((i) => ages.has(i) || (DIAL.test(cells[i] || '') && !inName.some((w) => DIAL.test(w.text))));
     if (bare.length) {
-      const read = trimCounts([...inName, ...rest.flatMap((i) => [{ k: 'cut' }, ...(words[i] || [])])], !!state.above && state.above.some((w) => WATCH.test(w.text))).filter((w) => isName(w) && w.c === 'D');
-      words = words.map((ws, i) => (bare.includes(i) ? ws.flatMap((w) => (w.c === 'M' ? [w] : read.filter((v) => v.text === w.text).slice(0, 1).map((v) => ({ ...v, age: true })))) : ws));
+      const read = trimCounts([...inName, ...rest.flatMap((col) => [{ k: 'cut' }, ...(words[col] || []).map((w) => ({ ...w, col }))])], !!state.above && state.above.some((w) => WATCH.test(w.text))).filter((w) => isName(w) && (w.c === 'D' || w.lone));
+      words = words.map((ws, i) => (bare.includes(i) ? ws.flatMap((w) => (w.c === 'M' ? [w] : read.filter((v) => v.col === i && v.text === w.text).slice(0, 1).map((v) => ({ ...v, age: true })))) : ws));
     }
     const kinds = rest.map((i) => { const ws = words[i] || []; return ws.some((w) => w.age || w.c === 'M' || w.c === 'C' || hasCap(w)) ? 'name' : ws.length && ws.every((w) => w.k === 'carrier') ? 'carrier' : ''; });
     const coloured = [...inName, ...rest.flatMap((i) => words[i] || [])].some((w) => w.c === 'C');
@@ -3403,6 +3413,9 @@ function custLines(text) {
   return out;
 }
 
+// 전화 바로 앞에 적으면 손님이 아니라 그곳의 번호인 말
+const ELSEWHERE = /(?:퀵|(?:퀵|택배|배송|배달)?\s?기사|택배|배송|사무실|본사|매장|대리점|판매점|지점|가게|회사|창고|센터|경비실|통신|(?<!SK\s?)텔레콤|모바일|유통|상사|도매|총판|스토어|[가-힣\d]{2}[점텔샵숍])님?[\s:(]*$/i;
+
 const isId = (f) => f.k === 'phone' || f.k === 'rrn', isMan = (f) => f.k === 'who' || f.k === 'name';
 
 /**
@@ -3518,8 +3531,10 @@ export function splitCustomer(text) {
 
   const values = {};
   const fill = (key, list) => { if (list.length) values[key] = list[0].v; for (const f of list) if (f.v === values[key]) f.used = true; };
-  // 손님(대리인) 묶음에 있는 것부터, 그다음은 누구 것인지 안 적힌 것. 전화는 개통할 번호 > 휴대폰 > 집 전화가 먼저예요
-  const rank = (f, q) => (f.k !== 'phone' ? 0 : f.line ? 8 : /^01/.test(f.v) ? 4 : 0) + (q && f.by === q ? 2 : 0) + (f.who || (head && f.row === head.row) ? 1 : 0);
+  // 손님(대리인) 묶음에 있는 것부터, 그다음은 누구 것인지 안 적힌 것. 전화는 개통할 번호 > 휴대폰 > 집 전화가 먼저이고, 이름표를 붙이거나 이름과 한 줄에 적은 것이
+  // 그냥 적은 것보다 먼저예요. 바로 앞에 퀵 · 매장이라고 적은 번호는 맨 나중이에요
+  const rank = (f, q) => (f.k !== 'phone' ? 0 : !f.lab && ELSEWHERE.test(f.row.s.slice(0, f.at)) ? -8 : f.line ? 8 : /^01/.test(f.v) ? 4 : 0)
+    + (q && (f.by === q || (f.by && f.by.who === 'own' && q.who === 'own' && !f.by.v)) ? 2 : 0) + (f.who || f.lab || (head && f.row === head.row) ? 1 : 0);
   const pool = (k, q, helper) => facts.filter((f) => f.k === k && !f.out && !!(f.by && f.by.who === 'agent') === !!helper).sort((a, b) => rank(b, q) - rank(a, q));
   for (const k of ['phone', 'rrn', 'serial', 'usim', 'addr']) fill(k, pool(k, main));
   fill('agent', names.filter((f) => agent && f.man === agent));
