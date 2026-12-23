@@ -394,7 +394,8 @@ test('open: 화면을 열면 큰 칸에 커서가 있고 목록을 한 번 받�
   await withPage(server(), async page => {
     assert.equal(page.active(), page.box(), '커서가 큰 칸이 아니에요');
     assert.equal(page.box().tag, 'textarea');
-    assert.equal(page.box().attrs.placeholder, '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기');
+    // 둘째 줄: 비스듬히 찍으면 어느 상자의 상품 바코드인지 몰라서 묻게 돼요
+    assert.equal(page.box().attrs.placeholder, '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기\n사진은 상자를 가지런히 놓고 정면에서 찍어 주세요');
     assert.deepEqual(page.calls.map(c => `${c.method} ${c.path}`), ['GET /intake/lists']);
     assert.ok(page.button('사진으로 입고'));
     assert.match(page.text('.it-empty'), /상자 사진은 상자를 가지런히 놓고 정면에서 찍은 것이 잘 읽혀요/);

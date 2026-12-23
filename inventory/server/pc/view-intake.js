@@ -253,7 +253,7 @@ function keyed(box, items, keyOf, make, fill) {
 }
 
 function build(root, ctx) {
-  const box = h('textarea', { id: 'intake-text', rows: 2, autocomplete: 'off', placeholder: '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기' });
+  const box = h('textarea', { id: 'intake-text', rows: 2, autocomplete: 'off', placeholder: '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기\n사진은 상자를 가지런히 놓고 정면에서 찍어 주세요' });
   box.setAttribute('spellcheck', 'false');
   onEnter(box, keys, readBox);
   const status = h('span', { id: 'intake-status', role: 'status' });
