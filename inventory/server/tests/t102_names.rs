@@ -2779,8 +2779,8 @@ fn a_new_beside_the_phone_may_only_mean_a_new_phone() {
     let (one, text) = ("SM-S942N_256G 블랙", "S26 256 블랙 NEW");
     let f = ask(1, text);
     assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), one));
-    bind(&c, "8806097679448", one);
-    let boxed = Ask { brand: "samsung", supplier: Some(1), ..with_gtin("8806097679448", Some(text)) };
+    bind(&c, "8800000000046", one);
+    let boxed = Ask { brand: "samsung", supplier: Some(1), ..with_gtin("8800000000046", Some(text)) };
     assert_eq!(what(&look(&c, &boxed)), by(one, "gtin"));
     came_from(&c, 1, one, &set(text));
     assert_eq!(what(&ask(1, text)), by(one, "recent"));
