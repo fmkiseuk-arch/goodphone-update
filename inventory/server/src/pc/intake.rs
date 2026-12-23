@@ -453,7 +453,7 @@ fn search(conn: &Connection, q: &str, now_ms: i64) -> rusqlite::Result<Vec<Model
 const RAW_MAX: usize = 200;
 
 /// `POST /pc/api/intake/photo`: 사진마다 읽힌 바코드를 폰마다 묶어 `read`에 그대로 보낼 줄로 줘요. 폰에 안 쓴 바코드는
-/// 몇 개인지 알려 줘요(조용히 빠지지 않게).
+/// 몇 개인지, 폰 번호를 못 읽은 사진과 상자가 있는지 알려 줘요(조용히 빠지지 않게).
 pub async fn photo(g: Result<AnyRead, ApiError>, body: Body) -> ApiResult {
     let (_g, body) = pass(g, body).await?;
     let v = ApiJson::read_max(body, INTAKE_BODY_MAX).await?;
@@ -528,10 +528,13 @@ struct Phone {
     unsure: Vec<String>,
 }
 
+/// `boxes`는 사진마다 폰보다 많은 상품 바코드 수(`skipped.boxes`는 그 합)예요: 상자마다 하나라서, 남으면 번호가 가려진 상자가 있을 수 있어요.
+/// 바코드는 읽혔는데 폰 번호가 없는 사진은 `null`이고, `skipped.photos`는 그런 사진 수예요.
 fn phones_in(photos: &[Vec<Read>]) -> Value {
     let mut phones: Vec<Phone> = Vec::new();
     let mut imeis: HashSet<String> = HashSet::new();
     let mut others: HashSet<String> = HashSet::new();
+    let mut boxes: Vec<Option<usize>> = Vec::new();
     for photo in photos {
         let (reads, odd): (Vec<Read>, Vec<Read>) = photo.iter().cloned().partition(|r| {
             r.raw.chars().count() <= RAW_MAX && !r.raw.chars().any(char::is_control)
@@ -543,7 +546,12 @@ fn phones_in(photos: &[Vec<Read>]) -> Value {
                 (_, v) => others.insert(v),
             };
         }
-        for phone in phones_of(&reads) {
+        let found = phones_of(&reads);
+        boxes.push(match found.len() {
+            0 => photo.is_empty().then_some(0),
+            n => Some(product_places(&reads).saturating_sub(n)),
+        });
+        for phone in found {
             match phones
                 .iter_mut()
                 .find(|p| p.brand == phone.brand && p.number == phone.number)
@@ -574,7 +582,10 @@ fn phones_in(photos: &[Vec<Read>]) -> Value {
             })
         })
         .collect();
-    json!({"rows": rows, "skipped": {"imei": imeis.len(), "other": others.len()}})
+    let blank = boxes.iter().filter(|n| n.is_none()).count();
+    let skipped = json!({"imei": imeis.len(), "other": others.len(), "photos": blank,
+        "boxes": boxes.iter().flatten().sum::<usize>()});
+    json!({"rows": rows, "skipped": skipped, "boxes": boxes})
 }
 
 fn add_new(have: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
@@ -601,6 +612,35 @@ fn product_code(raw: &str) -> Option<String> {
         (Kind::Ean13, v) => Some(v),
         _ => None,
     }
+}
+
+/// 사진 한 장에서 상품 바코드가 보이는 자리 수. 택배 송장(CODE_128) 13자리도 검사 숫자가 우연히 맞을 수 있어서, 상품 바코드의 꼴로 읽힌 것만
+/// 세요. 같은 자리에서 두 번 읽힌 것은 하나이고, 자리를 모르면(크기가 없는 네모) 값이 같은 것을 하나로 봐요.
+fn product_places(reads: &[Read]) -> usize {
+    let nowhere = |at: &[f32; 4]| at[0] == at[2] && at[1] == at[3];
+    // 가운데가 그 네모 안인지. 기울여 찍은 옆 상자의 것은 네모가 겹쳐도 가운데는 밖이에요
+    let inside = |a: &[f32; 4], b: &[f32; 4]| {
+        let (x, y) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0);
+        (b[0]..=b[2]).contains(&x) && (b[1]..=b[3]).contains(&y)
+    };
+    let mut seen: Vec<(String, [f32; 4])> = Vec::new();
+    for r in reads {
+        let striped = matches!(r.format.as_str(), "EAN_13" | "UPC_A");
+        let Some(gtin) = product_code(&r.raw).filter(|_| striped) else {
+            continue;
+        };
+        let again = seen.iter().any(|(v, at)| {
+            if nowhere(at) || nowhere(&r.bbox) {
+                *v == gtin
+            } else {
+                inside(at, &r.bbox) || inside(&r.bbox, at)
+            }
+        });
+        if !again {
+            seen.push((gtin, r.bbox));
+        }
+    }
+    seen.len()
 }
 
 /// 사진 한 장의 폰들. 상품 바코드는 번호와 같은 라벨에 있는 것(core `label_gtins`, 한 모델뿐이면 `same_model_gtins`도)만 확실해요. 그런

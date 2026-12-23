@@ -123,8 +123,9 @@ const read = (file, signal) => new Promise(end => {
 
 /**
  * 사진들에서 바코드를 읽어요. 던지지 않고 꼭 끝나요.
- * photos는 읽은 사진마다 한 목록(바코드가 없으면 빈 목록, 준 차례대로), failed는 못 읽은 파일마다 { name, why }, unsure는 또렷하지 않아서
- * 뺀 막대 바코드가 있는 사진마다 { name, count }예요. 뺀 것이 있으면 꼭 알려 주세요: 여러 상자를 찍었으면 한 대가 빠진 것일 수 있어요.
+ * photos는 읽은 사진마다 한 목록(바코드가 없으면 빈 목록, 준 차례대로), names는 그 사진들의 이름, failed는 못 읽은 파일마다 { name, why },
+ * unsure는 또렷하지 않아서 뺀 막대 바코드가 있는 사진마다 { name, count }예요. 뺀 것이 있으면 꼭 알려 주세요: 여러 상자를 찍었으면 한 대가 빠진
+ * 것일 수 있어요.
  * onProgress(끝난 장수, 읽을 장수)는 시작할 때 0으로 한 번, 한 장 끝날 때마다 한 번 불러요.
  * signal(AbortSignal)로 그만둘 수 있어요: 읽던 사진도 바로 멈추고, 그때까지 읽은 것만 photos에 있어요. 답을 안 쓸 거면 꼭 그만두세요. 안
  * 그러면 버린 사진을 끝까지 읽느라 다음에 넣은 사진이 기다려요.
@@ -157,6 +158,7 @@ export async function readPhotos(files, { onProgress, signal } = {}) {
   const nameOf = i => (names[i] && names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : `${i + 1}번째 사진`);
   return {
     photos: answers.filter(a => a.codes).map(a => a.codes),
+    names: answers.flatMap((a, i) => (a.codes ? [nameOf(i)] : [])),
     failed: answers.flatMap((a, i) => (a.codes ? [] : [{ name: nameOf(i), why: a.why }])),
     unsure: answers.flatMap((a, i) => (a.unsure ? [{ name: nameOf(i), count: a.unsure }] : [])),
   };

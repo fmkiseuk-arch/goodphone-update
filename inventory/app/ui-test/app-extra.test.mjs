@@ -1022,5 +1022,5 @@ test('planRows · doubtText: 창에 보일 줄은 번호 · 모델 글 · 글에
   assert.deepEqual(planRows(broken).map((r) => r.text), ['SM-S942N_256G 블랙 · 불량', 'SM-S942N_256G 블랙']);
   assert.deepEqual(planRows(plan('1234567')).map((r) => [r.text, r.warn]), [['모델 모름', '']]);
   assert.deepEqual([doubtText({ pasted: { doubts: ['money', 'ask'] } }), doubtText({ pasted: null }), doubtText({}), doubtText({ pasted: { doubts: ['처음 보는 것'] } })],
-    ['금액일 수도 있어요. 번호가 맞나요? · 입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요', '', '', '']);
+    ['금액일 수도 있어요. 번호가 맞나요? · 원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요', '', '', '']);
 });

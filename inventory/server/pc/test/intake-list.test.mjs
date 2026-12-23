@@ -286,6 +286,45 @@ test('supplier: 지난번 거래처 · 기본 매장으로 보이던 번호도, 
   assert.deepEqual(b.rows.map(r => L.supplierOf(b, r)), [{ id: 1 }, { id: 1 }]);
 });
 
+test('supplier: 지난번 거래처로 넣고 있으면 그 이름을 알려 줘요. 빈 목록 · 고른 거래처 · 줄마다 제 거래처가 있으면 물을 것이 없어요', () => {
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: 'parcel' } };
+  const open = () => { const list = L.newList(); L.defaults(list, env); return list; };
+  const list = open();
+  assert.equal(L.guessedSupplier(list, env), '', '넣을 폰이 없어요');
+  paste(list, `새가게 출고\nUIP17PR-256 실버 ${APPLE1}`, env);
+  assert.equal(L.guessedSupplier(list, env), '시험 도매');
+  // 고르거나, 글에 적혀 있으면 정해진 것이에요
+  const picked = open();
+  shoot(picked, APPLE1, env);
+  assert.equal(L.guessedSupplier(picked, env), '시험 도매');
+  L.setHead(picked, 'supplier', { id: 1 }, env);
+  assert.equal(L.guessedSupplier(picked, env), '');
+  const told = open();
+  paste(told, `가상거래처\nUIP17PR-256 실버 ${APPLE1}`, env);
+  assert.equal(L.guessedSupplier(told, env), '');
+  // 글에 거래처가 둘이면 위 칸은 지난번 것 그대로예요: 제 거래처가 없는 줄이 있을 때만 물어요
+  const two = open();
+  paste(two, `가상거래처 UIP17PR-256 실버 ${APPLE1}\n시험 도매 UIP17PR-256 실버 ${APPLE2}`, env);
+  assert.deepEqual([two.rows.map(r => r.supplier), L.guessedSupplier(two, env)], [[{ id: 1 }, { id: 2 }], '']);
+  shoot(two, APPLE3, env);
+  assert.equal(L.guessedSupplier(two, env), '시험 도매');
+  // 못 넣는 번호나 이미 보낸 번호의 것은 안 물어요. 다 들어가면 다음 목록에서 다시 물어요
+  L.setHead(list, 'supplier', { id: 1 }, env);
+  const [send] = L.startSends(list, env, uuid);
+  L.doneSend(list, send.batch_id);
+  shoot(list, APPLE2, env);
+  assert.equal(L.guessedSupplier(list, env), '가상거래처');
+  L.startSends(list, env, uuid);
+  assert.equal(L.guessedSupplier(list, env), '');
+  shoot(list, APPLE3, env);
+  look(list, () => ({ verdict: 'blocked', message: '창동 재고에 이미 있어요' }));
+  assert.equal(L.guessedSupplier(list, env), '');
+  // 지난번 거래처가 없으면 빈 칸이라, [입고 완료]가 물어요
+  const first = L.newList();
+  shoot(first, APPLE1);
+  assert.equal(L.guessedSupplier(first, ENV), '');
+});
+
 test('supplier: 먼저 찍은 번호가 글에도 있으면, 지난번 것으로 보이던 거래처 · 매장은 글을 따르고 고른 것은 그대로예요', () => {
   const env = { ...ENV, last: { supplier_id: 2, carrier: null, method: null } };
   const text = `거래처: 가상거래처\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE1}`;
@@ -585,6 +624,38 @@ test('setHead: 글에 거래처가 여럿이고 빈 줄이 있으면, 고르거�
   L.renameSupplier(b, '처음거래', ENV);
   shoot(b, APPLE3);
   assert.deepEqual(b.rows.map(r => L.supplierOf(b, r)), [{ name: '처음거래' }, { name: '처음거래' }, { name: '처음거래' }]);
+});
+
+test('setHead: 글에 거래처가 여럿이고 나머지만 지난번 거래처로 보이면, 고르거나 직접 적은 거래처는 그 번호에만 가요', () => {
+  const env = { ...ENV, suppliers: [...ENV.suppliers, { supplier_id: 3, name: '마루시험', default_carrier: null }], last: { supplier_id: 3, carrier: 'SKT', method: 'parcel' } };
+  const open = () => {
+    const list = L.newList();
+    L.defaults(list, env);
+    paste(list, `입고처\t일련번호\n\t${APPLE3}\n가상거래처\t${APPLE1}\n시험도매\t${APPLE2}`, env);
+    return list;
+  };
+  const list = open();
+  const at = l => l.rows.map(r => L.supplierOf(l, r));
+  assert.deepEqual([at(list), L.guessedSupplier(list, env)], [[{ id: 3 }, { id: 1 }, { id: 2 }], '마루시험']);
+  // 지난번 것이 맞는지 묻는 번호예요: 화살표로 지나가며 고쳐 골라도, 지난번 것을 다시 골라도 글에 적힌 두 대는 그대로예요
+  const was = L.headNow(list, 'supplier');
+  for (const id of [1, 2, 3, 1]) {
+    L.headBack(list, 'supplier', was);
+    const { had, filled, guessed } = L.setHead(list, 'supplier', { id }, env);
+    assert.deepEqual([at(list), filled, guessed, had.map(x => x[1].id)], [[{ id }, { id: 1 }, { id: 2 }], 1, 1, [1, 2].filter(x => x !== id)]);
+    assert.equal(L.guessedSupplier(list, env), '');
+  }
+  // 고른 뒤에 다시 고르면 모두 바꿔요
+  assert.deepEqual([L.setHead(list, 'supplier', { id: 2 }, env).filled, at(list)], [0, [{ id: 2 }, { id: 2 }, { id: 2 }]]);
+  // 목록에 없는 거래처면 이름을 적어요
+  const free = open();
+  L.setHead(free, 'supplier', { name: '' }, env);
+  L.renameSupplier(free, '처음거래처', env);
+  assert.deepEqual(at(free), [{ name: '처음거래처' }, { id: 1 }, { id: 2 }]);
+  // 지난번 것이던 번호가 못 넣는 것뿐이면 물은 적이 없어서, 고르면 모두 바꿔요
+  const out = open();
+  look(out, u => (u.number === out.rows[0].number ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : { verdict: 'ok' }));
+  assert.deepEqual([L.setHead(out, 'supplier', { id: 1 }, env).filled, at(out)], [0, [{ id: 1 }, { id: 1 }, { id: 1 }]]);
 });
 
 test('carrier: 줄에 적힌 것 → 고른 것 → 거래처의 기본 → 지난번 것', () => {
@@ -2175,7 +2246,7 @@ test('forgot: 두기만 한 모델은 고른 것이 아니에요. 노란 글이 
   look(b, () => ({ model: SILVER, how: 'text' }));
   L.forgot(b, L.forgettable(b, b.rows[0]));
   look(b);
-  assert.deepEqual([modelsOf(b), texts(b, 'GPTEST0002')], [[7, 7], '위 줄 모델로 봤어요']);
+  assert.deepEqual([modelsOf(b), texts(b, 'GPTEST0002')], [[7, 7], '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?']);
   // 뒤에 온 같은 글의 모델을 골랐어요
   paste(b, 'UIP17PR-256 실버 GPTEST0003');
   look(b);
@@ -2521,11 +2592,20 @@ test('notes: 까닭과 노란 글', () => {
   assert.deepEqual(at('0193407'), [['warn', '앞의 0이 빠진 것 같아 채웠어요']]);
   assert.deepEqual(at('1250000'), [['warn', '금액일 수도 있어요. 번호가 맞나요?']]);
   assert.deepEqual(at('GPTEST0009'), [['warn', '직접 친 번호예요. 한 번 더 봐 주세요']]);
-  assert.deepEqual(at('1234567'), [['warn', '위 줄 모델로 봤어요'], ['info', '불량'], ['info', '비고: 박스 찌그러짐'], ['info', '입고가 1,250,000원']]);
-  // 손으로 고른 모델도 종류가 다르면 알려요. 모델을 고치면 '위 줄 모델' 말은 없어져요
+  assert.deepEqual(at('1234567'), [['warn', '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?'], ['info', '불량'], ['info', '비고: 박스 찌그러짐'], ['info', '입고가 1,250,000원']]);
+  // 손으로 고른 모델도 종류가 다르면 알려요. 모델을 고치면 '다른 줄에 적힌 모델' 말은 없어져요
   L.pickRow(list, row(list, '1234567').id, { model: SILVER }, 'row');
   assert.deepEqual(at('1234567')[0], ['warn', '번호는 갤럭시인데 모델은 아이폰이에요']);
-  assert.ok(!at('1234567').some(t => t[1].includes('위 줄')));
+  assert.ok(!at('1234567').some(t => t[1].includes('다른 줄')));
+});
+
+test('notes: 위 줄의 모델을 끝내 못 읽은 번호는, 그 모델로 봤다고 하지 않고 골라 달라고 해요', () => {
+  const list = L.newList();
+  L.addUnits(list, [{ brand: 'apple', number: APPLE1, doubt: ['above'], name: '' }, { brand: 'apple', number: APPLE2, doubt: ['above'], name: 'UIP17PR-256 실버' }], 'paste', ENV);
+  const at = n => L.notesOf(list, row(list, n), ENV).filter(t => t.tone === 'warn').map(t => t.text);
+  assert.deepEqual([at(APPLE1), at(APPLE2)], [['위 줄의 모델을 못 읽었어요. 모델을 골라 주세요'], ['다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?']]);
+  L.pickRow(list, row(list, APPLE1).id, { model: SILVER }, 'row');
+  assert.deepEqual(at(APPLE1), []);
 });
 
 test('notes: 읽기 파일이 다는 표시마다 까닭이 있고, 모르는 표시도 빈 글로 안 나와요', () => {
@@ -2828,6 +2908,39 @@ test('lacking: 보는 중인 번호의 통신사는 모델을 알면 채워질 �
     shoot(list, APPLE2);
     assert.deepEqual(L.lacking(list, ENV), after);
   }
+});
+
+test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에 한 번만 물어요. 못 넣는 번호와 이미 물은 번호는 안 물어요', () => {
+  const long = (list, text) => L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
+  const ask = list => { const { ids, cancel } = L.takeDoubted(list); return [ids.map(id => list.rows.find(r => r.id === id).number), cancel]; };
+  const list = L.newList();
+  long(list, `UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT 취소\nS26 256 블랙 1234567 반품\nS26 256 블랙 7654321 취소`);
+  look(list, r => (r.number === '7654321' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : {}));
+  assert.deepEqual(ask(list), [[APPLE2, '1234567'], true]);
+  assert.deepEqual(ask(list)[0], []);
+  // 화면을 새로 열면 물어보던 말이 없어져서, 답을 못 들은 채 들어가지 않게 한 번 더 물어요
+  const open = L.unpack(L.pack(list, '김가상'), '김가상');
+  assert.deepEqual(ask(open), [[APPLE2, '1234567'], true]);
+  // 넣었는데 안 들어가서 돌아온 것은 다시 안 물어요. 뒤에 붙인 것만 물어요
+  L.setHead(open, 'supplier', { id: 1 }, ENV);
+  const [send] = L.startSends(open, ENV, uuid);
+  L.releaseSend(open, send.batch_id);
+  assert.deepEqual(ask(open)[0], []);
+  long(open, `UIP17PR-256 실버 ${APPLE2} SKT 취소\nUIP17PR-256 실버 ${APPLE3} SKT 교환`);
+  assert.deepEqual(ask(open), [[APPLE3], true]);
+  // 목록에 있던 폰을 취소한다는 글이 뒤에 와도 노란 글이 붙고 물어요
+  assert.equal(texts(open, APPLE1), '');
+  long(open, `${APPLE1} 취소요`);
+  assert.match(texts(open, APPLE1), /^원래 글을 한 번 더 봐 주세요\. 취소 · 반품 같은 말이/);
+  assert.deepEqual(ask(open), [[APPLE1], true]);
+  // 다른 까닭(번호의 이름표를 몰라요)이면 취소 · 반품 같은 말이 있다고 하지 않아요
+  const other = L.newList();
+  long(other, '박스번호 4100169');
+  assert.deepEqual(ask(other), [['4100169'], false]);
+  // 거래처 목록을 기다리는 동안 적어 둔 글도 그래요
+  const waits = L.newList();
+  L.addRead(waits, L.keepable(`UIP17PR-256 실버 ${APPLE1} SKT 취소`, false), 'paste', ENV);
+  assert.deepEqual(ask(waits), [[APPLE1], true]);
 });
 
 test('alarms: 누른 뒤에 온 답으로 통신사가 바뀌거나 짐작한 것이 되면 새로 볼 것으로 나와요. 못 넣는 번호의 것은 안 나와요', () => {

@@ -222,6 +222,7 @@ export function defaults(list, env) {
 /**
  * 위 줄에서 손으로 고른 값(supplier · carrier · place)을 목록에 써요. 비어 있던 줄이 있으면 그것을 채우려고 고른 것이라 정해져 있던 줄은 그대로 두고,
  * 없으면 모두 바꿔요. 통신사는 글에 적혔거나 사람 · 거래처로 정해진 것만 정해져 있던 것이에요: 모델로 짐작했거나 지난번 것으로 보이던 줄은 고른 것을 따라요.
+ * 맞는지 묻고 있는 지난번 거래처(guessedSupplier)도 짐작이에요: 고른 것이 그 답이라 그 줄들을 채워요.
  * filled: 채운 대수(모두 바꿨으면 0). guessed: 그 가운데 짐작이던 것. had: 그대로 둔(모두 바꿨으면 바뀐) 줄들 [번호, 앞 값](되돌릴 때 putBack).
  * 지난번 것 · 거래처의 기본으로 보이던 것도 세요: 사람은 보이는 대로 믿고 찍어요. carriers: 거래처를 따라 바뀐 통신사들(비게 됐으면 '').
  */
@@ -236,8 +237,9 @@ export function setHead(list, field, value, env) {
   // 그 거래처의 다른 줄이 비어 있으면, 거기에 지난번에 넣은 것도 짐작이에요
   const asked = new Set(open.map(r => of(r).own.key));
   const soft = r => field === 'carrier' && (of(r).by === 'last' ? asked.has(of(r).own.key) : ['model', 'guess'].includes(of(r).by));
-  const firm = open.length ? own.filter(r => !soft(r)) : [];
-  const guessed = firm.length ? own.filter(r => canSend(r) && soft(r)).length : 0;
+  const guess = field === 'supplier' && guessedSupplier(list, env) ? live(list).filter(r => !r.supplier) : [];
+  const firm = open.length + guess.length ? own.filter(r => !soft(r) && !guess.includes(r)) : [];
+  const guessed = firm.length ? guess.length + own.filter(r => canSend(r) && soft(r)).length : 0;
   const filled = firm.length ? open.length + guessed : 0;
   const had = (filled ? firm : own).map(r => [r.id, now(r)]);
   if (filled) putBack(list, field, had);
@@ -252,9 +254,10 @@ export function setHead(list, field, value, env) {
 }
 
 /** 위 칸 하나와 줄들의 지금 값. 여러 번 고쳐 골라도 처음에서 한 번 고른 것이 되게, setHead를 다시 부르기 전에 headBack으로 돌려요. */
-export const headNow = (list, field) => ({ value: list.head[field], rows: list.rows.map(r => [r.id, r[field]]) });
+export const headNow = (list, field) => ({ value: list.head[field], sure: list.head[`${field}Sure`], rows: list.rows.map(r => [r.id, r[field]]) });
 export function headBack(list, field, was) {
   list.head[field] = was.value;
+  if (was.sure !== undefined) list.head[`${field}Sure`] = was.sure;
   putBack(list, field, was.rows);
 }
 
@@ -301,6 +304,12 @@ export function shown(list, field, env) {
   const all = (rows.length ? rows : [blank]).map(r => VALUE[field](list, r, env, of));
   return all.every(v => same(v, all[0])) ? { mixed: false, value: all[0] } : { mixed: true, value: null };
 }
+
+/**
+ * 지난번 거래처로 넣고 있으면 그 이름, 아니면 ''. 글에도 없고 고르지도 않아서 맞는지 물어요. 글에 적힌 제 거래처(row.supplier)가 있는 줄은 정해진
+ * 것이라 안 세요.
+ */
+export const guessedSupplier = (list, env) => (!list.head.supplierSure && live(list).some(r => r.supplier === null) ? supplierName(env, list.head.supplier) : '');
 
 /** 직접 적는 이름 칸에 보일 이름: 넣을 번호가 모두 그 이름이거나, 위에서 [목록에 없어요]를 고른 것을 따르는 번호가 있으면 그 이름. 없으면 null. */
 export function freeName(list, env) {
@@ -612,6 +621,9 @@ function linesOf(text) {
   return (all.includes('\t') ? all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (_, a, b) => `${a}"${b.split('\n').join(BREAK)}"`) : all).split('\n');
 }
 
+/** 그 폰을 안 받을 수 있다는 말. 입고할 폰이 맞는지 묻는 까닭(ask)은 이 말 말고도 있어요(번호의 이름표를 몰라요 · 통신사가 둘이에요). */
+const CANCEL_SAID = /취소|정정|반품|반납|회수|교품|교환(?!권)|보류|제외|분실/;
+
 /** 번호 곁에 '입고가 95만'처럼 적은 금액을 그 폰의 입고가로 넣고, 안 넣은 것은 세어 둬요(unpriced: 어느 폰의 것인지 몰라요 · maybe: 입고가인지 몰라요). */
 function price(read, text) {
   const { costs, lost, maybe } = costsSaid(text);
@@ -620,8 +632,11 @@ function price(read, text) {
   return { ...read, unpriced: { lost, maybe }, rows: read.rows.map(r => (blank(r.cost ?? null) && said(r) !== null ? { ...r, cost: said(r) } : r)) };
 }
 
-/** 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). */
-export const readLong = (text, opt) => price(hear(readOn(text, opt), text, opt), text);
+/** 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). cancel: 물을 폰인데 글에 취소 · 반품 같은 말이 있어요. */
+export function readLong(text, opt) {
+  const read = price(hear(readOn(text, opt), text, opt), text);
+  return CANCEL_SAID.test(text) ? { ...read, rows: read.rows.map(r => (r.doubt.includes('ask') ? { ...r, cancel: true } : r)) } : read;
+}
 
 /**
  * 글을 끝까지 읽어요. readStock은 앞의 500대만 주고 나머지는 세기만 해서(cut), 읽은 번호를 뺀 글을 다시 읽어 이어요. 겹쳐 읽은 번호들이 앞에서와
@@ -724,7 +739,7 @@ function rowOf(list, u, via, env) {
     gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
     carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
     supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
-    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), next: null,
+    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), cancel: Boolean(u.cancel), queried: false, next: null,
     look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
   };
 }
@@ -787,6 +802,8 @@ function fill(list, row, u, via, env) {
     any = again = true;
   }
   if (!row.note && more.note) { row.note = more.note; any = true; }
+  // 목록에 있던 폰을 취소한다는 글이 뒤에 왔어요
+  if (more.cancel && !(row.cancel && row.doubt.includes('ask'))) Object.assign(row, { doubt: uniq([...row.doubt, 'ask']), cancel: true, queried: false });
   // 이 번호의 통신사를 적은 글이 답이에요. 못 붙인 말은 새 글의 것을 봐요
   if (more.carrier) row.heard = [];
   else if (more.heard.length && !same(row.heard, more.heard)) { row.heard = more.heard; any = true; }
@@ -849,7 +866,7 @@ export const addBad = (list, text, why) => tell(list, 'bad', { text, why });
 
 /**
  * readStock이 읽은 글 하나를 목록에 합쳐요(못 읽은 줄 · 대수가 다름 · 겹친 번호도 모아 둬요). warn: 모아 두기만 하지 않고 바로 말할 것들이에요.
- * followed: 비어 있다가 이 글의 거래처 · 매장을 따라온 앞의 줄들 {supplier: [id], place: [id]}(이 글에 든 번호는 빼고).
+ * followed: 비어 있다가 이 글의 거래처 · 매장을 따라온 앞의 줄들 {supplier: [id], place: [id]}(이 글에 든 번호는 빼고). suppliers: 글에 적힌 거래처들.
  */
 export function addRead(list, read, via, env) {
   const warn = [];
@@ -885,6 +902,7 @@ export function addRead(list, read, via, env) {
   if (parcels.length && read.rows.length) settleTracking(list);
   const trackings = read.rows.length ? null : parcels.reduce((_, t) => addTracking(list, t, env), null);
   const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: parcels.join(', '), hand: r.sender ? hand : null })), via, env);
+  out.suppliers = uniq(names.map(name => supplierName(env, supplierIn(env, name))));
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
   const { lost, maybe } = read.unpriced || { lost: 0, maybe: 0 };
   if (env.role === 'staff') {
@@ -1562,9 +1580,9 @@ export const KIND_TEXT = { apple: ['아이폰', '아이폰이에요'], samsung: 
 const DOUBT_TEXT = {
   zero: '앞의 0이 빠진 것 같아 채웠어요',
   money: '금액일 수도 있어요. 번호가 맞나요?',
-  above: '위 줄 모델로 봤어요',
+  above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
   typed: '직접 친 번호예요. 한 번 더 봐 주세요',
-  ask: '입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요',
+  ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요',
 };
 
 /** 한 줄의 알림 [{tone: 'bad' | 'warn' | 'info', text}]. of는 carriersOf가 준 것이에요. */
@@ -1583,7 +1601,9 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   const other = row.brand === 'apple' ? 'samsung' : 'apple';
   if (row.unpinned && !m) warn.push(`고정한 모델은 ${KIND_TEXT[other][0]}에 붙이고 있어서 안 붙였어요. 모델을 골라 주세요`);
   if (m && (m.from === 'auto' ? row.seen.kind_warn : kind === other)) warn.push(`번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`);
-  for (const d of row.doubt) if (!(hand && d === 'above')) warn.push(DOUBT_TEXT[d] || '한 번 더 봐 주세요');
+  // 위 줄의 모델을 끝내 못 읽었으면 '그 모델로 봤다'가 아니라 골라 달라고 해요
+  const lost = d => d === 'above' && !m && !row.name;
+  for (const d of row.doubt) if (!(hand && d === 'above')) warn.push(lost(d) ? '위 줄의 모델을 못 읽었어요. 모델을 골라 주세요' : DOUBT_TEXT[d] || '한 번 더 봐 주세요');
   if (unpaired(list, row)) warn.push(m ? '상품 바코드 짝을 모르겠어요. 모델이 맞나요?' : '어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요');
   if (row.share && !hand) warn.push('상품 바코드 하나로 함께 정한 모델이에요');
   const odd = oddPick(list, row);
@@ -1614,8 +1634,18 @@ export function alarms(list, env) {
   });
 }
 
-/** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸은 안 들어 있어요. */
-export const madeUp = list => JSON.stringify([list.head, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
+/**
+ * [입고 완료]에서 물을 폰들: 원래 글을 봐야 하는 것(ask). 한 번만 물어요: 준 것은 queried라 또 안 줘요.
+ * cancel: 모두 취소 · 반품 같은 말이 든 글의 것인지.
+ */
+export function takeDoubted(list) {
+  const rows = live(list).filter(r => r.doubt.includes('ask') && !r.queried);
+  for (const r of rows) r.queried = true;
+  return { ids: rows.map(r => r.id), cancel: rows.every(r => r.cancel) };
+}
+
+/** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸과, 보이는 거래처가 맞다고 한 답은 안 들어 있어요. */
+export const madeUp = list => JSON.stringify([{ ...list.head, supplierSure: null }, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
 
 /** 대수: 모두 · 넣을 것 · 보는 중 · 보낸 것과, 빼는 번호의 글. */
 export function tally(list) {
@@ -1969,6 +1999,8 @@ export function unpack(text, who) {
   for (const row of list.rows) {
     if (!list.sends.some(s => s.batch_id === row.send)) row.send = null;
     row.ask = 0;
+    // 물어보던 말은 화면에만 있었어요. 답을 못 들었을 수 있어서 한 번 더 물어요
+    row.queried = false;
   }
   const okScan = x => x && (x.kind === 'ean' ? typeof x.gtin === 'string' : x.kind === 'unit' && typeof x.number === 'string');
   list.scans = Array.isArray(list.scans) && list.scans.every(okScan) ? list.scans : [];

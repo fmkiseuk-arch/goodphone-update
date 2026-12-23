@@ -3654,14 +3654,14 @@ async function main() {
       const D = await import('../test/draw-barcode.mjs');
       await sa.page.locator('nav.side a[data-tab="intake"]').click();
       // boxes: [라벨, 가운데 자리 x, y, 돌린 각도]. 자리는 바코드의 가는 줄(2.5픽셀) 수이고, 사진은 5도 기울여 찍은 것이에요.
-      const readPhoto = async (w, h, boxes) => {
+      const readPhoto = async (w, h, boxes, others = []) => {
         const img = D.paper(w, h, 120);
         for (const [one, x, y, deg] of boxes) {
           D.paste(img, one, { cx: w / 2 + (x - y * 0.087) * 2.5, cy: h / 2 + (x * 0.087 + y) * 2.5, unit: 2.5, deg: deg + 5, n: 2 });
         }
         await sa.page.getByRole('button', { name: '비우기', exact: true }).click();
         const answer = sa.page.waitForResponse(r => r.url().endsWith('/pc/api/intake/photo'));
-        await sa.page.locator('#intake-file').setInputFiles({ name: '상자.bmp', mimeType: 'image/bmp', buffer: bmp(D.noise(D.blur(img, 0.6), 5)) });
+        await sa.page.locator('#intake-file').setInputFiles([{ name: '상자.bmp', mimeType: 'image/bmp', buffer: bmp(D.noise(D.blur(img, 0.6), 5)) }, ...others]);
         const { rows } = await (await answer).json();
         await sa.page.waitForFunction(n => document.querySelectorAll('.it-table .number').length === n, rows.length);
         await sa.page.waitForLoadState('networkidle');
@@ -3678,6 +3678,19 @@ async function main() {
       // 오른쪽 아이폰의 것이 가려지면 가장 가까운 것은 왼쪽 아이폰의 것이에요. 그 폰만 물어요
       const hidden = await readPhoto(2800, 1300, three(D.cover(D.iphoneBox('SV7M2K9QXD4', '0195951419206'), '0195951419206')));
       check(hidden === '1234567 8806097679431 · QW3RT5YU8P 0195951419190 · V7M2K9QXD4 0195951419190? / 물음 V7M2K9QXD4', `하나를 가린 상자 셋: ${hidden}`);
+      // 일련번호가 가려진 상자는 목록에 줄이 없어요. 상품 바코드가 남아서 어느 사진인지 말해요
+      const lost = await readPhoto(2800, 1300, three(D.cover(D.iphoneBox('SV7M2K9QXD4', '0195951419206'), 'SV7M2K9QXD4')));
+      const more = '상품 바코드가 폰 번호보다 1개 많아요. 번호를 못 읽은 상자가 있으면 그 상자만 따로 찍어 주세요';
+      await sa.page.locator('#intake-bad li', { hasText: `상자.bmp: ${more}` }).waitFor({ timeout: 5_000 });
+      const lostSaid = await sa.page.locator('#intake-status').textContent();
+      check(lost === '1234567 8806097679431 · QW3RT5YU8P 0195951419190 / 물음 ' && lostSaid === `2대를 읽었어요 · ${more}`, `번호를 가린 상자: ${lost} / ${lostSaid}`);
+      // 여러 장 가운데 폰 번호가 없는 사진도 어느 것인지 이름으로 말해요
+      const side = D.paper(1400, 900, 120);
+      D.paste(side, D.cover(D.iphoneBox('SV7M2K9QXD4', '0195951419206'), 'SV7M2K9QXD4'), { cx: 700, cy: 450, unit: 2.5, deg: 5, n: 2 });
+      await readPhoto(2800, 1300, three(D.iphoneBox('SV7M2K9QXD4', '0195951419206')), [{ name: '옆면.bmp', mimeType: 'image/bmp', buffer: bmp(D.noise(D.blur(side, 0.6), 5)) }]);
+      await sa.page.locator('#intake-bad li', { hasText: '옆면.bmp: 바코드는 읽었는데 폰 번호가 없어요' }).waitFor({ timeout: 5_000 });
+      const sideSaid = await sa.page.locator('#intake-status').textContent();
+      check(sideSaid === '3대를 읽었어요 · 사진 1장에서는 폰 번호를 못 읽었어요', `폰 번호가 없는 사진을 함께 넣었는데 '${sideSaid}'라고 해요`);
       // 같은 모델만 쌓았으면 네모 코드로만 읽힌 상자(가운데)가 있어도 안 물어요
       const stack = [['SMA175AA10000019', 'AXE1000001G'], ['SMA175AA1000002A', 'AXE1000002H'], ['SMA175AA1000003B', 'AXE1000003I']];
       const same = await readPhoto(1000, 1100, stack.map(([line, square], i) => {
@@ -3685,6 +3698,49 @@ async function main() {
         return [i === 1 ? D.cover(one, line) : one, 0, (i - 1) * 125, 0];
       }));
       check(same === '1000001 8806097679431 · 1000002 8806097679431 · 1000003 8806097679431 / 물음 ', `같은 모델 셋: ${same}`);
+      const sameSaid = await sa.page.locator('#intake-status').textContent();
+      check(sameSaid === '3대를 읽었어요', `같은 모델 셋을 모두 읽었는데 '${sameSaid}'라고 해요`);
+    }
+
+    step = '18-3. [입고하기] 마흔 줄을 붙이면 화면 밖의 노란 글을 세어 주고 [보기]로 가요. 취소라고 적힌 폰은 넣기 전에 한 번 물어요';
+    {
+      const p = sa.page;
+      let sends = 0;
+      const countSends = r => { if (r.method() === 'POST' && r.url().endsWith('/pc/api/intake')) sends += 1; };
+      p.on('request', countSends);
+      await sa.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+      await p.setViewportSize({ width: 1366, height: 768 });
+      await p.getByRole('button', { name: '비우기', exact: true }).click();
+      await p.locator('#intake-text').click();
+      const forty = Array.from({ length: 40 }, (_, i) => `SM-S942N_256G 블랙 ${i === 32 ? '410033' : 4100101 + i} SKT${i === 24 ? ' 취소' : ''}`);
+      await p.evaluate(t => navigator.clipboard.writeText(t), ['거래처: 시험거래처', ...forty].join('\n'));
+      await p.keyboard.press('Control+V');
+      await p.locator('#intake-go', { hasText: '입고 완료 (40대)' }).waitFor();
+      await p.waitForFunction(() => !document.querySelector('.it-table').textContent.includes('보는 중이에요'));
+      // 그 번호의 줄이 목록 · 창 · 아래 띠에 안 가리고 보이는지
+      const seen = number => p.locator('.it-table tr', { hasText: number }).evaluate(tr => {
+        const { left, top, bottom } = tr.getBoundingClientRect();
+        return tr.contains(document.elementFromPoint(left + 20, (top + bottom) / 2));
+      });
+      const now = async () => [await p.locator('#intake-status').textContent(), await p.locator('.it-yellow').textContent(), await seen('4100125'), await seen('0410033')].join(' / ');
+      const pasted = await now();
+      check(pasted === '40대를 읽었어요 · 노란 글 2대는 봐 주세요 / 노란 글 2대 보기 / false / false', `마흔 줄을 붙인 뒤: ${pasted}`);
+      const look = p.locator('.it-yellow').getByRole('button', { name: '보기' });
+      await look.click();
+      check(await seen('4100125'), '[보기]를 눌렀는데 취소라고 적힌 줄이 안 보여요');
+      await look.click();
+      check(await seen('0410033'), '[보기]를 두 번 눌렀는데 앞의 0을 채운 줄이 안 보여요');
+      await p.keyboard.press('Control+Enter');
+      await p.getByRole('button', { name: '빼고 넣기', exact: true }).waitFor({ timeout: 5_000 });
+      await p.getByRole('button', { name: '같이 넣기', exact: true }).waitFor({ timeout: 5_000 });
+      const asks = await p.locator('#intake-status').textContent();
+      check(asks === '아직 안 넣었어요. 취소 · 반품 같은 말이 있는 폰이 1대 있어요. 같이 넣을까요?' && await seen('4100125') && sends === 0, `넣기 전에 묻는 말이 '${asks}'이고 등록이 ${sends}번 갔어요`);
+      await p.getByRole('button', { name: '비우기', exact: true }).click();
+      await p.waitForFunction(() => !document.querySelector('.it-table .number'));
+      check(await p.locator('.it-yellow').isHidden() && sends === 0, `목록을 비웠는데 노란 글을 세고 있거나 등록이 ${sends}번 갔어요`);
+      p.off('request', countSends);
+      await sa.context.clearPermissions();
+      await p.setViewportSize({ width: 1280, height: 800 });
     }
     await closeChecked(sa.context, sa.page, '관리 값 관리자');
 

@@ -68,7 +68,7 @@ test('Worker는 처음 쓸 때 하나만 뜨고, 준비된 뒤에 한 장씩 보
   assert.equal(got.done, false);
   w.answer({ codes: [] });
   await flush();
-  assert.deepEqual(got.value, { photos: [code('A'), []], failed: [{ name: 'b.jpg', why: '못 읽는 까닭' }], unsure: [] });
+  assert.deepEqual(got.value, { photos: [code('A'), []], names: ['a.jpg', 'c.jpg'], failed: [{ name: 'b.jpg', why: '못 읽는 까닭' }], unsure: [] });
   assert.deepEqual(steps, [[0, 3], [1, 3], [2, 3], [3, 3]]);
   // 다시 불러도 같은 Worker를 써요.
   const again = watch(readPhotos([photo()]));
@@ -76,7 +76,7 @@ test('Worker는 처음 쓸 때 하나만 뜨고, 준비된 뒤에 한 장씩 보
   assert.equal(made.length, 1);
   w.answer({ codes: code('B') });
   await flush();
-  assert.deepEqual(again.value, { photos: [code('B')], failed: [], unsure: [] });
+  assert.deepEqual(again.value, { photos: [code('B')], names: ['a.jpg'], failed: [], unsure: [] });
 });
 
 test('또렷하지 않아 뺀 바코드가 있는 사진은 이름과 개수를 알려요. 바코드가 하나도 안 남은 사진도요', async () => {
@@ -92,6 +92,7 @@ test('또렷하지 않아 뺀 바코드가 있는 사진은 이름과 개수를 
   await flush();
   assert.deepEqual(got.value, {
     photos: [code('A'), code('B'), []],
+    names: ['a.jpg', 'b.jpg', '4번째 사진'],
     failed: [{ name: '2번째 사진', why: '못 읽는 까닭' }],
     unsure: [{ name: 'b.jpg', count: 1 }, { name: '4번째 사진', count: 3 }],
   });
@@ -112,8 +113,8 @@ test('두 번 겹쳐 불러도 결과와 진행이 안 섞여요', async () => {
   }
   await flush();
   assert.equal(made.length, 1);
-  assert.deepEqual(one.value, { photos: [code('1a'), code('1b')], failed: [], unsure: [] });
-  assert.deepEqual(two.value, { photos: [code('2a')], failed: [], unsure: [] });
+  assert.deepEqual(one.value, { photos: [code('1a'), code('1b')], names: ['1a', '1b'], failed: [], unsure: [] });
+  assert.deepEqual(two.value, { photos: [code('2a')], names: ['2a'], failed: [], unsure: [] });
   assert.deepEqual(steps, { one: [[0, 2], [1, 2], [2, 2]], two: [[0, 1], [1, 1]] });
 });
 
@@ -212,7 +213,7 @@ test('엔진을 못 받으면(파일 없음 · 서버 꺼짐 · 답 없음) 기�
     await flush();
     made[1].answer({ codes: code('D') });
     await flush();
-    assert.deepEqual(again.value, { photos: [code('D')], failed: [], unsure: [] });
+    assert.deepEqual(again.value, { photos: [code('D')], names: ['4'], failed: [], unsure: [] });
   }
 });
 
@@ -275,7 +276,7 @@ test('쉬는 동안 Worker가 죽어도 다음에 새로 띄워요', async () =>
 
 test('빈 목록이면 Worker를 안 띄우고 바로 끝나요', async () => {
   const readPhotos = await fresh();
-  for (const none of [[], null, undefined]) assert.deepEqual(await readPhotos(none), { photos: [], failed: [], unsure: [] });
+  for (const none of [[], null, undefined]) assert.deepEqual(await readPhotos(none), { photos: [], names: [], failed: [], unsure: [] });
   assert.equal(made.length, 0);
 });
 
@@ -305,7 +306,7 @@ test('진행 표시가 오류를 내도 읽기는 끝까지 가고, 오류는 �
   made[0].answer({ codes: code('A') });
   await flush();
   seen.mock.restore();
-  assert.deepEqual(got.value, { photos: [code('A')], failed: [], unsure: [] });
+  assert.deepEqual(got.value, { photos: [code('A')], names: ['a.jpg'], failed: [], unsure: [] });
   assert.equal(seen.mock.callCount(), 2);
 });
 
@@ -335,7 +336,7 @@ test('그만두면 기다리던 사진은 줄에서 빠지고 읽던 사진도 �
   made[0].say({ id: made[0].got.at(-1).id, codes: code('늦은 답') });
   made[1].answer({ codes: code('N') });
   await flush();
-  assert.deepEqual(next.value, { photos: [code('N')], failed: [], unsure: [] });
+  assert.deepEqual(next.value, { photos: [code('N')], names: ['new.jpg'], failed: [], unsure: [] });
 });
 
 test('그만두어도 다른 데서 부른 사진은 그대로 읽어요', async () => {
@@ -360,7 +361,7 @@ test('그만두어도 다른 데서 부른 사진은 그대로 읽어요', async
   assert.deepEqual(made[1].got.map(m => m.file.name), ['3a']);
   made[1].answer({ codes: code('3a') });
   await flush();
-  assert.deepEqual(three.value, { photos: [code('3a')], failed: [], unsure: [] });
+  assert.deepEqual(three.value, { photos: [code('3a')], names: ['3a'], failed: [], unsure: [] });
 });
 
 test('엔진을 받는 동안 그만두면 기다리지 않고 끝나고, 받던 엔진은 다음 사진이 써요', async () => {
@@ -398,5 +399,5 @@ test('처음부터 그만둔 것이면 아무것도 안 읽고, 다 읽은 뒤�
   quit.abort();
   await flush();
   assert.equal(made[0].off, false);
-  assert.deepEqual(got.value, { photos: [code('3')], failed: [], unsure: [] });
+  assert.deepEqual(got.value, { photos: [code('3')], names: ['3'], failed: [], unsure: [] });
 });

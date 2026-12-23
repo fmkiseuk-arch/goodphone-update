@@ -891,7 +891,8 @@ test('paste: 카톡 대화를 붙이면 보낸 사람 이름의 거래처와 택
       assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: 시험도매', name);
       // 이어서 다른 거래처의 대화를 붙이면 그 폰만 그 거래처예요
       await page.paste(says('가상거래처', `UIP17PR-256 실버 ${APPLE2} KT`));
-      assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: 가상거래처', name);
+      // 그 거래처의 기본은 SKT인데 글은 KT라 노란 글이 붙어요
+      assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: 가상거래처 · 노란 글 1대는 봐 주세요', name);
       await page.click(page.go());
       assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.tracking_no, c.body.units.map(u => u.number)]), [[2, '12345678901', [APPLE1]], [1, null, [APPLE2]]], name);
     });
@@ -902,7 +903,7 @@ test('paste: 두 거래처가 보낸 대화는 줄마다 자기 거래처예요.
   await withPage(server({ see: byName }), async page => {
     const lines = [['시험도매 김가상', APPLE1], ['가상거래처', APPLE2], ['이가상', APPLE3]].map(([who, number]) => TALKS.PC(who, `UIP17PR-256 실버 ${number} KT`));
     await page.paste(lines.join('\n'));
-    assert.deepEqual([page.status(), page.$('#intake-supplier').value], ['3대를 읽었어요 · 카톡 보낸 사람: 시험도매, 가상거래처', 'mixed']);
+    assert.deepEqual([page.status(), page.$('#intake-supplier').value], ['3대를 읽었어요 · 카톡 보낸 사람: 시험도매, 가상거래처 · 노란 글 1대는 봐 주세요', 'mixed']);
     assert.equal(page.text('.it-parts'), '묶음 3개로 들어가요: 시험도매 1대 / 가상거래처 1대 / 거래처 없음 1대');
     await page.click(page.go());
     assert.deepEqual([page.posts('/intake').length, page.status()], [0, '거래처를 골라 주세요']);
@@ -1071,7 +1072,7 @@ test('paste: 500대가 넘으면 나눠 묻고 나눠 넣고, 1000대가 넘어 
     await page.paste(lines.join('\n'));
     assert.equal(page.numbers().length, 1000);
     assert.deepEqual(page.posts('/intake/read').map(c => c.body.rows.length), [500, 500]);
-    assert.equal(page.status(), '1000대를 읽었어요 · 붙인 글의 뒤 3대는 안 들어갔어요');
+    assert.equal(page.status(), '1000대를 읽었어요 · 붙인 글의 뒤 3대는 안 들어갔어요 · 노란 글 10대는 봐 주세요');
     const said = /한 번에 1000대까지라 붙인 글의 뒤 3대는 안 들어갔어요. 이것을 넣은 다음에 3000999 다음 줄부터 골라서 붙여 주세요/;
     assert.match(page.text('#intake-bad'), said);
     await page.choose(page.$('#intake-supplier'), '1');
@@ -1162,7 +1163,7 @@ test('paste: 직원은 오늘 근무 매장이 글로 보이고, 글에 적힌 �
     await page.paste(COST_SHEET);
     assert.match(page.text('#intake-bad'), /글에 적힌 매장: 가상2호점/);
     // 입고가 칸을 뺀 것은 말해 주되, 값은 안 보여요
-    assert.equal(page.status(), '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요 · 앞에 넣은 1대도 가상거래처 것으로 넣어요');
+    assert.equal(page.status(), '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요 · 앞에 넣은 1대도 가상거래처 것으로 넣어요 · 노란 글 1대는 봐 주세요');
     assert.doesNotMatch(page.body.textContent, /1,550,000|1550000/, '직원 화면에 입고가가 보여요');
     // 글에 적힌 매장으로 바꾸면 그 말도 없어져요
     await page.click(page.button('매장이 달라요'));
@@ -3243,6 +3244,99 @@ test('head: 지난번 거래처로 보이던 채로 찍은 뒤 거래처를 바�
   }, { stores });
 });
 
+/** 지난번 거래처가 맞는지 묻는 노란 줄. 안 보이면 ''. */
+const guessLine = page => { const el = page.$('.it-guess'); return el && !el.hiddenUp() ? el.textContent : ''; };
+
+test('head: 글에서 거래처를 못 찾아 지난번 거래처로 넣으면 그렇다고 말하고 물어요. [맞아요]를 누르거나 거래처를 고르면 그 목록을 넣을 때까지 다시 안 물어요', async () => {
+  const asked = '지난번 거래처예요. 맞나요? 맞아요';
+  const answers = [
+    async page => { await page.click(page.button('맞아요')); assert.equal(page.active(), page.box()); },
+    page => page.choose(page.$('#intake-supplier'), '1'),
+  ];
+  for (const [i, answer] of answers.entries()) {
+    await withPage(server({ see: byName }), async page => {
+      assert.equal(guessLine(page), '', '넣을 폰이 없는데 물어요');
+      // 새가게는 목록에 없는 이름이라 읽개가 못 알아봐요
+      await page.paste(`새가게 출고\nUIP17PR-256 실버 ${APPLE1}`);
+      assert.deepEqual([page.status(), guessLine(page)], ['1대를 읽었어요 · 거래처는 지난번 것이에요: 시험도매', asked]);
+      await answer(page);
+      assert.equal(guessLine(page), '');
+      await page.paste(`UIP17PR-256 실버 ${APPLE2}`);
+      assert.deepEqual([page.status(), guessLine(page)], ['1대를 읽었어요', '']);
+      page.scan(APPLE3);
+      await page.settle();
+      assert.equal(guessLine(page), '');
+      await page.click(page.go());
+      assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.units.length]), [[i ? 1 : 2, 3]]);
+      // 다 넣었어요: 다음 목록에서는 다시 물어요
+      assert.equal(guessLine(page), '');
+      await page.paste('UIP17PR-256 실버 GPTEST0009');
+      assert.deepEqual([page.status(), guessLine(page)], [`1대를 읽었어요 · 거래처는 지난번 것이에요: ${i ? '가상거래처' : '시험도매'}`, asked]);
+    }, { stores: lastTime() });
+  }
+});
+
+test('head: 글에 거래처가 적혀 있으면 지난번 거래처를 안 물어요. 둘이라 못 정한 폰은 지난번 것으로 넣는다고 말하고, 아는 만큼 까닭도 말해요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`가상거래처\nUIP17PR-256 실버 ${APPLE1}`);
+    assert.deepEqual([page.status(), guessLine(page)], ['1대를 읽었어요', '']);
+  }, { stores: lastTime() });
+  // 한 줄에 둘이면 읽개가 어느 것인지 몰라서 비워 둬요
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`가상거래처 시험도매\nUIP17PR-256 실버 ${APPLE1}`);
+    assert.deepEqual([page.status(), guessLine(page)], ['1대를 읽었어요 · 거래처는 지난번 것이에요: 시험도매', '지난번 거래처예요. 맞나요? 맞아요']);
+    await page.click(page.button('맞아요'));
+    assert.equal(guessLine(page), '');
+  }, { stores: lastTime() });
+  // 줄마다 적혀 있으면 안 적힌 폰만 지난번 것이에요. 위 칸은 '여러 거래처'라 이름까지 말해요
+  const lists = { ...LISTS, suppliers: [...LISTS.suppliers, { supplier_id: 3, name: '마루시험', default_carrier: null }] };
+  await withPage(server({ see: byName, lists }), async page => {
+    await page.paste(`가상거래처 UIP17PR-256 실버 ${APPLE1}\n마루시험 UIP17PR-256 실버 ${APPLE2}`);
+    assert.deepEqual([page.status(), guessLine(page)], ['2대를 읽었어요 · 노란 글 1대는 봐 주세요', '']);
+    await page.paste(`가상거래처 UIP17PR-256 실버 GPTEST0003\n마루시험 UIP17PR-256 실버 GPTEST0004\nUIP17PR-256 실버 ${APPLE3}`);
+    assert.deepEqual([page.status(), guessLine(page)], ['3대를 읽었어요 · 1대의 거래처는 지난번 것이에요: 시험도매 · 글에 거래처가 둘 있어요: 가상거래처 · 마루시험 · 노란 글 2대는 봐 주세요', '1대는 지난번 거래처(시험도매)예요. 맞나요? 맞아요']);
+    await page.click(page.button('맞아요'));
+    assert.deepEqual([guessLine(page), page.rows().map(r => r.tr.querySelector('.it-own-supplier').value)], ['', ['1', '3', '1', '3', '2']]);
+  }, { stores: lastTime() });
+  // 아니라서 거래처를 고르면 물은 폰에만 들어가요. 고르기 칸을 지나가며 고쳐 골라도 그래요
+  await withPage(server({ see: byName, lists }), async page => {
+    await page.paste(`가상거래처 UIP17PR-256 실버 ${APPLE1}\n마루시험 UIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 ${APPLE3}`);
+    const at = () => page.rows().map(r => r.tr.querySelector('.it-own-supplier').value);
+    assert.deepEqual([at(), guessLine(page)], [['1', '3', '2'], '1대는 지난번 거래처(시험도매)예요. 맞나요? 맞아요']);
+    for (const id of ['1', '2', '3']) {
+      await page.choose(page.$('#intake-supplier'), id);
+      assert.deepEqual([at(), guessLine(page)], [['1', '3', id], '']);
+    }
+    assert.equal(page.status(), '비어 있거나 짐작했던 1대만 마루시험(으)로 넣었어요. 정해져 있던 1대는 그대로예요');
+    assert.equal(page.$('#intake-supplier').value, '3');
+    page.box().focus();
+    assert.equal(page.$('#intake-supplier').value, 'mixed');
+    await page.click(page.button('모두 바꾸기'));
+    assert.deepEqual([page.status(), page.$('#intake-supplier').value], ['목록의 1대도 마루시험(으)로 바꿨어요', '3']);
+  }, { stores: lastTime() });
+});
+
+test('head: 찍개로 이어 찍는 사람에게는 지난번 거래처라는 노란 줄 하나뿐이고, 한 대마다 말하지 않아요. 사진으로 넣어도 그래요', async () => {
+  const rows = [{ brand: 'samsung', number: '7654321', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows, skipped: { imei: 0, other: 0 } } }) }), async page => {
+    const said = [];
+    for (const number of [APPLE1, APPLE2, APPLE3]) {
+      page.scan(number);
+      await page.settle();
+      said.push(page.status());
+      assert.equal(guessLine(page), '지난번 거래처예요. 맞나요? 맞아요');
+    }
+    assert.deepEqual(said, [`${APPLE1} 넣었어요 · 모두 1대`, `${APPLE2} 넣었어요 · 모두 2대`, `${APPLE3} 넣었어요 · 모두 3대`]);
+    page.typeIn('1234567');
+    await page.settle();
+    reader.read = async () => ({ photos: [[{ raw: '7654321', format: 'CODE_128', bbox: [0, 0, 10, 10] }]], failed: [] });
+    await page.paste('', page.box(), [{ name: 'a.png', type: 'image/png' }]);
+    assert.deepEqual([page.status(), page.$$('.it-guess').length, guessLine(page)], ['1대를 읽었어요', 1, '지난번 거래처예요. 맞나요? 맞아요']);
+    await page.click(page.button('비우기'));
+    assert.equal(guessLine(page), '');
+  }, { stores: lastTime() });
+});
+
 /** 가상거래처는 늘 LG U+였고 시험도매는 아직 몰라요. 아이폰 실버는 늘 KT, 오렌지는 늘 LG U+였고, 갤럭시는 아직 몰라요. */
 const USUAL_LISTS = { ...LISTS, suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+' }, { supplier_id: 2, name: '시험도매', default_carrier: null, default_auto: false, usual_carrier: null }] };
 const U = { silver: { ...M.silver, usual_carrier: 'KT' }, orange: { ...M.orange, usual_carrier: 'LG U+' }, s26: { ...M.s26, usual_carrier: null } };
@@ -3839,6 +3933,153 @@ test('bar: 못 읽은 줄이 있으면 늘 보이는 아래 줄에서도 알려 
   });
 });
 
+/** 마흔 줄: 스물다섯째 줄(4100125)에는 '취소'가 있고, 서른셋째 줄은 앞의 0이 빠져서 채워요(0410033). */
+const FORTY = `가상거래처\n${Array.from({ length: 40 }, (_, i) => `SM-S942N 블랙 ${i === 32 ? '410033' : 4100101 + i}${i === 24 ? ' 취소' : ''}`).join('\n')}`;
+/** 아래 줄의 노란 글 대수. 안 보이면 ''. */
+const yellow = page => { const el = page.$('.it-yellow'); return el && !el.hiddenUp() ? el.textContent : ''; };
+const flashed = page => page.rows().filter(r => r.tr.classList.contains('flash')).map(r => r.number);
+
+test('bar: 화면 밖의 노란 글도 붙인 뒤의 말과 아래 줄에서 세고, [보기]를 누를 때마다 다음 줄로 가요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const visible = screen(page, 768);
+    await page.paste(FORTY);
+    assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요 · 노란 글 2대는 봐 주세요', '노란 글 2대 보기']);
+    assert.ok(!visible('4100125'));
+    for (const number of ['4100125', '0410033', '4100125']) {
+      await page.click(page.button('보기'));
+      assert.deepEqual([visible(number), flashed(page)], [true, [number]]);
+      await page.ring(3000);
+    }
+    assert.equal(page.active(), page.button('보기'));
+    // 뺀 줄은 안 세고, 그다음 줄로 이어져요. 다 봤으면 없어져요
+    const drop = number => page.click(page.rows().find(r => r.number === number).tr.querySelector('.it-del'));
+    await drop('4100125');
+    assert.equal(yellow(page), '노란 글 1대 보기');
+    await page.click(page.button('보기'));
+    assert.deepEqual(flashed(page), ['0410033']);
+    await drop('0410033');
+    assert.equal(yellow(page), '');
+    // 폰이 없는 글을 붙였을 때는 앞의 노란 글을 또 말하지 않아요
+    await page.click(page.button('되돌리기'));
+    await page.paste('안녕하세요');
+    assert.deepEqual([page.status(), yellow(page)], ['붙인 글에 폰 번호가 없어요', '노란 글 1대 보기']);
+  });
+});
+
+test('bar: [골라 주세요]가 길어 목록이 아래 띠 밑에 있어도 [보기]는 그 줄을 보여요. 그 뒤에 찍은 것은 큰 칸으로 가요', async () => {
+  await withPage(server({ see: () => ({ candidates: [M.s26] }) }), async page => {
+    const visible = screen(page, 625);
+    await page.paste('가상거래처\n퀀텀1 블랙 1000001\n퀀텀2 블랙 1000002 취소\n퀀텀3 블랙 1000003');
+    const { tr } = page.rows()[1];
+    assert.deepEqual([visible('1000002'), tr.scrolled], [false, 0]);
+    await page.click(page.button('보기'));
+    assert.deepEqual([tr.scrolled, flashed(page)], [1, ['1000002']], '창을 굴려야 보이는데 안 굴렸어요');
+    // 보이는 줄이면 창은 그대로예요
+    while (page.$$('.it-group').length) await page.click(page.$('.it-group').querySelector('.it-cand'));
+    assert.ok(visible('1000002'));
+    await page.click(page.button('보기'));
+    assert.equal(tr.scrolled, 1);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.equal(page.numbers().at(-1), APPLE1);
+  });
+});
+
+test('bar: 서버의 답이 와서 노란 글이 늘거나 줄면 붙인 뒤의 말도 같이 바뀌어요. 그사이 다른 말을 했으면 그 말에는 안 붙어요', async () => {
+  const out = r => ({ ...byName(r), message: '예전에 나감: 12/4 판매', verdict: 'out_before' });
+  const see = r => ({ 4100125: () => ({ verdict: 'blocked', message: '창동 재고에 이미 있어요' }), 4100101: out, 4100102: out }[r.number] || byName)(r);
+  const no = '4100125은(는) 못 넣어요: 창동 재고에 이미 있어요';
+  for (const [scan, said] of [[null, `40대를 읽었어요 · ${no} · 노란 글 3대는 봐 주세요`], [APPLE1, `${APPLE1} 넣었어요 · 모두 41대 · ${no}`]]) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1, see) }), async page => {
+      await page.paste(FORTY);
+      assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요 · 노란 글 2대는 봐 주세요', '노란 글 2대 보기']);
+      if (scan) page.scan(scan);
+      h1.go();
+      await page.settle();
+      assert.deepEqual([page.status(), yellow(page)], [said, '노란 글 3대 보기']);
+    });
+  }
+});
+
+test('send: 취소 · 반품 같은 말이 있는 폰은 [입고 완료]에서 한 번만 물어요. 빼고 넣으면 뺀 번호가 결과에 남아요', async () => {
+  const ask = n => `아직 안 넣었어요. 취소 · 반품 같은 말이 있는 폰이 ${n}대 있어요. 같이 넣을까요?`;
+  const sent = page => page.posts('/intake').map(c => c.body.units.map(u => u.number));
+  await withPage(server({ see: byName }), async page => {
+    const visible = screen(page, 768);
+    await page.paste(FORTY);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    // 앞의 0을 채운 줄은 안 물어요. 어느 폰인지 보여 줘요
+    assert.deepEqual([page.status(), sent(page), visible('4100125'), flashed(page), page.active() === page.box()], [ask(1), [], true, ['4100125'], true]);
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual([sent(page).map(x => [x.length, x.includes('4100125')]), page.numbers(), page.status()], [[[39, false]], [], '39대를 넣었어요']);
+    assert.match(page.text('#intake-result'), /뺀 번호 1대: 4100125 — \[빼고 넣기\]로 뺐어요 ?$/);
+    // 다음 것의 결과에는 앞에서 뺀 번호가 없어요
+    await page.paste(TWO);
+    await page.click(page.go());
+    assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
+  });
+  // [같이 넣기]도, 또 누른 [입고 완료]도 모두 넣어요. 그 말은 비고로 안 가요
+  for (const answer of [page => page.button('같이 넣기'), page => page.go()]) {
+    await withPage(server({ see: byName }), async page => {
+      await page.paste(FORTY);
+      await page.click(page.go());
+      assert.deepEqual([page.status(), sent(page)], [ask(1), []]);
+      await page.click(answer(page));
+      assert.deepEqual([sent(page)[0].length, page.posts('/intake')[0].body.units.some(u => u.note)], [40, false]);
+      assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
+    });
+  }
+  // 번호를 보는 중이어도 바로 묻고, 답한 뒤에는 다 보면 이어서 넣어요
+  const h1 = hold();
+  await withPage(server({ 'POST /intake/read': slowRead(h1) }), async page => {
+    await page.paste(FORTY);
+    await page.click(page.go());
+    assert.equal(page.status(), ask(1));
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual([page.status(), page.numbers().length], ['번호를 보고 있어요. 다 보면 이어서 넣을게요', 39]);
+    h1.go();
+    await page.settle();
+    assert.deepEqual([sent(page).map(x => x.length), page.status()], [[39], '39대를 넣었어요']);
+    assert.match(page.text('#intake-result'), /뺀 번호 1대: 4100125/);
+  });
+  // 기다리는 사이 그만두고 그 번호를 다시 붙여 넣었으면 뺀 번호가 아니에요
+  const h2 = hold();
+  await withPage(server({ 'POST /intake/read': slowRead(h2) }), async page => {
+    await page.paste(FORTY);
+    await page.click(page.go());
+    await page.click(page.button('빼고 넣기'));
+    await page.click(page.button('그만두기'));
+    await page.paste('SM-S942N 블랙 4100125');
+    h2.go();
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual([sent(page).map(x => [x.length, x.at(-1)]), page.status()], [[[40, '4100125']], '40대를 넣었어요']);
+    assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
+  });
+});
+
+test('send: 물을 폰뿐이면 [빼고 넣기]는 빼기만 하고 되돌릴 수 있어요. 다른 까닭의 폰이면 취소 · 반품 같은 말이 있다고 단정하지 않아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste('가상거래처\nSM-S942N 블랙 4100101 취소\nSM-S942N 블랙 4100102 반품');
+    await page.click(page.go());
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual([page.posts('/intake').length, page.numbers(), page.status()], [0, [], '2대를 뺐어요. 이제 넣을 폰이 없어요']);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), ['4100101', '4100102']);
+    // 도로 넣은 것이라 다시 안 물어요
+    await page.click(page.go());
+    assert.equal(page.posts('/intake')[0].body.units.length, 2);
+    assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
+  });
+  await withPage(server({ see: byName }), async page => {
+    await page.paste('가상거래처\nSM-S942N 블랙 4100101\n박스번호 4100102');
+    await page.click(page.go());
+    assert.equal(page.status(), '아직 안 넣었어요. 원래 글을 한 번 더 봐야 할 폰이 1대 있어요. 같이 넣을까요?');
+  });
+});
+
 test('send: 막힌 번호는 빼고 보내고, 다 들어가면 목록에서도 치우고 알려요', async () => {
   const see = r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
   await withPage(server({ see }), async page => {
@@ -4412,6 +4653,19 @@ test('send: 누른 뒤에 목록이나 위 칸을 바꿨으면 이어서 넣지 
   }
 });
 
+test('send: 누른 뒤에 지난번 거래처가 [맞아요]라고 답한 것은 바꾼 것이 아니라서, 다 보면 이어서 넣어요', async () => {
+  const h1 = hold();
+  await withPage(server({ 'POST /intake/read': slowRead(h1) }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} SKT`);
+    await page.click(page.go());
+    await page.click(page.button('맞아요'));
+    assert.equal(page.posts('/intake').length, 0);
+    h1.go();
+    await page.settle();
+    assert.deepEqual([page.posts('/intake').map(c => c.body.supplier_id), page.status()], [[2], '1대를 넣었어요']);
+  }, { stores: lastTime() });
+});
+
 test('send: 비고처럼 적던 칸에서 Ctrl+Enter를 눌러도 커서가 큰 칸으로 와서, 다음에 붙인 것이 그 칸에 안 들어가요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(TWO);
@@ -4647,11 +4901,64 @@ test('photo: 또렷하지 않아 뺀 바코드가 있으면 어느 사진에서 
     reader.read = async () => ({ photos: [[code('1234567')], []], failed: [], unsure: [{ name: 'a.png', count: 2 }, { name: 'b.png', count: 1 }] });
     await page.paste('', page.box(), [PNG('a.png'), PNG('b.png')]);
     assert.deepEqual(page.numbers(), ['1234567']);
-    assert.match(page.text('#intake-bad'), /a\.png: 바코드 2개는 또렷하지 않아서 뺐어요\. 조금 떨어져서 곧게 다시 찍어 주세요/);
+    assert.match(page.text('#intake-bad'), /a\.png: 바코드 2개는 또렷하지 않아서 뺐어요\. 곧게, 조금 더 가까이서 흔들리지 않게 다시 찍어 주세요/);
     assert.match(page.text('#intake-bad'), /b\.png: 바코드 1개는 또렷하지 않아서 뺐어요/);
     // 되돌리면 같이 없어져요
     await page.click(page.button('되돌리기'));
     assert.doesNotMatch(page.text('#intake-bad') ?? '', /또렷하지/);
+  });
+});
+
+test('photo: 여러 장 가운데 폰 번호가 없는 사진이 있거나, 번호를 못 읽은 상자가 있는 것 같으면 말없이 지나가지 않아요', async () => {
+  const unit = number => ({ brand: 'samsung', number, raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false });
+  const answers = [];
+  const asked = [];
+  await withPage(server({ see: byName, 'POST /intake/photo': body => { asked.push(body.photos.map(p => p.map(c => c.raw))); return answers.shift(); } }), async page => {
+    const shoot = async (files, got, rows, skipped, boxes) => {
+      reader.read = async () => got;
+      answers.push({ status: 200, data: { rows: rows.map(unit), skipped: { imei: 0, other: 1, photos: 0, boxes: 0, ...skipped }, boxes } });
+      await page.paste('', page.box(), files.map(PNG));
+      return page.status();
+    };
+    const two = { photos: [[code('1234567')], [code(EAN)]], names: ['a.png', 'b.png'], failed: [], unsure: [] };
+    assert.equal(await shoot(['a.png', 'b.png'], two, ['1234567'], { photos: 1 }, [0, null]), '1대를 읽었어요 · 사진 1장에서는 폰 번호를 못 읽었어요');
+    // 어느 사진을 다시 찍을지 이름과 까닭도 있어요
+    const why = '바코드는 읽었는데 폰 번호가 없어요. 일련번호(S/N) 바코드가 보이게 찍어 주세요';
+    assert.match(page.text('#intake-bad'), /확인해 주세요/);
+    const lines = () => page.$('#intake-bad').querySelectorAll('li').map(li => li.querySelector('span').textContent);
+    assert.deepEqual(lines(), [`b.png: ${why}`]);
+    await page.click(page.button('지우기'));
+    // 또렷하지 않은 바코드가 있어 이미 다시 찍어 달라고 한 사진은 두 번 말하지 않아요
+    const blurry = { photos: [[code('1234567')], [code(EAN)], []], names: ['a.png', 'b.png', 'c.png'], failed: [], unsure: [{ name: 'b.png', count: 1 }, { name: 'c.png', count: 2 }] };
+    assert.equal(await shoot(['a.png', 'b.png', 'c.png'], blurry, ['1234567'], { photos: 1 }, [0, null]), '이미 목록에 있어요 · 사진 2장에서는 폰 번호를 못 읽었어요');
+    assert.deepEqual(lines(), [1, 2].map(n => `${'abc'[n]}.png: 바코드 ${n}개는 또렷하지 않아서 뺐어요. 곧게, 조금 더 가까이서 흔들리지 않게 다시 찍어 주세요`));
+    await page.click(page.button('모두 지우기'));
+    // 그런 사진뿐이면 지금처럼 어떻게 찍을지만 말해요: 어느 사진인지 말할 것이 없어요
+    const one = { photos: [[code(EAN)]], names: ['b.png'], failed: [], unsure: [] };
+    assert.equal(await shoot(['b.png'], one, [], { photos: 1 }, [null]), why);
+    assert.equal(await shoot(['b.png', 'c.png'], { ...two, photos: [[code(EAN)], []] }, [], { photos: 1 }, [null]), why);
+    assert.equal(page.$('#intake-bad').hidden, true);
+    // 상품 바코드가 번호보다 많은 사진은 이름도 말해요. 못 연 사진이 끼어도 이름이 안 밀려요
+    const said = n => `상품 바코드가 폰 번호보다 ${n}개 많아요. 번호를 못 읽은 상자가 있으면 그 상자만 따로 찍어 주세요`;
+    const four = { photos: [[code('2222222')], [], [code('3333333'), code(EAN)], [code('4444444'), code(EAN)]], names: ['c.png', 'd.png', 'f.png', 'g.png'], failed: [{ name: 'e.png', why: '20초를 넘어 그만뒀어요' }], unsure: [] };
+    assert.equal(await shoot(['c.png', 'd.png', 'e.png', 'f.png', 'g.png'], four, ['2222222', '3333333', '4444444'], { boxes: 3 }, [0, 1, 2]),
+      `3대를 읽었어요 · 못 읽은 사진 1장은 아래에 있어요 · 사진 1장에서는 폰 번호를 못 읽었어요 · ${said(3)}`);
+    assert.deepEqual(asked.at(-1), [['2222222'], ['3333333', EAN], ['4444444', EAN]]);
+    const tips = page.text('#intake-bad');
+    for (const tip of [`f.png: ${said(1)}`, `g.png: ${said(2)}`, 'd.png: 바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요']) assert.ok(tips.includes(tip), tips);
+    assert.doesNotMatch(tips, /[cde]\.png: 상품|[cefg]\.png: 바코드/);
+    // 되돌리면 같이 없어져요
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [['1234567'], true]);
+    // 서버가 못 봐서 다시 물을 때도 어느 사진인지 알아요
+    const last = { photos: [[code('5555555'), code(EAN)]], names: ['h.png'], failed: [], unsure: [] };
+    reader.read = async () => last;
+    answers.push(null, { status: 200, data: { rows: [unit('5555555')], skipped: { imei: 0, other: 1, photos: 0, boxes: 1 }, boxes: [1] } });
+    await page.paste('', page.box(), [PNG('h.png')]);
+    assert.match(page.text('#intake-bad'), /사진 1장의 번호를 아직 못 알아봤어요/);
+    await page.click(page.button('다시'));
+    assert.equal(page.status(), `1대를 읽었어요 · ${said(1)}`);
+    assert.ok(page.text('#intake-bad').includes(`h.png: ${said(1)}`));
   });
 });
 

@@ -2687,6 +2687,9 @@ fn guides_teach_box_photos() {
     assert!(pc_has("`사진 ${none}장에서는 폰 번호를 못 읽었어요`"));
     let missed = line_in(photo, &format!("'{none}'"));
     m.want("못 읽은 사진", missed, &["상자 수와 같은지", "'사진 n장에서는 폰 번호를 못 읽었어요'", "다시 찍거나", "번호를 큰 칸에"]);
+    // 번호가 가려진 상자: 상품 바코드가 폰 번호보다 많으면 그 사진과 함께 말해요(18-2 E2E).
+    assert!(pc_has("`상품 바코드가 폰 번호보다 ${n}개 많아요. 번호를 못 읽은 상자가 있으면 그 상자만 따로 찍어 주세요`"));
+    m.want("번호가 가려진 상자", line_in(photo, "'상품 바코드가 폰 번호보다 1개 많아요'"), &["가려진 상자가 있는지", "그 상자만 따로 찍어요", "[확인해 주세요]"]);
     assert!(pc_has("아이폰 사진 파일(HEIC)은 이 브라우저가 못 열어요. 카톡으로 받은 사진이나 화면을 캡처한 사진을 넣어 주세요"));
     assert!(pc_has("L.addTip(S.list, '사진 파일이 아니에요', name)") && pc_has("L.addTip(S.list, f.why, f.name)") && pc_has("`사진 파일만 넣을 수 있어요: ${"));
     m.want("못 여는 파일", line_in(photo, "HEIC"), &["PDF", "동영상", "파일 이름과 까닭이 화면에", "화면을 캡처한 사진"]);
@@ -2723,6 +2726,9 @@ fn guides_say_what_fills_itself() {
     m.want("카톡 금액", line_in(auto, "**카톡 글의 금액은"), &["번호와 한 줄에", "'입고가'라고 적은 것만", "안 넣은 것은", "[확인 대기]", "입고가 칸에 적거나", "시트를 붙여요"]);
     assert!(code_has("pc/batches.rs", "(Some(\"release_price\"), Some(price)) = (rule.as_deref(), price)") && pc_has("'입고가 정하는 법'"));
     assert!(pc_has("const RULE_TEXT = { release_price: '출고가', ") && pc_has("return `확인하면 ${fmtWon(price)}`;"));
+    // 글에 거래처가 없어 지난번 것으로 들어갈 때는 거래처 칸 밑에서 물어요. 막지는 않아요(사람이 볼 것만 말해요).
+    assert!(pc_has("'지난번 거래처예요. 맞나요?'") && pc_has("button('맞아요'") && pc_has("거래처는 지난번 것이에요: ${last}`"));
+    m.want("지난번 거래처", line_in(pc_intake(&two), "'지난번 거래처예요. 맞나요?'"), &["거래처 칸 밑에", "**[맞아요]**", "거래처를 골라요", "그대로 [입고 완료]를 눌러도"]);
     m.want("빈 입고가", line_in(auto, "'확인하면 ○○원'"), &["비워 두고 [확인]하면", "'입고가 정하는 법'이 '출고가'인 거래처", "[원가 대기]에도 안 나와요"]);
 
     // 모델은 한 번만: 개통실 · 관리자가 고르면 바로, 직원이 고른 것은 개통실이 [확인]할 때 기억해요. 안 골라도 들어가요.
@@ -2766,6 +2772,10 @@ fn guides_explain_red_and_yellow_notes() {
     let mut m = Missing::default();
     m.want("빨간 글", line_in(notes, "**빨간 글**"), &["빼고 들어가요", "그대로 [입고 완료]를 눌러도 돼요"]);
     m.want("노란 글", line_in(notes, "**노란 글**"), &["맞으면 그대로 둬요"]);
+    // 긴 목록은 노란 글이 화면 밖에 있어서 아래 줄이 세어 주고, 안 받을 수 있는 폰은 넣기 전에 한 번 물어요.
+    assert!(pc_has("`노란 글 ${cur.yellows.length}대`") && pc_has("button('보기'") && pc_has("['빼고 넣기'") && pc_has("['같이 넣기'"));
+    m.want("노란 글 세기", line_in(notes, "'노란 글 3대'"), &["화면 밖에", "**[보기]**", "다음 줄로"]);
+    m.want("취소 말", line_in(notes, "**[빼고 넣기]**"), &["취소 · 반품 같은 말", "한 번 물어요", "**[같이 넣기]**"]);
 
     // 서버가 주는 까닭(judge.rs)과 화면의 글(intake-list.js DOUBT_TEXT · notesOf).
     let judge = |w: &str| code_has("intake/judge.rs", w);
@@ -2782,9 +2792,10 @@ fn guides_explain_red_and_yellow_notes() {
     for (what, words) in [
         ("앞의 0이 빠진 것 같아 채웠어요", &["엑셀", "같은지"][..]),
         ("금액일 수도 있어요. 번호가 맞나요?", &["**[빼기]**"]),
-        ("위 줄 모델로 봤어요", &["모델 이름을 눌러"]),
+        ("다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?", &["모델 이름을 눌러", "통신사 칸도"]),
+        ("위 줄의 모델을 못 읽었어요. 모델을 골라 주세요", &["보고 골라요"]),
         ("직접 친 번호예요. 한 번 더 봐 주세요", &["같은지"]),
-        ("입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요", &["**[빼기]**"]),
+        ("원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요", &["**[빼기]**", "비어 있으면 골라요"]),
         ("어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요", &["상자를 보고"]),
     ] {
         assert!(pc_has(&format!("'{what}'")), "{what}");
@@ -3048,7 +3059,7 @@ fn paste_design_follows_the_code() {
     let intake = part_of(&design, "4-1. ");
     assert!(pc_has("button('사진으로 입고', ") && pc_has("button('모델 고정', ") && pc_has("button('비우기', ") && pc_has("button('고치기', "));
     m.want("4-1", intake, &["[사진으로 입고] · [모델 고정] · [비우기]", "[고치기] · [지우기]"]);
-    let ask = "입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요";
+    let ask = "원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요";
     assert!(pc_has(&format!("ask: '{ask}',")) && repo_has("inventory/app/ui/inv/paste-rules.js", &format!("ask: '{ask}',")));
     m.want("4-1", intake, &[&format!("물어볼 것(`ask`) \"{ask}\"")]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("export const MAX_UNITS = LINE_MAX;") && pc_has("export const LINE_MAX = 500;"));

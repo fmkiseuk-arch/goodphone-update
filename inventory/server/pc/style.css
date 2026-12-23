@@ -301,6 +301,8 @@ button.it-unpin { padding: 0 8px; border: none; background: none; color: inherit
 .fields .it-reason { max-width: 620px; }
 .it-reason .ask-choices { margin: 6px 0; }
 .it-note-box { grid-column: span 2; }
+/* 거래처 칸 바로 밑의 노란 줄(지난번 거래처가 맞는지). 글만큼만 넓어요. */
+.fields .it-guess { justify-self: start; margin: 4px 0 0; padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
 .it-next { margin: 6px 0 0; font-size: 14px; }
 
 .it-groups { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--warn-line); border-left-width: 4px; border-radius: 10px; background: #fff; }
@@ -367,6 +369,7 @@ button.link.it-model.need { color: var(--primary); font-weight: 600; }
 .it-result .notice.info { border-left-color: var(--field); background: #fff; color: var(--ink); }
 #intake-go { min-width: 200px; padding: 9px 18px; font-size: 16px; }
 .it-out { color: var(--muted); }
+.it-yellow { padding: 1px 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
 .it-parts { margin: 6px 0 0; font-size: 13px; }
 /* 좁은 화면: 표를 줄마다 상자로 풀어요(번호 · 통신사 · [빼기] / 모델 / 알림). 목록 칸은 안 굴러서, 찍을 때 줄인 높이(showShot)도 안 써요. */
 @container (max-width: 600px) {

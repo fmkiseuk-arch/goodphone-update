@@ -1126,7 +1126,8 @@ fn intake_photo_groups_barcodes_into_phones() {
             v,
             json!({"rows": [{"brand": "apple", "number": "QW3RT5YU8P", "raw": "SQW3RT5YU8P",
                 "format": "CODE_128", "gtin": "0195951419190", "gtin_doubt": false, "code": null,
-                "code_one_colour": false}], "skipped": {"imei": 1, "other": 1}})
+                "code_one_colour": false}],
+                "skipped": {"imei": 1, "other": 1, "photos": 0, "boxes": 0}, "boxes": [0]})
         );
         // 그대로 물어볼 수 있는 모양이에요
         let found = read(&h, v["rows"].as_array().unwrap().clone());
@@ -1155,9 +1156,95 @@ fn intake_photo_groups_barcodes_into_phones() {
     assert_eq!(r["raw"], galaxy_raw("1234567"));
     // 번호가 없는 사진
     let v = ask(&h, json!([[bar(GTIN, "EAN_13", 0.0, 0.0)], []]));
-    assert_eq!(v, json!({"rows": [], "skipped": {"imei": 0, "other": 1}}));
+    assert_eq!(
+        v,
+        json!({"rows": [], "skipped": {"imei": 0, "other": 1, "photos": 1, "boxes": 0}, "boxes": [null, 0]})
+    );
     let v = ask(&h, json!([]));
-    assert_eq!(v, json!({"rows": [], "skipped": {"imei": 0, "other": 0}}));
+    assert_eq!(
+        v,
+        json!({"rows": [], "skipped": {"imei": 0, "other": 0, "photos": 0, "boxes": 0}, "boxes": []})
+    );
+}
+
+#[test]
+fn intake_photo_counts_what_has_no_phone_number() {
+    let ts = TestServer::start();
+    let h = ts.pc_staff("김시험");
+    // (읽은 폰 수, 폰 번호가 없는 사진 수, 번호보다 많은 상품 바코드 수, 그것을 사진마다 나눈 것: 폰 번호가 없는 사진은 null)
+    let ask = |photos: Value| -> (usize, Value, Value, Value) {
+        let v = ok(&h.post("/pc/api/intake/photo", &json!({ "photos": photos })));
+        let skipped = &v["skipped"];
+        (
+            v["rows"].as_array().unwrap().len(),
+            skipped["photos"].clone(),
+            skipped["boxes"].clone(),
+            v["boxes"].clone(),
+        )
+    };
+    const IPHONE: &str = "0194253000006";
+    const IPHONE2: &str = "0195951419190";
+    let [one, mine] = box_label("QW3RT5YU8P", IPHONE, 0.0, 0.0, 0.0);
+    // 번호가 가려진 상자: 상품 바코드와 IMEI만 읽혔어요
+    let covered = |gtin: &str| {
+        let [_, product] = box_label("GPTEST0001", gtin, 0.0, 400.0, 0.0);
+        [product, bar("490154203237518", "CODE_128", 0.0, 460.0)]
+    };
+    // 두 장 가운데 한 장이 그래요
+    assert_eq!(
+        ask(json!([[one, mine], covered(IPHONE)])),
+        (1, json!(1), json!(0), json!([0, null]))
+    );
+    // 한 장에 둘을 찍었고 하나가 그래요. 같은 모델이어도, 다른 모델이어도 자리로 세요
+    for gtin in [IPHONE, IPHONE2] {
+        let [product, imei] = covered(gtin);
+        let photo = json!([one, mine, product, imei]);
+        assert_eq!(
+            ask(json!([photo])),
+            (1, json!(0), json!(1), json!([1])),
+            "{gtin}"
+        );
+        // 기울여 찍어도 그래요
+        let [one, mine] = box_label("QW3RT5YU8P", IPHONE, 0.0, 0.0, 40.0);
+        let [_, product] = box_label("GPTEST0001", gtin, 0.0, 240.0, 40.0);
+        assert_eq!(ask(json!([[one, mine, product]])).2, json!(1), "{gtin}");
+    }
+    // 어느 사진인지도 알려 줘요. 폰 번호가 없는 사진은 상자로는 안 세요
+    let [product, _] = covered(IPHONE);
+    let [_, third] = box_label("GPTEST0002", IPHONE2, 0.0, 800.0, 0.0);
+    assert_eq!(
+        ask(json!([
+            [one, mine, product, third],
+            [bar(GTIN, "EAN_13", 0.0, 0.0), bar(GTIN2, "EAN_13", 0.0, 200.0)],
+            galaxy_label("1234567", 0.0, Some(GTIN)),
+            [one, mine, product],
+        ])),
+        (2, json!(1), json!(3), json!([2, null, 0, 1]))
+    );
+    // 번호를 다 읽었으면 없어요. 상품 바코드가 가려진 상자도요
+    let [two, _] = box_label("GPTEST0001", IPHONE, 0.0, 400.0, 0.0);
+    for photo in [json!([one, mine, two, product]), json!([one, mine, two]), json!([one])] {
+        let got = ask(json!([photo]));
+        assert_eq!((got.1, got.2), (json!(0), json!(0)), "{photo}");
+    }
+    // 상자 하나의 상품 바코드가 같은 자리에서 두 번 읽힌 것이에요
+    let again = json!({"raw": "194253000006", "format": "UPC_A", "bbox": [435.0, -98.0, 700.0, -30.0]});
+    assert_eq!(ask(json!([[one, mine, again]])).2, json!(0));
+    // 자리를 모르면 값이 같은 것은 하나로 봐요
+    let nowhere = |gtin: &str| json!({"raw": gtin, "format": "EAN_13", "bbox": [0, 0, 0, 0]});
+    assert_eq!(ask(json!([[one, nowhere(IPHONE), nowhere(IPHONE)]])).2, json!(0));
+    assert_eq!(ask(json!([[one, nowhere(IPHONE), nowhere(IPHONE2)]])).2, json!(1));
+    // 송장 번호의 13자리도 검사 숫자가 우연히 맞을 수 있어요
+    assert_eq!(
+        ask(json!([[one, mine, bar(GTIN, "CODE_128", 0.0, 400.0)]])).2,
+        json!(0)
+    );
+    // 못 쓰는 글만 읽힌 사진도 폰 번호가 없는 사진이고, 아무것도 안 읽힌 사진은 아니에요
+    let odd = bar(&"가".repeat(300), "QR_CODE", 0.0, 0.0);
+    assert_eq!(
+        ask(json!([[odd], [], [one]])),
+        (1, json!(1), json!(0), json!([null, 0, 0]))
+    );
 }
 
 #[test]
@@ -1638,7 +1725,10 @@ fn intake_photo_checks_its_body() {
         &json!({"photos": [[one, bar(&long, "QR_CODE", 0.0, 300.0), bar("a\u{1d}b", "DATA_MATRIX", 0.0, 400.0)]]}),
     ));
     assert_eq!(v["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(v["skipped"], json!({"imei": 0, "other": 2}));
+    assert_eq!(
+        v["skipped"],
+        json!({"imei": 0, "other": 2, "photos": 0, "boxes": 0})
+    );
     // 오른쪽부터 적힌 자리도 되고, 읽는 방향은 없어도 돼요
     let flipped =
         json!({"raw": "SQW3RT5YU8P", "format": "CODE_128", "bbox": [300, 40, 0, 0], "axis": null});
