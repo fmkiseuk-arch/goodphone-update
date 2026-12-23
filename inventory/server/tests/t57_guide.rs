@@ -1835,14 +1835,13 @@ fn install_guide_follows_the_second_final_fixes() {
         assert!(code_has("setup/setup.js", w), "설치 화면에 '{w}'가 없어요");
     }
     m.want("WINREAL-2", down, &["스스로 다시 켜 봐요", "'서버 상태' 표", "'없음'이면", "메뉴 **1**"]);
-    // 못 켠 뒤에는 꼭 하루(24시간)가 지나야 다시 하는데, 예약 작업은 날마다 05:20에 떠요. 다음 날 조금만 일찍 떠도 그날은 건너뛰어서
-    // '다음 날'이라고 하지 않아요. 그동안 밖에서 못 들어오니 기다리지 말라고 해요.
+    // 못 켠 뒤 12시간이 지나면 다시 하고 예약 작업은 날마다 05:20에 떠요. 그래서 다음 날 새벽이면 꼭 한 번 더 해 봐요.
+    // 그동안 밖에서 못 들어오니 기다리지 말라고 해요.
     assert!(
-        code_has("cfupdate/mod.rs", "pub const RETRY_MS: i64 = 86_400_000;") && code_has("install/mod.rs", "\"05:20\""),
-        "못 켠 뒤에 다시 하는 때를 바꿨으면 안내서의 '하루나 이틀 뒤'와 이 시험도 같이 고쳐요"
+        code_has("cfupdate/mod.rs", "pub const RETRY_MS: i64 = 43_200_000;") && code_has("install/mod.rs", "\"05:20\""),
+        "못 켠 뒤에 다시 하는 때를 바꿨으면 안내서의 '다음 날 새벽'과 이 시험도 같이 고쳐요"
     );
-    m.want("WINREAL-2 다시 하는 때", down, &["안 되면 하루나 이틀 뒤 새벽에", "기다리지 말고"]);
-    m.hold("WINREAL-2 다시 하는 때", !down.contains("다음 날 새벽"), "꼭 다음 날인 것은 아니에요");
+    m.want("WINREAL-2 다시 하는 때", down, &["안 되면 다음 날 새벽에", "기다리지 말고"]);
     // OPSSAFE-3: ②를 눌렀는데 출퇴근의 답이 늦은 글, 되살리기 목록(기다리는 때 · 백업한 때와 크기), 잘못 누른 [새로 시작].
     let late = "출퇴근에는 이 PC로 적었는데 아직 마무리가 안 됐어요";
     assert!(code_has("setup/setup.js", late) && code_has("setup/setup.js", "2분까지 걸릴 수 있어요"));
