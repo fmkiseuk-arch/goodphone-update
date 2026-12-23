@@ -1068,8 +1068,12 @@ fn box_label(number: &str, gtin: &str, x: f64, y: f64, turn: f64) -> [Value; 2] 
 
 /// 그 번호의 갤럭시 네모 코드 원문(끝은 검사 글자).
 fn galaxy_square(number: &str) -> String {
+    checked(format!("AXE{number}"))
+}
+
+/// 갤럭시 바코드의 끝 검사 글자를 붙여요.
+fn checked(body: String) -> String {
     const MARKS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%";
-    let body = format!("AXE{number}");
     let sum: usize = body.chars().map(|c| MARKS.find(c).unwrap()).sum();
     format!("{body}{}", MARKS.as_bytes()[sum % 43] as char)
 }
@@ -1504,54 +1508,96 @@ impl Dice {
     }
 }
 
-/// 진짜 라벨의 바코드들: 원문 · 형식 · 네모. 자리는 core의 `same_label.rs`와 같아요(상자 사진에서 잰 것).
-fn real_label(number: &str, gtin: &str) -> Vec<(String, &'static str, [f64; 4])> {
+/// 진짜 라벨의 바코드들: 원문 · 형식 · 네모(번호 바코드의 가운데가 0, 0). 상자 사진에서 잰 것이고 core의 `same_label.rs`와
+/// 같아요. 갤럭시는 A17이거나 더 작은 S947N(`small`)이에요.
+fn real_label(number: &str, gtin: &str, small: bool) -> Vec<(String, &'static str, [f64; 4])> {
     let line = |raw: &str, at: [f64; 4]| (raw.to_string(), "CODE_128", at);
     let product = |at: [f64; 4]| (gtin.to_string(), "EAN_13", at);
     if number.len() == 10 {
         return vec![
-            product([871.0, 1137.0, 1169.0, 1165.0]),
-            line("490154203237518", [870.0, 1209.0, 1247.0, 1237.0]),
-            line(&format!("S{number}"), [237.0, 1210.0, 565.0, 1231.0]),
-            line("352593000000016", [233.0, 1275.0, 611.0, 1306.0]),
+            product([470.0, -83.5, 768.0, -55.5]),
+            line("490154203237518", [469.0, -11.5, 846.0, 16.5]),
+            line(&format!("S{number}"), [-164.0, -10.5, 164.0, 10.5]),
+            line("352593000000016", [-168.0, 54.5, 210.0, 85.5]),
+        ];
+    }
+    let square = |raw: String, at: [f64; 4]| (raw, "DATA_MATRIX", at);
+    if small {
+        let raw = checked(format!("CT85M{number}"));
+        return vec![
+            product([308.0, -363.0, 1032.0, -267.0]),
+            line(&raw, [-684.0, -48.0, 684.0, 48.0]),
+            line(&raw, [-684.0, 157.0, 684.0, 253.0]),
+            square(
+                checked(format!("AXS{number}")),
+                [1097.0, -28.0, 1235.0, 110.0],
+            ),
         ];
     }
     vec![
-        product([1783.0, 1888.0, 2671.0, 1994.0]),
-        line(&galaxy_raw(number), [306.0, 2298.0, 1980.0, 2400.0]),
-        line(&galaxy_raw(number), [306.0, 2468.0, 1980.0, 2568.0]),
-        (
-            galaxy_square(number),
-            "DATA_MATRIX",
-            [2466.0, 2342.0, 2649.0, 2522.0],
-        ),
+        product([640.0, -461.0, 1528.0, -355.0]),
+        line(&galaxy_raw(number), [-837.0, -51.0, 837.0, 51.0]),
+        line(&galaxy_raw(number), [-837.0, 119.0, 837.0, 219.0]),
+        square(galaxy_square(number), [1323.0, -7.0, 1506.0, 173.0]),
     ]
 }
 
-/// 아무렇게나 찍은 사진 한 장: 갤럭시는 쌓고 아이폰은 늘어놓거나 계단처럼 겹쳐 쌓고, 아무 쪽으로나 돌리고 비스듬히 보고, 아무 데나
-/// 자르고, 몇 개는 못 읽어요. 번호마다 제 상품 바코드는 `own`에 적어요.
+/// 놓인 상자 하나: 번호 바코드의 자리와 돌아간 각도. 갤럭시는 앞으로 나온 만큼과 앞면의 위 · 아래 끝도 있어요.
+struct Put {
+    number: String,
+    gtin: &'static str,
+    small: bool,
+    at: (f64, f64),
+    turn: f64,
+    out: f64,
+    face: (f64, f64),
+}
+
+impl Put {
+    fn spot(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let (s, c) = self.turn.sin_cos();
+        (self.at.0 + x * c - y * s, self.at.1 + x * s + y * c)
+    }
+}
+
+/// 아무렇게나 찍은 사진 한 장: 갤럭시는 앞뒤로 들쭉날쭉 쌓고 아이폰은 늘어놓거나 계단처럼 겹쳐 쌓고, 아무 쪽으로나 돌리고 위나 아래에서
+/// 비스듬히 보고, 아무 데나 자르고, 몇 개는 못 읽어요. 번호마다 제 상품 바코드는 `own`에 적어요.
 fn any_photo(d: &mut Dice, first: usize, own: &mut BTreeMap<String, String>) -> Vec<Value> {
     let apple = d.one_in(3.0);
     // 겹쳐 쌓으면 위 상자의 끝(일련번호에서 edge만큼 아래)까지 가려져서, 아래 상자는 상품 바코드부터 안 보여요
-    let (stairs, edge) = (apple && d.one_in(2.0), d.roll(0.32, 0.6));
-    let (long, step, gtins) = if apple {
-        let gtins = ["0195951419190", "0195951419183", "0195951419176"];
-        let step = if stairs {
-            edge + d.roll(0.05, 0.6)
-        } else {
-            d.roll(3.5, 4.2)
-        };
-        (328.0, step, gtins)
+    let (stairs, edge) = (apple && d.one_in(2.0), d.roll(105.0, 197.0));
+    let gtins = if apple {
+        ["0195951419190", "0195951419183", "0195951419176"]
     } else {
-        (1674.0, d.roll(0.44, 0.65), [GTIN, GTIN2, GTIN3])
+        [GTIN, GTIN2, GTIN3]
     };
     // 같은 모델만 있는 더미가 많고, 거기에 다른 모델이 하나 끼기도 해요
     let (one_model, same, odd) = (d.one_in(2.0), d.pick(&gtins), d.roll(0.0, 12.0) as usize);
-    let miss = d.pick(&[0.0, 0.1, 0.25]);
-    let (s, c) = d.roll(-180.0, 180.0).to_radians().sin_cos();
-    let (wide, high, size) = (d.roll(0.94, 1.0), d.roll(0.94, 1.0), d.roll(0.2, 1.5));
-    let mut seen = Vec::new();
+    let (mut boxes, mut next) = (Vec::new(), 0.0);
     for i in 0..d.roll(2.0, 7.0) as usize {
+        let small = d.one_in(2.0);
+        // 손으로 놓아서 저마다 삐뚤어요. 겹쳐 놓는 아이폰은 더 돌아가요
+        let turn = if apple { 10.0 } else { 2.0 };
+        let turn = d.roll(-turn, turn).to_radians();
+        let off = d.roll(-0.1, 0.1) * if apple { 328.0 } else { 1674.0 };
+        let (mut at, mut out, mut face) = ((off, next), 0.0, (0.0, 0.0));
+        if stairs {
+            next += edge + d.roll(16.0, 197.0);
+        } else if apple {
+            at = (next, off);
+            next += d.roll(1150.0, 1380.0);
+        } else {
+            // 라벨은 앞면의 한가운데에 있어요. 앞뒤로는 3cm까지 어긋나요
+            let (thick, down) = if small {
+                (d.roll(602.0, 752.0), 109.0)
+            } else {
+                (d.roll(1037.0, 1088.0), 134.0)
+            };
+            at.1 = next + thick / 2.0 + down;
+            face = (next, next + thick);
+            out = d.roll(-480.0, 480.0);
+            next += thick;
+        }
         let number = if apple {
             format!("GPTEST{:04}", first + i)
         } else {
@@ -1563,36 +1609,70 @@ fn any_photo(d: &mut Dice, first: usize, own: &mut BTreeMap<String, String>) -> 
             d.pick(&gtins)
         };
         own.insert(number.clone(), gtin.to_string());
-        // 손으로 놓아서 저마다 조금 삐뚤어요
-        let (off, lean) = (d.roll(-0.1, 0.1) * long, d.roll(-2.0, 2.0).to_radians());
-        let along = i as f64 * step * long;
-        let (x0, y0) = if apple && !stairs {
-            (along, off)
-        } else {
-            (off, along)
-        };
-        let spot = |x: f64, y: f64| {
-            let (x, y) = (x - 1500.0, y - 2200.0);
-            let x1 = (x * lean.cos() - y * lean.sin() + x0) * wide;
-            let y1 = (x * lean.sin() + y * lean.cos() + y0) * high;
-            ((x1 * c - y1 * s) * size, (x1 * s + y1 * c) * size)
-        };
+        boxes.push(Put {
+            number,
+            gtin,
+            small,
+            at,
+            turn,
+            out,
+            face,
+        });
+    }
+    let tilt = if apple { 20.0 } else { 40.0 };
+    let tilt = d.roll(-tilt, tilt).to_radians();
+    let hidden = |i: usize, (x, y): (f64, f64)| {
+        if stairs {
+            let up = &boxes[i.saturating_sub(1)];
+            let down = (y - up.at.1) * up.turn.cos() - (x - up.at.0) * up.turn.sin();
+            return i > 0 && down < edge;
+        }
+        // 카메라로 가는 길에 더 나온 상자의 앞면이 있으면 가려요
+        boxes.iter().enumerate().any(|(j, b): (usize, &Put)| {
+            let ahead = b.out - boxes[i].out;
+            let y = y - ahead * tilt.tan();
+            ahead > 0.0 && ((j < i && y < b.face.1) || (j > i && y > b.face.0))
+        })
+    };
+    let miss = d.pick(&[0.0, 0.1, 0.25]);
+    let (s, c) = d.roll(-180.0, 180.0).to_radians().sin_cos();
+    let (wide, high, size) = (d.roll(0.94, 1.0), tilt.cos(), d.roll(0.2, 1.5));
+    let mut seen: Vec<(String, &str, [[f64; 2]; 2], [(f64, f64); 2])> = Vec::new();
+    for (i, b) in boxes.iter().enumerate() {
         // 줄 바코드가 흐려서 네모 코드로만 읽히는 상자도 있어요
-        let blurred = !apple && d.one_in(6.0);
-        for (raw, format, [l, t, r, b]) in real_label(&number, gtin) {
-            let hidden = stairs && i > 0 && t < 1220.5 + (edge - step) * long;
-            if hidden || d.roll(0.0, 1.0) < miss || (blurred && format == "CODE_128") {
+        let (blurred, from) = (!apple && d.one_in(6.0), seen.len());
+        for (raw, format, [l, t, r, u]) in real_label(&b.number, b.gtin, b.small) {
+            let four = [(l, t), (r, t), (r, u), (l, u)].map(|p| b.spot(p));
+            let ends = [l, r].map(|x| b.spot((x, (t + u) / 2.0)));
+            // 줄 바코드는 절반만 보여도 읽히고 네모 코드는 다 보여야 읽혀요
+            let whole = format == "DATA_MATRIX";
+            let cut = if whole { &four[..] } else { &ends[..] };
+            let cut = cut.iter().any(|p| hidden(i, *p));
+            if cut || d.roll(0.0, 1.0) < miss || (blurred && format == "CODE_128") {
                 continue;
             }
-            let ends = [spot(l, (t + b) / 2.0), spot(r, (t + b) / 2.0)];
-            let four = [spot(l, t), spot(r, t), spot(r, b), spot(l, b)];
+            let shot = |(x, y): (f64, f64)| {
+                let (x, y) = (x * wide, y * high + b.out * tilt.sin());
+                ((x * c - y * s) * size, (x * s + y * c) * size)
+            };
+            let (four, ends) = (four.map(shot), ends.map(shot));
             let least = |of: fn(&(f64, f64)) -> f64| four.iter().map(of).fold(f64::MAX, f64::min);
             let most = |of: fn(&(f64, f64)) -> f64| four.iter().map(of).fold(f64::MIN, f64::max);
             let at = [
                 [least(|p| p.0), most(|p| p.0)],
                 [least(|p| p.1), most(|p| p.1)],
             ];
-            seen.push((raw, format, at, ends));
+            // 진짜 엔진은 위아래로 나란한 같은 번호를 하나로 합쳐요
+            match seen[from..].iter_mut().find(|had| had.0 == raw) {
+                Some((_, _, had, line)) => {
+                    *had = [0, 1].map(|w| [had[w][0].min(at[w][0]), had[w][1].max(at[w][1])]);
+                    *line = [0, 1].map(|e| {
+                        let (a, b) = (line[e], ends[e]);
+                        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+                    });
+                }
+                None => seen.push((raw, format, at, ends)),
+            }
         }
     }
     // 사진 끝에 걸린 바코드는 안 읽혀요
