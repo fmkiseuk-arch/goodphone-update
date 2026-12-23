@@ -586,6 +586,8 @@ const EACH = (() => {
     + `|(?:[₩\\\\]\\s?\\d{3,9}|\\d{3,9}(?=\\s?${WON})|\\d{3,4}|[1-9]${end})(?![\\dA-Za-z]))(?:\\s?${WON})?`;
   return new RegExp(`(?:(?<![가-힣])각\\s)?(?:(?:${some}|(?<![가-힣A-Za-z\\d])(?:대|개|폰|건|EA|기기|단말기?)\\s?)(?:당|마다)${price('\\d{2,5}0')}|${some}에${price('\\d{2,6}00')})`, 'gi');
 })();
+// '3대에 7654300 1234567 7654321'의 7654300: 금액으로 보고 빼면 번호가 적힌 대수보다 하나 모자라요
+const EACH_FEW = /^\s*(?:각\s)?(\d{1,3}|[한두세네])\s?(?:대|개|폰|건|EA)\s?에\s?[)\]]?\s?[1-9]\d{4}00$/i;
 const EACH_WORD = /^(?:(?:\d{1,3}|[한두세네각])?(?:대|개|폰|건|EA|기기|단말기?))?(?:당|마다)[은는이가]?$/i;
 // 비고 칸에 적은 원가. 직원 화면에 보이면 안 돼요
 const COST_NOTE = /(?:입고가|매입가?|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3})?|\d{1,4})?|\d[\d,.]{3,10})\s?원?/g;
@@ -702,7 +704,13 @@ function wordsOf(line, names, known = null) {
     .replace(/(?<=\s)\+\s?(?=[₩\\]?\s?(?:\d{1,3}(?:,\d{3})+|(?!(?:128|256|512)\s?만)\d[\d.]*\s?[만천원]))/g, ''); // S26 + 5만원
   for (const r of OTHER_NO) s = s.replace(r, ` ${OTHER} `);
   s = s.replace(/(?<![가-힣])새\s?(?:제품|상품|것|거)(?:입니다|이에요|예요|이요|임)?(?![가-힣])/g, ' ').replace(/(?<![가-힣])사전\s(?=예약)/g, '사전');
-  s = s.replace(EACH, ' ').replace(COST, ' ').replace(/불량\s?(?:은|는|이|도)?\s?(?:아님|아니|아닌|아닙|없|무(?![가-힣])|X(?![A-Za-z]))[가-힣]*/gi, ' ');
+  let others = -1;
+  s = s.replace(EACH, (all) => {
+    const m = EACH_FEW.exec(all), n = m && ('한두세네'.indexOf(m[1]) + 1 || Number(m[1]));
+    if (!(n > 1)) return ' ';
+    if (others < 0) others = wordsOf(line.replace(EACH, ' '), names).filter((w) => w.k === 'unit').length;
+    return others === n - 1 ? all : ' ';
+  }).replace(COST, ' ').replace(/불량\s?(?:은|는|이|도)?\s?(?:아님|아니|아닌|아닙|없|무(?![가-힣])|X(?![A-Za-z]))[가-힣]*/gi, ' ');
   for (const r of DATES) s = s.replace(r, ' ');
   s = s.replace(MONEY, ' ').replace(/수량\s?:?\s?\d{1,3}(?![\dA-Za-z])/g, ' ');
   if (marks) s = s.replace(/\(\s?(?!(?:32|64|128|256|512)\s?\))\d{1,3}\s?\)/g, ' ');
@@ -2674,6 +2682,8 @@ function boxOf(text, opt) {
   const asIs = (s) => { const p = plain(/[\uE000-\uF8FF]/.test(s) ? unmark(s).replace(/^[\s,/]+|[\s,/]+$/g, '') : s), hit = scan(p); return { n: hit && hit.kind === 'unit' ? hit.number : p, sure: false }; };
   const box = [];
   const { rows } = readAll(all, opt, box);
+  // 한 대 값을 적는 말 뒤라서 번호로 안 읽은 일곱 자리(1대당 1155000)
+  const costs = all.split('\n').flatMap((l, i) => [...l.matchAll(EACH)].flatMap(([m]) => { const n = /(?<![\d,.₩\\]\s?)[1-9]\d{6}$/.exec(m); return n ? [{ line: i + 1, at: 0, n: n[0], cost: true }] : []; }));
   let list;
   if (rows.length) {
     const count = new Map(), got = new Set(rows.map((r) => `${r.line}/${r.number}`));
@@ -2685,10 +2695,11 @@ function boxOf(text, opt) {
     // weak(금액일 때가 많은 끝이 00인 일곱 자리 · 번호 칸 밖의 것)는 그 줄에 다른 번호가 없을 때만 봐요
     const own = new Map();
     for (const x of box) { const key = `${x.line}${x.weak ? '?' : ''}`; if (!own.has(key)) own.set(key, []); own.get(key).push(x.text); }
-    // 주민번호를 뺀 줄의 다른 말은 손님 이름일 수 있어서, 이어 붙이지 않고 번호 같은 낱말만 봐요
+    // 주민번호나 금액을 뺀 줄의 다른 말은 손님 이름 · 값을 적는 말이라서, 이어 붙이지 않고 번호 같은 낱말만 봐요
+    const bare = new Set([...hidden, ...costs.map((x) => x.line)]);
     list = all.split('\n').flatMap((l, i) => {
       const mine = [`${i + 1}`, `${i + 1}?`].map((key) => own.get(key) || []);
-      return (mine.find((xs) => xs.some(solid)) || (hidden.has(i + 1) ? mine.flat() : l.split(/[,\t;]/))).map((s) => ({ ...asIs(s), line: i + 1 }));
+      return (mine.find((xs) => xs.some(solid)) || (bare.has(i + 1) ? mine.flat() : l.split(/[,\t;]/))).map((s) => ({ ...asIs(s), line: i + 1 }));
     }).filter((x) => x.n);
     if (hidden.size || list.some((x) => /\d/.test(x.n))) list = list.filter((x) => /\d/.test(x.n));
   }
@@ -2696,9 +2707,13 @@ function boxOf(text, opt) {
     list = list.filter((x) => x.sure || rid(x.n, x.line, '') === x.n); // 이어 붙이고서야 보이는 것(90 0101-…)
     opt.rrn.push(...hid.values());
   }
+  if (costs.length) {
+    const got = new Set(list.map((x) => `${x.line}/${x.n}`));
+    list = [...costs.filter((x) => !got.has(`${x.line}/${x.n}`)), ...list].sort((x, y) => x.line - y.line);
+  }
   // 다른 번호와 한 줄에 있는 금액. 담을 곳을 준 칸은 뺐다고 말할 수 있는 칸이에요. 안 준 칸에서는 말없이 빠지지 않게 그대로 둬요
   if (opt.won) {
-    const lines = new Set(list.filter((x) => !PRICE.test(x.n)).map((x) => x.line)), isWon = (x) => PRICE.test(x.n) && lines.has(x.line);
+    const cost = (x) => x.cost || PRICE.test(x.n), lines = new Set(list.filter((x) => !cost(x)).map((x) => x.line)), isWon = (x) => cost(x) && lines.has(x.line);
     const won = [...list, ...box.map(({ text: n, line }) => ({ n, line }))].filter(isWon).sort((x, y) => x.line - y.line).map((x) => x.n);
     list = list.filter((x) => !isWon(x));
     opt.won.push(...new Set(won.filter((n) => !list.some((x) => x.n === n))));
@@ -2709,7 +2724,7 @@ function boxOf(text, opt) {
 
 /** 번호 칸(번호 찾기 · 재고조사 · 이동 …)에 붙인 글 → 번호들(나온 차례, 겹치면 한 번, 500을 넘어도 모두). 번호 모양이 아닌 것(R58N12 · 자릿수가
  *  다른 숫자)도 적힌 그대로 같이 돌려줘요: 규칙 밖의 옛 번호를 찾을 수 있고, 못 읽은 줄이 말없이 사라지지 않게요. 메일 주소는 빼요.
- *  opt.won: 빈 배열을 주면, 다른 번호와 한 줄에 있는 만 원 단위의 백만 원대(1234567 1250000)는 금액으로 보고 거기에 담고 돌려주는 번호에서는
+ *  opt.won: 빈 배열을 주면, 다른 번호와 한 줄에 있는 만 원 단위의 백만 원대(1234567 1250000)와 한 대 값(1대당 1155000)은 금액으로 보고 거기에 담고 돌려주는 번호에서는
  *  빼요(뺐다고 말해 주세요). 안 주면 번호들과 같이 있어요.
  *  opt.rrn: 빈 배열을 주면, 주민번호처럼 보이는 것과 그 곁의 이름은 돌려주지 않고 뺀 것마다 몇 번째 줄인지를 거기에 담아요(숫자는 손님 값이라 안
  *  담아요. 몇 개를 뺐고 폰 번호면 뒤의 일곱 자리만 넣으라고 말해 주세요). 안 주면 숫자만 이어 붙여 같이 돌려줘요. */
