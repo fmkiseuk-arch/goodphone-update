@@ -634,7 +634,8 @@ test('price_box_copy_matches: 단가표 칸이 PC 정본과 같고, 둘이 같�
 // [이어서 …] 규칙은 PC와 한 글자도 다르지 않아요.
 test('consult_nexts_same_as_pc: 앱 [이어서 …] 규칙이 PC와 같아요(세컨 다음은 유선)', () => {
   const body = (src, name) => {
-    const m = src.match(/\n  function nexts\(\) \{\n([\s\S]*?)\n  \}\n/);
+    // 윈도우에서 받은 파일은 줄 끝이 \r\n이에요.
+    const m = src.replace(/\r\n/g, '\n').match(/\n  function nexts\(\) \{\n([\s\S]*?)\n  \}\n/);
     assert.ok(m, `${name}에 nexts()가 없어요`);
     return m[1].replace(/\s+/g, ' ').trim();
   };

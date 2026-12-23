@@ -156,13 +156,17 @@ async function drawOffice(body, reload, rosterDone, keepChecks) {
   rowDirty(list, boxes.map(([, b]) => [b, () => officeChanged(b)]))();
 }
 
-/** ② 결제 방식 · 통신사: 단추마다 그 칸만 보내고 그 칸만 고쳐요(옆 칸에 적던 글은 그대로예요, 점검 PCADMIN-5 · HANDOFFICE-3). */
+/** ② 결제 방식 · 통신사: 단추마다 그 칸만 보내고 그 칸만 고쳐요(옆 칸에 적던 글은 그대로예요, 점검 PCADMIN-5 · HANDOFFICE-3).
+ *  저장은 그 목록을 통째로 바꿔요. 바로 앞에 다시 읽어 견줘서, 다른 PC · 다른 탭이 더한 줄을 말없이 지우지 않아요([자료] ④~⑫와 같아요,
+ *  점검 SEAMPC-6). */
 async function drawLists(body) {
   const settings = await api('GET', '/settings');
   const area = (id, label, field) => {
     let saved = (settings[field] || []).join('\n');
+    // 이 칸을 그린 값(과 여기서 보냈는데 답을 못 받은 값). 서버 값이 이 가운데 없으면 다른 곳에서 먼저 저장한 거예요.
+    let mine = [saved];
     const ta = h('textarea', { id, rows: 5, value: saved });
-    const save = async () => {
+    const save = once(async () => {
       const sent = ta.value;
       const list = linesToList(sent);
       // 빈 목록은 서버가 받지 않아요. 보내면 '보낸 내용이 맞지 않아요'뿐이었어요(점검 TEXT-4).
@@ -171,12 +175,25 @@ async function drawLists(body) {
         ta.focus();
         return;
       }
+      let fresh;
+      try {
+        fresh = await api('GET', '/settings');
+      } catch (e) {
+        toast(e.message);
+        return;
+      }
+      if (!mine.includes((fresh[field] || []).join('\n'))) {
+        toast('다른 곳에서 먼저 저장했어요. 이 칸을 적어 둔 뒤 화면을 다시 열어 주세요');
+        return;
+      }
+      mine.push(list.join('\n'));
       const r = await patchSettings({ [field]: list });
       if (!r) return;
       saved = (r[field] || []).join('\n');
+      mine = [saved];
       if (ta.value === sent) ta.value = saved; // 저장하는 사이 더 적은 글은 지우지 않아요.
       sync();
-    };
+    });
     const el = h('div', {},
       h('label', { for: id }, label), ta,
       h('button', { type: 'button', class: 'primary', on: { click: save } }, '저장'));

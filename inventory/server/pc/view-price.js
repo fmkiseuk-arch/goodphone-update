@@ -78,7 +78,7 @@ function pick(label, opts, value, onChange) {
   return s;
 }
 
-/** ⑯ 단가표 마디(관리자만). section은 view-salesdata의 마디 만들기예요. → {el, body, msg, reload} */
+/** ⑯ 단가표 마디(관리자만). section은 view-salesdata의 마디 만들기예요(누른 일의 답은 msg.tell로 적어요). → {el, body, msg, reload} */
 export function priceSection(section) {
   guardLeave();
   /** 올린 바로 뒤에 적은 알림 글. 올린 뒤 첫 다시 그리기에서 없는 이름 경고까지 보고 끝말을 다시 정해요(그 뒤에는 ''). */
@@ -88,8 +88,16 @@ export function priceSection(section) {
   let regionEls = new Map();
   /** 지금 판 {table_id, data(판 내용)}: 기종 이름 고르기 목록 · 없는 이름 표시에 써요. 판이 없거나 못 받으면 null. */
   let now = null;
+  /** 설정 칸의 자리(몸 밖이에요). 단가표를 올리거나 바꿔 몸을 다시 그려도 적던 칸은 그대로 둬요: 새로 만들면 커서가 사라져 치던 글이 끊겼어요. */
+  const confHold = h('div', {});
+  /** 그 자리에 그린 F와 매장 · 대리점 목록, 거기 적힌 기종 이름을 지금 판(now)에 맞추는 일. */
+  let heldF = null;
+  let heldBy = '';
+  let syncNames = () => {};
 
   const sec = section('sdPrice', '⑯ 단가표', async (body, msg) => {
+    // 저장했거나 [다시 불러오기]면 F가 새것이에요. 옛 칸에 더 적으면 사라지니 먼저 비워요.
+    if (heldF !== F) clear(confHold);
     const [tl, conf, pl, lists, pr] = await Promise.all([
       api('GET', '/price-tables'),
       api('GET', '/price/conf'),
@@ -99,9 +107,6 @@ export function priceSection(section) {
       loadPrice().catch(() => null),
     ]);
     if (!body.isConnected) return;
-    if (!F || !dirty) F = confForm(conf);
-    els = new WeakMap();
-    regionEls = new Map();
     now = pr && !pr.none && pr.table && pr.table.data ? pr.table : null;
     const parts = [uploadBox(msg)];
     // 방금 올린 판이 지금 판일 때만 저장된 설정의 이름을 그 판과 견줘 보여요.
@@ -113,9 +118,24 @@ export function priceSection(section) {
       if (last && msg.textContent === upMsg) msg.textContent = upDoneText(last, stale);
       upMsg = '';
     }
-    parts.push(tablesBox(tl.tables || [], msg), confBox((pl.places || []).filter(p => p.active), lists.agencies || {}, msg));
+    parts.push(tablesBox(tl.tables || [], msg));
     body.append(...parts);
+    const places = (pl.places || []).filter(p => p.active);
+    const agencies = lists.agencies || {};
+    const by = JSON.stringify([places, agencies]);
+    // 설정 칸에 보일 것이 그대로면 기종 이름만 새 판에 맞춰요.
+    if (F && heldF === F && heldBy === by && (dirty || F.v === conf.v)) {
+      syncNames();
+      return;
+    }
+    if (!F || !dirty) F = confForm(conf);
+    els = new WeakMap();
+    regionEls = new Map();
+    heldF = F;
+    heldBy = by;
+    clear(confHold).append(confBox(places, agencies, msg));
   });
+  sec.el.append(confHold);
 
   /** [단가표 파일 올리기]: 화면 검사(확장자 · 16MB) → 묻기 → `POST price-tables`. 올린 판이 바로 지금 판이에요. */
   function uploadBox(msg) {
@@ -132,13 +152,13 @@ export function priceSection(section) {
       try {
         if (!bad) b64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
       } catch {
-        msg.textContent = PV_MSG.READ;
+        msg.tell(PV_MSG.READ);
         return;
       } finally {
         file.value = '';
       }
       if (bad) {
-        msg.textContent = bad;
+        msg.tell(bad);
         return;
       }
       if (!(await askYes(upQuestion(f.name)))) return;
@@ -150,7 +170,7 @@ export function priceSection(section) {
         done = await api('POST', '/price-tables', { file: b64, name: [...f.name].slice(0, NAME_MAX).join('') });
       } catch (e) {
         btn.disabled = false;
-        msg.textContent = upErrText(e);
+        msg.tell(upErrText(e));
         return;
       }
       btn.disabled = false;
@@ -158,7 +178,7 @@ export function priceSection(section) {
       if (cleared !== n0) return;
       last = done;
       upMsg = upDoneText(last, null);
-      msg.textContent = upMsg;
+      msg.tell(upMsg);
       shown.reload();
     });
     return h('div', { class: 'row pv-up' }, btn, file,
@@ -199,11 +219,11 @@ export function priceSection(section) {
       try {
         await api('POST', `/price-tables/${t.table_id}/use`, {});
       } catch (e) {
-        msg.textContent = e.message;
+        msg.tell(e.message);
         return;
       }
       forgetPrice();
-      msg.textContent = `판 ${t.table_id}을(를) 지금 단가표로 정했어요`;
+      msg.tell(`판 ${t.table_id}을(를) 지금 단가표로 정했어요`);
       sec.reload();
     };
     box.append(h('p', { class: 'sub pv-tables-note' }, '최근 20개만 보여요'), h('div', { class: 'scroll' }, h('table', { class: 'pv-tables' },
@@ -264,6 +284,8 @@ export function priceSection(section) {
       return i;
     };
 
+    /** 기종 이름이 있는 줄 → 그 줄 다시 보기(nameCell). */
+    const syncs = new WeakMap();
     /**
      * 단가표 기종 이름 칸: 지금 판의 이름을 고르기 목록(datalist)으로 붙이고, 지금 판에 없는 이름이면 칸 아래에 알려요
      * (경고만, 저장은 돼요). key = 'matches'(모든 통신사 이름) · 'extra'(그 줄 통신사 이름). → [입력, 알림 줄, 다시 보기]
@@ -277,10 +299,15 @@ export function priceSection(section) {
       };
       i.addEventListener('input', sync);
       sync();
+      syncs.set(row, sync);
       return [i, warn, sync];
     };
-    const names = bookNames(now && now.data);
-    const nameLists = ['all', ...CARS].map(k => h('datalist', { id: `pv-names-${k}` }, names[k].map(n => h('option', { value: n }))));
+    const nameLists = ['all', ...CARS].map(k => h('datalist', { id: `pv-names-${k}` }));
+    syncNames = () => {
+      const names = bookNames(now && now.data);
+      ['all', ...CARS].forEach((k, i) => clear(nameLists[i]).append(...names[k].map(n => h('option', { value: n }))));
+      for (const row of [...F.matches, ...F.extra]) syncs.get(row)();
+    };
 
     /** 줄 목록 하나: 머리 · 줄마다 칸 · [빼기] · [줄 더하기]. cells(row, n) → [[칸 이름, 요소, (칸 아래 덧붙일 것)]]. */
     const list = (key, title, heads, cells) => {
@@ -388,6 +415,8 @@ export function priceSection(section) {
       ];
     });
 
+    syncNames();
+
     const marks = [];
     const unmark = () => {
       for (const el of marks.splice(0)) el.removeAttribute('aria-invalid');
@@ -415,8 +444,8 @@ export function priceSection(section) {
       unmark();
       const { body, err } = formBody(F, places.map(p => p.place_id));
       if (err) {
-        msg.textContent = err.msg;
         mark(err.field);
+        msg.tell(err.msg);
         return;
       }
       const big = bigAddQuestion(body);
@@ -431,18 +460,18 @@ export function priceSection(section) {
       } catch (e) {
         saveBtn.disabled = false;
         if (e.status === 409 || e.code === 'price_conf_changed') {
-          msg.textContent = PV_MSG.CONFLICT;
+          msg.tell(PV_MSG.CONFLICT);
           conflict = true;
         } else {
-          msg.textContent = e.message + (e.field ? ` (${e.field})` : '');
           mark(e.field);
+          msg.tell(e.message + (e.field ? ` (${e.field})` : ''));
         }
         return;
       }
       forgetPrice();
       if (cleared !== n0) return;
       // 그사이 다른 메뉴에 다녀왔으면 지금 보이는 마디(shown)에 알리고 그려요.
-      shown.msg.textContent = PV_MSG.SAVED;
+      shown.msg.tell(PV_MSG.SAVED);
       if (JSON.stringify(F) === sent) {
         F = confForm(after);
         dirty = false;

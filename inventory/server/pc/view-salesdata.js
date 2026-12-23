@@ -2,7 +2,7 @@
 // ⑭ 장부 이름표(판매 ②), 개통실·관리자 ⑮ 서식지(판매 ③, view-forms.js), 관리자 ⑯ 단가표(판매 ④, view-price.js).
 // 마디마다 따로 읽고 따로 다시 그려요(한 마디가 실패해도 나머지는 보여요). 서버 글은 모두 글 마디로만 넣어요.
 import { api } from './api.js';
-import { h, clear, askYes, downloadBlob } from './dom.js';
+import { h, clear, askYes, downloadBlob, toast } from './dom.js';
 import {
   runText, runSummary, changeKindOf, changeText, GRID_COLS, gridRows, gridValue, hideItems, importAdmin,
   fmtKst, nameChoices, agencyRows, hideValue, exportAdmin, adminFileName, importQuestion, importBackupNote, sameJson,
@@ -20,9 +20,16 @@ const POLL_MS = 3000;
  *  다시 그리기가 겹치면(빨리 두 번 저장 등) 마지막 것만 몸에 붙어요: 그리기에는 몸 대신 `append`·`isConnected`만
  *  있는 창을 주고, 더 새 그리기가 시작되면 앞 창은 붙이지 않고 `isConnected`도 거짓이에요(앞 그리기의 타이머도 멈춰요).
  *  못 그렸으면 그 까닭을 몸에 적어요. 저장 안 한 것이 있는 마디(unsaved)면 앞 몸을 도로 보여 주고 까닭은 알림 글에 붙여요(점검
- *  PCADMIN-5: 적던 칸과 [저장]이 사라지고 되돌릴 길이 없었어요). */
+ *  PCADMIN-5: 적던 칸과 [저장]이 사라지고 되돌릴 길이 없었어요).
+ *  사람이 누른 일의 답은 msg.tell(글)로 적어요: [저장]은 긴 표 아래에, 알림 글은 그 위에 있어서 화면 밖이면 저장됐는지 틀렸는지 못
+ *  봤어요(점검 LEFT-18). 그때는 잠깐 뜨는 알림(news)으로도 보여요. 저절로 바뀌는 글은 알림이 뜨지 않게 textContent로만 적어요. */
 function section(id, title, draw) {
   const msg = h('p', { class: 'sub', id: `${id}Msg`, role: 'status' });
+  msg.tell = (text, news = text) => {
+    msg.textContent = text;
+    const at = msg.getBoundingClientRect();
+    if (at.top < 0 || at.bottom > window.innerHeight) toast(news);
+  };
   const body = h('div', { class: 'section-body' });
   let gen = 0;
   // 끝까지 그린 마지막 몸.
@@ -45,7 +52,8 @@ function section(id, title, draw) {
       if (my !== gen) return;
       if (drawn.length && sec.unsaved && sec.unsaved() > 0) {
         body.replaceChildren(...drawn);
-        msg.textContent = [msg.textContent, `화면을 다시 읽지 못했어요: ${e.message}`].filter(Boolean).join(' · ');
+        const why = `화면을 다시 읽지 못했어요: ${e.message}`;
+        msg.tell([msg.textContent, why].filter(Boolean).join(' · '), why);
         return;
       }
       body.append(h('p', { class: 'error' }, e.message));
@@ -135,7 +143,7 @@ const HIDE_KINDS = ['단말', '요금제', '카드', '보험', '부가', '유선
 const HIDE_CARS = [['SKT', 'SK'], ['KT', 'KT'], ['LGUPLUS', 'LG']];
 const HIDE_WCARS = [['SKB', 'SK 유선'], ['KT', 'KT 유선'], ['LGUPLUS', 'LG 유선']];
 
-/** ④~⑫ 표를 연 뒤 다른 PC · 다른 탭이 그 표를 저장했을 때(점검 PCADMIN-8 · SRVSALES-9): 저장하지 않고, 적던 줄은 그대로 둬요. */
+/** ④~⑫ · ⑭ 표를 연 뒤 다른 PC · 다른 탭이 그 표를 저장했을 때(점검 PCADMIN-8 · SRVSALES-9 · SEAMPC-6): 저장하지 않고, 적던 줄은 그대로 둬요. */
 const GRID_CHANGED = '다른 곳에서 먼저 저장했어요. 이 표를 적어 둔 뒤 화면을 다시 열어 주세요';
 
 const cellText = v => (v === null || v === undefined ? '' : String(v));
@@ -163,13 +171,13 @@ function adminSections() {
     try {
       await api('PUT', `/sales/admin/${key}`, { value });
     } catch (e) {
-      msg.textContent = e.message;
+      msg.tell(e.message);
       return false;
     }
     vals[key] = value;
     // 상담 화면이 새 값으로 계산하도록 자료를 다시 받은 뒤에 '저장했어요'를 보여요.
     await load({ force: true });
-    msg.textContent = '저장했어요';
+    msg.tell('저장했어요');
     return true;
   };
 
@@ -193,7 +201,7 @@ function adminSections() {
         onSave: async (r, saved) => {
           const g = gridValue(key, r);
           if (g.error) {
-            msg.textContent = g.error;
+            msg.tell(g.error);
             return;
           }
           // 저장은 표를 통째로 바꿔요. 바로 앞에 다시 읽어 견줘서, 다른 곳이 넣은 줄을 말없이 지우지 않아요.
@@ -201,11 +209,11 @@ function adminSections() {
           try {
             fresh = (await api('GET', '/sales/admin')).values || {};
           } catch (e) {
-            msg.textContent = e.message;
+            msg.tell(e.message);
             return;
           }
           if (!mine.some(v => sameJson(v, fresh[key]))) {
-            msg.textContent = GRID_CHANGED;
+            msg.tell(GRID_CHANGED);
             return;
           }
           mine.push(g.value);
@@ -284,7 +292,7 @@ function adminSections() {
       try {
         fresh = (await api('GET', '/sales/admin')).values || {};
       } catch (e) {
-        msg.textContent = e.message;
+        msg.tell(e.message);
         return;
       }
       vals = fresh;
@@ -314,9 +322,16 @@ function adminSections() {
     pick();
   });
 
-  const reloadAll = async () => {
+  hide.unsaved = () => hideUnsaved();
+  const tables = [['hide', hide], ...GRID_SECTIONS.map(([, , key], i) => [key, grids[i]])];
+  /** 그 키들의 표(④~⑫). 키를 안 주면 모두예요. */
+  const tablesOf = keys => tables.filter(([key]) => !keys || keys.includes(key)).map(([, sec]) => sec);
+  /** 그 표들에서 고치고 아직 저장하지 않은 줄 · 체크 수. */
+  const unsavedIn = keys => tablesOf(keys).reduce((n, sec) => n + sec.unsaved(), 0);
+  /** 관리 값을 다시 읽고 그 표들만 다시 그려요. ⑬은 넣은 키를 줘요: 다른 표에 적던 줄이 말없이 사라졌어요(점검 SEAMPC-5). */
+  const reloadAll = async keys => {
     vals = (await api('GET', '/sales/admin')).values || {};
-    await Promise.all([hide.reload(), ...grids.map(g => g.reload())]);
+    await Promise.all(tablesOf(keys).map(sec => sec.reload()));
   };
 
   const importer = section('sdImport', '⑬ 파일로 넣기', async (body, msg) => {
@@ -346,10 +361,10 @@ function adminSections() {
       try {
         await backup();
       } catch (e) {
-        msg.textContent = `지금 값을 내려받지 못했어요: ${e.message}`;
+        msg.tell(`지금 값을 내려받지 못했어요: ${e.message}`);
         return;
       }
-      msg.textContent = '지금 값을 파일로 내려받았어요';
+      msg.tell('지금 값을 파일로 내려받았어요');
     };
     const file = h('input', { id: 'sdFile', type: 'file', 'aria-label': '관리 값 파일' });
     file.accept = '.json,application/json';
@@ -362,22 +377,24 @@ function adminSections() {
       try {
         text = await f.text();
       } catch {
-        msg.textContent = '파일을 읽지 못했어요';
+        msg.tell('파일을 읽지 못했어요');
         return;
       } finally {
         file.value = '';
       }
       const got = importAdmin(text);
       if (got.error) {
-        msg.textContent = got.error;
+        msg.tell(got.error);
         return;
       }
-      if (!(await askYes(importQuestion(got.puts)))) return;
+      const keys = got.puts.map(([key]) => key);
+      const lost = unsavedIn(keys);
+      if (!(await askYes(importQuestion(got.puts) + (lost ? ` 저장 안 한 줄 ${lost}개가 없어져요.` : '')))) return;
       // 넣기 바로 앞에 지금 값을 파일로 내려받아 둬요. 내려받지 못했으면 넣지 않아요(되돌릴 파일이 없으니까요).
       try {
         before = await backup();
       } catch (e) {
-        msg.textContent = `지금 값을 내려받지 못해서 파일 값을 넣지 않았어요: ${e.message}`;
+        msg.tell(`지금 값을 내려받지 못해서 파일 값을 넣지 않았어요: ${e.message}`);
         return;
       }
       showBefore();
@@ -386,17 +403,17 @@ function adminSections() {
         try {
           await api('PUT', `/sales/admin/${key}`, { value });
         } catch (e) {
-          msg.textContent = `${key}에서 멈췄어요: ${e.message}${done ? ` (앞의 ${done}가지는 넣었어요)` : ''}`;
-          if (done) await reloadAll().catch(() => {});
+          msg.tell(`${key}에서 멈췄어요: ${e.message}${done ? ` (앞의 ${done}가지는 넣었어요)` : ''}`);
+          if (done) await reloadAll(keys.slice(0, done)).catch(() => {});
           load({ force: true });
           return;
         }
         done += 1;
       }
       await load({ force: true });
-      msg.textContent = `${done}가지를 넣었어요`;
-      await reloadAll().catch(e => {
-        msg.textContent = e.message;
+      msg.tell(`${done}가지를 넣었어요`);
+      await reloadAll(keys).catch(e => {
+        msg.tell(e.message);
       });
     });
     body.append(
@@ -435,7 +452,7 @@ function adminSections() {
       hideRedraw();
     },
     /** ④~⑫에서 고치고 아직 저장하지 않은 줄 · 체크 수. */
-    unsaved: () => grids.reduce((n, g) => n + g.unsaved(), hideUnsaved()),
+    unsaved: () => unsavedIn(),
   };
 }
 
@@ -457,6 +474,9 @@ const NAME_NOTES = {
   route: '판매루트 목록이에요. 접수 칸에는 가나다 차례로 보여요.',
 };
 
+/** ⑭ 한 종류의 줄들을 견줄 글. 서버는 우리 이름 차례로 주고 화면은 적은 차례라 차례는 보지 않고, 같은 우리 이름은 서버처럼 나중 줄만 봐요. */
+const namesKey = rows => JSON.stringify([...new Map((rows || []).map(([a, b]) => [String(a), String(b)]))].sort(([a], [b]) => (a < b ? -1 : 1)));
+
 /** ⑭ 장부 이름표(판매 ② 설계 5-5 · 약속 1-4, 관리자): 종류를 골라 [우리 이름 | 장부 이름] 표를 고쳐 [저장].
  *  장부 이름은 직접 적거나 장부 목록에서 골라요. 위의 '장부 이름이 없는 값'을 누르면 그 값으로 줄이 생겨요.
  *  대리점은 장부 목록의 대리점을 통신사마다 켜고 꺼요. */
@@ -467,6 +487,10 @@ function namesSection() {
   let rows = null;
   let agencyOn = null;
   let dirty = false;
+  // 이 종류를 그린 값(과 여기서 보냈는데 답을 못 받은 값). 서버 값이 이 가운데 없으면 다른 곳에서 먼저 저장한 거예요(④~⑫와 같아요).
+  let mine = [];
+  // 받은 장부 목록을 지금 보이는 표에 넣어요. 적는 칸은 그대로 둬요: 표를 통째로 다시 그리면 커서가 사라져 치던 글이 끊겼어요.
+  let newLists = () => {};
 
   const placeName = id => {
     const p = places.find(x => String(x.place_id) === String(id));
@@ -477,6 +501,7 @@ function namesSection() {
     agencyOn = new Set(agencyRows(data && data.lists, (data && data.names && data.names.agency) || [])
       .filter(r => r.on).map(r => r.key));
     dirty = false;
+    mine = [namesKey(data && data.names && data.names[kind])];
   };
 
   const sec = section('sdNames', '⑭ 장부 이름표', async (body, msg) => {
@@ -502,12 +527,13 @@ function namesSection() {
               const r = await api('POST', '/ledger/lists/fetch', {});
               data.lists = r.lists;
               data.lists_at = r.lists_at;
-              msg.textContent = '장부 목록을 받았어요';
+              msg.tell('장부 목록을 받았어요');
             } catch (e) {
-              msg.textContent = e.message;
+              msg.tell(e.message);
+              fetchNow.disabled = false;
+              return;
             }
-            paintHead();
-            paintArea();
+            newLists();
           },
         },
       }, '장부 목록 지금 받기');
@@ -549,8 +575,15 @@ function namesSection() {
         out = agencyRows(data.lists, data.names.agency || []).filter(r => agencyOn.has(r.key)).map(r => [r.key, r.agency]);
       } else {
         const filled = rows.map(([a, b]) => [a.trim(), b.trim()]).filter(([a, b]) => a || b);
-        if (filled.some(([a, b]) => !a || !b)) {
-          msg.textContent = '우리 이름과 장부 이름을 둘 다 적어 주세요';
+        for (const el of area.querySelectorAll('[aria-invalid]')) el.removeAttribute('aria-invalid');
+        const half = rows.findIndex(([a, b]) => !a.trim() !== !b.trim());
+        if (half >= 0) {
+          // 긴 표의 어느 줄인지 보이게 빈 칸을 빨갛게 표시하고 커서를 넣어요(⑮ 서식지 설정과 같아요). 채우면 지워요(blankFixed).
+          const cell = area.querySelectorAll('table.ln-rows tbody tr')[half]
+            .querySelector(rows[half][0].trim() ? 'input.ln-ledger' : 'input.ln-ours, select.ln-ours-store');
+          cell.setAttribute('aria-invalid', 'true');
+          cell.focus();
+          msg.tell('우리 이름과 장부 이름을 둘 다 적어 주세요');
           return;
         }
         out = filled;
@@ -560,13 +593,22 @@ function namesSection() {
       const at = kind;
       const sent = typedNow();
       try {
+        // 저장은 이 종류를 통째로 바꿔요. 바로 앞에 다시 읽어 견줘서, 다른 곳이 더한 줄을 말없이 지우지 않아요(점검 SEAMPC-6).
+        const fresh = (await api('GET', '/ledger/names')).names || {};
+        if (!mine.includes(namesKey(fresh[at]))) {
+          msg.tell(GRID_CHANGED);
+          lock(false, btn);
+          return;
+        }
+        mine.push(namesKey(out));
         const r = await api('PUT', `/ledger/names/${encodeURIComponent(at)}`, { rows: out });
-        msg.textContent = `저장했어요(${r.n}줄)`;
+        msg.tell(`저장했어요(${r.n}줄)`);
       } catch (e) {
-        msg.textContent = e.message;
+        msg.tell(e.message);
         lock(false, btn);
         return;
       }
+      mine = [namesKey(out)];
       // 저장하는 사이 더 적은 줄이 있으면 다시 그리지 않아요(그 줄이 사라져요, 점검 PCADMIN-5).
       if (typedNow() !== sent) {
         data.names[at] = out;
@@ -578,6 +620,10 @@ function namesSection() {
     };
 
     const agencyArea = () => {
+      newLists = () => {
+        paintHead();
+        paintArea();
+      };
       const list = agencyRows(data.lists, data.names.agency || []);
       if (!list.length) return h('p', { class: 'empty' }, '장부 목록을 받으면 대리점이 보여요');
       return h('div', { class: 'scroll' }, h('table', { class: 'ln-agency' },
@@ -598,8 +644,32 @@ function namesSection() {
     };
 
     const rowsArea = () => {
-      const tbody = h('tbody');
-      const choices = nameChoices(kind, data.lists);
+      const blankFixed = ev => ev.target.removeAttribute('aria-invalid');
+      const tbody = h('tbody', { on: { input: blankFixed, change: blankFixed } });
+      let choices = nameChoices(kind, data.lists);
+      /** 그 줄의 장부 이름을 장부 목록에서 고르는 칸(목록이 없으면 null). */
+      const pickCell = (row, ledger) => (choices.length ? h('select', {
+        class: 'ln-pick', 'aria-label': '장부 목록에서 고르기',
+        on: {
+          change: ev => {
+            if (!ev.target.value) return;
+            ledger.value = ev.target.value;
+            ledger.removeAttribute('aria-invalid');
+            row[1] = ev.target.value;
+            dirty = true;
+          },
+        },
+      }, h('option', { value: '' }, '장부 목록에서'), choices.map(c => h('option', { value: c }, c))) : null);
+      newLists = () => {
+        paintHead();
+        choices = nameChoices(kind, data.lists);
+        tbody.querySelectorAll('.ln-ledger-cell').forEach((cell, i) => {
+          const [ledger, old] = cell.childNodes;
+          if (old) old.remove();
+          const pick = pickCell(rows[i], ledger);
+          if (pick) cell.append(pick);
+        });
+      };
       const paintRows = () => {
         clear(tbody).append(...rows.map((row, i) => {
           const ours = kind === 'store'
@@ -619,20 +689,9 @@ function namesSection() {
             type: 'text', class: 'ln-ledger', maxlength: 100, autocomplete: 'off', value: row[1], 'aria-label': '장부 이름',
             on: { input: ev => { row[1] = ev.target.value; dirty = true; } },
           });
-          const pick = choices.length ? h('select', {
-            class: 'ln-pick', 'aria-label': '장부 목록에서 고르기',
-            on: {
-              change: ev => {
-                if (!ev.target.value) return;
-                ledger.value = ev.target.value;
-                row[1] = ev.target.value;
-                dirty = true;
-              },
-            },
-          }, h('option', { value: '' }, '장부 목록에서'), choices.map(c => h('option', { value: c }, c))) : null;
           return h('tr', {},
             h('td', {}, ours),
-            h('td', {}, h('div', { class: 'row ln-ledger-cell' }, ledger, pick)),
+            h('td', {}, h('div', { class: 'row ln-ledger-cell' }, ledger, pickCell(row, ledger))),
             h('td', {}, h('button', {
               type: 'button',
               on: { click: () => { rows.splice(i, 1); dirty = true; paintRows(); } },
@@ -747,11 +806,11 @@ export async function renderSalesData(root, ctx) {
           now.disabled = true;
           try {
             const a = await api('POST', '/sales/fetch', {});
-            msg.textContent = a.started ? '받기를 시작했어요' : '이미 받는 중이에요';
+            msg.tell(a.started ? '받기를 시작했어요' : '이미 받는 중이에요');
             // 아주 빨리 끝나 다음 읽기에서 이미 끝났어도 '끝났어요'와 달라진 것 새로 고침이 나오게요.
             wasRunning = true;
           } catch (e) {
-            msg.textContent = e.message;
+            msg.tell(e.message);
           }
           if (body.isConnected) runs.reload();
         },
@@ -808,9 +867,9 @@ export async function renderSalesData(root, ctx) {
         const sent = input.value.trim();
         try {
           await api('PUT', '/sales/source', { base: sent });
-          msg.textContent = '저장했어요';
+          msg.tell('저장했어요');
         } catch (e) {
-          msg.textContent = e.status === 400 ? '주소 모양이 맞지 않아요 — https로 시작하는 사이트 주소만 적어요' : e.message;
+          msg.tell(e.status === 400 ? '주소 모양이 맞지 않아요 — https로 시작하는 사이트 주소만 적어요' : e.message);
           return;
         }
         if (input.value.trim() === sent) source.reload();
