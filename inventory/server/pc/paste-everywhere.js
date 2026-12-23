@@ -427,7 +427,8 @@ function hideNames(plain) {
       const word = new RegExp(`(?<![가-힣])(?:${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3})?${name}${CALLED}(?![가-힣])`, 'g');
       line = line.replace(word, was => { count += 1; return was.replace(/[^\t]/g, ''); });
     }
-    return line;
+    // 읽개는 주민번호가 있는 줄을 사람의 줄로 봐서 거기 적힌 통신사를 폰에 안 붙여요. 한글이 안 남았으면 알아볼 이름도 없어요
+    return /[가-힣]/.test(line) ? line : line.split(SOME_RRN).join(' ');
   }).join('\n').replace(LEFT_LABEL, '');
   return [text, count];
 }
