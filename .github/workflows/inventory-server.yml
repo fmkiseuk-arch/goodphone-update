@@ -63,7 +63,7 @@ jobs:
         working-directory: inventory/server
         run: |
           node --version
-          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/intake-extra.test.mjs pc/test/notice-kit.test.mjs pc/test/notice-vals.test.mjs pc/test/pk-logic.test.mjs pc/test/price-admin.test.mjs pc/test/price-box.test.mjs pc/test/price-calc.test.mjs pc/test/price-data.test.mjs pc/test/setup-screen.test.mjs pc/test/view-status.test.mjs pc/test/view-login.test.mjs pc/test/imports.test.mjs pc/test/paste-read.test.mjs
+          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/intake-extra.test.mjs pc/test/notice-kit.test.mjs pc/test/notice-vals.test.mjs pc/test/pk-logic.test.mjs pc/test/price-admin.test.mjs pc/test/price-box.test.mjs pc/test/price-calc.test.mjs pc/test/price-data.test.mjs pc/test/setup-screen.test.mjs pc/test/view-status.test.mjs pc/test/view-login.test.mjs pc/test/imports.test.mjs pc/test/paste-read.test.mjs pc/test/intake-list.test.mjs
       - name: 서식지 인쇄 논리 시험
         working-directory: inventory/server
         run: node --test pc/test/forms-kit.test.mjs pc/test/forms-vals.test.mjs pc/test/forms-draw.test.mjs pc/test/forms-print.test.mjs pc/test/view-forms.test.mjs
@@ -72,7 +72,7 @@ jobs:
         run: node --test pc/test/view-slips.test.mjs
       - name: 입고 화면 시험(가짜 화면)
         working-directory: inventory/server
-        run: node --test pc/test/stock-views.test.mjs pc/test/admin-views.test.mjs
+        run: node --test pc/test/stock-views.test.mjs pc/test/admin-views.test.mjs pc/test/view-intake.test.mjs
       - name: 가짜 출퇴근 끝에서 끝
         working-directory: inventory/server
         run: cargo test --locked --features e2e --test t55_e2e

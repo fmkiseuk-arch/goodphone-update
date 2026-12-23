@@ -3538,9 +3538,9 @@ async function main() {
       await sa.page.setViewportSize(view);
     }
 
-    step = '18-1. 390px 폰 너비: 관리자 탭 17개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
-    // tabsFor('admin')의 id 17개(메뉴가 바뀌면 여기도 같이 고쳐요).
-    const ADMIN_TAB_IDS = ['today', 'consult', 'slips', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
+    step = '18-1. 390px 폰 너비: 관리자 탭 18개 모두 가로 밀림 없음 · [☰] 메뉴(화면 U1)';
+    // tabsFor('admin')의 id 18개(메뉴가 바뀌면 여기도 같이 고쳐요).
+    const ADMIN_TAB_IDS = ['today', 'consult', 'slips', 'intake', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes',
       'lookup', 'models', 'suppliers', 'salesdata', 'pkimport', 'status', 'settings'];
     await sa.page.setViewportSize({ width: 390, height: 800 });
     const wideTabs = [];
@@ -3600,7 +3600,7 @@ async function main() {
     await staffWait.waitFor({ state: 'detached', timeout: 5_000 });
     await closeChecked(staffAdmin.context, staffAdmin.page, '직원 승인 관리자');
     await staff.page.getByRole('link', { name: '상담', exact: true }).waitFor({ timeout: APPROVE_MS });
-    check((await staff.page.locator('nav.tabs a').count()) === 2, '직원 탭이 [상담]·[내 접수] 둘이 아니에요');
+    check((await staff.page.locator('nav.tabs a').count()) === 3, '직원 탭이 [상담]·[입고하기]·[내 접수] 셋이 아니에요');
     check((await staff.page.locator('nav.tabs a[data-tab="myslips"]').textContent()) === '내 접수', '직원 [내 접수] 탭이 없어요');
     check((await staff.page.locator('header.top h1').textContent()) === '굳폰 상담', '직원 머리 제목이 굳폰 상담이 아니에요');
     await staff.page.waitForFunction(() => document.title === '굳폰 상담');

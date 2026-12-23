@@ -183,25 +183,27 @@ test('lockedText: 처음 쓰는 브라우저 몫이 차서 막혔으면 이유�
 });
 
 test('tabsFor: 메뉴를 편 것(오늘 → 판매 → 입고 → 재고 → 관리, 화면 U1)', () => {
-  const office = ['오늘', '상담', '접수', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '재고 현황', '이동', '재고조사', '번호 찾기', '모델 표', '거래처', '자료'];
+  const office = ['오늘', '상담', '접수', '입고하기', '확인 대기', '최근 확인', '최근 반려', '원가 대기', '재고 현황', '이동', '재고조사', '번호 찾기', '모델 표', '거래처', '자료'];
   assert.deepEqual(tabsFor('office').map(t => t.label), office);
   assert.deepEqual(tabsFor('office').map(t => t.id),
-    ['today', 'consult', 'slips', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes', 'lookup', 'models', 'suppliers', 'salesdata']);
+    ['today', 'consult', 'slips', 'intake', 'pending', 'confirmed', 'rejected', 'cost', 'stock', 'moves', 'stocktakes', 'lookup', 'models', 'suppliers', 'salesdata']);
   assert.deepEqual(tabsFor('office')[0], { id: 'today', label: '오늘' });
   const admin = tabsFor('admin');
-  assert.equal(admin.length, 17);
+  assert.equal(admin.length, 18);
   assert.deepEqual(admin.map(t => t.label), [...office, '폰클 가져오기', '서버 상태', '설정']);
-  assert.deepEqual(admin.slice(14).map(t => t.id), ['pkimport', 'status', 'settings']);
+  assert.deepEqual(admin.slice(15).map(t => t.id), ['pkimport', 'status', 'settings']);
 });
 
 describe('메뉴와 틀(화면 U1)', () => {
-  test('menuFor: 직원은 상담·내 접수, 개통실은 묶음 다섯, 관리자는 관리에 셋 더', () => {
-    assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }]);
+  test('menuFor: 직원은 상담·입고하기·내 접수, 개통실은 묶음 다섯, 관리자는 관리에 셋 더', () => {
+    assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }] }]);
     const o = menuFor('office');
     assert.deepEqual(o.map(g => g.group), [null, '판매', '입고', '재고', '관리']);
     assert.deepEqual(o.flatMap(g => g.items.map(i => i.id)), tabsFor('office').map(t => t.id));
-    assert.equal(o[2].items[0].badge, 'pending');
-    assert.equal(o[2].items[3].badge, 'cost');
+    // [입고하기]는 [입고] 묶음의 첫째이고 숫자 표시가 없어요.
+    assert.deepEqual(o[2].items[0], { id: 'intake', label: '입고하기' });
+    assert.equal(o[2].items[1].badge, 'pending');
+    assert.equal(o[2].items[4].badge, 'cost');
     assert.equal(o[3].items[1].badge, 'checks');
     assert.equal(o[0].items[0].badge, undefined);
     const a = menuFor('admin');
@@ -462,8 +464,8 @@ describe('메뉴와 틀(화면 U1)', () => {
   });
 });
 
-test('판매 ①②: 직원은 상담·내 접수 탭 · 기본 탭 · 머리 제목', () => {
-  assert.deepEqual(tabsFor('staff'), [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }]);
+test('판매 ①②: 직원은 상담·입고하기·내 접수 탭 · 기본 탭 · 머리 제목', () => {
+  assert.deepEqual(tabsFor('staff'), [{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }]);
   assert.equal(defaultTab('staff'), 'consult');
   assert.equal(defaultTab('office'), 'today');
   assert.equal(defaultTab('admin'), 'today');
@@ -1727,9 +1729,10 @@ test('foundText: 재고조사 나중에 찾음 칸(화면 U4)', () => {
     '재고조사 나중에 찾음');
 });
 
-test('판매 ②: staff_menu_has_my_slips — 직원 메뉴는 상담 · 내 접수, #myslips로 열려요', () => {
-  assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }]);
+test('판매 ②: staff_menu_has_my_slips — 직원 메뉴는 상담 · 입고하기 · 내 접수, #myslips · #intake로 열려요', () => {
+  assert.deepEqual(menuFor('staff'), [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }] }]);
   assert.deepEqual(parseHash('#myslips', 'staff'), { tab: 'myslips', batchId: null, sub: null });
+  for (const role of ['staff', 'office', 'admin']) assert.deepEqual(parseHash('#intake', role), { tab: 'intake', batchId: null, sub: null });
   assert.equal(defaultTab('staff'), 'consult');
 });
 

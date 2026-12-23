@@ -1,0 +1,2099 @@
+// [입고하기]의 셈(intake-list.js): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
+// 화면도 서버도 없어요. 값은 모두 지어낸 것이에요.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { pair, readStock, scan } from '../paste-read.js';
+import * as L from '../intake-list.js';
+
+const APPLE1 = 'QW3RT5YU8P';
+const APPLE2 = 'GPTEST0001';
+const APPLE3 = 'GPTEST0002';
+const EAN = '8806097679431';
+const EAN2 = '0194253000006';
+const SILVER = { model_id: 7, model_name: 'UIP17PR-256 (아이폰 17 프로 256G)', pet_name: '아이폰 17 프로 256G', colour: '실버', capacity: '256G' };
+const ORANGE = { ...SILVER, model_id: 8, colour: '코스믹 오렌지' };
+const S26 = { model_id: 9, model_name: 'SM-S942N_256G', pet_name: '갤럭시 S26 256G', colour: '블랙', capacity: '256G' };
+
+const ENV = {
+  role: 'office',
+  suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'SKT' }, { supplier_id: 2, name: '시험 도매', default_carrier: null }],
+  carriers: ['SKT', 'KT', 'LG U+', '자급제'],
+  receive_methods: ['parcel', 'quick', 'direct', 'other'],
+  places: [{ place_id: 1, name: '가상1호점' }, { place_id: 2, name: '가상2호점' }],
+  work: null, default_place_id: 1, names: [], last: null,
+};
+const STAFF = { ...ENV, role: 'staff', default_place_id: null, work: { working: true, place_id: 1, place_name: '가상1호점', unmapped: false } };
+const OPT = { suppliers: ENV.suppliers.map(s => s.name), places: ENV.places.map(p => p.name) };
+
+const paste = (list, text, env = ENV, via = 'paste') => L.addRead(list, readStock(text, OPT), via, env);
+const shoot = (list, line, env = ENV, via = 'scan') => {
+  const hit = scan(line);
+  return hit.kind === 'ean' ? L.scanEan(list, hit.gtin) : L.scanUnit(list, hit, via, env);
+};
+/** 서버가 답한 셈 치기: more(row) → 답에 얹을 칸. */
+const look = (list, more = () => ({})) => {
+  const ask = L.takeAsk(list);
+  if (!ask) return null;
+  L.putSeen(list, ask, { rows: ask.body.rows.map(r => ({ brand: r.brand, number: r.number, verdict: 'new', message: null, where: null, group: r.gtin && !r.gtin_doubt ? `gtin:${r.gtin}` : r.name ? `text:${r.name.replace(/\s/g, '')}` : null, model: null, how: null, candidates: [], suggest: null, kind_warn: false, ...more(r) })) });
+  return ask;
+};
+const nums = list => list.rows.map(r => r.number);
+const row = (list, number) => list.rows.find(r => r.number === number);
+const texts = (list, number, env = ENV) => L.notesOf(list, row(list, number), env).map(t => t.text).join(' / ');
+let n = 0;
+const uuid = () => `00000000-0000-4000-8000-${String(n += 1).padStart(12, '0')}`;
+
+// ───────── 줄 합치기 ─────────
+
+test('add: 붙인 글의 폰이 차례대로 들어가고 다시 붙이면 한 번만 세요', () => {
+  const list = L.newList();
+  const a = paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}\n1234567`);
+  assert.deepEqual(nums(list), [APPLE1, APPLE2, '1234567']);
+  assert.deepEqual([a.added.length, a.same.length, a.filled.length], [3, 0, 0]);
+  assert.deepEqual(list.rows.map(r => r.via), ['paste', 'paste', 'paste']);
+  const b = paste(list, `UIP17PR-256 실버 ${APPLE2}\n${APPLE3}`);
+  assert.deepEqual(nums(list), [APPLE1, APPLE2, '1234567', APPLE3]);
+  assert.deepEqual([b.added.length, b.same.length], [1, 1]);
+});
+
+test('fill: 이미 있는 번호는 빈 칸만 채우고, 적힌 것은 바꾸지 않아요', () => {
+  const list = L.newList();
+  paste(list, `${APPLE1}\nUIP17PR-256 실버 ${APPLE2} KT`);
+  look(list, r => (r.name ? { model: SILVER, how: 'name' } : {}));
+  const r = paste(list, `UIP17-256 블랙 ${APPLE1} SKT\nUIP17-256 블랙 ${APPLE2} SKT`);
+  assert.deepEqual([r.added.length, r.filled.length, r.same.length], [0, 1, 1]);
+  assert.deepEqual([row(list, APPLE1).name, row(list, APPLE1).carrier], ['UIP17-256 블랙', 'SKT']);
+  assert.deepEqual([row(list, APPLE2).name, row(list, APPLE2).carrier], ['UIP17PR-256 실버', 'KT']);
+  // 이름이 새로 생긴 줄만 서버에 다시 물어요
+  assert.deepEqual(L.takeAsk(list).body.rows.map(x => x.number), [APPLE1]);
+});
+
+test('fill: 고친 시트를 다시 붙이면 달라진 거래처 · 통신사 · 매장 · 입고가를 말없이 버리지 않고, 새 값으로 바꿀 수 있어요', () => {
+  const sheet = (...lines) => ['일련번호\t모델명\t거래처\t통신사\t매장\t입고가', ...lines.map((x, i) => `${[APPLE1, APPLE2, APPLE3][i]}\tUIP17PR-256 실버\t${x}`)].join('\n');
+  const values = (list, x) => { const { supplier, carrier, place, cost } = row(list, x); return [supplier, carrier, place, cost]; };
+  const OLD = sheet('가상거래처\tSKT\t가상1호점\t1,550,000', '시험 도매\tKT\t가상2호점\t1,550,000', '시험 도매\tKT\t가상2호점\t1,550,000');
+  const NEW = sheet('시험 도매\tSKT\t가상1호점\t1,500,000', '시험 도매\tLG U+\t가상1호점\t1,550,000', '시험 도매\tKT\t가상2호점\t1,550,000');
+  const list = L.newList();
+  paste(list, OLD);
+  assert.equal(L.changedText(list), '');
+  paste(list, OLD);
+  assert.equal(L.changedText(list), '', '같은 시트를 또 붙였는데 다르다고 했어요');
+  const r = paste(list, NEW);
+  assert.deepEqual([r.added.length, r.filled.length, r.same.length, r.differ.length], [0, 0, 3, 2]);
+  assert.equal(L.changedText(list), '이미 있는 2대가 새로 붙인 글과 달라요: 거래처 · 통신사 · 매장 · 입고가');
+  assert.match(texts(list, APPLE1), /새로 붙인 글: 거래처 시험 도매 · 입고가 1,500,000원/);
+  assert.match(texts(list, APPLE2), /새로 붙인 글: 통신사 LG U\+ · 매장 가상1호점/);
+  assert.doesNotMatch(texts(list, APPLE3), /새로 붙인 글/);
+  const before = [APPLE1, APPLE2, APPLE3].map(x => values(list, x));
+  assert.deepEqual(before, [[{ id: 1 }, 'SKT', 1, 1550000], [{ id: 2 }, 'KT', 2, 1550000], [{ id: 2 }, 'KT', 2, 1550000]], '묻지도 않고 바꿨어요');
+  // 새로 고쳐도 남아요. 누르면 바뀌고, 그것도 되돌려져요
+  const kept = L.unpack(L.pack(list, 'office:7'), 'office:7');
+  const { out, token } = L.track(kept, () => L.takeChanged(kept));
+  assert.equal(out, 2);
+  assert.deepEqual([APPLE1, APPLE2, APPLE3].map(x => values(kept, x)), [[{ id: 2 }, 'SKT', 1, 1500000], [{ id: 2 }, 'LG U+', 1, 1550000], [{ id: 2 }, 'KT', 2, 1550000]]);
+  assert.equal(L.changedText(kept), '');
+  L.undo(kept, token);
+  assert.deepEqual([APPLE1, APPLE2, APPLE3].map(x => values(kept, x)), before);
+  assert.match(L.changedText(kept), /^이미 있는 2대가/);
+  // 그대로 두기로 했거나 손으로 같은 값을 골랐으면 더 안 물어요
+  L.keepChanged(kept);
+  assert.equal(L.changedText(kept), '');
+  L.setRow(list, row(list, APPLE2).id, 'carrier', 'LG U+');
+  assert.match(texts(list, APPLE2), /새로 붙인 글: 매장 가상1호점 \//);
+  // 앞의 값으로 다시 붙이면 달라진 것이 없어요
+  paste(list, sheet('가상거래처\tSKT\t가상1호점\t1,550,000', '시험 도매\tLG U+\t가상2호점\t1,550,000'));
+  assert.equal(L.changedText(list), '');
+  // 직원에게는 입고가 · 매장 얘기를 하지 않아요
+  const mine = L.newList();
+  paste(mine, OLD, STAFF);
+  paste(mine, NEW, STAFF);
+  assert.equal(L.changedText(mine), '이미 있는 2대가 새로 붙인 글과 달라요: 거래처 · 통신사');
+  assert.doesNotMatch(`${texts(mine, APPLE1, STAFF)}${JSON.stringify(mine)}`, /입고가 \d|15[05]0000/);
+});
+
+test('fill: 위 칸에서 직접 고른 거래처 · 통신사 · 매장으로 보이던 번호도, 다른 값이 적힌 글을 붙였다고 말없이 바뀌지 않아요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  L.setHead(list, 'place', 1, ENV);
+  paste(list, `${APPLE1}\n${APPLE2}`);
+  paste(list, `일련번호\t거래처\t통신사\t매장\n${APPLE1}\t시험 도매\tSKT\t가상2호점\n${APPLE2}\t가상거래처\tKT\t가상1호점`);
+  assert.deepEqual(list.rows.map(r => [L.supplierOf(list, r), L.carrierOfRow(list, r, ENV), L.placeOf(list, r, ENV)]), [[{ id: 1 }, 'KT', 1], [{ id: 1 }, 'KT', 1]]);
+  assert.equal(L.changedText(list), 'QW3RT5YU8P이(가) 새로 붙인 글과 달라요: 거래처 · 통신사 · 매장');
+  // 지난번 것이나 기본으로 보이던 것은 글이 먼저예요
+  const guess = L.newList();
+  const env = { ...ENV, last: { supplier_id: 1, carrier: 'KT' } };
+  L.defaults(guess, env);
+  shoot(guess, APPLE1, env);
+  paste(guess, `일련번호\t거래처\t통신사\t매장\n${APPLE1}\t시험 도매\tSKT\t가상2호점`, env);
+  assert.deepEqual(guess.rows.map(r => [L.supplierOf(guess, r), L.carrierOfRow(guess, r, env), L.placeOf(guess, r, env)]), [[{ id: 2 }, 'SKT', 2]]);
+  assert.equal(L.changedText(guess), '');
+});
+
+test('fill: 손으로 친 번호를 나중에 찍으면 바코드로 확인된 것이라 노란 글이 없어져요', () => {
+  const list = L.newList();
+  shoot(list, APPLE1, ENV, 'typed');
+  assert.deepEqual(row(list, APPLE1).doubt, ['typed']);
+  shoot(list, `S${APPLE1}`);
+  assert.deepEqual([row(list, APPLE1).via, row(list, APPLE1).raw, row(list, APPLE1).doubt], ['scan', `S${APPLE1}`, []]);
+  assert.equal(list.rows.length, 1);
+});
+
+test('add: 같은 숫자라도 갤럭시와 아이폰은 다른 폰이고, 목록에는 1000대까지만 받아요', () => {
+  const list = L.newList();
+  const units = Array.from({ length: 1002 }, (_, i) => ({ brand: 'samsung', number: String(1000001 + i) }));
+  const r = L.addUnits(list, units, 'paste', ENV);
+  assert.deepEqual([list.rows.length, r.added.length, r.over], [1000, 1000, 2]);
+  const two = L.newList();
+  L.addUnits(two, [{ brand: 'samsung', number: '1234567' }, { brand: 'apple', number: '1234567' }, { brand: 'samsung', number: '1234567' }], 'photo', ENV);
+  assert.deepEqual(two.rows.map(x => x.brand), ['samsung', 'apple']);
+});
+
+/** 지어낸 번호 n개. */
+const serials = count => Array.from({ length: count }, (_, i) => `GPTES${String(i).padStart(5, '0')}`);
+
+test('read: 500대가 넘는 글도 끝까지 읽고, 위 줄 · 합친 칸의 모델과 거래처가 뒤에서도 맞아요', () => {
+  const numbers = serials(620);
+  // 일곱 대마다 모델과 거래처가 번갈아 바뀌어요
+  const turn = i => Math.floor(i / 7) % 2;
+  const model = i => ['UIP17PR-256 실버', 'UIP17PM-256 실버'][turn(i)];
+  const first = (i, a, b) => (i % 7 ? b : a);
+  const styles = {
+    '합친 칸': ['거래처\t모델\t일련번호\t통신사\t비고', ...numbers.map((x, i) => `${OPT.suppliers[turn(i)]}\t${first(i, model(i), '')}\t${x}\tKT\t${i % 50 ? '' : '"상자\n찌그러짐"'}`)],
+    '한 줄에 하나': ['총 620대', ...numbers.map((x, i) => `${model(i)} ${x} KT`)],
+    '위 줄 모델': numbers.flatMap((x, i) => first(i, [model(i), x], [x])),
+    '한 대에 두 줄': numbers.flatMap((x, i) => [model(i), x]),
+  };
+  for (const [name, lines] of Object.entries(styles)) {
+    const list = L.newList();
+    const got = L.readLong(lines.join('\n'), OPT);
+    const r = L.addRead(list, got, 'paste', ENV);
+    assert.deepEqual([nums(list), got.dup, got.cut, r.warn, list.tips], [numbers, 0, 0, [], []], name);
+    assert.deepEqual(list.rows.map(x => x.name), numbers.map((_, i) => model(i)), `${name}: 모델이 달라요`);
+    if (name === '합친 칸') assert.deepEqual(list.rows.map(x => x.supplier.id), numbers.map((_, i) => 1 + turn(i)), '거래처가 달라요');
+  }
+  // 뒤에서 겹친 번호도 세요
+  const twice = L.readLong([...numbers, numbers[3], numbers[610]].join('\n'), OPT);
+  assert.deepEqual([twice.rows.length, twice.dup, twice.cut], [620, 2, 0]);
+});
+
+test('read: 이어 읽은 것이 앞의 것과 안 맞으면 틀린 값을 넣지 않고, 어디부터 다시 붙일지 말해요', () => {
+  // 한 대에 두 줄이고 가운데에서 거래처가 바뀌어서, 앞을 빼면 뒤의 거래처를 잃는 글이에요
+  const lines = ['거래처: 가상거래처', ...serials(620).flatMap((x, i) => [...(i === 300 ? ['거래처: 시험 도매'] : []), 'UIP17PR-256 실버', x])];
+  const list = L.newList();
+  const r = L.addRead(list, L.readLong(lines.join('\n'), OPT), 'paste', ENV);
+  assert.deepEqual([list.rows.length, list.rows.at(-1).supplier], [500, { id: 2 }]);
+  assert.deepEqual(r.warn, ['붙인 글의 뒤 120대는 안 들어갔어요']);
+  assert.deepEqual(list.tips.map(t => t.text), ['붙인 글의 뒤 120대는 안 들어갔어요. GPTES00499 다음 줄부터 골라서 붙여 주세요']);
+});
+
+test('over: 목록이 차서 못 넣은 대수는 앞의 것을 넣은 뒤에도 남고, 비우면 없어져요', () => {
+  const list = L.newList();
+  const r = L.addRead(list, L.readLong(serials(1003).join('\n'), OPT), 'paste', ENV);
+  assert.deepEqual([list.rows.length, r.warn], [1000, ['붙인 글의 뒤 3대는 안 들어갔어요']]);
+  const said = ['한 번에 1000대까지라 붙인 글의 뒤 3대는 안 들어갔어요. 이것을 넣은 다음에 GPTES00999 다음 줄부터 골라서 붙여 주세요'];
+  assert.deepEqual(list.tips.map(t => t.text), said);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  for (const s of L.startSends(list, ENV, uuid)) L.doneSend(list, s.batch_id);
+  assert.deepEqual([list.rows.length, list.tips.map(t => t.text)], [0, said], '넣은 뒤에 말없이 없어졌어요');
+  L.clearAll(list, ENV);
+  assert.deepEqual(list.tips, []);
+  // 앞의 것으로 이미 찬 목록이면 처음부터 다시 붙이면 돼요
+  L.addUnits(list, serials(1000).map(number => ({ brand: 'apple', number })), 'paste', ENV);
+  paste(list, '1234567\n7654321');
+  assert.deepEqual(list.tips.map(t => t.text), ['한 번에 1000대까지라 붙인 글의 2대는 안 들어갔어요. 이것을 넣은 다음에 붙여 주세요']);
+});
+
+test('ask · batches: 서버는 한 번에 500대까지라, 더 많으면 나눠서 묻고 나눠서 보내요', () => {
+  const list = L.newList();
+  L.addRead(list, L.readLong(serials(620).join('\n'), OPT), 'paste', ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  assert.deepEqual([look(list), look(list)].map(ask => ask.body.rows.length), [500, 120]);
+  assert.equal(L.takeAsk(list), null);
+  const sends = L.startSends(list, ENV, uuid);
+  assert.deepEqual(sends.map(s => [s.count, s.ids.length, s.body.units.length, s.body.units[0].number]), [[500, 500, 500, 'GPTES00000'], [120, 120, 120, 'GPTES00500']]);
+  // 하나만 들어가도 나머지는 그대로 다시 보낼 수 있어요
+  L.doneSend(list, sends[0].batch_id);
+  L.refuseSend(list, sends[1].batch_id, { code: 'bad_request', status: 400 });
+  assert.deepEqual([list.rows.length, L.tally(list).send], [120, 120]);
+});
+
+test('bad: 못 읽은 줄 · 겹친 번호 · 잘린 줄 · 적힌 대수와 다름을 모아 둬요', () => {
+  const list = L.newList();
+  paste(list, `총 4대\nUIP17PR-256 실버 ${APPLE1}\n${APPLE1}\nUIP17PR-256 실버 GPTEST001\nUIP17PR-256 실버 ${APPLE2}`);
+  assert.deepEqual(list.bad.map(b => [b.text, b.why]), [['UIP17PR-256 실버 GPTEST001', 'length']]);
+  assert.deepEqual(list.tips.map(t => t.text), ['글에는 4대라고 적혀 있는데 2대를 읽었어요', '같은 번호가 1번 더 있어서 한 번만 넣었어요']);
+  L.dropBad(list, list.bad[0].id);
+  assert.equal(list.bad.length, 0);
+  L.dropBad(list, list.tips[0].id);
+  assert.equal(list.tips.length, 1);
+  // 대수가 맞으면 아무 말도 안 해요
+  const ok = L.newList();
+  paste(ok, `총 2대\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+  assert.deepEqual(ok.tips, []);
+});
+
+test('bad: 같은 글을 두 번 붙여도 못 읽은 줄이 두 번 쌓이지 않아요', () => {
+  const list = L.newList();
+  const t = `총 3대\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 GPTEST001`;
+  paste(list, t);
+  paste(list, t);
+  assert.equal(list.bad.length, 1);
+  assert.equal(list.tips.length, 1);
+});
+
+// ───────── 거래처 · 통신사 · 매장 · 운송장 ─────────
+
+test('supplier: 글에서 찾은 거래처가 지난번 것보다 먼저이고, 뒤에 찍은 번호도 그 거래처예요', () => {
+  const list = L.newList();
+  L.defaults(list, { ...ENV, last: { supplier_id: 2, carrier: 'KT', method: 'quick' } });
+  assert.deepEqual([list.head.supplier, list.head.method], [{ id: 2 }, 'quick']);
+  paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}`);
+  assert.deepEqual(list.head.supplier, { id: 1 });
+  shoot(list, APPLE2);
+  assert.deepEqual(list.rows.map(r => L.supplierOf(list, r)), [{ id: 1 }, { id: 1 }]);
+});
+
+test('supplier: 고른 거래처로 찍어 둔 번호는 다음 글의 거래처로 바뀌지 않아요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 2 }, ENV);
+  shoot(list, APPLE1);
+  paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE2}`);
+  assert.deepEqual(list.rows.map(r => L.supplierOf(list, r)), [{ id: 2 }, { id: 1 }]);
+  assert.deepEqual(L.shown(list, 'supplier', ENV), { mixed: true, value: null });
+});
+
+test('supplier: 지난번 거래처 · 기본 매장으로 보이던 번호도, 다음 글의 거래처 · 매장 · 통신사로 말없이 바뀌지 않아요', () => {
+  const env = { ...ENV, suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'KT' }, { supplier_id: 2, name: '시험 도매', default_carrier: null }], last: { supplier_id: 2, carrier: 'SKT', method: 'parcel' } };
+  const list = L.newList();
+  L.defaults(list, env);
+  for (const x of [APPLE1, '1234567']) shoot(list, x, env);
+  const at = () => list.rows.map(r => [L.supplierOf(list, r).id, L.carrierOfRow(list, r, env), L.placeOf(list, r, env)]);
+  assert.deepEqual(at(), [[2, 'SKT', 1], [2, 'SKT', 1]]);
+  paste(list, `거래처: 가상거래처\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE2}`, env);
+  assert.deepEqual(at(), [[2, 'SKT', 1], [2, 'SKT', 1], [1, 'KT', 2]]);
+  assert.equal(L.batchesOf(list, env).length, 2);
+  // 뒤에 찍는 번호는 글의 것이에요
+  shoot(list, APPLE3, env);
+  assert.deepEqual(at().at(-1), [1, 'KT', 2]);
+  // 위 칸이 비어 있던 것이면 지킬 값이 없어서 앞의 번호도 글의 거래처예요
+  const b = L.newList();
+  shoot(b, APPLE1);
+  paste(b, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE2}`);
+  assert.deepEqual(b.rows.map(r => L.supplierOf(b, r)), [{ id: 1 }, { id: 1 }]);
+});
+
+test('supplier: 먼저 찍은 번호가 글에도 있으면, 지난번 것으로 보이던 거래처 · 매장은 글을 따르고 고른 것은 그대로예요', () => {
+  const env = { ...ENV, last: { supplier_id: 2, carrier: null, method: null } };
+  const text = `거래처: 가상거래처\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE1}`;
+  const list = L.newList();
+  L.defaults(list, env);
+  for (const x of [APPLE1, APPLE2]) shoot(list, x, env);
+  paste(list, text, env);
+  const at = l => l.rows.map(r => [L.supplierOf(l, r).id, L.placeOf(l, r, env)]);
+  assert.deepEqual(at(list), [[1, 2], [2, 1]]);
+  const mine = L.newList();
+  L.defaults(mine, env);
+  L.setHead(mine, 'supplier', { id: 2 }, env);
+  L.setHead(mine, 'place', 1, env);
+  shoot(mine, APPLE1, env);
+  paste(mine, text, env);
+  assert.deepEqual(at(mine), [[2, 1]]);
+});
+
+test('supplier: 목록에 없는 이름은 그 이름 그대로 두고 알 수 있어요', () => {
+  const list = L.newList();
+  paste(list, `거래처: 처음거래처\nUIP17PR-256 실버 ${APPLE1}`);
+  assert.deepEqual(L.supplierOf(list, list.rows[0]), { name: '처음거래처' });
+  assert.deepEqual(L.shown(list, 'supplier', ENV), { mixed: false, value: { name: '처음거래처' } });
+  // 빈칸만 다른 이름은 목록의 거래처예요
+  const b = L.newList();
+  paste(b, `거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1}`);
+  assert.deepEqual(L.supplierOf(b, b.rows[0]), { id: 2 });
+});
+
+test('setHead: 손으로 바꾸면 목록의 번호가 모두 바뀌고, 앞으로 넣는 것만으로 되돌릴 수 있어요', () => {
+  const list = L.newList();
+  L.setHead(list, 'carrier', 'SKT', ENV);
+  shoot(list, APPLE1);
+  const back = L.setHead(list, 'carrier', 'KT', ENV);
+  assert.deepEqual(list.rows.map(r => L.carrierOfRow(list, r, ENV)), ['KT']);
+  assert.deepEqual([back.had.length, back.filled], [1, 0]);
+  L.putBack(list, 'carrier', back.had);
+  shoot(list, APPLE2);
+  assert.deepEqual(list.rows.map(r => L.carrierOfRow(list, r, ENV)), ['SKT', 'KT']);
+  assert.deepEqual(L.shown(list, 'carrier', ENV), { mixed: true, value: null });
+  // 비어 있던 것을 채운 것뿐이면 되돌릴 것이 없어요
+  const b = L.newList();
+  shoot(b, APPLE1);
+  assert.deepEqual(L.setHead(b, 'carrier', 'KT', ENV), { had: [], filled: 0, carriers: [] });
+});
+
+test('setHead: 지난번 것이나 거래처의 기본으로 보이던 번호도 바꾸면 세고, 따라 바뀐 통신사까지 되돌릴 수 있어요', () => {
+  const env = { ...ENV, suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'KT' }, { supplier_id: 2, name: '시험 도매', default_carrier: null }], last: { supplier_id: 2, carrier: 'SKT', method: 'parcel' } };
+  const list = L.newList();
+  L.defaults(list, env);
+  for (const x of [APPLE1, APPLE2]) shoot(list, x, env);
+  const at = () => list.rows.map(r => [L.supplierOf(list, r).id, L.carrierOfRow(list, r, env), L.placeOf(list, r, env)]);
+  const back = L.setHead(list, 'supplier', { id: 1 }, env);
+  assert.deepEqual([at(), back.had.map(x => x[1]), back.filled, back.carriers], [[[1, 'KT', 1], [1, 'KT', 1]], [{ id: 2 }, { id: 2 }], 0, ['KT']]);
+  L.putBack(list, 'supplier', back.had);
+  shoot(list, APPLE3, env);
+  assert.deepEqual(at(), [[2, 'SKT', 1], [2, 'SKT', 1], [1, 'KT', 1]]);
+  // 통신사와 매장도요
+  assert.deepEqual(L.setHead(list, 'carrier', 'LG U+', env).had.map(x => x[1]), ['SKT', 'SKT', 'KT']);
+  assert.deepEqual(L.setHead(list, 'place', 2, env).had.map(x => x[1]), [1, 1, 1]);
+  // 통신사가 비게 되는 것도 알 수 있어요
+  const b = L.newList();
+  L.setHead(b, 'supplier', { id: 1 }, ENV);
+  shoot(b, APPLE1);
+  assert.deepEqual(L.setHead(b, 'supplier', { id: 2 }, ENV).carriers, ['']);
+  // 직원의 매장은 위 줄 하나뿐이라 앞의 것만 남겨 둘 수 없어요
+  const c = L.newList();
+  shoot(c, APPLE1, STAFF);
+  assert.deepEqual([L.setHead(c, 'place', 2, STAFF).had, L.placeOf(c, c.rows[0], STAFF)], [[], 2]);
+});
+
+test('setHead: 빈 줄만 채울 때, 지난번 통신사로 보이던 줄은 그 값을 지켜요', () => {
+  const list = L.newList();
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: null } };
+  L.defaults(list, env);
+  shoot(list, APPLE1, env);
+  shoot(list, APPLE2, { ...env, last: null });
+  const at = () => list.rows.map(r => L.carrierOfRow(list, r, env));
+  assert.deepEqual(at(), ['SKT', '']);
+  const r = L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([at(), r.filled, r.had.length], [['SKT', 'KT'], 1, 1]);
+});
+
+test('setHead: 빈 줄이 있어서 고른 것이면 그 줄만 채우고, 적혀 있던 줄은 그대로 둬요', () => {
+  const list = L.newList();
+  const env = { ...ENV, suppliers: ENV.suppliers.map(s => ({ ...s, default_carrier: null })) };
+  paste(list, `UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2}`, env);
+  const at = () => list.rows.map(r => L.carrierOfRow(list, r, env));
+  assert.deepEqual(at(), ['SKT', '']);
+  const one = L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([at(), one.filled, one.had], [['SKT', 'KT'], 1, [[list.rows[0].id, 'SKT']]]);
+  // 한 번 더 고르면 이제 빈 줄이 없으니 모두예요
+  const all = L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([at(), all.filled, all.had.length], [['KT', 'KT'], 0, 1]);
+  // 빈 것이 막힌 번호뿐이면 채울 것이 없어요: 고른 대로 모두 바뀌어요
+  const b = L.newList();
+  paste(b, `UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2}`, env);
+  b.rows[1].seen = { verdict: 'blocked', message: '이미 재고에 있어요', group: null };
+  assert.equal(L.setHead(b, 'carrier', 'KT', env).filled, 0);
+  assert.equal(L.carrierOfRow(b, b.rows[0], env), 'KT');
+});
+
+test('setHead: 글에 거래처가 여럿이고 빈 줄이 있으면, 고르거나 직접 적은 거래처는 빈 줄에만 가요', () => {
+  const text = `입고처\t일련번호\n\t${APPLE3}\n가상거래처\t${APPLE1}\n시험도매\t${APPLE2}`;
+  const list = L.newList();
+  paste(list, text);
+  const at = () => list.rows.map(r => L.supplierOf(list, r));
+  assert.deepEqual(at(), [null, { id: 1 }, { id: 2 }]);
+  L.setHead(list, 'supplier', { name: '' }, ENV);
+  assert.deepEqual([at(), L.freeName(list, ENV)], [[{ name: '' }, { id: 1 }, { id: 2 }], '']);
+  for (const name of ['처', '처음', '처음거래처']) L.renameSupplier(list, name, ENV);
+  assert.deepEqual([at(), L.freeName(list, ENV)], [[{ name: '처음거래처' }, { id: 1 }, { id: 2 }], '처음거래처']);
+  L.renameSupplier(list, '', ENV);
+  L.setHead(list, 'supplier', { id: 2 }, ENV);
+  assert.deepEqual([at(), L.freeName(list, ENV)], [[{ id: 2 }, { id: 1 }, { id: 2 }], null]);
+  // 글의 거래처가 목록에 없으면 그 이름을 고치는 대로 그 번호들이 따라와요
+  const b = L.newList();
+  paste(b, `거래처: 처음거래처\n${APPLE1}\n${APPLE2}`);
+  L.renameSupplier(b, '처음거래', ENV);
+  shoot(b, APPLE3);
+  assert.deepEqual(b.rows.map(r => L.supplierOf(b, r)), [{ name: '처음거래' }, { name: '처음거래' }, { name: '처음거래' }]);
+});
+
+test('carrier: 줄에 적힌 것 → 고른 것 → 거래처의 기본 → 지난번 것', () => {
+  const env = { ...ENV, last: { supplier_id: null, carrier: 'LG U+', method: null } };
+  const list = L.newList();
+  L.defaults(list, env);
+  paste(list, `UIP17PR-256 실버 ${APPLE1} LGU+`, env);
+  shoot(list, APPLE2, env);
+  const at = () => list.rows.map(r => L.carrierOfRow(list, r, env));
+  assert.deepEqual(at(), ['LG U+', 'LG U+']);
+  L.setHead(list, 'supplier', { id: 1 }, env);
+  assert.deepEqual(at(), ['LG U+', 'SKT']);
+  list.rows[0].carrier = 'KT';
+  assert.deepEqual(at(), ['KT', 'SKT']);
+  L.setHead(list, 'carrier', '자급제', env);
+  assert.deepEqual(at(), ['자급제', '자급제']);
+  L.setRow(list, list.rows[0].id, 'carrier', 'unknown');
+  assert.deepEqual(at(), ['unknown', '자급제']);
+});
+
+test('carrier: 지난번 통신사로 보이던 번호는, 앞서 보낸 묶음이 들어가서 지난번 것이 바뀌어도 그대로예요', () => {
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: null } };
+  const list = L.newList();
+  L.defaults(list, env);
+  assert.equal(L.shown(list, 'carrier', env).value, 'SKT');
+  shoot(list, APPLE1, env);
+  const later = { ...env, last: { supplier_id: 2, carrier: 'KT', method: null } };
+  shoot(list, APPLE2, later);
+  assert.deepEqual(list.rows.map(r => L.carrierOfRow(list, r, later)), ['SKT', 'KT']);
+  assert.equal(L.shown(L.newList(), 'carrier', later).value, 'KT');
+});
+
+test('carrier: 서버 목록에 없는 통신사는 비워 두고 고르게 해요', () => {
+  const env = { ...ENV, suppliers: [], carriers: ['SKT', 'LGU+'] };
+  const list = L.newList();
+  paste(list, `UIP17PR-256 실버 ${APPLE1} LG U+\nUIP17PR-256 실버 ${APPLE2} KT`, env);
+  assert.deepEqual(list.rows.map(r => L.carrierOfRow(list, r, env)), ['LGU+', '']);
+});
+
+test('place: 개통실은 글의 매장을 쓰고, 직원은 오늘 근무 매장 그대로 두고 알려만 줘요', () => {
+  const text = `매장: 가상2호점\nUIP17PR-256 실버 ${APPLE1}`;
+  const list = L.newList();
+  L.defaults(list, ENV);
+  assert.equal(list.head.place, 1);
+  paste(list, text);
+  assert.equal(L.placeOf(list, list.rows[0], ENV), 2);
+  const mine = L.newList();
+  L.defaults(mine, STAFF);
+  paste(mine, text, STAFF);
+  assert.equal(L.placeOf(mine, mine.rows[0], STAFF), 1);
+  const said = () => L.tipsOf(mine, three).map(t => t.text);
+  const three = { ...STAFF, places: [...STAFF.places, { place_id: 3, name: '가상3호점' }] };
+  assert.deepEqual(said(), ['글에 적힌 매장: 가상2호점. 오늘 근무 매장으로 넣어요']);
+  // 매장을 바꾸면 말도 따라 바뀌고, 글에 적힌 매장으로 바꾸면 없어져요
+  L.setHead(mine, 'place', 3, three);
+  assert.deepEqual(said(), ['글에 적힌 매장: 가상2호점. 가상3호점(으)로 넣어요']);
+  L.setHead(mine, 'place', 2, three);
+  assert.deepEqual(said(), []);
+  L.setHead(mine, 'place', null, three);
+  assert.deepEqual(said(), ['글에 적힌 매장: 가상2호점. 오늘 근무 매장으로 넣어요']);
+  // 개통실: 목록에 없는 매장이면 알려요
+  const far = L.newList();
+  paste(far, `매장: 없는매장\nUIP17PR-256 실버 ${APPLE1}`);
+  assert.deepEqual(far.tips.map(t => t.text), ['글에 적힌 매장이 목록에 없어요: 없는매장']);
+});
+
+test('cost: 직원이 붙인 글의 입고가는 버리고, 개통실 것은 남겨요', () => {
+  const sheet = `모델명\t일련번호\t입고가\nUIP17PR-256\t${APPLE1}\t1,550,000`;
+  const a = L.newList();
+  paste(a, sheet);
+  assert.equal(a.rows[0].cost, 1550000);
+  const b = L.newList();
+  paste(b, sheet, STAFF);
+  assert.equal(b.rows[0].cost, null);
+  assert.ok(!JSON.stringify(b).includes('1550000'), '직원 목록에 입고가가 남았어요');
+});
+
+test('tracking: 글에서 찾은 운송장 번호는 그 글의 폰에 붙고, 손으로 고치면 그것이 먼저예요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  paste(list, `운송장 1234 5678 9012\nUIP17PR-256 실버 ${APPLE1}`);
+  assert.equal(L.trackingShown(list), '123456789012');
+  assert.equal(L.batchesOf(list, ENV)[0].tracking, '123456789012');
+  // 상자가 여럿이면 이어 적되, 칸(40자)에 다 못 들어가는 번호는 자르지 않고 빼요
+  for (const [i, x] of [APPLE2, APPLE3].entries()) paste(list, `운송장 ${i + 2}234567890123\n${x}`);
+  assert.equal(L.trackingShown(list), '123456789012, 2234567890123');
+  // 그 칸에 적었다가 도로 지우면(커서를 둔 채 폰을 찍은 때도) 글에서 찾은 것 그대로예요: 거래처마다 제 운송장이 가요
+  L.setTracking(list, '123456789012, 2234567890123G');
+  L.setTracking(list, '123456789012, 2234567890123');
+  L.setHead(list, 'supplier', { id: 2 }, ENV);
+  L.putBack(list, 'supplier', [[list.rows[0].id, { id: 1 }]]);
+  assert.deepEqual(L.batchesOf(list, ENV).map(b => b.tracking), ['123456789012', '2234567890123, 3234567890123']);
+  L.setTracking(list, ' 9999 ');
+  assert.equal(L.trackingShown(list), ' 9999 ');
+  assert.equal(L.batchesOf(list, ENV)[0].tracking, '9999');
+});
+
+test('tracking: 칸(40자)에 다 안 들어가는 운송장은 말없이 빠지지 않고, 비고로 옮길 수 있어요', () => {
+  const four = ['1112223334', '2112223334', '3112223334', '4112223334'];
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  for (const [i, x] of [APPLE1, APPLE2, APPLE3, '1234567'].entries()) {
+    assert.deepEqual(L.trackingLost(list, ENV), []);
+    paste(list, `${x}\n운송장 ${four[i]}`);
+  }
+  assert.deepEqual([L.batchesOf(list, ENV)[0].tracking, L.trackingLost(list, ENV)], [four.slice(0, 3).join(', '), [four[3]]]);
+  // 거래처가 달라 묶음이 나뉘면 다 들어가요
+  L.putBack(list, 'supplier', [[row(list, '1234567').id, { id: 2 }]]);
+  assert.deepEqual(L.trackingLost(list, ENV), []);
+  L.putBack(list, 'supplier', [[row(list, '1234567').id, null]]);
+  list.head.note = '오전';
+  L.trackingToNote(list, ENV);
+  assert.deepEqual([list.head.note, L.trackingLost(list, ENV)], [`오전 · 운송장 더: ${four[3]}`, []]);
+  // 칸에 붙여 넣은 긴 글도 번호 가운데를 자르지 않아요
+  const hand = L.newList();
+  L.setHead(hand, 'supplier', { id: 1 }, ENV);
+  shoot(hand, APPLE1);
+  L.setTracking(hand, four.join(' '));
+  assert.deepEqual([L.batchesOf(hand, ENV)[0].tracking, L.trackingLost(hand, ENV)], [four.slice(0, 3).join(', '), [four[3]]]);
+  L.setTracking(hand, '가상택배 1112223334');
+  assert.deepEqual([L.batchesOf(hand, ENV)[0].tracking, L.trackingLost(hand, ENV)], ['가상택배 1112223334', []]);
+});
+
+test('tracking: 운송장만 든 글이나 뒤에 붙인 글의 운송장은 앞의 것을 덮지 않고 더해요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  assert.deepEqual(['1112223334', '2112223334', '1112223334'].map(t => L.addTracking(list, t)), [1, 2, 2]);
+  assert.equal(L.trackingShown(list), '1112223334, 2112223334');
+  // 손으로 적은 것이 있어도 글의 운송장이 말없이 빠지지 않아요
+  paste(list, `${APPLE1}\n운송장 3112223334`);
+  paste(list, `${APPLE2}\n운송장 3112223334`);
+  assert.equal(L.trackingShown(list), '1112223334, 2112223334, 3112223334');
+  assert.equal(L.batchesOf(list, ENV)[0].tracking, '1112223334, 2112223334, 3112223334');
+});
+
+// ───────── 찍기와 상품 바코드 짝짓기 ─────────
+
+test('keyMeter: 50ms 안으로 이어서 7자 넘게 치고 바로 Enter면 찍개예요. 쉬었다 이어지면 새로 세고, 시작된 자리를 알아요', () => {
+  const m = L.keyMeter();
+  /** n자를 gap마다 쳐요. 마지막 글자의 때를 돌려줘요. */
+  const type = (n, gap, from, caret) => {
+    for (let i = 0; i < n; i += 1) m.hit(from + i * gap, caret + i);
+    return from + (n - 1) * gap;
+  };
+  let end = type(11, 5, 1000, 4);
+  assert.deepEqual([m.fast(end + 5), m.at()], [true, 4]);
+  assert.equal(m.fast(end + 900), false, '한참 뒤의 Enter는 손으로 누른 것이에요');
+  end = type(6, 5, 5000, 0);
+  assert.equal(m.fast(end + 5), false, '짧은 글이에요');
+  end = type(11, 5, 9000, 6);
+  assert.deepEqual([m.fast(end + 5), m.at()], [true, 6], '앞에 치던 글과 섞였어요');
+  m.reset();
+  assert.equal(m.fast(end + 5), false);
+  end = type(11, 120, 20000, 0);
+  assert.equal(m.fast(end + 5), false, '사람 손이에요');
+  m.reset();
+  end = type(11, 80, 30000, 0);
+  assert.equal(m.fast(end + 5), false, '아주 빨리 치는 사람 손이에요');
+  // 손으로 친 글에 바로 이어서(0.3초 안) 찍어도 찍은 것만 떼요
+  m.reset();
+  end = type(16, 180, 40000, 0);
+  end = type(7, 5, end + 100, 16);
+  assert.deepEqual([m.fast(end + 5), m.at()], [true, 16], '손으로 친 글과 섞였어요');
+  m.reset();
+  end = type(2, 180, 50000, 3);
+  end = type(10, 5, end + 100, 5);
+  assert.deepEqual([m.fast(end + 5), m.at()], [true, 5], '손으로 친 두 글자와 섞였어요');
+  // 무선 찍개가 가운데서 잠깐 멈칫해도 번호가 안 잘려요
+  m.reset();
+  end = type(3, 5, 60000, 2);
+  end = type(8, 5, end + 200, 5);
+  assert.deepEqual([m.fast(end + 5), m.at()], [true, 2], '멈칫한 자리에서 잘렸어요');
+  // 글쇠 사이가 들쭉날쭉한 찍개
+  m.reset();
+  end = [0, 70, 80, 150, 160, 170, 180, 190, 200, 210].reduce((_, t, i) => { m.hit(70000 + t, i); return 70000 + t; }, 0);
+  assert.deepEqual([m.fast(end + 10), m.at()], [true, 0], '들쭉날쭉한 자리에서 잘렸어요');
+});
+
+test('keyMeter: 한 번 쉰 것이 멈칫한 찍개인지 손으로 친 글자 뒤인지는, 번호가 되는 쪽으로 봐요', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const type = (m, n, gap, from, caret) => {
+    for (let i = 0; i < n; i += 1) { now = from + i * gap; m.hit(now, caret + i); }
+    return now;
+  };
+  const m = L.keyMeter();
+  let end = type(m, 1, 5, 1000, 4);
+  end = type(m, 10, 5, end + 120, 5);
+  assert.equal(m.fast(end + 5), true);
+  assert.equal(m.at(start => start === 4), 4, '멈칫한 찍개의 번호가 잘렸어요');
+  assert.equal(m.at(start => start === 5), 5, '손으로 친 글자가 번호에 붙었어요');
+  assert.equal(m.at(() => false), 4, '둘 다 번호가 아니면 통째로예요');
+  // 끝의 짧은 것은 찍은 것이 아니에요
+  m.reset();
+  end = type(m, 9, 5, 5000, 0);
+  end = type(m, 3, 5, end + 120, 9);
+  assert.equal(m.at(start => start === 9), 0);
+  // 찍는 도중에 칸이 바뀌어도 두 자리를 다 넘겨요
+  m.reset();
+  const to = L.keyMeter();
+  end = type(m, 1, 5, 9000, 4);
+  end = type(m, 5, 5, end + 120, 5);
+  assert.equal(m.pass(to, 20), 4);
+  end = type(to, 5, 5, end + 5, 26);
+  assert.deepEqual([to.at(start => start === 20), to.at(start => start === 21)], [20, 21]);
+});
+
+test('keyMeter: 한 번 찍는 사이에 두 번 멈칫해도 통째로 번호면 안 잘라요. 뒤의 7자리만 떼면 갤럭시 번호처럼 보여요', () => {
+  let fast = 0;
+  for (const code of [EAN, '490154203237518', '123456789012', '123456789', APPLE1, '1234567']) {
+    const ok = start => /^\d+$/.test(code.slice(start)) || Boolean(scan(code.slice(start)));
+    for (let a = 1; a < code.length; a += 1) {
+      for (let b = a + 1; b < code.length; b += 1) {
+        const m = L.keyMeter();
+        let time = 1000;
+        [...code].forEach((_, i) => { time += i === a || i === b ? 150 : 5; m.hit(time, i); });
+        if (!m.fast(time + 5, ok)) continue;
+        fast += 1;
+        assert.equal(m.at(ok), 0, `${code}: ${a}번째와 ${b}번째에서 멈칫했더니 ${code.slice(m.at(ok))}만 남았어요`);
+      }
+    }
+  }
+  assert.ok(fast > 250, `찍개로 알아본 것 ${fast}번`);
+});
+
+test('keyMeter: 찍는 도중에 칸이 바뀌면 센 것을 넘겨요. 사람이 치던 글이나 치고 쉬던 글은 안 넘겨요', t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const type = (m, n, gap, from, caret) => {
+    for (let i = 0; i < n; i += 1) { now = from + i * gap; m.hit(now, caret + i); }
+    return now;
+  };
+  const [a, b] = [L.keyMeter(), L.keyMeter()];
+  let end = type(a, 5, 5, 1000, 4);
+  assert.equal(a.pass(b, 0), 4);
+  assert.equal(a.pass(b, 0), null, '두 번 넘겼어요');
+  end = type(b, 5, 5, end + 5, 5);
+  assert.deepEqual([b.fast(end + 5), b.at()], [true, 0], '앞 칸의 자리를 그대로 썼어요');
+  type(a, 5, 80, 5000, 0);
+  assert.equal(a.pass(b, 0), null, '아주 빨리 치는 사람 손이에요');
+  a.reset();
+  end = type(a, 5, 5, 9000, 0);
+  now = end + 400;
+  assert.equal(a.pass(b, 0), null, '치고 쉬고 있어요');
+});
+
+test('scan: 번호 → 상품 바코드 차례면 앞의 번호들에, 상품 바코드 → 번호 차례면 뒤의 번호들에 붙어요', () => {
+  const a = L.newList();
+  shoot(a, APPLE1); shoot(a, APPLE2); shoot(a, EAN2); shoot(a, '1234567'); shoot(a, EAN);
+  assert.deepEqual(a.rows.map(r => r.gtin), [EAN2, EAN2, EAN]);
+  const b = L.newList();
+  assert.equal(shoot(b, EAN2).what, 'hold');
+  shoot(b, APPLE1); shoot(b, APPLE2); shoot(b, EAN); shoot(b, '1234567');
+  assert.deepEqual(b.rows.map(r => r.gtin), [EAN2, EAN2, EAN]);
+});
+
+// 짧게 적은 차례: 숫자는 번호, 글자는 상품 바코드, i는 IMEI, x는 못 알아본 바코드, -1은 1을 [빼기], |는 [입고 완료], *는 새로 고침
+const G = Object.fromEntries(['A', 'B', 'C', 'D', 'E', 'F'].map((k, i) => [k, `88060976794${String(31 + i * 17).padStart(2, '0')}`.slice(0, 12)]).map(([k, x]) => [k, `${x}${(10 - ([...x].reduce((sum, d, i) => sum + Number(d) * (i % 2 ? 3 : 1), 0) % 10)) % 10}`]));
+const no = i => String(3000000 + Number(i));
+const play = (list, text) => {
+  let last = null;
+  for (const t of text.split(' ')) {
+    if (t === 'i' || t === 'x') last = L.scanOther(list);
+    else if (t === '|') {
+      for (const r of list.rows) r.pick = r.pick || { model: S26 };
+      look(list);
+      const sends = L.startSends(list, { ...ENV, last: { supplier_id: 1, carrier: 'SKT', method: 'parcel' } }, uuid);
+      for (const s of sends) L.doneSend(list, s.batch_id);
+    } else if (t === '*') Object.assign(list, L.unpack(L.pack(list, 'a'), 'a'));
+    else if (t[0] === '-') L.removeRow(list, row(list, no(t.slice(1))).id);
+    else last = G[t] ? L.scanEan(list, G[t]) : L.scanUnit(list, scan(no(t)), 'scan', ENV);
+  }
+  return last;
+};
+/** 줄마다의 짝: '1A 2? 3' (?는 모름, 글자가 없으면 아직 안 찍었어요). */
+const mates = list => list.rows.map(r => `${Number(r.number) - 3000000}${r.gtin ? Object.keys(G).find(k => G[k] === r.gtin) : ''}${r.gtin_doubt ? '?' : ''}`).join(' ');
+const after = text => { const list = L.newList(); play(list, text); return mates(list); };
+// 읽기 파일이 섞인 차례까지 아는 판인지. 옛 판이면 짝이 덜 나와서 줄마다 견주지 않고, 틀린 짝이 없는지만 봐요
+const MIXED = pair(['1', '2', 'A', 'B'].map(t => (G[t] ? { kind: 'ean', gtin: G[t] } : scan(no(t))))).some(u => u.gtin_doubt);
+
+test('scan: 찍을 때마다 읽기 파일의 pair로 처음부터 다시 짝지어요', () => {
+  for (const text of ['1 A 2 B 3', 'A 1 B 2', '1 2 3 A 4 B', 'A 1 2 B 3', 'A 1 2 B', 'A 1 2 B 3 C', '1 A B 2', '1 A B 2 3 C', 'A 1 2 3 B', 'A B 1 2', 'A A 1 2', '1 2 A B', '1 1 A 2', '1 2 1 A']) {
+    const want = pair(text.split(' ').map(t => (G[t] ? { kind: 'ean', gtin: G[t] } : scan(no(t))))).map(u => `${Number(u.number) - 3000000}${u.gtin ? Object.keys(G).find(k => G[k] === u.gtin) : ''}${u.gtin_doubt ? '?' : ''}`);
+    if (MIXED) assert.equal(after(text), want.join(' '), text);
+    else for (const [i, x] of after(text).split(' ').entries()) assert.ok(x === want[i] || /^\d\??$/.test(x), `${text}: ${x}`);
+  }
+});
+
+test('scan: 번호를 먼저 찍다가 같은 상품 바코드가 두 번 오면, 뒤의 모델이 달라질 때 물어요', () => {
+  // 한 상자를 두 번 찍었거나 번호를 빠뜨렸으면 2는 B, 이제 상품 바코드를 먼저 찍는 것이면 2는 A예요
+  const list = L.newList();
+  assert.deepEqual(['1', 'A', 'A', 'A'].map(t => play(list, t).what), ['new', 'pair', 'again', 'again']);
+  // 찍개가 같은 것을 거듭 읽어도 차례가 끝없이 길어지지 않아요
+  assert.equal(list.scans.length, 3);
+  play(list, '2 B');
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['1A 2?', 'twice']);
+  const same = L.unpack(L.pack(list, 'a'), 'a');
+  L.settlePairs(list, true);
+  play(list, '3 C');
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['1A 2B 3C', null]);
+  L.settlePairs(same, false);
+  play(same, '3 C 4');
+  assert.deepEqual([mates(same), L.pairAsk(same)], ['1A 2A 3B 4C', null]);
+  // 묻기 전에 여러 상자를 두 번 찍었어도 한 번만 답하면 돼요
+  const many = L.newList();
+  play(many, '1 A A 2 A A 3 B');
+  L.settlePairs(many, true);
+  assert.deepEqual([mates(many), L.pairAsk(many)], ['1A 2A 3B', null]);
+  // 답한 뒤에도, 같은 모델 사이에서 번호를 또 빠뜨린 것은 따로 물어요
+  const more = L.newList();
+  play(more, '1 E E 3 F 4 F D 6 F 7 F');
+  L.settlePairs(more, true);
+  assert.deepEqual([mates(more), L.pairAsk(more)], ['1E 3F 4F 6? 7?', 'turn']);
+  L.settlePairs(more, true);
+  assert.deepEqual([mates(more), L.pairAsk(more)], ['1E 3F 4F 6F 7F', null]);
+  // 뒤도 같은 모델이면 어느 쪽이든 같아서 안 물어요. 넣은 뒤에 찍은 것도 그래요
+  assert.equal(after('1 A A 2 A'), '1A 2A');
+  assert.equal(after('1 A A | 2 B'), '2B');
+});
+
+test('scan: 번호를 하나 못 찍어서 상품 바코드가 남으면 그 뒤의 짝은 모른다고 해요. 사람이 알려 주면 풀려요', () => {
+  assert.equal(after('1 A B 3 C'), '1A 3?');
+  assert.equal(after('1 A B 3 C 4 D'), '1A 3? 4?');
+  const list = L.newList();
+  play(list, '1 A B 3 C 4 D');
+  assert.equal(L.pairAsk(list), 'turn');
+  L.settlePairs(list, true);
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['1A 3C 4D', null]);
+  play(list, '2 B 5 E');
+  assert.equal(mates(list), '1A 3C 4D 2B 5E');
+  // 빠뜨린 번호를 뒤늦게 찍어서 바코드 수가 맞아져도, 저절로 믿지 않아요
+  assert.equal(after('1 A B 3 C 4 D 2').slice(0, 8), '1A 3? 4?');
+  // 이제 바코드를 먼저 찍는 것이면 그 앞은 잊어요
+  const b = L.newList();
+  play(b, '1 A | B 2 C 3 D');
+  L.settlePairs(b, false);
+  assert.deepEqual([mates(b), L.pairAsk(b)], ['2B 3C', null]);
+  play(b, '4 E 5');
+  assert.equal(mates(b), '2B 3C 4D 5E');
+  // 노란 줄을 모두 빼고 그 상자들을 다시 찍어도 풀려요
+  assert.equal(after('1 A B 3 C 4 D -3 -4 2 B 3 C 4 D'), '1A 2B 3C 4D');
+});
+
+test('scan: 번호 대신 IMEI나 다른 바코드를 찍거나, 찍은 번호를 빼도 뒤의 짝이 안 밀려요', () => {
+  for (const slip of ['i', 'x', '2 -2']) {
+    assert.equal(after(`1 A ${slip} B 3 C 4 D`), '1A 3C 4D', slip);
+    assert.equal(after(`A 1 B ${slip} C 3 D 4`), '1A 3C 4D', slip);
+  }
+  // 한 상자에서 IMEI와 번호를 둘 다 찍은 것도요
+  for (const text of ['1 A i 2 B 3 C', '1 A 2 i B 3 C', '1 A 2 B i 3 C', 'i 1 A 2 B 3 C', '1 i A 2 B 3 C']) assert.equal(after(text), '1A 2B 3C', text);
+  // 첫 상자부터 그러면 번호 먼저인지 몰라서 물어요
+  assert.equal(after('i A 2 B'), '2?');
+  // IMEI를 찍자마자 앞의 짝도 다시 봐요: 바로 [입고 완료]를 누를 수 있어요
+  if (MIXED) assert.equal(after('1 2 A B 3 4 C'), '1A 2A 3B 4C');
+  if (MIXED) assert.equal(after('1 2 A B 3 4 C i'), '1A 2A 3? 4?');
+  // 짝이 있는 번호를 다시 찍으면 그 뒤의 바코드도 그 번호의 것이에요. 이미 붙은 것은 안 바꿔요
+  assert.equal(after('1 A 2 B 1 C 3 D'), '1A 2B 3D');
+  assert.equal(after('1 A 2 -2 2 B 3 C'), '1A 2B 3C');
+  assert.equal(after('1 A 2 B -2 2 3 C'), '1A 2B 3C');
+});
+
+test('scan: 번호와 IMEI가 같이 든 네모 코드처럼 글로 읽히는 것을 찍어도, 그 번호의 차례로 짝지어요', () => {
+  const box = (list, i) => paste(list, `${no(i)},490154203237518`, ENV, 'scan');
+  const list = L.newList();
+  play(list, '1 A');
+  box(list, 2);
+  play(list, 'B 3 C');
+  assert.equal(mates(list), '1A 2B 3C');
+  const b = L.newList();
+  play(b, 'A 1 B');
+  box(b, 2);
+  // 다음 것을 찍기 전에 바로 붙어요
+  assert.equal(mates(b), '1A 2B');
+  play(b, 'C 3');
+  assert.equal(mates(b), '1A 2B 3C');
+});
+
+test('scan: 번호와 바코드 사이에 새로 고치거나 [입고 완료]를 눌러도 뒤의 짝이 안 밀려요', () => {
+  assert.equal(after('1 A 2 * B 3 C'), '1A 2B 3C');
+  assert.equal(after('A 1 B * 2 C 3'), '1A 2B 3C');
+  // 앞 묶음의 마지막 번호에 늦게 찍은 바코드는 다음 번호에 안 붙어요
+  const list = L.newList();
+  assert.equal(play(list, '1 A 2 | B').what, 'past');
+  play(list, '3 C 4 D');
+  assert.equal(mates(list), '3C 4D');
+  assert.equal(after('1 A 2 B | 3 C 4 D'), '3C 4D');
+  assert.equal(after('A 1 B 2 | C 3 D 4'), '3C 4D');
+  assert.equal(after('A 1 B | 2 C 3'), '2B 3C');
+  // 같은 모델이 이어지면 남은 바코드가 다음 번호의 것인지(상품 바코드를 먼저 찍어요), 앞 번호의 것인지(차례를 바꿨어요) 몰라요
+  for (const [text, missed, want] of [['A 1 B 2 B | 3 C 4', false, '3B 4C'], ['A 1 A | A 2 B 3', false, '2A 3B'], ['A 1 B 2 3 B | 4 C', true, '4C'], ['1 A A 2 | B 3 C 4', false, '3B 4C'], ['A 1 B 2 B | 3 B 4 B | 5 C 6', false, '5B 6C']]) {
+    const some = L.newList();
+    play(some, text);
+    assert.equal(L.pairAsk(some), 'maybe', text);
+    L.settlePairs(some, missed);
+    assert.deepEqual([mates(some), L.pairAsk(some)], [want, null], text);
+  }
+  // 번호만 찍고 넣은 뒤면(여러 대나 여러 번이어도), 이어 온 바코드가 그 번호의 것인지 다음 번호의 것인지 몰라요
+  for (const text of ['1 2 | A 3 B', '1 | 2 | A 3 B', '1 | 5 F | A 3 B']) {
+    const some = L.newList();
+    play(some, text);
+    assert.deepEqual([mates(some), L.pairAsk(some)], ['3?', 'maybe'], text);
+    L.settlePairs(some, true);
+    assert.equal(mates(some), '3B', text);
+  }
+  const one = L.newList();
+  play(one, '1 | B 2 C');
+  assert.deepEqual([mates(one), L.pairAsk(one)], ['2?', 'maybe']);
+  L.settlePairs(one, true);
+  assert.equal(mates(one), '2C');
+  const two = L.newList();
+  play(two, '1 | B 2 C');
+  L.settlePairs(two, false);
+  play(two, '3');
+  assert.equal(mates(two), '2B 3C');
+});
+
+test('scan: 마지막 상자의 번호를 못 찍고 [입고 완료]를 누르면, 남은 상품 바코드가 다음 택배에 말없이 안 붙고 물어요', () => {
+  const list = L.newList();
+  play(list, '1 A 2 B C |');
+  // 묻고 있는 동안에는 찍은 바코드를 다음 번호에 붙인다고 말하지 않아요
+  assert.deepEqual(['4 D', '5 E'].map(t => play(list, t).what), ['maybe', 'maybe']);
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['4? 5?', 'maybe']);
+  L.settlePairs(list, true);
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['4D 5E', null]);
+  // 이제 상품 바코드를 먼저 찍는 것이면 다음 번호의 것이에요
+  const b = L.newList();
+  play(b, '1 A B | 3 C 4');
+  L.settlePairs(b, false);
+  assert.deepEqual([mates(b), L.pairAsk(b)], ['3B 4C', null]);
+  // 상품 바코드를 먼저 찍던 사람이면 다음 번호의 것이라 안 물어요. 섞인 차례도 읽는 파일이면 앞의 짝부터 몰라서 물어요
+  const d = L.newList();
+  play(d, 'A 1 B C | 3 D 4');
+  assert.deepEqual([mates(d), L.pairAsk(d)], MIXED ? ['3? 4?', 'maybe'] : ['3C 4D', null]);
+  if (MIXED) L.settlePairs(d, false);
+  assert.equal(mates(d), '3C 4D');
+  // 짝을 묻고 있는 채로 넣어도, 마지막 상품 바코드가 누구의 것인지는 아직 몰라요
+  const e = L.newList();
+  play(e, '1 A B 3 C 4 D | 5 E');
+  assert.deepEqual([mates(e), L.pairAsk(e)], ['5?', 'maybe']);
+  L.settlePairs(e, true);
+  assert.equal(mates(e), '5E');
+  assert.equal(after('A 1 B C 3 D | 4 E'), '4D');
+  // 찍다가 글을 붙여도 그래요
+  const f = L.newList();
+  play(f, 'A 1 B C');
+  paste(f, `UIP17PR-256 실버 ${APPLE1}`);
+  play(f, '3 D 4');
+  assert.deepEqual([[1, 3, 4].map(i => row(f, no(i)).gtin), L.pairAsk(f)], MIXED ? [[null, null, null], 'maybe'] : [[G.A, G.C, G.D], null]);
+  // 답하기 전에 붙인 것만 또 넣어도 남아 있어요
+  const c = L.newList();
+  play(c, '1 A B |');
+  paste(c, `UIP17PR-256 실버 ${APPLE1}`);
+  play(c, '| 3 C');
+  assert.deepEqual([mates(c), L.pairAsk(c)], ['3?', 'maybe']);
+});
+
+test('scan: 짝을 몰라서 묻고 있는 동안에는, 그 뒤에 찍은 번호도 맞는 것처럼 붙지 않아요', () => {
+  // 번호를 하나 빠뜨린 사람이 마지막 상품 바코드를 찍기 전이에요. 4는 C가 아니라 이어 찍을 D의 것이에요
+  for (const [text, was] of [['1 A B 3 C 4', /^1A 3\? 4\??$/], ['1 A B 3 C 4 D 5', /^1A 3\? 4\? 5\??$/], ['1 | C A 3 C 4', /^3\? 4\??$/]]) assert.match(after(text), was, text);
+  const list = L.newList();
+  play(list, '1 A B 3 C 4');
+  // 이어 찍은 상품 바코드도 짝을 모른다고 해요
+  const last = play(list, 'D');
+  assert.deepEqual([last.what, last.ids], ['doubt', [row(list, no(4)).id]]);
+  L.settlePairs(list, true);
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['1A 3C 4D', null]);
+  // 답하지 않고 넣은 뒤에 늦게 찍은 마지막 상자의 바코드도 다음 번호에 말없이 안 붙어요
+  const b = L.newList();
+  play(b, '1 A B 3 C 4 D 5 | E 6 F');
+  assert.deepEqual([mates(b), L.pairAsk(b)], ['6?', 'maybe']);
+  L.settlePairs(b, true);
+  assert.equal(mates(b), '6F');
+});
+
+test('scan: 한 가지 차례로 찍는 동안에는 무엇이 끼어들어도 틀린 짝이 확실한 것처럼 붙지 않아요', () => {
+  let seed = 7;
+  const dice = max => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % max; };
+  let sure = 0;
+  // 0 사이에 다른 것이 끼어들어요 · 1 번호를 통째로 못 찍는 상자가 있어요(첫 상자부터 그러면 상품 바코드를 먼저 찍은 것과 똑같아서 빼요) ·
+  // 2 번호를 먼저 찍는데 상품 바코드를 못 찍는 상자가 있어요 · 3 찍는 차례가 한 번 바뀌어요(섞인 차례도 읽는 파일일 때만)
+  for (let run = 0; run < (MIXED ? 6000 : 4500); run += 1) {
+    const kind = Math.floor(run / 1500);
+    let first = run % 2 || kind === 2 ? 'unit' : 'ean';
+    const turn = kind === 3 ? 2 + dice(6) : 0;
+    const list = L.newList();
+    const truth = {};
+    let text = '';
+    for (let i = 1; i <= 7; i += 1) {
+      const g = i > 1 && dice(3) === 0 ? truth[i - 1] : 'ABCDEF'[dice(6)];
+      const slip = dice(12);
+      truth[i] = g;
+      if (i === turn) first = first === 'unit' ? 'ean' : 'unit';
+      const unit = slip === 0 ? 'i' : slip === 1 ? 'x' : slip === 2 ? `${i} ${i}` : slip === 3 ? `i ${i}` : slip === 4 ? `${i} -${i}` : slip === 5 ? `${i} -${i} ${i}` : `${i}`;
+      const ean = slip === 6 && first === 'unit' ? `${g} ${g}` : g;
+      const mid = slip === 7 ? ' * ' : slip === 8 && first === 'unit' ? ' | ' : ' ';
+      const whole = first === 'unit' ? `${i} ${g}` : `${g} ${i}`;
+      const box = kind === 0 ? (first === 'unit' ? unit + mid + ean : ean + mid + unit) : kind === 1 ? (slip < 2 && text ? g : whole) : kind === 2 && slip < 2 ? `${i}` : whole;
+      play(list, box);
+      text += ` ${box}`;
+      // 상자마다 봐요. 하나로 함께 정했다고 말한 번호들은 물은 것이에요
+      const told = L.shared(list).flatMap(s => s.rows.map(r => r.number));
+      for (const m of mates(list).split(' ').filter(x => /[A-F]/.test(x) && !told.includes(no(parseInt(x, 10))))) {
+        sure += 1;
+        assert.equal(m, `${parseInt(m, 10)}${truth[parseInt(m, 10)]}`, text);
+      }
+      if (kind ? dice(5) === 0 : slip === 9) { play(list, '|'); text += ' |'; }
+    }
+  }
+  assert.ok(sure > 40000, `확실한 짝 ${sure}개`);
+});
+
+test('scan: 번호 여럿에 함께 붙은 상품 바코드는 넣을 때까지 표시하고, 마지막 번호에만 남길 수 있어요', () => {
+  const list = L.newList();
+  for (const x of [APPLE1, APPLE2, APPLE3]) shoot(list, x);
+  look(list);
+  shoot(list, EAN2);
+  look(list);
+  shoot(list, '1234567'); shoot(list, EAN);
+  const groups = x => L.shared(x).map(s => [s.last, ...s.rows.map(r => r.number)]);
+  assert.deepEqual(groups(list), [[`apple:${APPLE3}`, APPLE1, APPLE2, APPLE3]]);
+  assert.match(texts(list, APPLE1), /상품 바코드 하나로 함께 정한 모델이에요/);
+  assert.doesNotMatch(texts(list, '1234567'), /함께/);
+  // 마지막 번호를 빼도 나머지는 여전히 몰라요. 마지막 것만 남으면 그 상자의 것이에요
+  const gone = L.removeRow(list, row(list, APPLE3).id);
+  assert.deepEqual(groups(list), [[`apple:${APPLE3}`, APPLE1, APPLE2]]);
+  L.undo(list, gone);
+  const two = [APPLE1, APPLE2].map(x => L.removeRow(list, row(list, x).id));
+  assert.deepEqual(groups(list), []);
+  for (const t of two.reverse()) L.undo(list, t);
+  look(list);
+  assert.equal(L.onlyLast(list, L.shared(list)[0].last), 2);
+  assert.deepEqual(L.takeAsk(list).body.rows.map(x => [x.number, x.gtin]), [[APPLE1, null], [APPLE2, null]]);
+  shoot(list, '7654321'); shoot(list, EAN);
+  assert.deepEqual(list.rows.map(x => x.gtin), [null, null, EAN2, EAN, EAN]);
+  assert.doesNotMatch(list.rows.map(r => texts(list, r.number)).join(), /함께/);
+  // 손으로 고른 모델이면 말하지 않아요. 상품 바코드를 먼저 찍고 번호 여럿을 찍은 것도요
+  const b = L.newList();
+  play(b, '1 2 A');
+  b.rows[0].pick = { model: S26 };
+  assert.doesNotMatch(texts(b, no(1)), /함께/);
+  assert.equal(groups(b).length, 1);
+  b.rows[1].pick = { model: S26 };
+  assert.deepEqual(groups(b), []);
+  for (const text of ['A 1 2 B 3', 'A 1 2 A 3']) {
+    const c = L.newList();
+    play(c, text);
+    assert.deepEqual([mates(c), groups(c)], [text === 'A 1 2 B 3' ? '1A 2A 3B' : '1A 2A 3A', []]);
+  }
+  // 바로 앞의 상자가 같은 상품 바코드여도, 못 찍은 상자의 모델은 짐작이라 말해요
+  const d = L.newList();
+  play(d, '1 A 2 3 A 4 5 A 6 A');
+  assert.deepEqual(groups(d), [[`samsung:${no(3)}`, no(2), no(3)], [`samsung:${no(5)}`, no(4), no(5)]]);
+  // 그사이 보낸 줄은 그대로예요
+  b.rows[1].pick = null;
+  const [{ last }] = L.shared(b);
+  row(b, no(1)).send = 'x';
+  assert.equal(L.onlyLast(b, last), 0);
+  assert.equal(row(b, no(1)).gtin, G.A);
+});
+
+test('scan: 붙은 상품 바코드가 생긴 줄만 서버에 다시 물어요', () => {
+  const list = L.newList();
+  shoot(list, APPLE1);
+  look(list);
+  shoot(list, APPLE2);
+  look(list);
+  assert.equal(L.takeAsk(list), null);
+  shoot(list, EAN2);
+  assert.deepEqual(L.takeAsk(list).body.rows.map(r => [r.number, r.gtin]), [[APPLE1, EAN2], [APPLE2, EAN2]]);
+});
+
+test('scan: 같은 상품 바코드를 두 번 찍어도 다음 번호에 붙지 않아요', () => {
+  const list = L.newList();
+  shoot(list, APPLE1); shoot(list, EAN2);
+  assert.equal(shoot(list, EAN2).what, 'again');
+  shoot(list, '1234567'); shoot(list, EAN);
+  // 애플 상자의 상품 바코드가 갤럭시 것이 아닌 줄 아는 읽기 파일이면 묻지도 않아요
+  assert.deepEqual(list.rows.map(r => [r.gtin, r.gtin_doubt]), [[EAN2, false], MIXED ? [EAN, false] : [null, true]]);
+  // 두 번 찍은 것이라고 한 번 답하면, 이 택배에서는 또 두 번 찍어도 안 물어요
+  const b = L.newList();
+  play(b, '1 A A 2 B');
+  L.settlePairs(b, true);
+  play(b, 'B 3 C C 4 D');
+  assert.deepEqual([mates(b), L.pairAsk(b)], ['1A 2B 3C 4D', null]);
+});
+
+test('scan: 이미 상품 바코드가 있는 번호를 다시 찍고 다른 상품 바코드를 찍어도 바꾸지 않아요', () => {
+  const list = L.newList();
+  shoot(list, APPLE1); shoot(list, EAN2);
+  const again = shoot(list, APPLE1);
+  assert.equal(again.what, 'same');
+  shoot(list, EAN);
+  assert.equal(row(list, APPLE1).gtin, EAN2);
+  // 상품 바코드가 없던 번호는 다시 찍고 붙일 수 있어요
+  const b = L.newList();
+  paste(b, `${APPLE1}\n${APPLE2}`);
+  shoot(b, APPLE2); shoot(b, EAN2);
+  assert.deepEqual(b.rows.map(r => r.gtin), [null, EAN2]);
+});
+
+test('scan: 붙여 넣은 뒤나 목록이 빈 뒤에는 짝짓기를 처음부터 해요', () => {
+  const list = L.newList();
+  shoot(list, EAN2); shoot(list, APPLE1);
+  paste(list, APPLE2);
+  shoot(list, '1234567');
+  assert.deepEqual(list.rows.map(r => r.gtin), [EAN2, null, null]);
+  // 번호를 먼저 찍는 중이었으면 이어져요. 안 그러면 늦게 찍은 상품 바코드가 다음 번호에 붙고 그 뒤가 하나씩 밀려요
+  for (const [text, via] of [[APPLE2, 'paste'], ['123456', 'typed']]) {
+    const b = L.newList();
+    play(b, '1 A 2');
+    paste(b, text, ENV, via);
+    play(b, 'B 3 C');
+    assert.deepEqual(b.rows.filter(r => r.number !== APPLE2).map(r => r.gtin), [G.A, G.B, G.C], via);
+  }
+});
+
+test('scan: 0.1초마다 50대를 찍어도 하나도 안 빠지고 차례가 그대로예요', () => {
+  const list = L.newList();
+  const all = Array.from({ length: 50 }, (_, i) => `GP${String(10000000 + i * 7)}`);
+  for (const [i, x] of all.entries()) {
+    shoot(list, `S${x}`);
+    if (i % 7 === 0) look(list);
+  }
+  assert.deepEqual(nums(list), all);
+});
+
+// ───────── 서버가 본 것과 모델 ─────────
+
+test('look: 새 줄만 물어요. 그사이 뺀 줄이나 다시 물은 줄에는 늦은 답이 안 들어가요', () => {
+  const list = L.newList();
+  paste(list, `UIP17PR-256 실버 ${APPLE1}\n${APPLE2}`);
+  const first = L.takeAsk(list);
+  assert.deepEqual(first.body.rows[0], { brand: 'apple', number: APPLE1, raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false, name: 'UIP17PR-256 실버' });
+  assert.equal(L.takeAsk(list), null, '물어보는 중인 줄을 또 물었어요');
+  L.removeRow(list, row(list, APPLE1).id);
+  shoot(list, APPLE2);
+  shoot(list, EAN2);
+  const second = L.takeAsk(list);
+  assert.deepEqual(second.body.rows.map(r => [r.number, r.gtin]), [[APPLE2, EAN2]]);
+  L.putSeen(list, first, { rows: [{ brand: 'apple', number: APPLE1, verdict: 'new', model: SILVER }, { brand: 'apple', number: APPLE2, verdict: 'new', model: ORANGE }] });
+  assert.equal(row(list, APPLE2).look, 'wait', '늦게 온 답이 들어갔어요');
+  L.putSeen(list, second, { rows: [{ brand: 'apple', number: APPLE2, verdict: 'new', model: SILVER, how: 'gtin', group: `gtin:${EAN2}` }] });
+  assert.deepEqual([row(list, APPLE2).look, L.modelOf(list, row(list, APPLE2)).model.model_id], ['ok', 7]);
+});
+
+test('look: 답의 차례나 모양이 어긋나면 그 줄은 못 찾아본 것으로 두고 다시 물을 수 있어요', () => {
+  const list = L.newList();
+  paste(list, `${APPLE1}\n${APPLE2}`);
+  const ask = L.takeAsk(list);
+  L.putSeen(list, ask, { rows: [{ brand: 'apple', number: APPLE2, verdict: 'new', model: SILVER }] });
+  assert.deepEqual(list.rows.map(r => r.look), ['fail', 'fail']);
+  assert.deepEqual(L.tally(list, ENV).send, 2, '못 찾아봐도 넣을 수는 있어요');
+  L.askAgain(list);
+  assert.equal(L.takeAsk(list).ids.length, 2);
+  L.askFailed(list, { token: -1, ids: list.rows.map(r => r.id) });
+  assert.deepEqual(list.rows.map(r => r.look), ['wait', 'wait'], '다른 물음의 실패가 들어갔어요');
+});
+
+test('groups: 모르는 이름 · 상품 바코드마다 한 줄이고, 막힌 번호와 모델이 있는 번호는 빼요', () => {
+  const list = L.newList();
+  paste(list, `퀀텀9 블루 1234567\n퀀텀9 블루 7654321\nUIP17PR-256 실버 ${APPLE1}\n${APPLE2}\n퀀텀9 블루 1112899`);
+  look(list, r => (r.brand === 'apple' ? { model: SILVER, how: 'name' } : r.number === '1112899' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요(12/4 입고)' } : { candidates: [S26], suggest: { model_name: '퀀텀9', colour: '블루' } }));
+  const [g, ...rest] = L.openGroups(list);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([g.kind, g.label, g.count, g.brand], ['text', '퀀텀9 블루', 2, 'samsung']);
+  assert.deepEqual([g.candidates, g.suggest], [[S26], { model_name: '퀀텀9', colour: '블루' }]);
+  L.pickGroup(list, g.key, { model: S26 });
+  assert.deepEqual(L.openGroups(list), []);
+  assert.deepEqual(['1234567', '7654321'].map(x => L.modelOf(list, row(list, x)).model.model_id), [9, 9]);
+  // 뒤에 같은 글이 또 오면 고른 것이 저절로 붙어요
+  paste(list, '퀀텀9 블루 1234999');
+  look(list);
+  assert.equal(L.modelOf(list, row(list, '1234999')).model.model_id, 9);
+  assert.deepEqual(L.openGroups(list), []);
+});
+
+test('groups: 상품 바코드 묶음은 그 번호를 보여 줘요', () => {
+  const list = L.newList();
+  shoot(list, APPLE1); shoot(list, EAN2);
+  look(list);
+  assert.deepEqual(L.openGroups(list).map(g => [g.kind, g.label, g.count]), [['gtin', EAN2, 1]]);
+});
+
+test('picks: 글을 보고 고른 모델은, 뒤에 상품 바코드가 붙어 묶음이 바뀌어도 그 번호에 남아요', () => {
+  const at = list => list.rows.map(r => { const m = L.modelOf(list, r); return m && m.model.model_id; });
+  const made = () => {
+    const list = L.newList();
+    paste(list, `UIP17PR-256 실버\n${APPLE1}\n${APPLE2}\n${APPLE3}`);
+    look(list);
+    L.pickGroup(list, L.openGroups(list)[0].key, { model: SILVER });
+    return list;
+  };
+  const sent = list => {
+    list.rows.forEach(r => { r.carrier = 'KT'; });
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    return L.startSends(list, ENV, uuid)[0].body.units.map(u => [u.gtin, u.model_id, u.picked]);
+  };
+  // 상자를 찍어도, 사진으로 채워도 그대로예요. 그 글과 상품 바코드를 함께 기억해요
+  const list = made();
+  shoot(list, APPLE2); shoot(list, EAN2);
+  look(list);
+  assert.deepEqual([at(list), L.openGroups(list)], [[7, 7, 7], []]);
+  L.addUnits(list, [{ brand: 'apple', number: APPLE3, gtin: EAN2 }], 'photo', ENV);
+  look(list);
+  assert.deepEqual([at(list), L.openGroups(list)], [[7, 7, 7], []]);
+  assert.doesNotMatch(texts(list, APPLE2), /맞나요/);
+  // 글의 모델을 다시 고르면 따라가고, 물을 때도 같이 세요
+  assert.equal(L.sameGroup(list, list.rows[0].id), 3);
+  L.pickRow(list, list.rows[0].id, { model: ORANGE }, 'group');
+  assert.deepEqual(at(list), [8, 8, 8]);
+  L.pickRow(list, list.rows[0].id, { model: SILVER }, 'always');
+  assert.deepEqual(sent(list), [[null, 7, true], [EAN2, 7, true], [EAN2, 7, true]]);
+  // 서버가 그 상품 바코드로 다른 모델을 알면 바꾸지 않고 물어요. 기억하지도 않아요. 다시 고르면 끝이에요
+  const b = made();
+  shoot(b, APPLE2); shoot(b, EAN2);
+  look(b, () => ({ model: ORANGE, how: 'gtin' }));
+  assert.deepEqual(at(b), [7, 7, 7]);
+  assert.match(texts(b, APPLE2), /바코드로 찾은 모델은 달라요\(UIP17PR-256 \(아이폰 17 프로 256G\) · 코스믹 오렌지\)\. 고른 모델이 맞나요\?/);
+  assert.deepEqual(sent(b), [[null, 7, true], [EAN2, 7, false], [null, 7, true]]);
+  const c = made();
+  shoot(c, APPLE2); shoot(c, EAN2);
+  look(c, () => ({ model: ORANGE, how: 'gtin' }));
+  L.pickRow(c, row(c, APPLE2).id, { model: SILVER }, 'row');
+  assert.doesNotMatch(texts(c, APPLE2), /맞나요/);
+  // 새로 만들기로 한 모델을 그사이 서버가 알게 됐으면 같은 이름이라 묻지 않아요
+  const made2 = made();
+  L.pickGroup(made2, made2.rows[0].seen.group, { new_model: { model_name: '퀀텀9', pet_name: null, capacity: null, colour: '블루', kind: '휴대폰' } });
+  shoot(made2, APPLE2); shoot(made2, EAN2);
+  look(made2, () => ({ model: { model_id: 30, model_name: '퀀텀9', pet_name: null, colour: '블루', capacity: null }, how: 'gtin' }));
+  assert.doesNotMatch(texts(made2, APPLE2), /맞나요/);
+  // 같은 글인데 상품 바코드가 서로 다르면 같은 폰이 아닐 수 있어요
+  const d = made();
+  for (const x of [APPLE1, EAN, APPLE2, EAN2]) shoot(d, x);
+  look(d);
+  assert.deepEqual(at(d), [7, 7, 7]);
+  for (const x of [APPLE1, APPLE2]) assert.match(texts(d, x), /같은 글인데 상품 바코드가 서로 달라요\. 고른 모델이 맞나요\?/);
+  assert.deepEqual(sent(d), [[EAN, 7, false], [EAN2, 7, false], [null, 7, true]]);
+  // 상품 바코드를 보고 고른 것은 그 바코드를 떼면 같이 없어져요
+  const e = L.newList();
+  for (const x of [APPLE1, APPLE2, EAN2]) shoot(e, x);
+  look(e);
+  L.pickGroup(e, `gtin:${EAN2}`, { model: SILVER });
+  L.onlyLast(e, `apple:${APPLE2}`);
+  look(e);
+  assert.deepEqual(at(e), [null, 7]);
+});
+
+test('pickRow: 이번만은 그 번호만, 다음부터도는 같은 글이 모두 바뀌고 rebind에 들어가요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+  look(list, () => ({ model: SILVER, how: 'text' }));
+  assert.equal(L.sameGroup(list, list.rows[0].id), 2);
+  L.pickRow(list, list.rows[0].id, { model: ORANGE }, 'row');
+  assert.deepEqual(list.rows.map(r => L.modelOf(list, r).model.model_id), [8, 7]);
+  let [b] = L.startSends(list, ENV, uuid);
+  assert.deepEqual(b.body.units.map(u => [u.model_id, u.picked]), [[8, false], [7, false]]);
+  assert.deepEqual(b.body.rebind, []);
+  L.releaseSend(list, b.batch_id);
+  L.pickRow(list, list.rows[0].id, { model: ORANGE }, 'always');
+  assert.deepEqual(list.rows.map(r => L.modelOf(list, r).model.model_id), [8, 8]);
+  [b] = L.startSends(list, ENV, uuid);
+  assert.deepEqual(b.body.units.map(u => [u.model_id, u.picked]), [[8, true], [8, true]]);
+  assert.deepEqual(b.body.rebind, ['text:UIP17PR-256실버']);
+  L.releaseSend(list, b.batch_id);
+  // 이번만 모두
+  L.pickRow(list, list.rows[1].id, { model: SILVER }, 'group');
+  [b] = L.startSends(list, ENV, uuid);
+  assert.deepEqual(b.body.units.map(u => [u.model_id, u.picked]), [[7, false], [7, false]]);
+  assert.deepEqual(b.body.rebind, []);
+});
+
+test('pickRow: 기억하라는 글은 그 글의 번호가 든 묶음에만 실려요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT`);
+  paste(list, `거래처: 시험 도매\n퀀텀9 블루 ${APPLE2} KT`);
+  look(list, r => (r.number === APPLE1 ? { model: SILVER, how: 'text' } : {}));
+  L.pickRow(list, row(list, APPLE1).id, { model: ORANGE }, 'always');
+  const sent = () => L.startSends(list, ENV, uuid).map(s => { L.releaseSend(list, s.batch_id); return [s.body.supplier_id, s.body.rebind]; });
+  assert.deepEqual(sent(), [[1, ['text:UIP17PR-256실버']], [2, []]]);
+  // 그 글의 번호를 뺐으면 아무 데도 안 실려요
+  L.removeRow(list, row(list, APPLE1).id);
+  assert.deepEqual(sent(), [[2, []]]);
+});
+
+test('pin: 고정한 모델은 제 모델이 없는 번호에만 붙어요', () => {
+  const list = L.newList();
+  L.setPin(list, { model: SILVER });
+  shoot(list, APPLE1);
+  paste(list, `UIP17PR-256 오렌지 ${APPLE2}\n퀀텀9 블루 1234567`);
+  paste(list, '7654321');
+  look(list, r => (r.number === APPLE2 ? { model: ORANGE, how: 'name' } : {}));
+  const id = x => (L.modelOf(list, row(list, x)) || { model: {} }).model.model_id;
+  assert.deepEqual([id(APPLE1), id(APPLE2), id('1234567')], [7, 8, undefined]);
+  assert.equal(id('7654321'), undefined, '아이폰 모델이 갤럭시 번호에 붙었어요');
+  // 풀어도 이미 붙은 것은 그대로이고, 뒤에 찍은 것에는 안 붙어요
+  L.setPin(list, null);
+  shoot(list, APPLE3);
+  look(list);
+  assert.deepEqual([id(APPLE1), id(APPLE3)], [7, undefined]);
+  // 고정한 모델은 기억하라고 보내지 않아요
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  assert.deepEqual(L.startSends(list, ENV, uuid)[0].body.units.map(u => [u.model_id, u.picked]), [[7, false], [8, false], [null, false], [null, false], [null, false]]);
+  // 글에 이름이 적힌 번호는 서버가 모르는 이름이어도 고정한 것을 안 붙이고 물어요
+  const named = L.newList();
+  L.setPin(named, { model: SILVER });
+  paste(named, `퀀텀9 블루 ${APPLE1}`);
+  look(named);
+  assert.equal(L.modelOf(named, row(named, APPLE1)), null);
+});
+
+test('pin: 이름으로 갈래를 모르는 모델은 처음 붙은 번호의 갈래에만 붙고, 다른 갈래의 번호에는 안 붙인 까닭을 말해요', () => {
+  const id = (list, x) => (L.modelOf(list, row(list, x)) || { model: {} }).model.model_id;
+  const list = L.newList();
+  L.setPin(list, { model: { model_id: 40, model_name: '가상폰 256', pet_name: null, colour: '블랙', capacity: null } });
+  for (const x of ['1234567', APPLE1, '7654321']) shoot(list, x);
+  look(list);
+  assert.deepEqual(['1234567', APPLE1, '7654321'].map(x => id(list, x)), [40, undefined, 40]);
+  assert.match(texts(list, APPLE1), /고정한 모델은 갤럭시에 붙이고 있어서 안 붙였어요\. 모델을 골라 주세요/);
+  assert.equal(texts(list, '7654321'), '');
+  // 새로 고쳐도 그대로고, 모델을 고르면 글이 없어져요
+  const again = L.unpack(L.pack(list, 'staff:7'), 'staff:7');
+  shoot(again, APPLE2);
+  look(again);
+  assert.equal(id(again, APPLE2), undefined);
+  L.pickRow(again, row(again, APPLE1).id, { model: SILVER }, 'row');
+  assert.equal(texts(again, APPLE1), '');
+  // 이름으로 아는 갈래도 까닭을 말해요
+  const known = L.newList();
+  L.setPin(known, { new_model: { model_name: 'S26 울트라', pet_name: null, capacity: '512G', colour: '블랙', kind: '휴대폰' } });
+  for (const x of [APPLE1, '1234567']) shoot(known, x);
+  look(known);
+  assert.equal(L.modelOf(known, row(known, APPLE1)), null, '갤럭시 모델이 아이폰 번호에 붙었어요');
+  assert.match(texts(known, APPLE1), /고정한 모델은 갤럭시에 붙이고 있어서/);
+  assert.ok(L.modelOf(known, row(known, '1234567')));
+});
+
+test('pin: 상품 바코드로 서버가 다른 모델을 찾으면 그것이 먼저예요', () => {
+  const list = L.newList();
+  L.setPin(list, { model: SILVER });
+  shoot(list, APPLE1); shoot(list, EAN2);
+  look(list, r => (r.gtin ? { model: ORANGE, how: 'gtin' } : {}));
+  assert.equal(L.modelOf(list, list.rows[0]).model.model_id, 8);
+});
+
+test('exact: 이름 · 용량 · 색이 똑같은 모델이 하나일 때만 골라요(프로를 치면 프로맥스도 찾아져서요)', () => {
+  const max = { ...SILVER, model_id: 20, model_name: 'UIP17PM-256 (아이폰 17 프로맥스 256G)', pet_name: '아이폰 17 프로맥스 256G' };
+  const bare = { ...SILVER, model_id: 21, pet_name: '아이폰 17 프로' };
+  const id = (text, list) => (L.exactModel(text, list) || {}).model_id ?? null;
+  for (const text of ['아이폰 17 프로 256 실버', '아이폰17프로 256GB 실버', '아이폰 17 프로 256G · 실버']) assert.equal(id(text, [max, SILVER, ORANGE]), 7, text);
+  assert.equal(id('아이폰 17 프로 256 실버', [max, bare]), 21, '펫네임에 용량이 없어도 돼요');
+  assert.equal(id('아이폰 17 프로 실버', [max, SILVER]), null, '용량을 안 적었으면 고르게 해요');
+  assert.equal(id('아이폰 17 프로 256', [max, SILVER, ORANGE]), null, '색을 안 적었으면 고르게 해요');
+  assert.equal(id('아이폰 17 프로 256 실버', [SILVER, { ...SILVER, model_id: 22 }]), null, '똑같은 것이 둘이에요');
+  assert.equal(id('실버', [{ ...SILVER, pet_name: null, capacity: null }, max]), null);
+});
+
+test('exact: 서버는 딱 맞는 것이 없으면 비슷한 것 하나도 줘요. 갈래 · 용량 · 색이 다르거나 덜 적었으면 하나뿐이어도 안 골라요', () => {
+  const ultra = { ...S26, model_id: 30, model_name: 'SM-S948N_512G', pet_name: '갤럭시 S26 울트라 512G', colour: '화이트', capacity: '512G' };
+  const plain17 = { ...SILVER, model_id: 31, model_name: 'UIP17-256 (아이폰 17 256G)', pet_name: '아이폰 17 256G', colour: '블랙' };
+  const nameOnly = { ...SILVER, model_id: 32, pet_name: null, capacity: null };
+  const folder = { model_id: 33, model_name: '가상폴더', pet_name: null, colour: '검정', capacity: null };
+  const id = (text, m) => (L.exactModel(text, [m]) || {}).model_id ?? null;
+  for (const [text, m] of [
+    ['S26 화이트', ultra], ['S26 512 화이트', ultra], ['S26 울트라 화이트', ultra], ['S26 울트라 512', ultra], ['S26 512 블랙', S26], ['아이폰17 화이트', plain17], ['아이폰 17 256 화이트', plain17],
+    ['17 프로 256 블랙', plain17], ['17 프로 오렌지', ORANGE], ['갤럭시 17 프로 256 오렌지', ORANGE], ['오렌지', ORANGE], ['256 실버', SILVER], ['', S26], ['가상폴더', folder],
+  ]) assert.equal(id(text, m), null, text);
+  // 다 적었으면 차례 · 빈칸 · 제조사 이름 · 긴 색 이름의 앞말은 달라도 돼요. 모델 코드로 적어도 돼요
+  for (const [text, m] of [
+    ['17 프로 256 오렌지', ORANGE], ['17프로 오렌지 256기가', ORANGE], ['오렌지 아이폰17프로 256GB', ORANGE], ['UIP17PR-256 코스믹오렌지', ORANGE], ['UIP17PR-256 (아이폰 17 프로 256G) · 코스믹 오렌지', ORANGE],
+    ['아이폰 17 프로 1테라 실버', { ...SILVER, model_id: 34, model_name: 'UIP17PR-1T (아이폰 17 프로 1T)', pet_name: null, capacity: '1TB' }],
+    ['s26 256 블랙', S26], ['SM-S942N_256G 블랙', S26], ['S26 울트라 512 화이트', ultra], ['아이폰 17 256 블랙', plain17], ['17 프로 256 실버', nameOnly], ['가상폴더 검정', folder],
+  ]) assert.equal(id(text, m), m.model_id, text);
+});
+
+test('modelLine: 펫네임 · 용량이 이름에 없으면 보여요. 용량만 다른 두 모델이 똑같아 보이면 못 골라요', () => {
+  assert.equal(L.modelLine(SILVER), 'UIP17PR-256 (아이폰 17 프로 256G) · 실버');
+  assert.equal(L.modelLine(S26), 'SM-S942N_256G · 갤럭시 S26 256G · 블랙');
+  assert.equal(L.modelLine({ model_name: 'S26 울트라', pet_name: null, capacity: '512GB', colour: '블랙' }), 'S26 울트라 · 512GB · 블랙');
+  assert.equal(L.modelLine({ model_name: 'S26 울트라 512', pet_name: '', capacity: '512GB', colour: '블랙' }), 'S26 울트라 512 · 블랙');
+  assert.equal(L.modelLine({ model_name: '가상폴더', pet_name: null, capacity: null, colour: null }), '가상폴더');
+});
+
+test('blank: 모델을 모르는 번호가 더 있으면 한 번에 채울 수 있어요', () => {
+  const list = L.newList();
+  for (const x of [APPLE1, APPLE2, '1234567', APPLE3]) shoot(list, x);
+  look(list, r => (r.number === APPLE3 ? { verdict: 'blocked', message: 'm' } : {}));
+  assert.deepEqual(L.blanksLike(list, row(list, APPLE1).id), [row(list, APPLE2).id]);
+  L.pickRow(list, row(list, APPLE1).id, { model: SILVER }, 'row');
+  assert.deepEqual(L.blanksLike(list, row(list, APPLE1).id), [row(list, APPLE2).id]);
+  L.pickRows(list, L.blanksLike(list, row(list, APPLE1).id), { model: SILVER });
+  assert.deepEqual(list.rows.map(r => (L.modelOf(list, r) || { model: null }).model?.model_id ?? null), [7, 7, null, null]);
+});
+
+test('kindOf: 모델 이름으로 아이폰인지 갤럭시인지 알아요', () => {
+  assert.equal(L.kindOf(SILVER), 'apple');
+  assert.equal(L.kindOf(S26), 'samsung');
+  assert.equal(L.kindOf({ model_name: 'AIP16-128', pet_name: null }), 'apple');
+  assert.equal(L.kindOf({ model_name: 'SM-A175N_128G', pet_name: null }), 'samsung');
+  assert.equal(L.kindOf({ model_name: '가상폰', pet_name: '스타일폴더' }), null);
+  assert.equal(L.kindOf({ model_name: 'SM-F766N_256G', pet_name: 'Z Flip7' }), 'samsung');
+  assert.equal(L.kindOf(null), null);
+  // 사람이 만든 모델은 이름뿐이에요
+  for (const name of ['S26 울트라', 'S25FE 256', '갤S26 512', 'A17', 'S9', 'Z FLIP7 256', 'Z 플립7', '폴드7 512', '퀀텀6', 'S942N 256']) assert.equal(L.kindOf({ model_name: name, pet_name: null }), 'samsung', name);
+  for (const name of ['가상폰 256', '17 프로 256', 'A3520', 'X100']) assert.equal(L.kindOf({ model_name: name, pet_name: null }), null, name);
+});
+
+// ───────── 알림 글과 대수 ─────────
+
+test('notes: 까닭과 노란 글', () => {
+  const list = L.newList();
+  const rows = [
+    { brand: 'apple', number: APPLE1 }, { brand: 'apple', number: APPLE2 }, { brand: 'apple', number: APPLE3 },
+    { brand: 'samsung', number: '0193407', doubt: ['zero'] }, { brand: 'samsung', number: '1250000', doubt: ['money'] },
+    { brand: 'samsung', number: '1234567', doubt: ['above'], name: 'SM-S942N 블랙', defect: true, note: '박스 찌그러짐', cost: 1250000 }, { brand: 'samsung', number: '7654321' },
+  ];
+  L.addUnits(list, rows, 'paste', ENV);
+  L.addUnits(list, [{ brand: 'apple', number: 'GPTEST0009' }], 'typed', ENV);
+  look(list, r => ({
+    [APPLE1]: { verdict: 'blocked', message: '창동 재고에 이미 있어요(12/4 입고)' },
+    [APPLE2]: { verdict: 'out_before', message: '예전에 나감: 12/4 판매' },
+    [APPLE3]: { model: S26, how: 'gtin', kind_warn: true },
+    7654321: { model: SILVER, how: 'text', kind_warn: true },
+  })[r.number] || {});
+  const at = x => L.notesOf(list, row(list, x), ENV).map(t => [t.tone, t.text]);
+  assert.deepEqual(at(APPLE1), [['bad', '창동 재고에 이미 있어요(12/4 입고)']]);
+  assert.deepEqual(at(APPLE2), [['warn', '예전에 나감: 12/4 판매']]);
+  assert.deepEqual(at(APPLE3), [['warn', '번호는 아이폰인데 모델은 갤럭시예요']]);
+  assert.deepEqual(at('7654321'), [['warn', '번호는 갤럭시인데 모델은 아이폰이에요']]);
+  assert.deepEqual(at('0193407'), [['warn', '앞의 0이 빠진 것 같아 채웠어요']]);
+  assert.deepEqual(at('1250000'), [['warn', '금액일 수도 있어요. 번호가 맞나요?']]);
+  assert.deepEqual(at('GPTEST0009'), [['warn', '직접 친 번호예요. 한 번 더 봐 주세요']]);
+  assert.deepEqual(at('1234567'), [['warn', '위 줄 모델로 봤어요'], ['info', '불량'], ['info', '비고: 박스 찌그러짐'], ['info', '입고가 1,250,000원']]);
+  // 손으로 고른 모델도 종류가 다르면 알려요. 모델을 고치면 '위 줄 모델' 말은 없어져요
+  L.pickRow(list, row(list, '1234567').id, { model: SILVER }, 'row');
+  assert.deepEqual(at('1234567')[0], ['warn', '번호는 갤럭시인데 모델은 아이폰이에요']);
+  assert.ok(!at('1234567').some(t => t[1].includes('위 줄')));
+});
+
+test('notes: 읽기 파일이 다는 표시마다 까닭이 있고, 모르는 표시도 빈 글로 안 나와요', () => {
+  const at = d => {
+    const list = L.newList();
+    L.addUnits(list, [{ brand: 'apple', number: APPLE1, doubt: [d] }], 'paste', ENV);
+    look(list);
+    const warn = L.notesOf(list, list.rows[0], ENV).filter(t => t.tone === 'warn');
+    assert.equal(warn.length, 1, d);
+    return warn[0].text;
+  };
+  const file = readFileSync(new URL('../paste-read.js', import.meta.url), 'utf8');
+  const names = [...file.slice(file.indexOf(' *   doubt: '), file.indexOf(' * bad: ')).matchAll(/'([a-z]+)'\(/g)].map(m => m[1]);
+  assert.ok(names.includes('zero') && names.length >= 3, `${names}`);
+  assert.equal(at('zzz'), '한 번 더 봐 주세요');
+  for (const d of new Set([...names, 'ask'])) assert.ok(at(d) && at(d) !== at('zzz'), d);
+});
+test('notes: 보는 중 · 못 찾아봄 · 답을 못 받음', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  const at = () => L.notesOf(list, list.rows[0], ENV).map(t => t.text);
+  assert.deepEqual(at(), ['보는 중이에요']);
+  L.askFailed(list, L.takeAsk(list));
+  assert.deepEqual(at(), ['모델을 못 찾아봤어요']);
+  // 모델은 아는 번호면(전에 받은 답 · 고른 것 · 고정한 것) 못 본 것은 이미 있는 번호인지예요
+  L.pickRow(list, list.rows[0].id, { model: SILVER }, 'row');
+  assert.deepEqual(at(), ['이미 있는 번호인지 못 봤어요']);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.goSend(list, s.batch_id);
+  assert.deepEqual(at(), ['넣는 중이에요']);
+  L.doubtSend(list, s.batch_id);
+  assert.deepEqual(at(), ['답을 못 받았어요']);
+});
+
+test('tally: 막힌 번호는 대수에서 빼고 까닭을 말해요', () => {
+  const list = L.newList();
+  paste(list, `${APPLE1}\n${APPLE2}\n${APPLE3}\n1234567`);
+  assert.deepEqual([L.tally(list, ENV).send, L.tally(list, ENV).wait], [4, 4]);
+  look(list, r => ({ [APPLE1]: { verdict: 'blocked', message: 'm' }, [APPLE2]: { verdict: 'blocked_other_model', message: 'm' }, 1234567: { verdict: 'invalid', message: '번호 규칙에 안 맞아요' } })[r.number] || {});
+  const t = L.tally(list, ENV);
+  assert.deepEqual([t.all, t.send, t.wait, t.outText], [4, 1, 0, '2대는 빼고 넣어요 · 이미 재고에 있어요 / 1대는 빼고 넣어요 · 번호 규칙에 안 맞아요']);
+});
+
+test('tally: 재고 · 확인 대기 · 이동 중 · 고객분출을 나눠 말해요. 넣을 때 막힌 것도요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  const [a, b, c, d, e] = ['1000001', '1000002', '1000003', '1000004', '1000005'];
+  paste(list, [a, b, c, d, e, APPLE1].join('\n'));
+  const where = { [a]: 'stock', [b]: 'pending', [c]: 'pending', [d]: 'transit' };
+  look(list, r => (where[r.number] ? { verdict: 'blocked', message: 'm', where: { state: where[r.number], place_name: '가상1호점', in_date: '2026-12-04' } } : {}));
+  const [s] = L.startSends(list, ENV, uuid);
+  L.refuseSend(list, s.batch_id, { status: 409, code: 'batch_blocked', units: [{ brand: 'samsung', number: e, verdict: 'blocked', message: '가상1호점 고객분출이에요', where: { state: 'customer_out' } }] });
+  assert.equal(L.tally(list).outText, '1대는 빼고 넣어요 · 이미 재고에 있어요 / 2대는 빼고 넣어요 · 이미 확인 대기에 있어요 / 1대는 빼고 넣어요 · 매장 사이를 옮기는 중이에요 / 1대는 빼고 넣어요 · 고객분출이에요');
+  // 치운 번호는 서버가 말한 까닭 그대로 돌려줘요
+  L.removeRow(list, row(list, APPLE1).id);
+  assert.deepEqual(L.sweep(list).map(x => [x.number, x.why]), [[a, 'm'], [b, 'm'], [c, 'm'], [d, 'm'], [e, '가상1호점 고객분출이에요']]);
+});
+
+// ───────── 넣기 ─────────
+
+test('batches: 거래처와 매장마다 하나씩, 막힌 번호는 빼고 나눠요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, [
+    '모델명\t일련번호\t입고처\t매장\t통신사\t입고가\t비고',
+    `UIP17PR-256 실버\t${APPLE1}\t가상거래처\t가상1호점\tSKT\t1550000\t`,
+    'SM-S942N 블랙\t1234567\t시험 도매\t가상1호점\tKT\t\t박스 찌그러짐 불량',
+    `UIP17PR-256 실버\t${APPLE2}\t가상거래처\t가상2호점\tLGU+\t\t`,
+    `UIP17PR-256 실버\t${APPLE3}\t가상거래처\t가상1호점\tSKT\t\t`,
+  ].join('\n'));
+  look(list, r => (r.number === APPLE3 ? { verdict: 'blocked', message: 'm' } : r.brand === 'apple' ? { model: SILVER, how: 'name' } : {}));
+  assert.deepEqual(L.batchesOf(list, ENV).map(b => [b.supplierName, b.placeName, b.count]), [['가상거래처', '가상1호점', 1], ['시험 도매', '가상1호점', 1], ['가상거래처', '가상2호점', 1]]);
+  assert.deepEqual(L.shown(list, 'supplier', ENV), { mixed: true, value: null });
+  const [a, b, c] = L.startSends(list, ENV, uuid);
+  assert.equal(new Set([a, b, c].map(s => s.batch_id)).size, 3);
+  assert.deepEqual(a.body, {
+    batch_id: a.batch_id, supplier_id: 1, supplier_name: null, receive_method: 'parcel', tracking_no: null, note: null, place_id: 1, place_reason: null, rebind: [],
+    units: [{ brand: 'apple', number: APPLE1, via: 'paste', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false, name: 'UIP17PR-256 실버', model_id: 7, picked: false, new_model: null, carrier: 'SKT', defect: false, note: null, cost: 1550000 }],
+  });
+  assert.deepEqual([b.body.supplier_id, b.body.units[0].carrier, b.body.units[0].defect, b.body.units[0].model_id], [2, 'KT', true, null]);
+  assert.match(b.body.units[0].note, /찌그러짐/);
+  assert.deepEqual([c.body.place_id, c.body.units[0].carrier], [2, 'LG U+']);
+  // 이미 보내고 있는 줄은 또 나뉘지 않아요
+  assert.deepEqual(L.batchesOf(list, ENV), []);
+  assert.deepEqual(L.startSends(list, ENV, uuid), []);
+});
+
+test('setHead: 직접 적으려다 이름을 비워 두면 안 정한 것이에요. 그 뒤에 붙인 글이나 고른 거래처가 빈 줄에 들어가요', () => {
+  const start = () => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    paste(list, `${APPLE1} SKT`);
+    L.setHead(list, 'supplier', { name: '' }, ENV);
+    assert.equal(L.lacking(list, ENV).at, 'supplier');
+    return list;
+  };
+  const suppliers = list => L.batchesOf(list, ENV).map(b => [b.supplierName, b.count]);
+  // 거래처가 적힌 글을 붙이면 안 정한 줄도 그 거래처예요(처음부터 비어 있던 줄과 같아요)
+  let list = start();
+  paste(list, `거래처: 가상거래처\n${APPLE2} SKT`);
+  assert.deepEqual(suppliers(list), [['가상거래처', 2]]);
+  assert.equal(L.lacking(list, ENV), null);
+  // 거래처가 여럿인 글이면 위에서 고른 거래처가 빈 줄을 채워요
+  list = start();
+  paste(list, `번호\t거래처\n${APPLE2}\t가상거래처\n${APPLE3}\t시험 도매`);
+  assert.deepEqual(L.setHead(list, 'supplier', { id: 2 }, ENV).filled, 1);
+  assert.deepEqual(suppliers(list), [['시험 도매', 2], ['가상거래처', 1]]);
+  // 적던 이름을 지워도 같아요
+  list = start();
+  L.renameSupplier(list, '새가게', ENV);
+  L.renameSupplier(list, ' ', ENV);
+  paste(list, `거래처: 가상거래처\n${APPLE2} SKT`);
+  assert.deepEqual(suppliers(list), [['가상거래처', 2]]);
+});
+
+test('supplier: 글의 거래처가 목록의 것과 조금 다르면 비슷한 거래처를 알려 주고, 그것으로 바꾸거나 새 거래처로 둘 수 있어요', () => {
+  const env = { ...ENV, suppliers: [...ENV.suppliers, { supplier_id: 3, name: '시험도매2', default_carrier: null }, { supplier_id: 4, name: '가나', default_carrier: null }] };
+  const like = list => L.likeSuppliers(list, env).map(x => [x.name, x.like.map(s => s.supplier_id)]);
+  const given = name => { const list = L.newList(); paste(list, `거래처\t모델명\t일련번호\n${name}\tUIP17PR-256 실버\t${APPLE1}`, env); return list; };
+  // 한 글자 다름 · 빠짐 · 앞뒤에 더 붙음. 가까운 것부터예요
+  assert.deepEqual(like(given('시험도메')), [['시험도메', [2]]]);
+  assert.deepEqual(like(given('시험도')), [['시험도', [2, 3]]]);
+  assert.deepEqual(like(given('(주)시험 도매')), [['(주)시험 도매', [2]]]);
+  assert.deepEqual(like(given('가상거래쳐')), [['가상거래쳐', [1]]]);
+  // 목록에 있는 것 · 아주 다른 것 · 두 글자 이름의 한 글자는 안 물어요
+  for (const name of ['시험 도매', '시험도매', '새가게', '처음거래', '가다']) assert.deepEqual(like(given(name)), [], name);
+
+  // 붙일 때 한 번 말해요. 거래처 없이 먼저 붙인 번호가 이 글의 거래처를 따라와도요
+  const first = L.newList();
+  paste(first, APPLE2, env);
+  const text = `거래처: 시험도메\nUIP17PR-256 실버 ${APPLE1}`;
+  assert.deepEqual([paste(first, text, env).warn, paste(first, text, env).warn], [["거래처 '시험도메'은(는) 목록에 없어요"], []]);
+
+  // 위 칸을 따라가던 줄도, 제 거래처가 적힌 줄도 바뀌어요
+  const list = given('시험도메');
+  paste(list, `거래처\t모델명\t일련번호\n시험도메\tUIP17PR-256 실버\t${APPLE2}\n가상거래처\tUIP17PR-256 실버\t${APPLE3}`, env);
+  L.takeSupplier(list, '시험도메', 2);
+  assert.deepEqual([list.rows.map(r => L.supplierOf(list, r).id), like(list)], [[2, 2, 1], []]);
+
+  // 새 거래처라고 하면 다시 안 물어요. 새로 고쳐도, 다음 것을 붙여도요
+  const own = given('시험도메');
+  L.newSupplier(own, '시험도메');
+  const back = L.unpack(L.pack(own, '나'), '나');
+  assert.deepEqual([like(own), like(back), back.rows.map(r => L.supplierOf(back, r))], [[], [], [{ name: '시험도메' }]]);
+});
+
+test('batches: 직접 적은 거래처가 목록에 있는 이름이면 그 거래처로 넣어요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, `아이폰 17 ${APPLE1} SKT`);
+  L.setHead(list, 'supplier', { name: ' 시험도매 ' }, ENV);
+  paste(list, `거래처: 시험 도매\n아이폰 17 ${APPLE2} SKT`);
+  const sends = L.startSends(list, ENV, uuid);
+  assert.deepEqual(sends.map(s => [s.supplierName, s.body.supplier_id, s.body.supplier_name, s.count]), [['시험 도매', 2, null, 2]]);
+});
+
+test('body: 직원은 매장을 고르지 않으면 보내지 않고, 입고가와 새 모델은 절대 안 나가요', () => {
+  const list = L.newList();
+  L.defaults(list, STAFF);
+  L.setHead(list, 'supplier', { name: ' 처음거래처 ' }, STAFF);
+  L.setHead(list, 'carrier', 'unknown', STAFF);
+  L.addUnits(list, [{ brand: 'apple', number: APPLE1, cost: 1550000, name: '처음 폰 블루' }], 'paste', STAFF);
+  look(list);
+  L.pickGroup(list, 'text:처음폰블루', { new_model: { model_name: '처음', colour: '블루' } });
+  let [s] = L.startSends(list, STAFF, uuid);
+  assert.deepEqual([s.body.supplier_id, s.body.supplier_name, s.body.place_id, s.body.place_reason], [null, '처음거래처', null, null]);
+  assert.equal(s.body.units[0].carrier, 'unknown');
+  assert.ok(!('cost' in s.body.units[0]) || s.body.units[0].cost === null);
+  assert.equal(s.body.units[0].new_model, null);
+  L.releaseSend(list, s.batch_id);
+  L.setHead(list, 'place', 2, STAFF);
+  list.head.reason = ' 다른 매장으로 감 ';
+  [s] = L.startSends(list, STAFF, uuid);
+  assert.deepEqual([s.body.place_id, s.body.place_reason], [2, '다른 매장으로 감']);
+});
+
+test('lacking: 비어 있는 칸을 차례대로 알려요', () => {
+  const list = L.newList();
+  const env = { ...ENV, default_place_id: null };
+  assert.equal(L.lacking(list, env).at, 'text');
+  shoot(list, APPLE1);
+  look(list);
+  assert.deepEqual(L.lacking(list, env), { at: 'supplier', text: '거래처를 골라 주세요' });
+  L.setHead(list, 'supplier', { id: 2 }, env);
+  assert.deepEqual(L.lacking(list, env), { at: 'carrier', text: '통신사를 골라 주세요' });
+  L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual(L.lacking(list, env), { at: 'place', text: '매장을 골라 주세요' });
+  L.setHead(list, 'place', 1, env);
+  assert.equal(L.lacking(list, env), null);
+  // 직원: 매장 짝이 없으면 고르게 하고, 다른 매장이면 사유가 꼭 있어야 해요
+  const staff = { ...STAFF, work: { working: true, place_id: null, place_name: null, unmapped: true } };
+  L.setHead(list, 'place', null, staff);
+  assert.equal(L.lacking(list, staff).at, 'place');
+  L.setHead(list, 'place', 2, staff);
+  assert.deepEqual(L.lacking(list, staff), { at: 'reason', text: '매장이 다른 사유를 적어 주세요' });
+  list.head.reason = '짐작이 틀림';
+  assert.equal(L.lacking(list, staff), null);
+  // 막힌 번호뿐이면 넣을 것이 없어요
+  list.rows[0].seen.verdict = 'blocked';
+  assert.equal(L.lacking(list, staff).at, 'text');
+});
+
+test('send: 된 것만 목록에서 빠지고, 안 된 것은 까닭과 함께 남아요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}`);
+  paste(list, '거래처: 시험 도매\nSM-S942N 블랙 1234567 KT');
+  look(list);
+  const [a, b] = L.startSends(list, ENV, uuid);
+  shoot(list, APPLE3);
+  L.doneSend(list, a.batch_id);
+  assert.deepEqual(nums(list), ['1234567', APPLE3]);
+  L.refuseSend(list, b.batch_id, { status: 409, code: 'batch_blocked', message: 'm', units: [{ brand: 'samsung', number: '1234567', verdict: 'blocked', message: '창동 재고에 이미 있어요', where: null }] });
+  assert.deepEqual(L.notesOf(list, list.rows[0], ENV)[0], { tone: 'bad', text: '창동 재고에 이미 있어요' });
+  assert.equal(list.sends.length, 0);
+  assert.deepEqual(L.batchesOf(list, ENV).map(x => x.rows.map(r => r.number)), [[APPLE3]]);
+});
+
+test('send: 답을 못 받으면 처음 보낸 그대로 다시 보내고, 뒤에 찍은 것은 다른 묶음이에요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  const first = JSON.stringify(s.body);
+  L.goSend(list, s.batch_id);
+  L.doubtSend(list, s.batch_id);
+  L.setHead(list, 'supplier', { id: 2 }, ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  shoot(list, `S${APPLE1}`);
+  assert.equal(L.removeRow(list, list.rows[0].id), null, '답을 기다리는 줄을 뺄 수 있어요');
+  shoot(list, APPLE2);
+  assert.equal(JSON.stringify(list.sends[0].body), first);
+  const more = L.startSends(list, ENV, uuid);
+  assert.deepEqual(more.map(x => x.body.units.map(u => u.number)), [[APPLE2]]);
+  assert.notEqual(more[0].batch_id, s.batch_id);
+  assert.deepEqual(list.sends.map(x => x.batch_id), [s.batch_id, more[0].batch_id]);
+});
+
+test('send: 보낸 묶음의 운송장 · 비고는 그 묶음 것이라, 넣는 동안 찍은 것에 붙지 않아요. 안 들어가면 돌려놔요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  L.setTracking(list, '1112223334');
+  list.head.note = '오전';
+  let [s] = L.startSends(list, ENV, uuid);
+  assert.deepEqual([s.body.tracking_no, s.body.note], ['1112223334', '오전']);
+  shoot(list, APPLE2);
+  assert.deepEqual([L.trackingShown(list), list.head.note], ['', '']);
+  L.refuseSend(list, s.batch_id, { status: 400, code: 'bad_request' });
+  assert.deepEqual([L.trackingShown(list), list.head.note], ['1112223334', '오전']);
+  [s] = L.startSends(list, ENV, uuid);
+  // 그사이 새로 적은 것이 있으면 덮지 않아요
+  L.setTracking(list, '999');
+  L.releaseSend(list, s.batch_id);
+  assert.equal(L.trackingShown(list), '999');
+  // 글에서 찾은 운송장은 돌아와도 제 번호의 것이에요
+  const two = L.newList();
+  L.defaults(two, ENV);
+  L.setHead(two, 'supplier', { id: 1 }, ENV);
+  paste(two, `아이폰 17 ${APPLE1} SKT\n운송장 1112223334`);
+  paste(two, `아이폰 17 ${APPLE2} SKT\n운송장 5556667778`);
+  look(two);
+  [s] = L.startSends(two, ENV, uuid);
+  assert.equal(s.body.tracking_no, '1112223334, 5556667778');
+  L.releaseSend(two, s.batch_id);
+  L.removeRow(two, row(two, APPLE1).id);
+  assert.equal(L.trackingShown(two), '5556667778');
+});
+
+test('send: 답을 기다리는 동안 다음 택배로 위 줄이 바뀌어도, 안 들어가서 돌아온 번호는 보낼 때의 거래처 · 통신사 · 매장 그대로예요', () => {
+  const back = {
+    거절: (list, id) => L.refuseSend(list, id, { status: 409, code: 'batch_blocked', units: [{ brand: 'apple', number: APPLE1, verdict: 'blocked' }] }),
+    돌려놓기: L.giveBack,
+    안_보냄: L.releaseSend,
+  };
+  for (const [how, run] of Object.entries(back)) {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT`);
+    shoot(list, APPLE2);
+    look(list);
+    L.setTracking(list, '1112223334');
+    const [s] = L.startSends(list, ENV, uuid);
+    assert.deepEqual([s.body.supplier_id, s.body.place_id, s.body.units.map(u => u.carrier)], [1, 1, ['SKT', 'SKT']]);
+    paste(list, `거래처: 시험 도매\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE3} KT`);
+    L.setHead(list, 'carrier', 'KT', ENV);
+    list.head.note = '두 번째 상자';
+    run(list, s.batch_id);
+    const [old, next] = L.batchesOf(list, ENV);
+    assert.deepEqual([old.supplierName, old.placeName, old.tracking, old.rows.map(r => L.carrierOfRow(list, r, ENV))], ['가상거래처', '가상1호점', '1112223334', old.rows.map(() => 'SKT')], how);
+    assert.deepEqual([next.supplierName, next.placeName, next.tracking, next.rows.map(r => r.number)], ['시험 도매', '가상2호점', '', [APPLE3]], how);
+    assert.equal(list.head.note, '두 번째 상자', how);
+  }
+});
+
+test('send: 답을 기다리는 동안 비우거나 같은 글의 모델을 다시 골라도, 안 들어가서 돌아온 번호는 보낼 때 고른 모델이에요', () => {
+  const G = 'text:아이폰99골드';
+  const start = () => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    paste(list, `아이폰 99 골드 ${APPLE1} SKT\n아이폰 99 골드 ${APPLE2} SKT`);
+    L.setPin(list, { model: ORANGE });
+    look(list);
+    L.pickGroup(list, G, { model: SILVER });
+    L.pickRow(list, row(list, APPLE2).id, { model: ORANGE }, 'row');
+    const [s] = L.startSends(list, ENV, uuid);
+    assert.deepEqual(s.body.units.map(u => [u.model_id, u.picked]), [[7, true], [8, false]]);
+    return [list, s];
+  };
+  const models = list => list.rows.map(r => { const m = L.modelOf(list, r); return m && [m.model.model_id, m.from]; });
+  // 그대로면 같은 글로 고른 것 그대로예요(다음부터도 기억해요)
+  let [list, s] = start();
+  L.releaseSend(list, s.batch_id);
+  assert.deepEqual(models(list), [[7, 'group'], [8, 'row']]);
+  [list, s] = start();
+  L.clearAll(list, ENV);
+  L.giveBack(list, s.batch_id);
+  assert.deepEqual(models(list), [[7, 'row'], [8, 'row']], '비웠더니 모델이 바뀌었어요');
+  [list, s] = start();
+  paste(list, `아이폰 99 골드 ${APPLE3} SKT`);
+  look(list);
+  L.pickGroup(list, G, { model: ORANGE }, false);
+  assert.deepEqual(models(list).slice(0, 2), [[7, 'group'], [8, 'row']], '보낸 줄이 새로 고른 모델로 보여요');
+  L.refuseSend(list, s.batch_id, { status: 400, code: 'bad_request' });
+  assert.deepEqual(models(list), [[7, 'row'], [8, 'row'], [8, 'group']]);
+  // 서버가 찾은 모델로 보낸 번호도 같아요
+  list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  paste(list, `아이폰 99 골드 ${APPLE1} SKT`);
+  look(list, () => ({ model: SILVER, how: 'text' }));
+  [s] = L.startSends(list, ENV, uuid);
+  paste(list, `아이폰 99 골드 ${APPLE3} SKT`);
+  look(list, () => ({ model: SILVER, how: 'text' }));
+  L.pickRow(list, row(list, APPLE3).id, { model: ORANGE }, 'group');
+  L.refuseSend(list, s.batch_id, { status: 400, code: 'bad_request' });
+  assert.deepEqual(models(list), [[7, 'row'], [8, 'group']]);
+});
+
+test('send: 고정한 모델이나 글로 찾은 모델로 보낸 번호는, 기다리는 동안 상품 바코드로 알아낸 모델이 있으면 그것이에요', () => {
+  const sent = (first, seen) => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    L.setHead(list, 'carrier', 'SKT', ENV);
+    first(list);
+    shoot(list, APPLE1);
+    shoot(list, EAN);
+    const ask = L.takeAsk(list);
+    const [s] = L.startSends(list, ENV, uuid);
+    assert.equal(s.body.units[0].model_id, 7);
+    L.putSeen(list, ask, { rows: [{ brand: 'apple', number: APPLE1, verdict: 'new', group: `gtin:${EAN}`, ...seen }] });
+    assert.equal(L.modelOf(list, list.rows[0]).model.model_id, 7);
+    return [list, s.batch_id];
+  };
+  const after = ([list, id]) => {
+    L.refuseSend(list, id, { status: 400, code: 'bad_request' });
+    const m = L.modelOf(list, list.rows[0]);
+    return [m.model.model_id, m.from];
+  };
+  const pin = list => L.setPin(list, { model: SILVER });
+  const named = list => { paste(list, `UIP17PR-256 실버 ${APPLE1}`); look(list, () => ({ model: SILVER, how: 'name' })); };
+  assert.deepEqual(after(sent(pin, { model: ORANGE, how: 'gtin' })), [8, 'auto']);
+  assert.deepEqual(after(sent(named, { model: ORANGE, how: 'gtin' })), [8, 'auto']);
+  // 서버도 모르는 상품 바코드라 사람이 골라 줬어요
+  const [list, id] = sent(pin, { model: null });
+  L.pickGroup(list, `gtin:${EAN}`, { model: ORANGE });
+  assert.deepEqual(after([list, id]), [8, 'group']);
+});
+
+test('pickRow: 이번만 n대 · 다음부터도는 제 모델을 따로 고른 번호까지, 센 대수가 모두 바뀌어요', () => {
+  for (const scope of ['group', 'always']) {
+    const list = L.newList();
+    paste(list, `UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 ${APPLE3}\nUIP17PR-256 오렌지 GPTEST0003`);
+    look(list, () => ({ model: SILVER, how: 'text' }));
+    for (const x of [APPLE2, 'GPTEST0003']) L.pickRow(list, row(list, x).id, { model: S26 }, 'row');
+    assert.equal(L.sameGroup(list, list.rows[0].id), 3);
+    L.pickRow(list, list.rows[0].id, { model: ORANGE }, scope);
+    // 다른 글의 번호에 따로 고른 것은 그대로예요
+    assert.deepEqual(list.rows.map(r => L.modelOf(list, r).model.model_id), [8, 8, 8, 9], scope);
+  }
+});
+
+test('tracking: 재고에 있어 빼는 번호의 운송장은 위 줄에 안 보여요(넣는 묶음에 안 들어가요)', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  paste(list, `아이폰 17 ${APPLE1} SKT\n운송장 1112223334`);
+  paste(list, `아이폰 17 ${APPLE2} SKT`);
+  assert.equal(L.trackingShown(list), '1112223334');
+  look(list, r => (r.number === APPLE1 ? { verdict: 'blocked', message: 'm' } : {}));
+  assert.equal(L.trackingShown(list), '');
+  assert.equal(L.startSends(list, ENV, uuid)[0].body.tracking_no, null);
+});
+
+test('done: 답을 기다리는 사이 다음 것으로 고르거나 적은 것은 그대로 두고, 이번 것만 비워요', () => {
+  const send = env => {
+    const list = L.newList();
+    L.defaults(list, env);
+    L.setHead(list, 'supplier', { name: '처음도매' }, env);
+    L.setHead(list, 'carrier', 'SKT', env);
+    L.setTracking(list, '1112223334');
+    list.head.note = '이번 것';
+    L.addTip(list, '이번 알림');
+    shoot(list, EAN, env);
+    shoot(list, APPLE1, env);
+    look(list);
+    const [s] = L.startSends(list, env, uuid);
+    L.goSend(list, s.batch_id);
+    return [list, s];
+  };
+  // 아무것도 안 바꿨으면 모두 비워요
+  let [list, s] = send(ENV);
+  L.doneSend(list, s.batch_id);
+  assert.deepEqual(list.head, { ...L.newList().head, method: 'parcel' });
+  assert.deepEqual([list.tips, shoot(list, APPLE2).id && row(list, APPLE2).gtin], [[], null]);
+  // 다음 것: 고른 값, 적은 글, 먼저 찍은 상품 바코드(앞의 것과 같아도), 사진 알림
+  [list, s] = send(ENV);
+  L.setHead(list, 'supplier', { name: '새가게' }, ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  L.setHead(list, 'place', 2, ENV);
+  L.setTracking(list, '5556667778');
+  list.head.note = '다음 것';
+  L.addTip(list, '다음 알림');
+  shoot(list, EAN);
+  L.doneSend(list, s.batch_id);
+  L.defaults(list, { ...ENV, last: { supplier_id: 1, carrier: 'SKT', method: 'parcel' } });
+  assert.deepEqual(list.head, { supplier: { name: '새가게' }, supplierSure: true, carrier: 'KT', method: 'parcel', place: 2, placeSure: true, reason: '', tracking: '5556667778', trackingHand: true, note: '다음 것' });
+  assert.deepEqual(list.tips.map(t => t.text), ['다음 알림']);
+  shoot(list, APPLE2);
+  assert.equal(row(list, APPLE2).gtin, EAN);
+  // 재고에 있던 번호를 치울 때도 같아요. 새로 고친 뒤에도요
+  [list, s] = send(ENV);
+  shoot(list, APPLE2);
+  look(list, () => ({ verdict: 'blocked', message: 'm' }));
+  L.setHead(list, 'carrier', 'KT', ENV);
+  list = L.unpack(L.pack(list, 'office:김가상'), 'office:김가상');
+  L.doneSend(list, s.batch_id);
+  assert.deepEqual(L.sweep(list).map(x => x.number), [APPLE2]);
+  assert.deepEqual([list.head.carrier, list.head.supplier, list.tips], ['KT', null, []]);
+  // 다음 묶음까지 들어가면 그것도 비워요. [비우기]는 늘 모두 비워요
+  shoot(list, APPLE3);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  look(list);
+  [s] = L.startSends(list, { ...ENV, default_place_id: 1 }, uuid);
+  L.doneSend(list, s.batch_id);
+  assert.equal(list.head.carrier, '');
+  [list, s] = send(ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  L.clearAll(list, ENV);
+  assert.equal(list.head.carrier, '');
+});
+
+test('done: 답을 기다리는 사이 [비우기]를 누르고 새로 고른 것도, 앞 묶음이 들어가도 그대로예요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  L.setHead(list, 'place', 2, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  const gone = L.clearAll(list, ENV);
+  assert.deepEqual([list.head.place, list.head.carrier], [1, '']);
+  // 앞 묶음과 같은 매장을 다시 골랐어요
+  L.setHead(list, 'place', 2, ENV);
+  shoot(list, EAN);
+  L.addTip(list, '다음 알림');
+  L.doneSend(list, s.batch_id);
+  L.defaults(list, ENV);
+  assert.deepEqual([list.head.place, list.head.placeSure, list.tips.length], [2, true, 1]);
+  shoot(list, APPLE2);
+  assert.equal(row(list, APPLE2).gtin, EAN);
+  // 되돌리면 비우기 전 그대로예요
+  L.undo(list, gone);
+  assert.deepEqual([list.head.place, list.head.carrier], [2, 'KT']);
+});
+
+test('refuse: 안 들어가면 상품 바코드 차례도 돌아와서, 이어 찍는 번호에 그대로 붙어요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, EAN);
+  shoot(list, APPLE1);
+  look(list);
+  const no = { status: 409, code: 'not_working', message: 'm' };
+  let [s] = L.startSends(list, ENV, uuid);
+  L.refuseSend(list, s.batch_id, no);
+  shoot(list, APPLE2);
+  assert.equal(row(list, APPLE2).gtin, EAN);
+  // 기다리는 사이 다른 것을 찍었으면 그것이 먼저예요
+  look(list);
+  [s] = L.startSends(list, ENV, uuid);
+  shoot(list, EAN2);
+  L.refuseSend(list, s.batch_id, no);
+  shoot(list, APPLE3);
+  assert.equal(row(list, APPLE3).gtin, EAN2);
+});
+
+test('sweep: 안 들어가서 돌아온 비고와 상품 바코드 차례도, 남은 번호를 치우면 같이 비워요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  L.setHead(list, 'note', '급한 것', ENV);
+  shoot(list, EAN);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.refuseSend(list, s.batch_id, { status: 409, code: 'batch_blocked', units: [{ brand: 'apple', number: APPLE1, verdict: 'blocked' }] });
+  assert.equal(list.head.note, '급한 것');
+  assert.deepEqual(L.sweep(list).map(x => x.number), [APPLE1]);
+  shoot(list, APPLE2);
+  assert.equal(list.head.note, '', '앞 묶음의 비고가 다음 묶음에 붙어요');
+  assert.ok(!row(list, APPLE2).gtin, '앞 묶음의 상품 바코드가 다음 번호에 붙어요');
+});
+
+test('undo: 답을 기다리는 사이 비웠다가 되돌려도, 앞 묶음이 들어가면 앞 묶음의 통신사 · 매장은 비워요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  L.setHead(list, 'place', 2, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.undo(list, L.clearAll(list, ENV));
+  L.doneSend(list, s.batch_id);
+  L.defaults(list, ENV);
+  assert.deepEqual([list.head.carrier, list.head.place], ['', 1]);
+});
+
+test('back: 답을 못 받은 묶음을 목록으로 돌려놓으면 줄이 풀리고 다시 물어요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.goSend(list, s.batch_id);
+  L.doubtSend(list, s.batch_id);
+  L.giveBack(list, s.batch_id);
+  assert.deepEqual([list.sends, list.rows[0].send, list.rows[0].look], [[], null, 'wait']);
+  assert.deepEqual(L.takeAsk(list).ids, [list.rows[0].id]);
+});
+
+test('sweep: 다 넣고 재고에 있던 번호만 남으면 치우고, 번호 규칙에 안 맞는 것은 남겨요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  for (const x of [APPLE1, APPLE2, '1234567']) shoot(list, x);
+  look(list, r => ({ [APPLE1]: { verdict: 'blocked', message: 'm' }, 1234567: { verdict: 'invalid', message: 'm' } })[r.number] || {});
+  assert.deepEqual(L.sweep(list), [], '넣을 것이 남았는데 치웠어요');
+  L.removeRow(list, row(list, APPLE2).id);
+  assert.deepEqual(L.sweep(list).map(x => x.number), [APPLE1]);
+  assert.deepEqual(nums(list), ['1234567']);
+});
+
+test('unsure: 들어갔을 수 있는 실패와 확실히 안 들어간 실패를 갈라요', () => {
+  const e = (status, code) => ({ status, code });
+  for (const x of [e(0, 'network'), e(200, 'network'), e(500, 'internal'), e(502, 'http'), e(504, 'http'), e(503, 'busy')]) assert.equal(L.unsureError(x, 0), true, JSON.stringify(x));
+  for (const x of [e(400, 'bad_request'), e(409, 'batch_blocked'), e(409, 'not_working'), e(503, 'attendance_down'), e(503, 'moving'), e(503, 'not_active'), e(503, 'clock_wrong'), e(401, 'unauthorized'), e(403, 'forbidden'), e(429, 'x')]) assert.equal(L.unsureError(x, 0), false, JSON.stringify(x));
+  // 앞에서 답을 못 받은 것을 다시 보낼 때: 넣은 적이 있는지 모르는 답이면 계속 모르는 채예요
+  for (const x of [e(503, 'moving'), e(503, 'attendance_down'), e(401, 'unauthorized'), e(403, 'forbidden'), e(429, 'x'), e(0, 'network')]) assert.equal(L.unsureError(x, 1), true, JSON.stringify(x));
+  for (const x of [e(409, 'batch_blocked'), e(400, 'bad_request'), e(409, 'not_working')]) assert.equal(L.unsureError(x, 1), false, JSON.stringify(x));
+});
+
+// ───────── 적어 둔 목록 ─────────
+
+test('keep: 적어 둔 목록은 그 사람만 이어 쓰고, 보내던 것은 답을 못 받은 것으로 열려요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  paste(list, `UIP17PR-256 실버 ${APPLE1}`);
+  paste(list, '거래처: 시험 도매\nSM-S942N 블랙 1234567 KT\nUIP17PR-256 실버 GPTEST001');
+  look(list, r => (r.brand === 'apple' ? { model: SILVER, how: 'name' } : {}));
+  const [a, b] = L.startSends(list, ENV, uuid);
+  L.goSend(list, a.batch_id);
+  shoot(list, APPLE3);
+  L.takeAsk(list);
+  const text = L.pack(list, 'office:김가상');
+  assert.equal(L.unpack(text, 'office:이가상'), null);
+  assert.equal(L.unpack(text, 'staff:김가상'), null);
+  const back = L.unpack(text, 'office:김가상');
+  assert.deepEqual(nums(back), [APPLE1, '1234567', APPLE3]);
+  assert.deepEqual(back.sends.map(s => [s.batch_id, s.state]), [[a.batch_id, 'unsure']], '보내지 않은 묶음이 남았어요');
+  assert.deepEqual(back.rows.map(r => r.send), [a.batch_id, null, null]);
+  assert.equal(JSON.stringify(back.sends[0].body), JSON.stringify(a.body));
+  assert.deepEqual(back.bad.map(x => x.why), ['length']);
+  assert.deepEqual(L.takeAsk(back).body.rows.map(r => r.number), [APPLE3], '보는 중이던 줄을 다시 묻지 않아요');
+  assert.notEqual(b.batch_id, a.batch_id);
+});
+
+test('keep: 아직 안 보낸 묶음은 새로 고치면 풀리고, 손으로 적은 운송장 · 비고도 돌아와요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, `거래처: 가상거래처\n아이폰 17 ${APPLE1} SKT`);
+  paste(list, `거래처: 시험 도매\n아이폰 17 ${APPLE2} SKT`);
+  L.setTracking(list, '1112223334');
+  list.head.note = '상자 두 개';
+  const [first] = L.startSends(list, ENV, uuid);
+  L.goSend(list, first.batch_id);
+  const back = L.unpack(L.pack(list, 'office:김가상'), 'office:김가상');
+  assert.deepEqual(back.sends.map(s => [s.batch_id, s.state]), [[first.batch_id, 'unsure']]);
+  assert.deepEqual(back.rows.map(r => r.send), [first.batch_id, null]);
+  assert.deepEqual([L.trackingShown(back), back.head.note], ['1112223334', '상자 두 개']);
+});
+
+test('keep: 망가진 글이나 다른 판은 버리고 새로 시작해요', () => {
+  for (const t of [null, '', '{', '[]', 'null', '{"v":1,"who":"a"}', '{"v":99,"who":"a","list":{"rows":[]}}', '{"v":1,"who":"a","list":{"v":1,"rows":[{"id":1}]}}', '{"v":1,"who":"a","list":{"v":1,"rows":"x"}}', '{"v":1,"who":"a","list":{"v":1,"rows":[{"id":1}],"bad":[],"tips":[],"rebind":[],"sends":[],"head":{},"picks":{}}}']) assert.equal(L.unpack(t, 'a'), null, String(t));
+});
+
+test('keep: 목록을 받기 전에 붙인 글에 폰이 없으면 손님 줄일 수 있어서 아무것도 안 적어 둬요', () => {
+  assert.equal(L.keepable('이름\t모델명\t일련번호\n김가상\tUIP17PR-256 실버\t', false), null);
+  assert.equal(L.keepable('김가상 900101-1234567 010-1234-5678', false), null);
+  assert.deepEqual(L.keepable(`UIP17PR-256 실버 ${APPLE1}`, false).rows.map(r => r.number), [APPLE1]);
+});
+
+test('clear: 비워도 답을 기다리는 줄은 남고, 되돌릴 수 있어요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.goSend(list, s.batch_id);
+  L.doubtSend(list, s.batch_id);
+  paste(list, `UIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 GPTEST001\n운송장 1234 5678 9012`);
+  const before = L.clearAll(list, ENV);
+  assert.deepEqual(nums(list), [APPLE1]);
+  assert.deepEqual([list.bad.length, L.trackingShown(list)], [0, '']);
+  L.undo(list, before);
+  assert.deepEqual(nums(list), [APPLE1, APPLE2]);
+  assert.deepEqual([list.bad.length, L.trackingShown(list)], [1, '123456789012']);
+});
+
+test('remove: 뺀 줄은 제자리로 되돌릴 수 있어요', () => {
+  const list = L.newList();
+  paste(list, `${APPLE1}\n${APPLE2}\n${APPLE3}`);
+  const gone = L.removeRow(list, row(list, APPLE2).id);
+  assert.deepEqual(nums(list), [APPLE1, APPLE3]);
+  L.undo(list, gone);
+  assert.deepEqual(nums(list), [APPLE1, APPLE2, APPLE3]);
+  // 그사이 같은 번호를 또 찍었으면 두 번 들어가지 않아요
+  const again = L.removeRow(list, row(list, APPLE2).id);
+  shoot(list, APPLE2);
+  L.undo(list, again);
+  assert.deepEqual(nums(list), [APPLE1, APPLE3, APPLE2]);
+});
+
+test('undo: 붙이기를 되돌리면 넣은 줄 · 채운 칸 · 위 칸 · 못 읽은 줄 · 알림이 앞으로 돌아가고, 그 뒤에 한 것은 그대로예요', () => {
+  const env = { ...ENV, last: { supplier_id: 1, carrier: 'SKT' } };
+  const all = list => JSON.stringify([list.rows.map(({ look, ask, seen, ...r }) => r), list.head, list.bad, list.tips, list.scans]);
+  const text = `거래처: 시험 도매\n매장: 가상2호점\n총 9대\nUIP17PR-256 실버 ${APPLE1} KT\nUIP17PR-256 실버 ${APPLE2} KT\nUIP17PR-256 실버 GPTEST001\n운송장 1234 5678 9012`;
+  const made = () => {
+    const list = L.newList();
+    L.defaults(list, env);
+    for (const x of [APPLE1, EAN, '1234567']) shoot(list, x, env);
+    look(list);
+    return list;
+  };
+  const list = made();
+  const before = all(list);
+  const { out, token } = L.track(list, () => paste(list, text, env));
+  assert.deepEqual([out.added.length, out.filled.length, list.bad.length, list.tips.length, list.head.supplier, list.head.place, L.trackingShown(list)], [1, 1, 1, 1, { id: 2 }, 2, '123456789012']);
+  look(list);
+  L.undo(list, token);
+  assert.equal(all(list), before);
+  assert.deepEqual(L.takeAsk(list).body.rows.map(r => [r.number, r.name]), [[APPLE1, null]], '글이 없어진 줄을 다시 묻지 않았어요');
+  // 그 뒤에 찍은 것과 손으로 바꾼 칸은 남아요
+  const b = made();
+  const t = L.track(b, () => paste(b, text, env)).token;
+  shoot(b, APPLE3, env);
+  L.setRow(b, row(b, APPLE1).id, 'carrier', 'LG U+');
+  L.setHead(b, 'supplier', { id: 1 }, env);
+  paste(b, 'UIP17PR-256 실버 GPTEST003', env);
+  L.undo(b, t);
+  assert.deepEqual([nums(b), row(b, APPLE1).name, row(b, APPLE1).carrier], [[APPLE1, '1234567', APPLE3], '', 'LG U+']);
+  assert.deepEqual([b.head.supplier, b.head.supplierSure, b.head.place, b.head.placeSure], [{ id: 1 }, true, 1, false]);
+  assert.deepEqual(b.bad.map(x => x.text), ['UIP17PR-256 실버 GPTEST003']);
+  // 보낸 줄은 안 빼요
+  const c = made();
+  const u = L.track(c, () => paste(c, text, env)).token;
+  c.rows.forEach(r => { r.carrier = 'KT'; });
+  L.startSends(c, env, uuid);
+  L.undo(c, u);
+  assert.deepEqual(nums(c), [APPLE1, '1234567', APPLE2]);
+  // 지운 줄도 제자리로 와요
+  const d = made();
+  paste(d, `UIP17PR-256 실버 GPTEST001\nUIP17PR-256 실버 GPTEST002X\nUIP17PR-256 실버 GPTEST003`, env);
+  const was = d.bad.map(x => x.text);
+  const v = L.track(d, () => L.dropBad(d, d.bad[1].id)).token;
+  assert.equal(d.bad.length, was.length - 1);
+  L.undo(d, v);
+  assert.deepEqual(d.bad.map(x => x.text), was);
+});
+
+test('undo: 되돌리면 찍던 차례도 돌아와서, 이어 찍는 것이 앞의 것과 짝이 돼요', () => {
+  // 상품 바코드를 먼저 찍고 번호를 이어 찍다가, 엉뚱한 글을 붙였어요
+  const list = L.newList();
+  play(list, 'A 1');
+  const { token } = L.track(list, () => paste(list, `UIP17PR-256 실버 ${APPLE1}`));
+  L.undo(list, token);
+  play(list, '2');
+  assert.equal(mates(list), '1A 2A');
+  // 뺀 사이에 찍은 상품 바코드는 되돌린 번호에 붙어요
+  const b = L.newList();
+  play(b, '1 A 2');
+  const gone = L.removeRow(b, row(b, no(2)).id);
+  play(b, 'B');
+  L.undo(b, gone);
+  assert.equal(mates(b), '1A 2B');
+});
+
+test('undo: 보는 중에 뺐거나 비웠던 줄은 되돌리면 다시 물어요(그사이 온 답은 버려졌어요)', () => {
+  for (const drop of [list => L.removeRow(list, list.rows[0].id), l => L.clearAll(l, ENV)]) {
+    const list = L.newList();
+    paste(list, `${APPLE1}\n${APPLE2}`);
+    const ask = L.takeAsk(list);
+    const gone = drop(list);
+    L.putSeen(list, ask, { rows: ask.body.rows.map(r => ({ brand: r.brand, number: r.number, verdict: 'new' })) });
+    L.undo(list, gone);
+    const again = L.takeAsk(list);
+    assert.ok(again && again.body.rows.some(r => r.number === APPLE1), '되돌린 줄을 다시 묻지 않아서 늘 보는 중이에요');
+  }
+});
+
+test('after: 다 넣은 뒤에는 거래처 · 통신사 · 받은 방법을 지난번 것으로 남겨요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 2 }, ENV);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  list.head.method = 'quick';
+  L.setTracking(list, '123456789012');
+  list.head.note = '오전';
+  shoot(list, APPLE1); shoot(list, EAN2);
+  look(list);
+  const [s] = L.startSends(list, ENV, uuid);
+  assert.deepEqual(L.lastOf(s), { supplier_id: 2, carrier: 'KT', method: 'quick' });
+  // '모름'이나 섞인 것은 남기지 않아요(다음 것이 말없이 모름이 되지 않게)
+  for (const units of [[{ carrier: 'unknown' }], [{ carrier: 'KT' }, { carrier: 'SKT' }]]) assert.equal(L.lastOf({ body: { ...s.body, units } }).carrier, null);
+  L.doneSend(list, s.batch_id);
+  assert.deepEqual([list.head.supplier, list.head.supplierSure, list.head.method, list.head.note, L.trackingShown(list)], [{ id: 2 }, false, 'quick', '', '']);
+  // 매장은 지난번 것이 아니라 다시 처음 값이에요(다른 매장으로 보낸 뒤 모르고 이어 넣지 않게)
+  assert.equal(list.head.place, null);
+  L.defaults(list, ENV);
+  assert.equal(list.head.place, ENV.default_place_id);
+  // 새 목록은 짝짓기도 처음부터예요
+  shoot(list, APPLE2);
+  assert.equal(list.rows[0].gtin, null);
+});

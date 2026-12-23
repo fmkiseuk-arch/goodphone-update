@@ -1,0 +1,4276 @@
+// [입고하기] 화면을 가짜 화면 · 가짜 서버로 눌러 봐요: 붙이기 · 찍개 · 모델 고르기 · 넣기 · 놓치지 않기. 진짜 서버는 부르지 않아요.
+// 서버 답은 약속(2026-12-23-paste-intake-design.md 3-3 ~ 3-7)의 모양 그대로예요. 값은 모두 지어낸 것이에요.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { renderIntake, intakeClear, reader } from '../view-intake.js';
+
+// ───────── 가짜 화면 ─────────
+
+/** 선택자 하나('tag' · '.cls' · '#id' · 'tag[data-x="v"]')가 맞는지. */
+function matches(node, sel) {
+  if (node.tag === '#text') return false;
+  const m = sel.match(/^([a-z0-9]*)((?:[.#][\w-]+)*)(?:\[([\w-]+)(?:="([^"]*)")?\])?$/);
+  if (!m) throw new Error(`가짜 화면이 모르는 선택자예요: ${sel}`);
+  const [, tag, rest, attr, value] = m;
+  if (tag && node.tag !== tag) return false;
+  for (const part of rest.match(/[.#][\w-]+/g) || []) {
+    if (part[0] === '.' && !node.classList.contains(part.slice(1))) return false;
+    if (part[0] === '#' && node.attrs.id !== part.slice(1)) return false;
+  }
+  if (attr === 'open' || attr === 'hidden') return node[attr];
+  if (attr && !(attr in node.attrs)) return false;
+  return !(attr && value !== undefined && node.attrs[attr] !== value);
+}
+
+/** 가짜 화면 마디. 커서(activeElement) · 떼어 내면 커서를 잃음 · 이벤트가 위로 올라감까지 브라우저처럼 해요. */
+class FakeNode {
+  constructor(tag, text = null) {
+    Object.assign(this, { tag, text, children: [], attrs: {}, handlers: {}, parent: null, said: '', selectionStart: 0, selectionEnd: 0, value: '', disabled: false, hidden: false, open: false, checked: false, tabIndex: 0, files: [], scrolled: 0 });
+    const node = this;
+    this.classList = {
+      contains: name => (node.attrs.class || '').split(/\s+/).includes(name),
+      add: name => node.classList.toggle(name, true),
+      remove: name => node.classList.toggle(name, false),
+      toggle(name, on = !node.classList.contains(name)) {
+        const list = (node.attrs.class || '').split(/\s+/).filter(x => x && x !== name);
+        if (on) list.push(name);
+        node.attrs.class = list.join(' ');
+      },
+    };
+    this.dataset = new Proxy({}, {
+      get: (_, key) => node.attrs[`data-${String(key).replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`],
+    });
+  }
+  /** 글이 바뀌면 커서는 끝으로 가요. */
+  get value() { return this.said; }
+  set value(v) {
+    if (v === this.said) return;
+    this.said = v;
+    this.selectionStart = this.selectionEnd = String(v).length;
+  }
+  /** 커서 자리에 글을 넣어요(고른 글은 바뀌어요). */
+  put(text) {
+    const [from, to] = [this.selectionStart, this.selectionEnd];
+    this.value = `${this.value.slice(0, from)}${text}${this.value.slice(to)}`;
+    this.setSelectionRange(from + text.length, from + text.length);
+  }
+  get tagName() { return this.tag.toUpperCase(); }
+  get id() { return this.attrs.id ?? ''; }
+  get type() { return this.attrs.type ?? ''; }
+  get className() { return this.attrs.class ?? ''; }
+  set className(v) { this.attrs.class = v; }
+  setAttribute(key, value) { this.attrs[key] = String(value); }
+  removeAttribute(key) { delete this.attrs[key]; }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  hasAttribute(key) { return key in this.attrs; }
+  addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { this.handlers[type] = (this.handlers[type] || []).filter(f => f !== fn); }
+  dispatchEvent(ev) {
+    if (!ev.target) ev.target = this;
+    ev.currentTarget = this;
+    for (const fn of this.handlers[ev.type] || []) fn(ev);
+    const up = this.parent || (this === globalThis.document.body ? globalThis.document : null);
+    if (ev.bubbles && !ev.stopped && up) up.dispatchEvent(ev);
+    return !ev.defaultPrevented;
+  }
+  insertBefore(child, before) {
+    if (child.parent) child.parent.removeChild(child);
+    child.parent = this;
+    const at = before ? this.children.indexOf(before) : -1;
+    if (at < 0) this.children.push(child);
+    else this.children.splice(at, 0, child);
+    return child;
+  }
+  appendChild(child) { return this.insertBefore(child, null); }
+  append(...kids) { for (const kid of kids) this.appendChild(kid instanceof FakeNode ? kid : new FakeNode('#text', String(kid))); }
+  removeChild(child) {
+    this.children = this.children.filter(c => c !== child);
+    child.parent = null;
+    const at = globalThis.document.activeElement;
+    if (at && (at === child || child.contains(at))) globalThis.document.activeElement = globalThis.document.body;
+  }
+  remove() { if (this.parent) this.parent.removeChild(this); }
+  replaceChildren(...kids) {
+    for (const c of [...this.children]) this.removeChild(c);
+    this.append(...kids);
+  }
+  replaceWith(kid) {
+    const p = this.parent;
+    p.insertBefore(kid, this);
+    p.removeChild(this);
+  }
+  contains(other) {
+    for (let n = other; n; n = n.parent) if (n === this) return true;
+    return false;
+  }
+  closest(sel) {
+    for (let n = this; n; n = n.parent) if (n.attrs && matches(n, sel)) return n;
+    return null;
+  }
+  get isConnected() { return globalThis.document.body.contains(this); }
+  get parentNode() { return this.parent; }
+  get childNodes() { return this.children; }
+  get firstChild() { return this.children[0] ?? null; }
+  get textContent() { return this.text !== null ? this.text : this.children.map(c => c.textContent).join(''); }
+  set textContent(value) {
+    if (this.tag === '#text') { this.text = String(value); return; }
+    this.replaceChildren(...(String(value) === '' ? [] : [new FakeNode('#text', String(value))]));
+  }
+  get off() { for (let n = this; n; n = n.parent) if (n.hidden) return true; return this.disabled; }
+  /** 커서가 옮겨 가면 있던 칸에 blur가 와요(그동안은 아무 데도 없어요). 그때 다른 칸으로 옮겼으면 그쪽이 이겨요. */
+  focus() {
+    const doc = globalThis.document;
+    if (!this.isConnected || this.off || doc.activeElement === this) return;
+    if (doc.activeElement instanceof FakeNode) doc.activeElement.blur();
+    if (doc.activeElement === doc.body) doc.activeElement = this;
+  }
+  blur() {
+    const doc = globalThis.document;
+    if (doc.activeElement !== this || this === doc.body) return;
+    doc.activeElement = doc.body;
+    this.dispatchEvent(makeEvent('blur', { bubbles: false }));
+  }
+  select() {}
+  setSelectionRange(from, to) { this.selectionStart = from; this.selectionEnd = to; }
+  scrollIntoView() { this.scrolled += 1; }
+  showModal() { this.open = true; }
+  close() { this.open = false; }
+  click() { if (!this.disabled) this.dispatchEvent(makeEvent('click', { bubbles: true, detail: 0 })); }
+  all() { return this.children.flatMap(c => [c, ...c.all()]); }
+  querySelectorAll(sel) { return this.all().filter(n => sel.split(',').some(s => matches(n, s.trim()))); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+}
+
+function makeEvent(type, more = {}) {
+  return {
+    type, target: null, bubbles: true, defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+    stopImmediatePropagation() { this.stopped = true; },
+    ...more,
+  };
+}
+
+const storage = () => {
+  const m = new Map();
+  return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: k => { m.delete(k); }, clear: () => m.clear(), dump: () => Object.fromEntries(m) };
+};
+
+// ───────── 가짜 서버(약속의 모양) ─────────
+
+const M = {
+  silver: { model_id: 7, model_name: 'UIP17PR-256 (아이폰 17 프로 256G)', pet_name: '아이폰 17 프로 256G', colour: '실버', capacity: '256G' },
+  orange: { model_id: 8, model_name: 'UIP17PR-256 (아이폰 17 프로 256G)', pet_name: '아이폰 17 프로 256G', colour: '코스믹 오렌지', capacity: '256G' },
+  s26: { model_id: 9, model_name: 'SM-S942N_256G', pet_name: '갤럭시 S26 256G', colour: '블랙', capacity: '256G' },
+};
+const LISTS = {
+  role: 'office',
+  suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'SKT' }, { supplier_id: 2, name: '시험도매', default_carrier: null }],
+  carriers: ['SKT', 'KT', 'LG U+', '자급제'],
+  receive_methods: ['parcel', 'quick', 'direct', 'other'],
+  places: [{ place_id: 1, name: '가상1호점' }, { place_id: 2, name: '가상2호점' }],
+  work: null,
+  default_place_id: 1,
+  names: [M.silver.model_name, M.silver.pet_name, M.s26.model_name, M.s26.pet_name],
+};
+const STAFF_LISTS = { ...LISTS, role: 'staff', default_place_id: null, work: { working: true, place_id: 1, place_name: '가상1호점', store: '가상1호점', guess: false, unmapped: false, source: 'live', as_of: 1 } };
+
+/** 서버의 split_name을 흉내 내요: 색 · 용량을 뗀 나머지가 이름이에요(코드에 든 용량은 이름에도 남아요). */
+const splitOf = name => {
+  const words = name.split(' ').filter(Boolean);
+  const isColour = w => /^(?:실버|블랙|화이트|블루|오렌지|코스믹)$/.test(w);
+  const cap = /(?:^|\D)(?:(128|256|512)(?:GB?)?|1TB?)(?:\D|$)/.exec(name);
+  const part = list => list.join(' ') || null;
+  return { model: part(words.filter(w => !isColour(w) && !/^(?:\d{3}(?:GB?)?|1TB?)$/.test(w))), colour: part(words.filter(isColour)), capacity: cap ? (cap[1] ? `${cap[1]}GB` : '1TB') : null };
+};
+/** 묶음은 진짜 서버의 차례예요: 상품 바코드 → 한 색인 코드 → 글. */
+const groupOf = r => (r.gtin && !r.gtin_doubt ? `gtin:${r.gtin}` : r.code && r.code_one_colour ? `code:${r.code}` : r.name ? `text:${r.name.replace(/\s/g, '').toUpperCase()}` : null);
+const seen = (r, more = {}) => ({ brand: r.brand, number: r.number, verdict: 'new', message: null, where: null, group: groupOf(r), model: null, how: null, candidates: [], suggest: null, kind_warn: false, split: r.name ? splitOf(r.name) : null, ...more });
+const okAnswer = body => ({ batch_id: body.batch_id, unit_count: body.units.length, place: { place_id: body.place_id ?? 1, name: '가상1호점' }, registered_by: '시험', registered_label: null, registered_at: 1, in_date: '2026-12-22', flags: [], receipt: 'R', state: 'pending', can_confirm: true, missing_photos: [] });
+
+/** 답하는 함수들. 시험마다 몇 개만 바꿔요. */
+const server = (more = {}) => async (method, path, body) => {
+  const key = `${method} ${path.split('?')[0]}`;
+  if (more[key]) return more[key](body, path);
+  if (key === 'GET /intake/lists') return { status: 200, data: more.lists || LISTS };
+  if (key === 'POST /intake/read') return { status: 200, data: { rows: body.rows.map(r => seen(r, more.see ? more.see(r) : {})) } };
+  if (key === 'GET /intake/models') return { status: 200, data: { models: Object.values(M) } };
+  if (key === 'POST /intake') return { status: 200, data: okAnswer(body) };
+  throw new Error(`가짜 서버가 모르는 주소예요: ${key}`);
+};
+
+const refuse = (status, code, message, more = {}) => ({ status, data: { error: { code, message, ...more } } });
+const OFFICE = { role: 'office', name: '김가상', display: '김가상' };
+const STAFF = { role: 'staff', name: '박가상', display: '박가상' };
+
+/** 가짜 화면에 [입고하기]를 띄우고 work(page)를 돌려요. opt.view = 다시 불러온 화면 파일(새로 고침 흉내), opt.session · opt.stores. */
+async function withPage(route, work, opt = {}) {
+  const names = ['document', 'Node', 'fetch', 'setTimeout', 'clearTimeout', 'window', 'sessionStorage', 'localStorage'];
+  const keep = Object.fromEntries(names.map(k => [k, globalThis[k]]));
+  const stores = opt.stores || { session: storage(), local: storage() };
+  const body = new FakeNode('body');
+  const doc = new FakeNode('#document');
+  Object.assign(doc, {
+    body,
+    activeElement: body,
+    createElement: tag => new FakeNode(tag),
+    createTextNode: text => new FakeNode('#text', text),
+    querySelector: sel => body.querySelector(sel),
+    querySelectorAll: sel => body.querySelectorAll(sel),
+    getElementById: id => body.querySelector(`#${id}`),
+    visibilityState: 'visible',
+  });
+  globalThis.document = doc;
+  globalThis.Node = FakeNode;
+  globalThis.window = { handlers: {}, addEventListener(t, f) { (this.handlers[t] ||= []).push(f); }, dispatchEvent(e) { for (const f of this.handlers[e.type] || []) f(e); }, scrollX: 0, scrollY: 0, scrollTo() {} };
+  globalThis.sessionStorage = stores.session;
+  globalThis.localStorage = stores.local;
+  const timers = new Map();
+  let nextTimer = 1;
+  globalThis.setTimeout = (fn, ms = 0) => { timers.set(nextTimer, { fn, ms }); return nextTimer++; };
+  globalThis.clearTimeout = id => { timers.delete(id); };
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const sent = init.body === undefined ? undefined : JSON.parse(init.body);
+    const path = decodeURIComponent(url.replace('/pc/api', ''));
+    const call = { method: init.method, path, body: sent };
+    calls.push(call);
+    const r = await route(init.method, path, sent, call);
+    if (r === null) throw new TypeError('fetch failed');
+    return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => { if (r.broken) throw new SyntaxError('x'); return r.data; } };
+  };
+  const view = opt.view || { renderIntake, intakeClear };
+  let clock = 1000;
+  const page = {
+    body, doc, calls, stores, timers,
+    session: opt.session || OFFICE,
+    went: [],
+    titles: 0,
+    $: sel => body.querySelector(sel),
+    $$: sel => body.querySelectorAll(sel),
+    text: sel => (page.$(sel) ? page.$(sel).textContent : null),
+    box: () => page.$('#intake-text'),
+    active: () => doc.activeElement,
+    /** 글로 단추 찾기(보이는 것만, 앞쪽부터). */
+    button: (text, inside = body) => inside.all().find(el => el.tag === 'button' && !el.off0 && el.textContent === text && !el.hiddenUp()),
+    posts: path => calls.filter(c => c.method === 'POST' && c.path === path),
+    open: async () => {
+      const host = new FakeNode('div');
+      body.replaceChildren(host);
+      page.host = host;
+      const ctx = { session: page.session, tab: 'intake', batchId: null, sub: null, go: hash => page.went.push(hash), refreshTitle: () => { page.titles += 1; }, setLeave() {} };
+      const done = view.renderIntake(host, ctx);
+      await page.settle();
+      return done;
+    },
+    settle: async () => { for (let i = 0; i < 20; i += 1) await new Promise(done => setImmediate(done)); },
+    /** 기다리는 타이머를 모두 울려요(찾기 칸의 기다림 등). ms보다 긴 것(시간 넘김)은 그대로 둬요. */
+    ring: async (ms = 1000) => {
+      for (const [id, t] of [...timers]) if (t.ms <= ms) { timers.delete(id); t.fn(); }
+      await page.settle();
+    },
+    fire: (el, type, more) => { const ev = makeEvent(type, more); el.dispatchEvent(ev); return ev; },
+    click: async el => {
+      assert.ok(el, '누를 것이 없어요');
+      assert.ok(!el.disabled, `잠긴 단추예요: ${el.textContent}`);
+      page.fire(el, 'pointerdown', {});
+      if (el.tag === 'button') el.focus();
+      page.fire(el, 'click', { detail: 1 });
+      await page.settle();
+    },
+    /** 사람이나 찍개가 글쇠를 하나씩 눌러요. gap = 글쇠 사이(ms). 커서가 있는 칸에 들어가고, Enter는 단추면 누르고 글 칸이면 줄을 바꿔요. */
+    keys: (text, gap = 5) => {
+      for (const ch of [...text]) {
+        clock += gap;
+        const enter = ch === '\n';
+        const ev = page.fire(doc.activeElement, 'keydown', { key: enter ? 'Enter' : ch, isComposing: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, timeStamp: clock });
+        const el = doc.activeElement;
+        if (ev.defaultPrevented) continue;
+        if (el.tag === 'button') { if (enter || ch === ' ') el.click(); continue; }
+        if (el.tag === 'textarea' || (el.tag === 'input' && !enter)) {
+          el.put(ch);
+          page.fire(el, 'input', { inputType: enter ? 'insertLineBreak' : 'insertText', data: enter ? null : ch, timeStamp: clock });
+        }
+      }
+    },
+    /** 손을 멈춘 사이. */
+    rest: ms => { clock += ms; },
+    key: (key, more = {}) => { clock += 200; return page.fire(doc.activeElement, 'keydown', { key, isComposing: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, timeStamp: clock, ...more }); },
+    /** 찍개: 5ms 간격으로 치고 Enter. */
+    scan: line => page.keys(`${line}\n`),
+    /** 사람 손: 180ms 간격으로 치고 Enter. */
+    typeIn: text => page.keys(`${text}\n`, 180),
+    paste: async (text, el = doc.activeElement, files = []) => {
+      const ev = page.fire(el, 'paste', { clipboardData: { getData: t => (t === 'text/plain' || t === 'text' ? text : ''), files, items: [], types: text ? ['text/plain'] : ['Files'] } });
+      if (!ev.defaultPrevented && text && (el.tag === 'textarea' || el.tag === 'input')) { el.put(text); page.fire(el, 'input', { inputType: 'insertFromPaste' }); }
+      await page.settle();
+      return ev;
+    },
+    choose: async (el, value) => { page.fire(el, 'pointerdown', {}); el.focus(); el.value = value; page.fire(el, 'change', {}); await page.settle(); },
+    write: async (el, text) => { el.focus(); el.value = text; page.fire(el, 'input', { inputType: 'insertText' }); await page.settle(); },
+    /** 목록 줄들: [번호, 모델 글, 통신사, 알림 글]. */
+    rows: () => page.$$('tr[data-row]').map(tr => ({
+      tr, number: tr.querySelector('.number').textContent, model: tr.querySelector('.it-model').textContent, carrier: tr.querySelector('.it-carrier').value,
+      note: tr.querySelector('.it-notes').textContent, off: tr.classList.contains('off'), wait: tr.classList.contains('wait'), locked: tr.classList.contains('locked'),
+    })),
+    numbers: () => page.rows().map(r => r.number),
+    status: () => page.text('#intake-status'),
+    go: () => page.$('#intake-go'),
+  };
+  FakeNode.prototype.hiddenUp = function hiddenUp() { for (let n = this; n; n = n.parent) if (n.hidden) return true; return false; };
+  try {
+    view.intakeClear();
+    if (opt.open !== false) await page.open();
+    await work(page);
+  } finally {
+    for (const k of names) { if (keep[k] === undefined) delete globalThis[k]; else globalThis[k] = keep[k]; }
+  }
+}
+
+/** 화면 틀(app.js)까지 띄워요. who.now: 지금 로그인한 사람(null이면 로그인이 끝났고, 'down'이면 서버에 안 닿아요). */
+let apps = 0;
+async function withApp(who, more, work, opt = {}) {
+  const ok = data => () => ({ status: 200, data });
+  const route = server({
+    see: byName,
+    'GET /session': () => (who.now === 'down' ? null : who.now ? { status: 200, data: who.now } : refuse(401, 'login', '로그인해 주세요')),
+    'GET /batches': ok({ batches: [], pending_count: 0 }), 'GET /cost-wait': ok({ total: 0 }), 'GET /checks': ok({ open_count: 0 }),
+    'POST /logout': ok({}), 'POST /session/active': ok({}), ...more,
+  });
+  await withPage(route, async page => {
+    const fake = { setInterval: () => 1, clearInterval() {}, location: { hash: '#intake', pathname: '/', search: '' }, history: { replaceState() {} } };
+    const keep = Object.fromEntries(Object.keys(fake).map(k => [k, globalThis[k]]));
+    Object.assign(globalThis, fake);
+    page.doc.documentElement = new FakeNode('html');
+    /** 새로 고침: 화면 틀을 처음부터 다시 띄워요. */
+    page.reload = async () => {
+      const root = new FakeNode('div');
+      root.setAttribute('id', 'app');
+      page.body.replaceChildren(root);
+      window.handlers = {};
+      apps += 1;
+      await import(`../app.js?app=${apps}`);
+      await page.settle();
+    };
+    /** 다른 탭에서 로그아웃(null)하거나 로그인(사람)했어요. */
+    page.other = async now => { who.now = now; window.dispatchEvent({ type: 'storage', key: 'gp.pc.auth' }); await page.settle(); };
+    page.note = () => page.text('.login-box');
+    page.toasts = () => page.$$('.toast').splice(0).map(el => { el.remove(); return el.textContent; });
+    try {
+      await page.reload();
+      await work(page);
+    } finally {
+      Object.assign(globalThis, keep);
+    }
+  }, { ...opt, open: false });
+}
+
+const APPLE1 = 'QW3RT5YU8P';
+const APPLE2 = 'GPTEST0001';
+const APPLE3 = 'GPTEST0002';
+const EAN = '8806097679431';
+const EAN2 = '0194253000006';
+const EAN3 = '8801643000004';
+const IMEI = '490154203237518';
+
+// ───────── PW-1 틀 ─────────
+
+test('open: 화면을 열면 큰 칸에 커서가 있고 목록을 한 번 받아요', async () => {
+  await withPage(server(), async page => {
+    assert.equal(page.active(), page.box(), '커서가 큰 칸이 아니에요');
+    assert.equal(page.box().tag, 'textarea');
+    assert.equal(page.box().attrs.placeholder, '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기');
+    assert.deepEqual(page.calls.map(c => `${c.method} ${c.path}`), ['GET /intake/lists']);
+    assert.ok(page.button('사진에서 읽기'));
+    assert.ok(page.button('비우기'));
+    assert.ok(page.go().disabled, '넣을 것이 없는데 [입고 완료]가 눌려요');
+    assert.equal(page.$('#intake-text').closest('div').querySelector('label').attrs.for, 'intake-text');
+  });
+});
+
+test('open: 목록을 못 받으면 까닭과 [다시 받기], 큰 칸은 그대로 쓸 수 있어요', async () => {
+  let n = 0;
+  await withPage(server({ 'GET /intake/lists': () => { n += 1; return n === 1 ? null : { status: 200, data: LISTS }; } }), async page => {
+    assert.match(page.text('.it-lists'), /목록을 못 받았어요/);
+    assert.equal(page.active(), page.box());
+    await page.click(page.button('다시 받기'));
+    assert.equal(n, 2);
+    assert.ok(page.$('.it-lists').hidden);
+    assert.deepEqual(page.$('#intake-supplier').children.map(o => o.textContent).slice(0, 3), ['골라 주세요', '가상거래처', '시험도매']);
+  });
+});
+
+/** 답을 손으로 풀어 주는 약속: 늦게 오는 답을 흉내 내요. */
+const hold = () => {
+  let go;
+  const wait = new Promise(done => { go = done; });
+  return { wait, go };
+};
+const SHEET = [
+  '모델명\t일련번호\t통신사',
+  `UIP17PR-256 실버\t${APPLE1}\tSKT`,
+  `UIP17PR-256 실버\t${APPLE2}\tKT`,
+  'SM-S942N 블랙\t1234567\tLGU+',
+].join('\n');
+/** 입고가 칸이 있는 시트(입고가는 머리줄이 있을 때만 읽어요). */
+const COST_SHEET = `모델명\t일련번호\t통신사\t입고처\t입고가\nUIP17PR-256 실버\t${APPLE1}\tSKT\t가상거래처\t1,550,000`;
+const byName = r => (/S942/.test(r.name || '') ? { model: M.s26, how: 'name' } : /오렌지/.test(r.name || '') ? { model: M.orange, how: 'name' } : /17PR/.test(r.name || '') ? { model: M.silver, how: 'name' } : {});
+
+// ───────── PW-2 붙이고 읽기 ─────────
+
+test('paste: 붙이면 바로 목록이 되고, 칸은 비고, 커서는 그대로 큰 칸이에요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const ev = await page.paste(SHEET);
+    assert.ok(ev.defaultPrevented);
+    assert.equal(page.box().value, '');
+    assert.equal(page.active(), page.box());
+    assert.deepEqual(page.rows().map(r => [r.number, r.model, r.carrier, r.note]), [
+      [APPLE1, 'UIP17PR-256 (아이폰 17 프로 256G) · 실버', 'SKT', ''],
+      [APPLE2, 'UIP17PR-256 (아이폰 17 프로 256G) · 실버', 'KT', ''],
+      ['1234567', 'SM-S942N_256G · 갤럭시 S26 256G · 블랙', 'LG U+', ''],
+    ]);
+    assert.equal(page.posts('/intake/read').length, 1);
+    assert.deepEqual(page.posts('/intake/read')[0].body.rows.map(r => [r.brand, r.number, r.name]), [['apple', APPLE1, 'UIP17PR-256 실버'], ['apple', APPLE2, 'UIP17PR-256 실버'], ['samsung', '1234567', 'SM-S942N 블랙']]);
+    assert.equal(page.posts('/intake').length, 0, '붙이기만 했는데 넣었어요');
+    assert.match(page.status(), /3대를 읽었어요/);
+    assert.equal(page.go().textContent, '입고 완료 (3대)');
+    assert.ok(!page.go().disabled);
+  });
+});
+
+test('paste: 큰 칸에서 고른 글 위에 붙이면 그 글이 바뀌고, 줄 가운데에 붙인 번호는 그 줄의 것이에요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const box = page.box();
+    // 잘못 친 번호를 모두 고르고 붙였어요
+    page.keys(APPLE3, 180);
+    box.setSelectionRange(0, APPLE3.length);
+    await page.paste(APPLE1);
+    assert.deepEqual(page.numbers(), [APPLE1], '지우려던 번호도 들어갔어요');
+    // [고치기]로 큰 칸에 온 줄에서 틀린 번호만 고르고 붙였어요
+    await page.paste('UIP17PR-256 실버 GPTEST001');
+    await page.click(page.button('고치기'));
+    box.setSelectionRange(box.value.indexOf('GPTEST'), box.value.length);
+    await page.paste(APPLE2);
+    assert.deepEqual(page.rows().slice(1).map(r => [r.number, r.model.split(' · ').at(-1), r.note]), [[APPLE2, '실버', '']]);
+    assert.ok(page.$('#intake-bad').hidden);
+    // 치다 만 번호에 바로 이어 붙인 것은 다른 줄이에요
+    page.keys('1234567', 180);
+    await page.paste(APPLE3);
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, '1234567', APPLE3]);
+    // 커서가 다른 데 있을 때 붙인 것은 큰 칸에 남은 글을 바꾸지 않아요
+    page.keys('7654321', 180);
+    box.setSelectionRange(0, 7);
+    page.$('#intake-carrier').focus();
+    await page.paste('GPTEST0003');
+    assert.deepEqual(page.numbers().slice(4), ['7654321', 'GPTEST0003']);
+    // 모델을 치고 번호 여럿을 붙이면 모두 그 모델이에요
+    page.keys('UIP17PR-256 오렌지 ', 180);
+    await page.paste('GPTEST0004\nGPTEST0005');
+    assert.deepEqual(page.rows().slice(6).map(r => [r.model.split(' · ').at(-1), r.note]), [['코스믹 오렌지', ''], ['코스믹 오렌지', '']]);
+  });
+});
+
+test('paste: 그사이 줄은 보는 중이고 뺄 수 있어요. 늦은 답은 남은 줄에만 들어가요', async () => {
+  const h1 = hold();
+  await withPage(server({ 'POST /intake/read': async body => { await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, byName(r))) } }; } }), async page => {
+    await page.paste(SHEET);
+    assert.deepEqual(page.rows().map(r => r.wait), [true, true, true]);
+    assert.match(page.rows()[0].note, /보는 중/);
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    assert.deepEqual(page.numbers(), [APPLE2, '1234567']);
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, r.wait, r.model.split(' · ').at(-1)]), [[APPLE2, false, '실버'], ['1234567', false, '블랙']]);
+  });
+});
+
+test('paste: 이미 있는 번호는 한 번이고, 새 글에 모델 · 통신사가 더 있으면 빈 칸만 채워요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`${APPLE1}\n${APPLE2}`);
+    assert.deepEqual(page.rows().map(r => r.model), ['모델 고르기', '모델 고르기']);
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT\n${APPLE3}`);
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3]);
+    assert.match(page.rows()[0].model, /실버/);
+    assert.equal(page.rows()[0].carrier, 'KT');
+    // 채워진 줄과 새 줄만 다시 물어요
+    assert.deepEqual(page.posts('/intake/read')[1].body.rows.map(r => r.number), [APPLE1, APPLE3]);
+    await page.paste(`UIP17PR-256 오렌지 ${APPLE1} SKT`);
+    assert.equal(page.rows()[0].carrier, 'KT', '있던 통신사를 바꿨어요');
+    assert.match(page.rows()[0].model, /실버/);
+    assert.match(page.status(), /이미 목록에 있어요/);
+    assert.equal(page.posts('/intake/read').length, 2);
+  });
+});
+
+test('paste: 못 읽은 줄과 적힌 대수가 다르면 보이고, 하나씩 지울 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`총 3대\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 GPTEST001\nUIP17PR-256 오렌지\n`);
+    const bad = page.text('#intake-bad');
+    assert.match(bad, /UIP17PR-256 실버 GPTEST001/);
+    assert.match(bad, /자릿수가 달라요/);
+    assert.match(bad, /글에는 3대라고 적혀 있는데 1대를 읽었어요/);
+    assert.match(page.status(), /못 읽은 줄/);
+    const n = page.$('#intake-bad').querySelectorAll('li').length;
+    await page.click(page.button('지우기'));
+    assert.equal(page.$('#intake-bad').querySelectorAll('li').length, n - 1);
+    while (page.button('지우기')) await page.click(page.button('지우기'));
+    assert.ok(page.$('#intake-bad').hidden);
+  });
+});
+
+/** 보이는 [되돌리기]나 [하나 더 되돌리기(…)]. */
+const backs = page => page.$('.it-acts').querySelectorAll('button').filter(b => /되돌리기/.test(b.textContent));
+
+test('undo: 잘못 붙인 글은 [되돌리기]나 Ctrl+Z로 넣은 줄 · 채운 칸 · 위 칸 · 운송장 · 못 읽은 줄까지 돌아가고, 이어서 그 앞의 것도 돼요', async () => {
+  const see = r => (r.number === '1234567' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see }), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    await page.paste(`UIP17PR-256 실버 ${APPLE2} SKT`);
+    const now = () => [page.rows().map(r => [r.number, r.model, r.carrier]), page.$('#intake-supplier').value, page.$('#intake-tracking').value, page.$('#intake-bad').hidden];
+    const was = now();
+    await page.paste(`거래처: 시험 도매\n운송장 1234-5678-9012\nUIP17PR-256 실버 ${APPLE1} KT\nUIP17PR-256 실버 ${APPLE3} KT\nSM-S942N 블랙 1234567\nUIP17PR-256 실버 GPTEST001`);
+    assert.deepEqual([page.numbers(), page.$('#intake-supplier').value], [[APPLE1, APPLE2, APPLE3, '1234567'], '2']);
+    // 막힌 번호로 밝혀진 말이 저절로 와도 단추는 그대로 있어요
+    assert.equal(page.status(), '2대를 읽었어요 · 1대는 빈 칸을 채웠어요 · 못 읽은 줄 1개는 아래에 있어요 · 1234567은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual([now(), page.status(), page.active()], [was, '되돌렸어요', page.box()]);
+    assert.deepEqual(backs(page).map(b => b.textContent), ['하나 더 되돌리기(붙인 글)']);
+    assert.ok(page.key('z', { ctrlKey: true, code: 'KeyZ' }).defaultPrevented);
+    await page.settle();
+    assert.deepEqual([page.numbers(), backs(page).length], [[APPLE1], 0]);
+    // 되돌릴 것이 없거나 글을 치는 중이면 브라우저의 Ctrl+Z예요
+    assert.ok(!page.key('z', { ctrlKey: true, code: 'KeyZ' }).defaultPrevented);
+    await page.paste(TWO2);
+    await page.click(page.button('더 적기'));
+    for (const el of [page.$('#intake-note'), page.box()]) {
+      await page.write(el, '치던 글');
+      assert.ok(!page.key('z', { ctrlKey: true, code: 'KeyZ' }).defaultPrevented);
+    }
+    page.box().value = '';
+    // 한글 자판이어도 돼요
+    assert.ok(page.key('ㅋ', { ctrlKey: true, code: 'KeyZ' }).defaultPrevented);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    // 그사이 하나씩 찍었으면 앞의 것까지 되돌리지는 않아요
+    await page.paste(TWO2);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.equal(backs(page).length, 0);
+    // 바뀐 것이 없는 붙이기의 [되돌리기]가 앞의 것을 되돌리지도 않아요
+    await page.paste(`UIP17PR-256 실버 ${APPLE3}`);
+    await page.paste(`UIP17PR-256 실버 ${APPLE3}`);
+    assert.deepEqual([page.status(), backs(page).length], ['이미 목록에 있어요', 0]);
+  });
+});
+
+test('undo: 친 글 여러 줄 · 다른 화면에서 넘겨받은 글도 되돌려요. 큰 칸에 남아 있던 글을 [입고 완료]가 먼저 읽은 때도요', async () => {
+  const view = await reloaded();
+  await withPage(server({ see: byName }), async page => {
+    view.intakeHand(SHEET);
+    await page.open();
+    assert.equal(page.numbers().length, 3);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), []);
+    page.scan(APPLE1);
+    await page.settle();
+    await page.write(page.box(), `UIP17PR-256 실버 ${APPLE2}`);
+    await page.click(page.go());
+    assert.deepEqual([page.numbers(), page.status()], [[APPLE1, APPLE2], '큰 칸에 남은 글을 먼저 읽었어요. 목록을 보고 다시 눌러 주세요']);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+  }, { view, stores: stores(), open: false });
+});
+
+test('paste: 고친 시트를 다시 붙이면 달라진 값을 말하고, 눌러서 새 값으로 바꾸거나 그대로 둘 수 있어요. 직원에게는 입고가 얘기를 안 해요', async () => {
+  const sheet = (carrier, cost) => `모델명\t일련번호\t통신사\t입고처\t입고가\nUIP17PR-256 실버\t${APPLE1}\t${carrier}\t가상거래처\t${cost}`;
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(sheet('SKT', '1,550,000'));
+    await page.paste(sheet('KT', '1,500,000'));
+    assert.equal(page.status(), '이미 목록에 있어요 · 1대는 적힌 값이 달라요');
+    assert.match(page.text('#intake-bad'), /QW3RT5YU8P이\(가\) 새로 붙인 글과 달라요: 통신사 · 입고가/);
+    const cells = () => [page.rows()[0].carrier, /입고가 ([\d,]+)원$/.exec(page.rows()[0].note)[1]];
+    assert.match(page.rows()[0].note, /새로 붙인 글: 통신사 KT · 입고가 1,500,000원/);
+    assert.deepEqual(cells(), ['SKT', '1,550,000']);
+    await page.click(page.button('새 값으로 바꾸기'));
+    assert.deepEqual([cells(), page.status(), page.$('#intake-bad').hidden], [['KT', '1,500,000'], '1대를 새로 붙인 글대로 바꿨어요', true]);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(cells(), ['SKT', '1,550,000']);
+    await page.click(page.button('새 값으로 바꾸기', page.$('#intake-bad')));
+    await page.click(page.button('되돌리기'));
+    await page.click(page.button('앞의 값 그대로'));
+    assert.deepEqual([cells(), page.$('#intake-bad').hidden], [['SKT', '1,550,000'], true]);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[0].body.units.map(u => [u.carrier, u.cost]), [['SKT', 1550000]]);
+  });
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    await page.paste(sheet('SKT', '1,550,000'));
+    await page.paste(sheet('SKT', '1,500,000'));
+    assert.equal(page.status(), '이미 목록에 있어요');
+    await page.paste(sheet('KT', '1,500,000'));
+    assert.match(page.text('#intake-bad'), /새로 붙인 글과 달라요: 통신사/);
+    assert.doesNotMatch(`${page.body.textContent}${JSON.stringify(page.calls)}`, /1,5[05]0,000|15[05]0000/);
+  }, { session: STAFF });
+});
+
+test('tracking: 운송장이 여럿이면 앞의 것을 덮지 않고 더하고 개수를 말해요. 칸에 못 들어가는 것은 비고로 옮길 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const field = () => page.$('#intake-tracking').value;
+    await page.paste(TWO);
+    await page.paste('운송장 1112223334');
+    assert.deepEqual([page.status(), field()], ['운송장 번호를 넣었어요', '1112223334']);
+    page.scan('2112223334');
+    await page.settle();
+    await page.click(page.button('운송장 번호로'));
+    assert.deepEqual([page.status(), field()], ['운송장 번호를 더 넣었어요 · 모두 2개', '1112223334, 2112223334']);
+    // 앞의 것이 지난 택배의 것이면 이것만 남겨요
+    await page.click(page.button('이 번호만 남기기'));
+    assert.deepEqual([page.status(), field()], ['운송장 번호를 하나만 남겼어요', '2112223334']);
+    await page.click(page.button('되돌리기'));
+    assert.equal(field(), '1112223334, 2112223334');
+    for (const t of ['3112223334', '4112223334']) await page.paste(`운송장 ${t}`);
+    assert.equal(page.status(), '운송장 번호를 더 넣었어요 · 모두 4개');
+    assert.match(page.text('#intake-bad'), /운송장 번호 1개가 칸\(40자\)에 안 들어가서 빠져요: 4112223334/);
+    await page.click(page.button('비고에 적기'));
+    assert.deepEqual([page.$('#intake-note').value, page.$('#intake-bad').hidden], ['운송장 더: 4112223334', true]);
+    await page.click(page.go());
+    const { body } = page.posts('/intake')[0];
+    assert.deepEqual([body.tracking_no, body.note], ['1112223334, 2112223334, 3112223334', '운송장 더: 4112223334']);
+    // 칸에 길게 붙인 것도 브라우저가 말없이 자르지 않아요
+    assert.ok(Number(page.$('#intake-tracking').attrs.maxlength) > 40);
+  });
+});
+
+test('bad: [지우기]도 지웠다고 말하고 되돌릴 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`총 5대\nUIP17PR-256 실버 GPTEST001\nUIP17PR-256 실버 GPTEST003\nUIP17PR-256 실버 ${APPLE1}`);
+    const items = () => page.$('#intake-bad').querySelectorAll('li').map(li => li.children[0].textContent);
+    const all = items();
+    assert.equal(all.length, 3);
+    await page.click(page.button('지우기'));
+    assert.deepEqual([items(), page.status()], [all.slice(1), '알림 하나를 지웠어요']);
+    // 지운 글은 되풀이하지 않아요(손님 값이 든 줄일 수 있어요)
+    await page.click(page.button('지우기'));
+    assert.deepEqual([items(), page.status()], [all.slice(2), '못 읽은 줄 하나를 지웠어요']);
+    for (const left of [1, 0]) {
+      await page.click(backs(page)[0]);
+      assert.deepEqual(items(), all.slice(left));
+    }
+    assert.deepEqual(backs(page).map(b => b.textContent), ['하나 더 되돌리기(붙인 글)']);
+  });
+});
+
+test('paste: 못 읽은 줄이 여럿이면 한꺼번에 지우고, 되돌릴 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`UIP17PR-256 실버 GPTEST001`);
+    assert.ok(!page.button('모두 지우기'), '하나뿐인데 [모두 지우기]가 있어요');
+    // 폰클 [현황]이 재고가 아닌 줄은 수백 줄일 수 있어요
+    await page.paste(['입고일\t현황\t일련번호\t모델명', ...[1, 2, 3].map(i => `2026-12-01\t판매\tGPTEST010${i}\tUIP17PR-256`), `2026-12-01\t재고\t${APPLE1}\tUIP17PR-256`].join('\n'));
+    assert.match(page.text('#intake-bad'), /못 읽은 줄 4개/);
+    await page.click(page.button('모두 지우기'));
+    assert.ok(page.$('#intake-bad').hidden);
+    assert.equal(page.status(), '못 읽은 줄과 알림을 모두 지웠어요');
+    assert.equal(page.active(), page.box());
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    await page.click(page.button('되돌리기'));
+    assert.match(page.text('#intake-bad'), /못 읽은 줄 4개/);
+  });
+});
+
+test('paste: 헷갈리는 번호는 노란 글로 알리고 막지 않아요', async () => {
+  const see = r => ({ [APPLE1]: { model: M.s26, how: 'gtin', kind_warn: true }, 1234567: { verdict: 'out_before', message: '예전에 나감: 12/4 판매' } })[r.number] || {};
+  await withPage(server({ see }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}`);
+    await page.paste('SM-S942N 블랙 1234567\nSM-S942N 블랙 193407\nSM-S942N 블랙 7654321');
+    const rows = Object.fromEntries(page.rows().map(r => [r.number, r]));
+    assert.match(rows[APPLE1].note, /번호는 아이폰인데 모델은 갤럭시예요/);
+    assert.match(rows['1234567'].note, /예전에 나감: 12\/4 판매/);
+    assert.match(rows['0193407'].note, /앞의 0이 빠진 것 같아 채웠어요/);
+    assert.ok(rows[APPLE1].tr.querySelector('.it-note.warn'));
+    assert.equal(page.go().textContent, '입고 완료 (4대)');
+  });
+});
+
+test('paste: 재고에 있는 번호는 흐리게 두고 대수에서 빼요', async () => {
+  const see = r => (r.brand === 'apple' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요(12/4 입고)', where: '가상1호점' } : {});
+  await withPage(server({ see }), async page => {
+    await page.paste(SHEET);
+    assert.deepEqual(page.rows().map(r => r.off), [true, true, false]);
+    assert.match(page.rows()[0].note, /창동 재고에 이미 있어요/);
+    assert.equal(page.go().textContent, '입고 완료 (1대)');
+    assert.equal(page.text('.it-out'), '2대는 빼고 넣어요 · 이미 재고에 있어요');
+  });
+});
+
+test('paste: 운송장 · 거래처 · 매장이 저절로 들어가고, 손으로 바꾸면 그것이 먼저예요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`거래처: 시험 도매\n매장: 가상2호점\n운송장 1234-5678-9012\nUIP17PR-256 실버 ${APPLE1} KT`);
+    assert.equal(page.$('#intake-supplier').value, '2');
+    assert.equal(page.$('#intake-place').value, '2');
+    assert.equal(page.$('#intake-carrier').value, 'KT');
+    assert.equal(page.$('#intake-tracking').value, '123456789012');
+    assert.ok(!page.$('#intake-tracking').hiddenUp(), '찾은 운송장 번호가 안 보여요');
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.$('#intake-supplier').value, '1');
+    // 앞서 정해진 값이 달랐던 줄이 있으면, 앞으로 넣는 것만 바꿀 수도 있어요
+    assert.match(page.status(), /목록의 1대도 가상거래처/);
+    await page.click(page.button('앞으로 넣는 것만'));
+    // 위 칸은 목록에 있는 번호의 것으로 돌아와서, 고른 것이 어디에 들어가는지 글로 말해요
+    assert.equal(page.$('#intake-supplier').value, '2');
+    assert.equal(page.status(), '앞으로 넣는 것만 가상거래처(으)로 들어가요. 목록에 있던 1대는 그대로예요');
+    await page.paste(`UIP17PR-256 실버 ${APPLE2} KT`);
+    assert.equal(page.$('#intake-supplier').value, 'mixed');
+    assert.match(page.text('.it-parts'), /시험도매 1대/);
+    assert.match(page.text('.it-parts'), /가상거래처 1대/);
+  });
+});
+
+test('paste: 목록에 없는 거래처면 이름을 그대로 적어 두고, 비우면 넣을 수 없어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`거래처: 처음거래처\nUIP17PR-256 실버 ${APPLE1} KT`);
+    assert.equal(page.$('#intake-supplier').value, 'new');
+    assert.equal(page.$('#intake-supplier-name').value, '처음거래처');
+    await page.write(page.$('#intake-supplier-name'), ' ');
+    await page.click(page.go());
+    assert.equal(page.active(), page.$('#intake-supplier-name'));
+    assert.match(page.status(), /거래처를 골라 주세요/);
+    assert.equal(page.posts('/intake').length, 0);
+  });
+});
+
+test('paste: 모델을 못 찾아봐도 넣을 수 있고, [다시]로 다시 물어요', async () => {
+  let n = 0;
+  await withPage(server({ 'POST /intake/read': body => { n += 1; return n === 1 ? null : { status: 200, data: { rows: body.rows.map(r => seen(r, byName(r))) } }; } }), async page => {
+    await page.paste(SHEET);
+    assert.match(page.rows()[0].note, /모델을 못 찾아봤어요/);
+    assert.ok(!page.go().disabled);
+    await page.click(page.button('다시', page.rows()[0].tr));
+    assert.equal(n, 2);
+    assert.match(page.rows()[0].model, /실버/);
+    assert.doesNotMatch(page.rows()[2].note, /못 찾아/);
+  });
+});
+
+test('paste: 단추나 고르기 칸에 커서가 있어도 붙고, 다른 글 칸에 붙인 글은 그 칸의 것이에요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    page.go().disabled = false;
+    page.$('#intake-supplier').focus();
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}`);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    page.active().blur();
+    await page.paste(`UIP17PR-256 실버 ${APPLE2}`, page.body);
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    await page.click(page.button('더 적기'));
+    page.$('#intake-tracking').focus();
+    const ev = await page.paste('1234567');
+    assert.ok(!ev.defaultPrevented);
+    assert.equal(page.$('#intake-tracking').value, '1234567');
+    assert.equal(page.numbers().length, 2);
+  });
+});
+
+test('paste: 사유 · 운송장 · 비고 칸에 커서가 있어도 시트 · 카톡의 여러 줄이나 그림은 목록으로 가고, 한 줄 글은 그 칸의 것이에요', async () => {
+  const got = [];
+  const photo = { status: 200, data: { rows: [], skipped: { imei: 0, other: 0 } } };
+  await withPage(server({ see: byName, lists: STAFF_LISTS, 'POST /intake/photo': () => photo }), async page => {
+    reader.read = async files => { got.push(files.map(f => f.name)); return { photos: [[code('A')]], failed: [] }; };
+    // 사유 단추를 누른 다음은 붙이거나 찍을 차례예요
+    await page.click(page.button('매장이 달라요'));
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(page.button('다른 매장으로 감'));
+    assert.equal(page.$('#intake-reason').value, '다른 매장으로 감');
+    assert.equal(page.active(), page.box(), '붙인 시트가 사유 칸으로 들어가요');
+    await page.click(page.button('더 적기'));
+    const note = page.$('#intake-note');
+    const put = async (el, text, files) => { el.focus(); return page.paste(text, el, files); };
+    for (const text of [`${APPLE3} 액정 확인`, '상자 두 개\n오전 도착']) {
+      note.value = '';
+      assert.ok(!(await put(note, text)).defaultPrevented, text);
+      assert.equal(note.value, text);
+    }
+    assert.ok((await put(note, SHEET)).defaultPrevented);
+    assert.deepEqual([page.numbers(), note.value, page.active() === page.box()], [[APPLE1, APPLE2, '1234567'], '상자 두 개\n오전 도착', true]);
+    // 시트에서 복사한 한 줄(탭으로 나뉜 칸들)
+    await put(page.$('#intake-tracking'), `UIP17PR-256 실버\t${APPLE3}\tSKT`);
+    assert.deepEqual([page.numbers().at(-1), page.$('#intake-tracking').value], [APPLE3, '']);
+    await page.click(page.button('모델 고정'));
+    for (const el of [note, page.$('.it-q')]) {
+      assert.ok((await put(el, '', [PNG('a.png')])).defaultPrevented);
+      assert.equal(page.active(), page.box());
+    }
+    assert.deepEqual(got, [['a.png'], ['a.png']]);
+    // 글도 그림도 아닌 것(파일 이름만 든 것 등)을 붙이면 아무 일도 없어요
+    assert.ok(!(await put(note, '')).defaultPrevented);
+    assert.equal(page.active(), note);
+    // 모델 찾기 칸에 붙인 상품 바코드는 이름이 아니라서, 찍은 것과 똑같이 목록의 번호에 붙어요
+    page.scan('GPTEST0003');
+    await page.settle();
+    assert.ok((await put(page.$('.it-q'), EAN)).defaultPrevented);
+    assert.equal(page.status(), 'GPTEST0003에 상품 바코드를 붙였어요');
+  }, { session: STAFF });
+});
+
+test('paste: 치던 글이 있으면 붙인 글과 같이 읽어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    page.keys('UIP17PR-256 실버', 180);
+    await page.paste(`${APPLE1}\n${APPLE2}`);
+    assert.deepEqual(page.rows().map(r => [r.number, r.model.split(' · ').at(-1)]), [[APPLE1, '실버'], [APPLE2, '실버']]);
+    assert.equal(page.box().value, '');
+  });
+});
+
+test('paste: 목록(거래처 · 통신사)을 받기 전에 붙인 글도 차례대로 읽어요', async () => {
+  const h1 = hold();
+  await withPage(server({ see: byName, 'GET /intake/lists': async () => { await h1.wait; return { status: 200, data: LISTS }; } }), async page => {
+    const done = page.open();
+    await page.settle();
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1} LGU+`);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.numbers(), []);
+    assert.match(page.status(), /목록을 받는 중/);
+    h1.go();
+    await done;
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, r.carrier]), [[APPLE1, 'LG U+'], [APPLE2, '']]);
+    assert.equal(page.$('#intake-supplier').value, '2');
+  }, { open: false });
+});
+
+test('paste: 번호가 없는 글은 넣지 않고 말해요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste('안녕하세요\n오늘 물건 보냈어요\n감사합니다');
+    assert.deepEqual(page.numbers(), []);
+    assert.match(page.status(), /폰 번호가 없어요/);
+    assert.equal(page.posts('/intake/read').length, 0);
+    assert.equal(page.box().value, '');
+  });
+});
+
+test('paste: 운송장 번호만 붙이면 운송장 칸에 들어가요', async () => {
+  await withPage(server(), async page => {
+    await page.paste('운송장 1234-5678-9012');
+    assert.equal(page.$('#intake-tracking').value, '123456789012');
+    assert.match(page.status(), /운송장 번호를 넣었어요/);
+  });
+});
+
+test('paste: 500대가 넘으면 나눠 묻고 나눠 넣고, 1000대가 넘어 못 넣은 것은 넣은 뒤에도 어디부터 다시 붙일지 말해요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const lines = Array.from({ length: 1003 }, (_, i) => `SM-S942N 블랙 ${3000000 + i}`);
+    await page.paste(lines.join('\n'));
+    assert.equal(page.numbers().length, 1000);
+    assert.deepEqual(page.posts('/intake/read').map(c => c.body.rows.length), [500, 500]);
+    assert.equal(page.status(), '1000대를 읽었어요 · 붙인 글의 뒤 3대는 안 들어갔어요');
+    const said = /한 번에 1000대까지라 붙인 글의 뒤 3대는 안 들어갔어요. 이것을 넣은 다음에 3000999 다음 줄부터 골라서 붙여 주세요/;
+    assert.match(page.text('#intake-bad'), said);
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 500대 / 가상거래처 500대');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.units.length, c.body.units[0].number]), [[500, '3000000'], [500, '3000500']]);
+    assert.deepEqual(page.numbers(), []);
+    assert.equal(page.status(), '1000대를 넣었어요. 붙인 글의 뒤 3대는 안 들어갔어요');
+    assert.match(page.text('#intake-bad'), said, '넣은 뒤에 말없이 없어졌어요');
+    // 나머지를 붙여 넣은 뒤에는 상태 글에서 되풀이하지 않아요
+    await page.paste(lines.slice(1000).join('\n'));
+    await page.click(page.go());
+    assert.equal(page.status(), '3대를 넣었어요');
+  });
+});
+
+test('paste: 글의 거래처가 목록의 것과 한 글자 다르면 말없이 새 거래처를 만들지 않고, 그 거래처로 바꿀 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`거래처: 시험도메\nUIP17PR-256 실버 ${APPLE1} KT`);
+    assert.equal(page.status(), "1대를 읽었어요 · 거래처 '시험도메'은(는) 목록에 없어요");
+    assert.match(page.text('#intake-bad'), /거래처 '시험도메'은\(는\) 목록에 없어요. 비슷한 거래처로 바꿀까요\?/);
+    await page.click(page.button('시험도매(으)로 바꾸기'));
+    assert.deepEqual([page.status(), page.$('#intake-supplier').value, page.$('#intake-bad').hidden], ['거래처를 시험도매(으)로 바꿨어요', '2', true]);
+    await page.click(page.button('되돌리기'));
+    assert.equal(page.$('#intake-supplier-name').value, '시험도메');
+    // 이름을 고쳐 적는 동안에는 묻지 않아요: 한 글자 칠 때마다 물음이 나왔다 없어져요
+    await page.write(page.$('#intake-supplier-name'), '시험도');
+    assert.ok(page.$('#intake-bad').hidden, '적는 중에 물었어요');
+    await page.write(page.$('#intake-supplier-name'), '시험도메');
+    page.box().focus();
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.button('새 거래처로 넣기'));
+    assert.deepEqual([page.status(), page.$('#intake-bad').hidden], ["'시험도메'을(를) 새 거래처로 넣을게요", true]);
+    await page.choose(page.$('#intake-carrier'), 'KT');
+    await page.click(page.go());
+    const { supplier_id, supplier_name } = page.posts('/intake')[0].body;
+    assert.deepEqual([supplier_id, supplier_name], [null, '시험도메']);
+  });
+});
+
+test('paste: 직원은 오늘 근무 매장이 글로 보이고, 글에 적힌 매장은 알려만 줘요', async () => {
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    assert.match(page.text('.it-place'), /가상1호점/);
+    assert.ok(page.$('#intake-place').hiddenUp(), '직원에게 매장 고르기가 열려 있어요');
+    await page.paste(`매장: 가상2호점\nUIP17PR-256 실버 ${APPLE2} KT`);
+    await page.paste(COST_SHEET);
+    assert.match(page.text('#intake-bad'), /글에 적힌 매장: 가상2호점/);
+    // 입고가 칸을 뺀 것은 말해 주되, 값은 안 보여요
+    assert.equal(page.status(), '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요');
+    assert.doesNotMatch(page.body.textContent, /1,550,000|1550000/, '직원 화면에 입고가가 보여요');
+    // 글에 적힌 매장으로 바꾸면 그 말도 없어져요
+    await page.click(page.button('매장이 달라요'));
+    await page.choose(page.$('#intake-place'), '2');
+    assert.ok(page.$('#intake-bad').hidden, '매장을 바꿨는데 오늘 근무 매장으로 넣는대요');
+    assert.doesNotMatch(JSON.stringify(page.stores.session.dump()), /1550000/, '직원 화면이 입고가를 적어 뒀어요');
+  }, { session: STAFF });
+});
+
+// ───────── PW-3 찍기 ─────────
+
+test('scan: 찍으면 한 대씩 목록에 들어가고, 손으로 친 번호는 한 번 더 보라고 해요', async () => {
+  await withPage(server(), async page => {
+    page.scan(APPLE1);
+    page.scan('1234567');
+    page.typeIn(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, '1234567', APPLE2]);
+    assert.equal(page.box().value, '');
+    assert.deepEqual(page.rows().map(r => r.note), ['', '', '직접 친 번호예요. 한 번 더 봐 주세요']);
+    assert.match(page.status(), new RegExp(`${APPLE2}.*3대`));
+    // 손으로 친 번호를 찍개로 다시 찍으면(앞 글자까지 있는 바코드) 의심이 풀려요
+    page.scan(`S${APPLE2}`);
+    await page.settle();
+    assert.equal(page.numbers().length, 3);
+    assert.equal(page.rows()[2].note, '');
+  });
+});
+
+test('scan: 0.1초 간격으로 50번 찍어도 하나도 안 빠지고 차례가 그대로예요', async () => {
+  const gate = [];
+  await withPage(server({ 'POST /intake/read': async body => { const g = hold(); gate.push(g); await g.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, { model: M.s26, how: 'recent' })) } }; } }), async page => {
+    const list = Array.from({ length: 50 }, (_, i) => String(3000001 + i * 7));
+    for (const x of list) {
+      page.scan(x);
+      page.rest(100);
+      await new Promise(done => setImmediate(done));
+    }
+    assert.deepEqual(page.numbers(), list);
+    assert.equal(gate.length, 1, '답이 오기 전에 또 물었어요');
+    gate[0].go();
+    await page.settle();
+    assert.equal(gate.length, 2);
+    gate[1].go();
+    await page.settle();
+    assert.deepEqual(page.numbers(), list);
+    assert.ok(page.rows().every(r => !r.wait && /블랙/.test(r.model)));
+    assert.deepEqual(page.posts('/intake/read').flatMap(c => c.body.rows.map(r => r.number)), list);
+    assert.equal(page.go().textContent, '입고 완료 (50대)');
+  });
+});
+
+test('scan: 상품 바코드는 찍는 차례대로 앞이나 뒤의 번호에 붙어요', async () => {
+  await withPage(server({ see: r => (r.gtin ? { model: M.silver, how: 'gtin', group: `gtin:${r.gtin}` } : {}) }), async page => {
+    page.scan(APPLE1);
+    page.scan(EAN2);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [true, false]);
+    page.scan(EAN2);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [true, true]);
+    assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin, r.gtin_doubt]), [[APPLE2, EAN2, false]]);
+  });
+  await withPage(server(), async page => {
+    page.scan(EAN2);
+    assert.match(page.status(), /다음에 찍는 번호/);
+    page.scan(APPLE1);
+    page.scan(APPLE2);
+    page.scan(EAN);
+    page.scan('1234567');
+    await page.settle();
+    assert.deepEqual(page.posts('/intake/read').flatMap(c => c.body.rows.map(r => [r.number, r.gtin])), [[APPLE1, EAN2], [APPLE2, EAN2], ['1234567', EAN]]);
+  });
+});
+
+test('scan: 번호만 여러 대 찍은 뒤의 상품 바코드는 모두에 붙고, 단추 하나로 마지막 번호에만 남겨요', async () => {
+  await withPage(server({ see: r => (r.gtin ? { model: M.silver, how: 'gtin', group: `gtin:${r.gtin}` } : {}) }), async page => {
+    for (const x of [APPLE1, APPLE2, APPLE3]) page.scan(x);
+    page.scan(EAN2);
+    await page.settle();
+    assert.equal(page.status(), '앞의 3대에 상품 바코드를 붙였어요');
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [true, true, true]);
+    // 더 찍어도 노란 글과 단추가 넣을 때까지 남아요. 한 대에만 붙은 것은 물을 것이 없어요
+    page.scan('1234567');
+    page.scan(EAN);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /상품 바코드 하나로 함께 정한 모델/.test(r.note)), [true, true, true, false]);
+    assert.match(page.text('#intake-bad'), /상품 바코드 하나를 앞의 3대에 붙였어요\(QW3RT5YU8P · GPTEST0001 · GPTEST0002\)/);
+    await page.click(page.button('마지막 번호에만'));
+    assert.match(page.status(), /GPTEST0002에만 남겼어요/);
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [false, false, true, true]);
+    assert.doesNotMatch(page.rows().map(r => r.note).join(), /함께/);
+    assert.equal(page.active(), page.box());
+    assert.equal(page.button('마지막 번호에만'), undefined);
+    assert.equal(page.$('#intake-bad').hidden, true);
+  });
+});
+
+test('scan: 뒤에 찍은 바코드 때문에 앞 번호의 짝을 모르게 되면, 다시 맞췄다고 하지 않고 모른다고 해요', async () => {
+  // 짝을 모르게 되는 차례가 읽기 파일마다 달라서 둘 다 찍어 봐요
+  const said = [];
+  for (const order of [[IMEI, EAN, EAN2, IMEI, APPLE1, EAN2, EAN3], [APPLE1, EAN, EAN2]]) {
+    await withPage(server(), async page => {
+      for (const x of order) page.scan(x);
+      said.push(page.status());
+      await page.settle();
+    });
+  }
+  assert.ok(said.some(t => t.includes(`${APPLE1}의 상품 바코드는 이제 몰라요`)), said.join('\n'));
+  assert.ok(!said.some(t => /맞췄어요/.test(t)), said.join('\n'));
+});
+
+test('scan: 같은 상품 바코드가 두 번 오면 두 번 찍었는지 차례가 바뀌었는지 물어요', async () => {
+  for (const [text, want, said] of [['두 번 찍었거나 번호를 빠뜨렸어요', EAN2, /다시 맞췄어요. 빠뜨린 상자가 있으면/], ['상품 바코드를 먼저 찍고 있어요', EAN, /다시 맞췄어요$/]]) {
+    await withPage(server(), async page => {
+      for (const x of [APPLE1, EAN, EAN]) page.scan(x);
+      assert.match(page.status(), /앞에서 찍은 상품 바코드예요/);
+      assert.equal(page.button(text), undefined);
+      for (const x of [APPLE3, EAN2]) page.scan(x);
+      await page.settle();
+      assert.match(page.status(), /짝을 모르겠어요/);
+      await page.click(page.button(text));
+      assert.match(page.status(), said);
+      assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin]), [[APPLE3, want]]);
+      assert.equal(page.$('#intake-bad').hidden, true);
+    });
+  }
+});
+
+test('scan: 번호를 하나 못 찍어서 상품 바코드가 잇달아 오면 짝을 모른다고 하고, 단추 하나로 다시 맞춰요', async () => {
+  const see = r => (r.gtin === EAN2 ? { model: M.orange, how: 'gtin', group: `gtin:${r.gtin}` } : r.gtin ? { model: M.silver, how: 'gtin', group: `gtin:${r.gtin}` } : {});
+  const slip = async page => {
+    for (const x of [APPLE1, EAN, EAN2, APPLE3, EAN3]) page.scan(x);
+    await page.settle();
+    assert.match(page.status(), /짝을 모르겠어요/);
+    assert.deepEqual(page.rows().map(r => r.model === '모델 고르기'), [false, true]);
+    assert.match(page.rows()[1].note, /어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요/);
+    page.scan(IMEI);
+    await page.settle();
+  };
+  await withPage(server({ see }), async page => {
+    await slip(page);
+    await page.click(page.button('번호를 하나 빠뜨렸어요'));
+    assert.match(page.status(), /다시 맞췄어요/);
+    assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin, r.gtin_doubt]), [[APPLE3, EAN3, false]]);
+    assert.doesNotMatch(page.rows()[1].note, /상품 바코드/);
+    assert.equal(page.active(), page.box());
+    assert.equal(page.$('#intake-bad').hidden, true);
+  });
+  await withPage(server({ see }), async page => {
+    await slip(page);
+    await page.click(page.button('상품 바코드를 먼저 찍고 있어요'));
+    assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin, r.gtin_doubt]), [[APPLE3, EAN2, false]]);
+    assert.equal(page.$('#intake-bad').hidden, true);
+  });
+});
+
+test('scan: 번호 대신 IMEI나 다른 바코드를 찍거나 찍은 번호를 빼도, 그 상자의 상품 바코드가 다음 번호에 안 붙어요', async () => {
+  for (const [slip, said] of [[IMEI, /번호를 못 읽은 상자의 상품 바코드예요/], ['1PMU793KH/A', /번호를 못 읽은 상자의 상품 바코드예요/], [APPLE2, /앞에서 넣었거나 뺀 번호라 붙이지 않았어요/]]) {
+    await withPage(server(), async page => {
+      for (const x of [APPLE1, EAN, slip]) page.scan(x);
+      await page.settle();
+      if (slip === APPLE2) await page.click(page.$$('.it-del')[1]);
+      page.scan(EAN2);
+      assert.match(page.status(), said, slip);
+      page.scan(APPLE3);
+      page.scan(EAN3);
+      await page.settle();
+      const told = new Map(page.posts('/intake/read').flatMap(c => c.body.rows.map(r => [r.number, r.gtin])));
+      assert.deepEqual([page.numbers(), told.get(APPLE1), told.get(APPLE3)], [[APPLE1, APPLE3], EAN, EAN3], slip);
+    });
+  }
+});
+
+test('scan: 번호 하나만 넣은 뒤에 찍은 상품 바코드는 앞 상자의 것인지 다음 번호의 것인지 물어요', async () => {
+  for (const [answer, gtin] of [['앞 상자의 것이에요', EAN2], ['다음 번호의 것이에요', EAN]]) {
+    await withPage(server({ see: r => (r.gtin || r.number === APPLE1 ? { model: M.silver, how: 'gtin' } : {}) }), async page => {
+      page.scan(APPLE1);
+      await page.settle();
+      await page.click(page.go());
+      page.scan(EAN);
+      assert.match(page.status(), /앞 상자의 것인지 다음 번호의 것인지는 아직 몰라요/);
+      page.scan(APPLE2);
+      page.scan(EAN2);
+      await page.settle();
+      await page.click(page.button(answer));
+      assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin]), [[APPLE2, gtin]], answer);
+    }, { stores: lastTime() });
+  }
+});
+
+test('scan: IMEI는 넣지 않고 알려요', async () => {
+  await withPage(server(), async page => {
+    page.scan(IMEI);
+    await page.settle();
+    assert.equal(page.status(), 'IMEI는 넣지 않아요');
+    assert.deepEqual(page.numbers(), []);
+    page.scan(APPLE1);
+    page.scan(IMEI);
+    page.scan(EAN2);
+    await page.settle();
+    assert.equal(page.posts('/intake/read').at(-1).body.rows[0].gtin, EAN2, 'IMEI가 짝짓기를 끊었어요');
+  });
+});
+
+test('scan: 이미 목록에 있는 번호를 또 찍으면 그 줄이 반짝이고 다시 묻지 않아요', async () => {
+  await withPage(server(), async page => {
+    page.scan(APPLE1);
+    page.scan(APPLE2);
+    await page.settle();
+    await page.ring(2000);
+    const asked = page.posts('/intake/read').length;
+    page.scan(`S${APPLE1}`);
+    await page.settle();
+    assert.equal(page.status(), `이미 목록에 있어요: ${APPLE1}`);
+    page.scan(`S${APPLE1}`);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => r.tr.classList.contains('flash')), [true, false]);
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    assert.equal(page.posts('/intake/read').length, asked);
+    await page.ring(2000);
+    assert.ok(!page.rows()[0].tr.classList.contains('flash'));
+  });
+});
+
+test('scan: 커서가 단추나 고르기 칸에 있어도 큰 칸으로 들어가고, 단추 · 고른 값은 그대로예요', async () => {
+  await withPage(server(), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    const del = page.rows()[0].tr.querySelector('.it-del');
+    del.focus();
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2], '찍개의 Enter가 [빼기]를 눌렀어요');
+    page.$('#intake-carrier').focus();
+    page.scan(APPLE3);
+    await page.settle();
+    assert.equal(page.$('#intake-carrier').value, '');
+    page.active().blur();
+    page.scan('1234567');
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3, '1234567']);
+    assert.equal(page.active(), page.box());
+    // 빈칸 · Enter로 단추를 누르는 것은 그대로 돼요
+    del.focus();
+    page.keys(' ', 200);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE2, APPLE3, '1234567']);
+  });
+});
+
+test('scan: 운송장 칸 같은 다른 글 칸에 찍은 것은 그 칸의 것이에요', async () => {
+  await withPage(server(), async page => {
+    await page.click(page.button('더 적기'));
+    page.$('#intake-tracking').focus();
+    page.scan('123456789012');
+    await page.settle();
+    assert.equal(page.$('#intake-tracking').value, '123456789012');
+    assert.deepEqual(page.numbers(), []);
+    assert.equal(page.active(), page.$('#intake-tracking'));
+  });
+});
+
+test('scan: 비고나 운송장 칸에 커서를 둔 채 폰을 찍어도 목록으로 가고, 적던 글은 그대로예요', async () => {
+  await withPage(server(), async page => {
+    await page.click(page.button('더 적기'));
+    const [note, tracking] = [page.$('#intake-note'), page.$('#intake-tracking')];
+    note.focus();
+    page.keys('급한 것', 180);
+    page.rest(900);
+    page.scan(APPLE1);
+    page.rest(100);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual([page.numbers(), note.value], [[APPLE1, APPLE2], '급한 것'], '찍은 번호가 비고에 들어갔어요');
+    page.scan(EAN);
+    await page.settle();
+    assert.match(page.status(), /상품 바코드를 붙였어요/);
+    tracking.focus();
+    for (const parcel of ['123456789012', '123456789013']) {
+      tracking.value = '';
+      page.scan(parcel);
+      assert.equal(tracking.value, parcel, '송장 번호가 운송장 칸에서 빠졌어요');
+      page.rest(900);
+    }
+    page.scan(APPLE3);
+    page.rest(100);
+    page.scan(IMEI);
+    await page.settle();
+    assert.deepEqual([page.numbers(), tracking.value, page.status()], [[APPLE1, APPLE2, APPLE3], '123456789013', 'IMEI는 넣지 않아요']);
+    // 손으로 적은 번호는 그 칸의 글이에요
+    note.focus();
+    page.typeIn(` ${APPLE1}`);
+    await page.settle();
+    assert.equal(note.value, `급한 것 ${APPLE1}`);
+  });
+});
+
+test('scan: "넣었어요"라고 한 뒤에 막힌 번호로 밝혀지면 큰 칸 아래에서도 말해요. 다시 열어도 되풀이하지 않고, [되돌리기]도 안 가려요', async () => {
+  const see = r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see }), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    assert.equal(page.status(), 'QW3RT5YU8P 넣었어요 · 모두 1대');
+    page.scan(APPLE2);
+    assert.equal(page.status(), 'GPTEST0001 넣었어요 · 모두 2대');
+    await page.settle();
+    assert.equal(page.status(), 'GPTEST0001은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    await page.open();
+    assert.equal(page.status(), 'GPTEST0001은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    await page.click(page.button('비우기'));
+    await page.paste(`${APPLE1}\n${APPLE2}`);
+    assert.equal(page.status(), '2대를 읽었어요 · GPTEST0001은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    await page.click(page.rows()[1].tr.querySelector('.it-del'));
+    page.scan(APPLE2);
+    page.rows()[0].tr.querySelector('.it-del').click();
+    await page.settle();
+    assert.equal(page.status(), 'QW3RT5YU8P을(를) 뺐어요 · GPTEST0001은(는) 못 넣어요: 창동 재고에 이미 있어요');
+    assert.ok(page.button('되돌리기'));
+  });
+});
+
+test('scan: 글 가운데에 커서를 두거나 글을 고른 채 찍어도 번호가 잘리지 않고, 적던 글만 남아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const box = page.box();
+    page.keys('UIP17PR-256 실버', 180);
+    box.setSelectionRange(3, 3);
+    page.rest(900);
+    page.scan(`S${APPLE1}`);
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden, box.value], [[APPLE1], true, '']);
+    assert.match(page.rows()[0].model, /실버/);
+    // 모두 고르고 찍으면 그 글은 찍은 것으로 바뀐 것이에요
+    page.keys('치던 글', 180);
+    box.setSelectionRange(0, 4);
+    page.rest(900);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden, box.value], [[APPLE1, APPLE2], true, '']);
+    const note = page.$('#intake-note');
+    await page.click(page.button('더 적기'));
+    await page.write(note, '상자 찌그러짐');
+    note.setSelectionRange(2, 2);
+    page.rest(900);
+    page.scan('1234567');
+    await page.settle();
+    assert.deepEqual([page.numbers(), note.value], [[APPLE1, APPLE2, '1234567'], '상자 찌그러짐']);
+    note.setSelectionRange(0, 3);
+    page.rest(900);
+    page.scan(APPLE3);
+    await page.settle();
+    assert.deepEqual([page.numbers(), note.value], [[APPLE1, APPLE2, '1234567', APPLE3], '찌그러짐']);
+  });
+});
+
+test('scan: 끝에 Enter를 안 치는 찍개면, 손으로 Enter나 [입고 완료]를 누를 때 통째로 읽어요. 그사이 커서를 옮겼어도 안 잘려요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    page.keys(`S${APPLE1}`);
+    page.box().setSelectionRange(3, 3);
+    page.rest(900);
+    page.key('Enter');
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [[APPLE1], true]);
+    page.keys(`S${APPLE2}`);
+    page.box().setSelectionRange(3, 3);
+    await page.click(page.go());
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden, page.box().value], [[APPLE1, APPLE2], true, '']);
+    assert.equal(page.posts('/intake').length, 0);
+  });
+});
+
+test('scan: 글쇠를 누르고 있어서 빨리 이어진 글은 찍은 것이 아니에요', async () => {
+  await withPage(server(), async page => {
+    const box = page.box();
+    page.keys(APPLE1, 180);
+    for (let i = 1; i <= 9; i += 1) { page.fire(box, 'keydown', { key: ' ', repeat: i > 1, timeStamp: 9000 + i * 30 }); box.value += ' '; }
+    page.fire(box, 'keydown', { key: 'Enter', timeStamp: 9300 });
+    const ev = page.fire(box, 'keydown', { key: 'Enter', repeat: true, timeStamp: 9330 });
+    assert.ok(ev.defaultPrevented, '큰 칸에 빈 줄이 쌓여요');
+    await page.settle();
+    assert.match(page.rows()[0].note, /직접 친 번호예요/);
+  });
+});
+
+test('scan: 끝에 Tab을 치는 찍개도 되고, 손으로 누른 Tab은 다음 칸으로 가요', async () => {
+  await withPage(server(), async page => {
+    page.keys(APPLE1);
+    let ev = page.fire(page.active(), 'keydown', { key: 'Tab', timeStamp: 1000 + APPLE1.length * 5 + 5 });
+    await page.settle();
+    assert.ok(ev.defaultPrevented);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    page.keys('UIP17', 180);
+    ev = page.key('Tab');
+    assert.ok(!ev.defaultPrevented);
+    assert.equal(page.box().value, 'UIP17');
+  });
+});
+
+test('scan: 한글을 조합하는 중에 친 Enter도 한 번만 읽어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.write(page.box(), `실버 UIP17PR-256 ${APPLE1} 은`);
+    let ev = page.key('Enter', { isComposing: true });
+    assert.ok(!ev.defaultPrevented, '조합 중인 Enter를 막으면 글자가 깨져요');
+    page.fire(page.box(), 'compositionend', {});
+    await page.ring(0);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.equal(page.box().value, '');
+    // 조합이 끝난 뒤 Enter가 한 번 더 오는 브라우저
+    await page.write(page.box(), `${APPLE2} 은`);
+    page.key('Enter', { isComposing: true });
+    page.fire(page.box(), 'compositionend', {});
+    ev = page.key('Enter');
+    assert.ok(ev.defaultPrevented);
+    await page.ring(0);
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    assert.equal(page.box().value, '');
+  });
+});
+
+test('scan: 한글 자판인 채로 찍어도 번호로 읽어요', async () => {
+  await withPage(server(), async page => {
+    page.scan('ㄴㅂㅈ3ㄱㅅ5ㅛㅕ8ㅔ');
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.equal(page.rows()[0].note, '');
+  });
+});
+
+test('scan: Shift+Enter는 줄만 바꾸고, Enter를 누르면 여러 줄을 한꺼번에 읽어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    page.keys('UIP17PR-256 실버', 180);
+    const ev = page.key('Enter', { shiftKey: true });
+    assert.ok(!ev.defaultPrevented);
+    page.box().value += '\n';
+    page.keys(`${APPLE1}\n`, 180);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, /실버/.test(r.model), r.note]), [[APPLE1, true, '직접 친 번호예요. 한 번 더 봐 주세요']]);
+  });
+});
+
+test('scan: 치다 만 글 뒤에 찍어도 번호를 놓치지 않아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    page.keys('UIP17PR-256 실버', 180);
+    page.rest(900);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, /실버/.test(r.model)]), [[APPLE1, true]]);
+    assert.doesNotMatch(page.rows()[0].note, /직접 친/);
+  });
+});
+
+test('scan: 손으로 한 글자 친 바로 뒤에 찍어도 번호만 목록으로 가요. 숫자만 든 바코드는 찍개가 멈칫해도 뒤를 안 잘라요', async () => {
+  await withPage(server(), async page => {
+    await page.click(page.button('더 적기'));
+    const note = page.$('#intake-note');
+    note.focus();
+    page.keys('가', 180);
+    page.rest(100);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.deepEqual([page.numbers(), note.value], [[APPLE1], '가'], '찍은 번호가 비고에 남았어요');
+    page.rest(900);
+    page.box().focus();
+    page.keys('A', 180);
+    page.rest(100);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2], '앞 글자가 번호에 붙었어요');
+    page.rest(900);
+    page.keys('12');
+    page.rest(150);
+    page.scan('3456789');
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2], '아홉 자리 바코드의 뒤만 갤럭시 번호로 넣었어요');
+  });
+});
+
+test('scan: 바쁜 PC에서 한 번 찍는 사이에 두 번 멈칫해도, 번호가 잘리거나 엉뚱한 번호가 안 들어가요', async () => {
+  await withPage(server(), async page => {
+    /** 조각 사이마다 0.15초씩 멈칫해요. */
+    const slip = async (...parts) => {
+      page.rest(900);
+      parts.forEach((x, i) => { if (i) page.rest(150); page.keys(x); });
+      page.keys('\n');
+      await page.settle();
+    };
+    await slip('QW3R', 'T5', 'YU8P');
+    assert.deepEqual([page.numbers(), page.rows()[0].note], [[APPLE1], '']);
+    await slip('88', '0609', '7679431');
+    assert.deepEqual([page.numbers(), page.text('#intake-bad')], [[APPLE1], ''], '상품 바코드의 뒤 7자리가 갤럭시 번호로 들어갔어요');
+    assert.match(page.status(), /상품 바코드를 붙였어요/);
+    // 비고에 커서를 두고 찍어도 같아요
+    await page.click(page.button('더 적기'));
+    page.$('#intake-note').focus();
+    await slip('GPT', 'EST', '0001');
+    await slip('4', '9015420', '3237518');
+    assert.deepEqual([page.numbers(), page.$('#intake-note').value, page.status()], [[APPLE1, APPLE2], '', 'IMEI는 넣지 않아요']);
+    // 끝에 Tab을 치는 찍개
+    page.box().focus();
+    page.rest(900);
+    page.keys('GPT');
+    page.rest(150);
+    page.keys('EST0');
+    page.rest(150);
+    page.keys('002');
+    assert.ok(page.key('Tab').defaultPrevented, '찍개의 Tab이 커서를 옮겼어요');
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3]);
+  });
+});
+
+test('scan: 못 알아본 바코드는 못 읽은 줄에 남고, 긴 숫자는 운송장 번호로 넣을 수 있어요', async () => {
+  await withPage(server(), async page => {
+    page.scan('GPTEST001XX9');
+    await page.settle();
+    assert.match(page.text('#intake-bad'), /GPTEST001XX9/);
+    page.scan('123456789013');
+    await page.settle();
+    assert.match(page.status(), /폰 번호가 아니라서 넣지 않았어요: 123456789013/);
+    await page.click(page.button('운송장 번호로'));
+    assert.equal(page.$('#intake-tracking').value, '123456789013');
+    assert.equal(page.active(), page.box());
+    assert.deepEqual(page.numbers(), []);
+  });
+});
+
+test('scan: 1000대가 찬 뒤에 찍은 번호는 넣지 않고 못 읽은 줄에 남겨요', async () => {
+  await withPage(server(), async page => {
+    await page.paste(Array.from({ length: 1000 }, (_, i) => String(3000000 + i)).join('\n'));
+    page.scan(APPLE1);
+    await page.settle();
+    assert.equal(page.numbers().length, 1000);
+    assert.match(page.text('#intake-bad'), new RegExp(`${APPLE1}.*한 번에 1000대까지예요`));
+    assert.match(page.status(), /이것부터 넣은 다음에/);
+  });
+});
+
+test('scan: 물음 창이 떠 있으면 아무 일도 안 해요', async () => {
+  await withPage(server(), async page => {
+    const dlg = new FakeNode('dialog');
+    page.body.appendChild(dlg);
+    dlg.showModal();
+    page.active().blur();
+    page.scan(APPLE1);
+    const ev = await page.paste(APPLE1, page.body);
+    assert.ok(!ev.defaultPrevented);
+    assert.deepEqual(page.numbers(), []);
+    assert.equal(page.box().value, '');
+    // 놓은 사진은 읽지 않아요. 브라우저가 사진을 열어 이 화면이 사라지지는 않게 막아요
+    let reads = 0;
+    reader.read = async () => { reads += 1; return { photos: [], failed: [] }; };
+    const drop = page.fire(page.body, 'drop', { dataTransfer: { types: ['Files'], files: [PNG('a.png')], getData: () => '' } });
+    await page.settle();
+    assert.deepEqual([drop.defaultPrevented, reads, page.status()], [true, 0, '']);
+  });
+});
+
+// ───────── PW-4 모델 고르기 ─────────
+
+const finder = (body, path) => {
+  const q = new URLSearchParams(path.split('?')[1]).get('q');
+  const words = q.toUpperCase().split(/\s+/).filter(Boolean);
+  return { status: 200, data: { models: Object.values(M).filter(m => words.every(w => `${m.model_name} ${m.pet_name} ${m.colour} ${m.capacity}`.toUpperCase().includes(w))) } };
+};
+const QUANTUM = '퀀텀9 블루 1234567\n퀀텀9 블루 7654321';
+const asks = page => page.calls.filter(c => c.path.startsWith('/intake/models'));
+const query = c => new URLSearchParams(c.path.split('?')[1]).get('q');
+
+test('pick: 모르는 이름은 한 줄이고, 후보를 한 번 누르면 같은 글이 모두 바뀌어요', async () => {
+  await withPage(server({ see: () => ({ candidates: [M.s26, M.silver] }) }), async page => {
+    assert.ok(page.$('#intake-groups').hidden);
+    await page.paste(QUANTUM);
+    const box = page.$('#intake-groups');
+    assert.ok(!box.hidden);
+    assert.equal(box.querySelectorAll('.it-group').length, 1);
+    assert.match(box.textContent, /골라 주세요/);
+    assert.match(box.textContent, /퀀텀9 블루/);
+    assert.match(box.textContent, /2대/);
+    assert.equal(asks(page).length, 0, '찾지도 않았는데 모델을 물었어요');
+    await page.click(page.button('블랙', box));
+    assert.ok(box.hidden);
+    assert.deepEqual(page.rows().map(r => /블랙/.test(r.model)), [true, true]);
+    assert.equal(page.active(), page.box());
+    await page.paste('퀀텀9 블루 1112899');
+    assert.match(page.rows()[2].model, /블랙/, '뒤에 온 같은 글에 안 붙었어요');
+    assert.ok(box.hidden);
+  });
+});
+
+test('pick: 모르는 모델이 여러 가지면 앞의 셋만 펴서 목록이 안 밀려나요. 나머지는 눌러서 보고, 하나를 고르면 다음 것이 올라와요', async () => {
+  const names = ['가상폰1', '가상폰2', '가상폰3', '가상폰4', '가상폰5'];
+  await withPage(server({ see: r => ({ group: `text:${r.name}`, candidates: [M.silver] }) }), async page => {
+    await page.paste(['모델명\t일련번호', ...names.map((x, i) => `${x} 블랙\t100000${i + 1}`)].join('\n'));
+    const shown = () => page.$$('.it-group').map(g => g.querySelector('.it-group-name').textContent.slice(0, 4));
+    assert.deepEqual(shown(), names.slice(0, 3));
+    assert.ok(page.button('나머지 2가지 더 보기'));
+    await page.click(page.$('.it-group').querySelector('.it-cand'));
+    assert.deepEqual(shown(), names.slice(1, 4));
+    await page.click(page.button('나머지 1가지 더 보기'));
+    assert.deepEqual([shown(), page.$('.it-groups-more').hidden], [names.slice(1), true]);
+    await page.click(page.$('.it-group').querySelector('.it-cand'));
+    assert.equal(shown().length, 3);
+    // 다 펴 본 것은 그때뿐이에요: 다음에 붙인 것이 많으면 다시 셋만 펴요
+    await page.paste('모델명\t일련번호\n가상폰6 블랙\t1000006\n가상폰7 블랙\t1000007');
+    assert.deepEqual([shown().length, Boolean(page.button('나머지 2가지 더 보기'))], [3, true]);
+  });
+});
+
+test('pick: 두 번 딸깍해도 한 번만 눌려요: 같은 자리로 올라온 다음 묶음의 색 · 다음 줄의 [빼기]는 안 눌리고, 연 칸도 안 닫혀요', async () => {
+  await withPage(server({ see: () => ({ candidates: [M.silver, M.orange] }), 'GET /intake/models': finder }), async page => {
+    /** 두 번 딸깍: 첫 번에 화면이 바뀌면, 두 번째는 그 자리에 새로 온 것이 받아요. */
+    const twice = async find => {
+      await page.click(find());
+      page.fire(find(), 'click', { detail: 2 });
+      await page.settle();
+    };
+    const picked = () => page.rows().map(r => /실버|오렌지|블랙/.test(r.model));
+    await page.paste(`퀀텀7 ${APPLE1}\n퀀텀8 ${APPLE2}\n퀀텀9 ${APPLE3}`);
+    await twice(() => page.$('#intake-groups').querySelector('.it-cand'));
+    assert.deepEqual(picked(), [true, false, false]);
+    for (const g of page.$$('.it-group')) {
+      g.querySelector('.it-q').focus();
+      page.key('ArrowDown');
+      await page.settle();
+    }
+    await twice(() => page.$('#intake-groups').querySelector('.it-opt'));
+    assert.deepEqual(picked(), [true, true, false]);
+    await twice(() => page.button('모델 고정'));
+    assert.equal(page.$('#intake-pin').hidden, false);
+    await twice(() => page.button('더 적기'));
+    assert.equal(page.$('.it-more').hidden, false);
+    await twice(() => page.$('.it-model'));
+    assert.ok(page.$('tr.it-pick'), '연 칸이 도로 닫혔어요');
+    await twice(() => page.$('.it-del'));
+    assert.deepEqual(page.numbers(), [APPLE2, APPLE3]);
+    // 글쇠로는 이어서 눌러도 돼요
+    page.$('.it-del').click();
+    page.$('.it-del').click();
+    assert.deepEqual(page.numbers(), []);
+  });
+});
+
+test('pick: 찾기 칸에서 치고 화살표 · Enter로 골라요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    await page.paste(QUANTUM);
+    const input = page.$('#intake-groups').querySelector('.it-q');
+    input.focus();
+    page.keys('17 프로', 180);
+    await page.settle();
+    assert.equal(asks(page).length, 0, '글쇠마다 물었어요');
+    await page.ring(200);
+    assert.deepEqual(asks(page).map(query), ['17 프로']);
+    const opts = () => page.$('#intake-groups').querySelectorAll('.it-opt');
+    assert.equal(opts().length, 2);
+    // 여럿이면 저절로 고르지 않아요: 첫 Enter는 첫 줄을 짚기만 해요
+    page.key('Enter');
+    await page.settle();
+    assert.equal(opts().length, 2);
+    assert.equal(opts()[0].attrs['aria-selected'], 'true');
+    assert.equal(input.attrs['aria-activedescendant'], opts()[0].attrs.id);
+    page.key('ArrowDown');
+    assert.equal(opts()[1].attrs['aria-selected'], 'true');
+    page.key('ArrowUp');
+    page.key('ArrowDown');
+    page.key('Enter');
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /오렌지/.test(r.model)), [true, true]);
+    assert.equal(page.active(), page.box());
+  });
+});
+
+test('pick: 하나로 좁혀지면 Enter 한 번이고, 답이 오기 전에 누른 Enter도 기다렸다가 골라요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    await page.paste(QUANTUM);
+    page.$('#intake-groups').querySelector('.it-q').focus();
+    page.keys('17 프로 256 오렌지\n', 180);
+    await page.settle();
+    assert.deepEqual(asks(page).map(query), ['17 프로 256 오렌지']);
+    assert.match(page.rows()[0].model, /오렌지/);
+  });
+});
+
+test('pick · pin: 찾은 것이 하나뿐이어도 적은 글과 갈래 · 용량 · 색이 다르면 저절로 고르지 않아요. 미리 누른 Enter도 짚기만 해요', async () => {
+  const ultra = { ...M.s26, model_id: 31, model_name: 'SM-S948N_512G', pet_name: '갤럭시 S26 울트라 512G', colour: '화이트', capacity: '512G' };
+  const black = { ...M.silver, model_id: 32, model_name: 'UIP17-256 (아이폰 17 256G)', pet_name: '아이폰 17 256G', colour: '블랙' };
+  for (const [text, m] of [['S26 화이트', ultra], ['S26 512 블랙', M.s26], ['아이폰17 화이트', black], ['17 프로 오렌지', M.orange]]) {
+    await withPage(server({ 'GET /intake/models': () => ({ status: 200, data: { models: [m] } }) }), async page => {
+      const opt = box => page.$(box).querySelector('.it-opt').attrs['aria-selected'];
+      // 큰 칸에 친 것
+      page.typeIn(text);
+      await page.settle();
+      assert.equal(page.$('.it-pinned'), null, text);
+      assert.match(page.status(), /어느 모델인지 골라 주세요/);
+      assert.equal(opt('#intake-pin'), 'false');
+      page.key('Enter');
+      await page.settle();
+      assert.deepEqual([page.$('.it-pinned'), opt('#intake-pin')], [null, 'true'], text);
+      assert.match(page.text('#intake-pin'), /맞으면 Enter를 한 번 더 눌러 주세요/);
+      page.key('Enter');
+      await page.settle();
+      assert.ok(page.$('.it-pinned'), text);
+      // 찾기 칸에 치고 답이 오기 전에 누른 Enter
+      await page.paste(QUANTUM);
+      page.$('#intake-groups').querySelector('.it-q').focus();
+      page.keys(`${text}\n`, 180);
+      await page.settle();
+      assert.deepEqual([page.rows()[0].model, opt('#intake-groups')], ['모델 고르기', 'true'], text);
+    });
+  }
+});
+
+test('pick: 늦게 온 찾기 답은 새로 친 글의 것을 덮지 않아요', async () => {
+  const gates = {};
+  await withPage(server({ 'GET /intake/models': async (body, path) => { const q = new URLSearchParams(path.split('?')[1]).get('q'); gates[q] = hold(); await gates[q].wait; return finder(body, path); } }), async page => {
+    await page.paste(QUANTUM);
+    const input = page.$('#intake-groups').querySelector('.it-q');
+    input.focus();
+    await page.write(input, '오렌지');
+    await page.ring(200);
+    await page.write(input, 'S26');
+    await page.ring(200);
+    gates.S26.go();
+    await page.settle();
+    gates['오렌지'].go();
+    await page.settle();
+    const opts = page.$('#intake-groups').querySelectorAll('.it-opt');
+    assert.deepEqual(opts.map(o => /블랙/.test(o.textContent)), [true]);
+  });
+});
+
+test('pick: Enter를 누르고 답을 기다리는 사이 후보를 눌러 고르거나 그 칸을 닫으면, 늦게 온 답이 모델을 안 바꿔요', async () => {
+  for (const [how, leave, model] of [
+    ['후보를 누름', page => page.click(page.button('블랙', page.$('#intake-groups'))), /블랙/],
+    ['줄을 뺌', page => page.click(page.rows()[0].tr.querySelector('.it-del')), null],
+  ]) {
+    const h1 = hold();
+    await withPage(server({ see: () => ({ candidates: [M.s26] }), 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+      await page.paste('퀀텀9 블루 1234567');
+      page.$('#intake-groups').querySelector('.it-q').focus();
+      page.keys('17 프로 256 오렌지\n', 180);
+      await page.settle();
+      await leave(page);
+      const before = [page.status(), page.rows().map(r => r.model)];
+      h1.go();
+      await page.settle();
+      assert.deepEqual([page.status(), page.rows().map(r => r.model)], before, how);
+      if (model) assert.match(page.rows()[0].model, model);
+      // 같은 글이 다시 와도 버린 답이 붙지 않아요
+      await page.paste('퀀텀9 블루 7654321');
+      assert.doesNotMatch(page.rows().at(-1).model, /오렌지/, how);
+    });
+  }
+});
+
+test('pick: 찾기가 안 되거나 맞는 것이 없으면 말해요', async () => {
+  let ok = false;
+  await withPage(server({ 'GET /intake/models': (body, path) => (ok ? finder(body, path) : null) }), async page => {
+    await page.paste(QUANTUM);
+    const box = page.$('#intake-groups');
+    const input = box.querySelector('.it-q');
+    await page.write(input, '오렌지');
+    await page.ring(200);
+    assert.match(box.querySelector('.it-found').textContent, /못 찾아봤어요/);
+    ok = true;
+    await page.write(input, '없는모델');
+    await page.ring(200);
+    assert.match(box.querySelector('.it-found').textContent, /맞는 모델이 없어요/);
+    page.key('Escape');
+    await page.settle();
+    assert.equal(input.value, '');
+    assert.equal(box.querySelector('.it-found').textContent, '');
+  });
+});
+
+test('pick: 글을 보고 고른 모델은 그 상자의 상품 바코드를 찍어도 그대로고, 서버가 다른 모델로 알고 있으면 물어요', async () => {
+  let known = null;
+  await withPage(server({ see: r => (r.gtin && known ? { model: known, how: 'gtin' } : {}) }), async page => {
+    await page.paste(QUANTUM);
+    await page.write(page.$('#intake-groups').querySelector('.it-q'), 'S942N');
+    await page.ring(200);
+    await page.click(page.$$('.it-opt').find(o => /S942N/.test(o.textContent)));
+    const [a, b] = page.numbers();
+    page.scan(a);
+    page.scan(EAN);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /S942N/.test(r.model)), [true, true]);
+    assert.ok(page.$('#intake-groups').hidden, '고른 모델을 또 물었어요');
+    assert.doesNotMatch(page.rows()[0].note, /맞나요/);
+    known = M.silver;
+    page.scan(b);
+    page.scan(EAN);
+    await page.settle();
+    assert.match(page.rows()[1].model, /S942N/, '고른 모델이 말없이 바뀌었어요');
+    assert.match(page.rows()[1].note, /바코드로 찾은 모델은 달라요\(UIP17PR-256 .* · 실버\)\. 고른 모델이 맞나요\?/);
+    // 같은 모델을 다시 고르면 맞다는 뜻이에요
+    await page.click(page.rows()[1].tr.querySelector('.it-model'));
+    await page.ring(200);
+    await page.click(page.$$('.it-opt').find(o => /S942N/.test(o.textContent)));
+    assert.match(page.rows()[1].model, /S942N/);
+    assert.doesNotMatch(page.rows()[1].note, /맞나요/);
+  });
+});
+
+test('pick: 상품 바코드도 한 줄이고 그 번호가 보여요', async () => {
+  await withPage(server({ see: r => (r.gtin ? { group: `gtin:${r.gtin}` } : {}) }), async page => {
+    page.scan(APPLE1);
+    page.scan(EAN2);
+    await page.settle();
+    assert.match(page.text('#intake-groups'), new RegExp(`상품 바코드.*${EAN2}`));
+  });
+});
+
+test('pick: 줄의 모델을 누르면 바꿀 수 있고, 다음부터도 할지 물어요', async () => {
+  await withPage(server({ see: r => ({ ...byName(r), group: 'text:UIP17PR256실버' }), 'GET /intake/models': finder }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    const pick = page.$('.it-pick');
+    assert.ok(pick);
+    assert.equal(page.active(), pick.querySelector('.it-q'));
+    // 열자마자 같은 모델의 다른 색이 보여요
+    assert.deepEqual(asks(page).map(query), [M.silver.model_name]);
+    const opts = pick.querySelectorAll('.it-opt');
+    assert.equal(opts.length, 2);
+    await page.click(opts[1]);
+    assert.deepEqual(page.rows().map(r => /오렌지/.test(r.model)), [true, false], '이 번호만 먼저 바뀌어야 해요');
+    assert.match(page.text('.it-pick'), /다음부터도 이 모델로 할까요\?/);
+    await page.click(page.button('다음부터도'));
+    assert.deepEqual(page.rows().map(r => /오렌지/.test(r.model)), [true, true]);
+    assert.equal(page.$('.it-pick'), null);
+    assert.equal(page.active(), page.box());
+    // 지금 모델을 그대로 다시 고르면 또 묻지 않고 닫아요
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt').find(o => /오렌지/.test(o.textContent)));
+    assert.deepEqual([page.$('.it-pick'), page.active()], [null, page.rows()[0].tr.querySelector('.it-model')]);
+  });
+});
+
+test('pick: 모델을 모르던 줄에서 골라도 [골라 주세요]처럼 같은 글이 모두 바뀌고, 더 묻지 않아요', async () => {
+  await withPage(server({ see: () => ({ candidates: [M.s26, M.silver] }), 'GET /intake/models': finder }), async page => {
+    await page.paste(QUANTUM);
+    await page.click(page.rows()[1].tr.querySelector('.it-model'));
+    await page.click(page.button('블랙', page.$('.it-pick')));
+    assert.deepEqual([page.rows().map(r => /블랙/.test(r.model)), page.$('.it-pick'), page.$('#intake-groups').hidden], [[true, true], null, true]);
+  });
+});
+
+test('pick: [이 번호만] · [이번만 2대]', async () => {
+  const see = r => ({ ...byName(r), group: 'text:UIP17PR256실버' });
+  for (const [text, want] of [['이 번호만', [true, false]], ['이번만 2대', [true, true]]]) {
+    await withPage(server({ see, 'GET /intake/models': finder }), async page => {
+      await page.paste(`UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+      await page.click(page.rows()[0].tr.querySelector('.it-model'));
+      await page.click(page.$('.it-pick').querySelectorAll('.it-opt')[1]);
+      await page.click(page.button(text));
+      assert.deepEqual(page.rows().map(r => /오렌지/.test(r.model)), want);
+      assert.equal(page.$('.it-pick'), null);
+    });
+  }
+});
+
+test('pick: 직원에게는 다음부터를 묻지 않고, 새 모델도 만들지 않아요', async () => {
+  await withPage(server({ see: r => ({ ...byName(r), group: r.name ? `text:${r.name}` : null }), 'GET /intake/models': finder, lists: STAFF_LISTS }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}\n퀀텀9 블루 1234567`);
+    assert.match(page.text('#intake-groups'), /안 골라도 돼요. 개통실이 확인할 때 정해요/);
+    assert.equal(page.button('새 모델 만들기'), undefined);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    assert.equal(page.button('새 모델 만들기'), undefined);
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt')[1]);
+    assert.match(page.rows()[0].model, /오렌지/);
+    assert.equal(page.$('.it-pick'), null, '직원에게 다음부터를 물었어요');
+    assert.equal(page.active(), page.box());
+  }, { session: STAFF });
+});
+
+test('pick: Esc면 닫고 그 단추로 커서가 돌아가요. 그 줄을 빼도 탈이 없어요', async () => {
+  await withPage(server({ see: byName, 'GET /intake/models': finder }), async page => {
+    await page.paste(SHEET);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    page.key('Escape');
+    await page.settle();
+    assert.equal(page.$('.it-pick'), null);
+    assert.equal(page.active(), page.rows()[0].tr.querySelector('.it-model'));
+    await page.click(page.rows()[1].tr.querySelector('.it-model'));
+    // 다른 줄의 답 · 새 줄이 와도 고르던 칸은 그대로예요
+    const input = page.$('.it-pick').querySelector('.it-q');
+    await page.write(input, '오렌');
+    page.scan(APPLE3);
+    await page.settle();
+    assert.equal(page.$('.it-pick').querySelector('.it-q'), input);
+    assert.equal(input.value, '오렌');
+    await page.click(page.rows()[1].tr.querySelector('.it-del'));
+    assert.equal(page.$('.it-pick'), null);
+    assert.equal(page.numbers().length, 3);
+  });
+});
+
+test('pick: 찾기 칸에 커서가 있을 때 찍거나 붙인 번호도 목록으로 가요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    await page.paste(QUANTUM);
+    const input = page.$('#intake-groups').querySelector('.it-q');
+    input.focus();
+    page.keys('오렌', 180);
+    page.rest(900);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.deepEqual(page.numbers(), ['1234567', '7654321', APPLE1]);
+    assert.equal(input.value, '오렌', '찍은 글이 찾기 칸에 남았어요');
+    const ev = await page.paste(`${APPLE2}\n${APPLE3}`, input);
+    assert.ok(ev.defaultPrevented);
+    assert.equal(page.numbers().length, 5);
+    const ev2 = await page.paste('프로 256', input);
+    assert.ok(!ev2.defaultPrevented, '찾을 글을 붙이지 못해요');
+  });
+});
+
+/** 한글 자판인 채로 찍은 것: 글쇠는 'Process'로 오고, 글자는 조합되면서 들어오고, 끝의 Enter도 조합하는 중에 와요. */
+async function scanHangul(page, el, text) {
+  const had = el.value;
+  let at = 50_000;
+  for (let i = 0; i < 10; i += 1) page.fire(el, 'keydown', { key: 'Process', code: 'KeyQ', isComposing: i > 0, timeStamp: at += 5 });
+  el.value = had + text;
+  page.fire(el, 'input', { isComposing: true });
+  const ev = page.fire(el, 'keydown', { key: 'Process', code: 'Enter', isComposing: true, timeStamp: at + 5 });
+  assert.ok(!ev.defaultPrevented);
+  page.fire(el, 'compositionend', {});
+  await page.ring(0);
+}
+
+test('pick: 한글 자판인 채로 찾기 칸에 찍어도 목록으로 가고, 손으로 친 한글의 Enter는 한 번만 골라요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    await page.paste('퀀텀9 블루 1234567');
+    const input = page.$('#intake-groups').querySelector('.it-q');
+    input.focus();
+    page.keys('오렌', 180);
+    await scanHangul(page, input, 'ㅂㅉ3ㄲㅆ5ㅛㅕ8ㅖ');
+    assert.deepEqual([page.numbers(), input.value], [['1234567', APPLE1], '오렌']);
+    // 조합하던 중의 Enter: 조합이 끝난 뒤 Enter가 한 번 더 와도 한 번이에요(두 번이면 첫 모델이 골라져요)
+    await page.write(input, '프로');
+    await page.ring(200);
+    page.key('Process', { code: 'Enter', isComposing: true });
+    page.fire(input, 'compositionend', {});
+    page.key('Enter');
+    await page.ring(200);
+    assert.equal(page.rows()[0].model, '모델 고르기');
+    page.key('Enter');
+    await page.settle();
+    assert.match(page.rows()[0].model, /실버/);
+  });
+});
+
+test('new: 새 모델 칸에 커서를 둔 채 찍어도 모델 이름에 번호가 섞이지 않아요', async () => {
+  await withPage(server({ see: () => ({ suggest: { model_name: '퀀텀9', colour: '블루' } }) }), async page => {
+    await page.paste('퀀텀9 블루 1234567');
+    await page.click(page.button('새 모델 만들기'));
+    const model = page.active();
+    assert.equal(model.value, '퀀텀9');
+    page.rest(900);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.deepEqual([page.numbers(), model.value], [['1234567', APPLE1], '퀀텀9']);
+    assert.ok(page.button('이 모델로'), '찍개의 Enter가 새 모델을 골랐어요');
+    page.key('Enter');
+    await page.settle();
+    assert.match(page.rows()[0].model, /퀀텀9 · 블루/);
+  });
+});
+
+test('new: 서버가 나눠 준 이름 · 용량 · 색으로 칸을 채우고, 꼭 넣을 빈 칸에 커서를 둬요', async () => {
+  await withPage(server(), async page => {
+    await page.paste('S26 울트라 512 블랙 1234567');
+    const values = box => box.querySelector('.it-new').querySelectorAll('input').map(x => x.value);
+    const box = page.$('#intake-groups');
+    await page.click(page.button('새 모델 만들기', box));
+    // 이름에 용량이 없으면 목록에서 256G와 512G가 똑같아 보여요
+    assert.deepEqual(values(box), ['S26 울트라 512G', '', '512G', '블랙']);
+    await page.click(page.button('이 모델로', box));
+    assert.match(page.rows()[0].model, /^S26 울트라 512G · 블랙/);
+    // 줄에서 열어도 같아요. 색을 모르는 글이면 색 칸부터 적어요
+    await page.paste('퀀텀9 256 7654321');
+    await page.click(page.rows()[1].tr.querySelector('.it-model'));
+    const pick = page.$('tr.it-pick');
+    await page.click(page.button('새 모델 만들기', pick));
+    assert.deepEqual(values(pick), ['퀀텀9 256G', '', '256G', '']);
+    assert.equal(page.active(), pick.querySelector('.it-new').querySelectorAll('input')[3]);
+    // 코드에 든 용량은 두 번 적지 않아요
+    page.box().focus();
+    await page.paste(`UIP18PM-256 실버 ${APPLE1}`);
+    await page.click(page.rows()[2].tr.querySelector('.it-model'));
+    await page.click(page.button('새 모델 만들기', page.$('tr.it-pick')));
+    assert.deepEqual(values(page.$('tr.it-pick')), ['UIP18PM-256', '', '256G', '실버']);
+    page.box().focus();
+    await page.paste(`아이폰 17 프로 1T 실버 ${APPLE2}`);
+    await page.click(page.rows()[3].tr.querySelector('.it-model'));
+    await page.click(page.button('새 모델 만들기', page.$('tr.it-pick')));
+    assert.deepEqual(values(page.$('tr.it-pick')), ['아이폰 17 프로 1T', '', '1T', '실버']);
+  });
+});
+
+test('new: 새 모델은 글에서 채워 두고, 이름과 색이 있어야 돼요', async () => {
+  await withPage(server({ see: () => ({ suggest: { model_name: '퀀텀9', colour: '블루' } }) }), async page => {
+    await page.paste(QUANTUM);
+    const box = page.$('#intake-groups');
+    await page.click(page.button('새 모델 만들기', box));
+    const [name, pet, cap, colour] = box.querySelector('.it-new').querySelectorAll('input');
+    assert.deepEqual([name.value, pet.value, cap.value, colour.value], ['퀀텀9', '', '', '블루']);
+    assert.equal(page.active(), name);
+    await page.write(colour, ' ');
+    await page.click(page.button('이 모델로', box));
+    assert.match(box.querySelector('.it-new').textContent, /모델명과 색상을 넣어 주세요/);
+    await page.write(cap, '256G');
+    await page.write(colour, '블루');
+    page.key('Enter');
+    await page.settle();
+    assert.ok(box.hidden);
+    assert.deepEqual(page.rows().map(r => r.model), ['퀀텀9 · 256G · 블루', '퀀텀9 · 256G · 블루']);
+    assert.match(page.rows()[0].tr.textContent, /새 모델/);
+  });
+});
+
+test('pin: 모델 이름만 치고 Enter를 누르면 그 뒤에 찍은 번호에 붙고, ✕로 풀어요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    page.typeIn('17 프로 256 오렌지');
+    // 찾는 사이에 찍은 것도 기다렸다가 그 모델이 붙어요
+    page.scan(APPLE1);
+    await page.settle();
+    assert.match(page.text('#intake-pin'), /코스믹 오렌지/);
+    assert.match(page.rows()[0].model, /오렌지/);
+    page.scan('1234567');
+    await page.settle();
+    assert.doesNotMatch(page.rows()[1].model, /오렌지/, '아이폰 모델이 갤럭시 번호에 붙었어요');
+    await page.click(page.$('#intake-pin').querySelector('.it-unpin'));
+    assert.ok(page.$('#intake-pin').hidden);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /오렌지/.test(r.model)), [true, false, false]);
+    assert.equal(page.active(), page.box());
+  });
+});
+
+test('pin: 붙인 글과 손님 정보 · 긴 숫자는 모델 찾기로 나가지 않고, 찾기 칸에도 안 남아요', async () => {
+  const lines = ['김가상 900101-1234567 010-1234-5678', '김가상 010 1234 5678', '900101-1234567', '예금주 김가상 가상은행 110-123-456789', '김가상 1234-5678'];
+  await withPage(server({ see: byName }), async page => {
+    for (const text of [...lines, '김가상', '17 프로 오렌지']) {
+      await page.paste(text);
+      assert.equal(page.status(), '붙인 글에 폰 번호가 없어요', text);
+    }
+    for (const text of lines) {
+      page.typeIn(text);
+      await page.settle();
+      assert.equal(page.status(), '폰 번호도 모델 이름도 아니에요. 손님 정보는 여기에 넣지 말아 주세요', text);
+      assert.deepEqual([page.$('#intake-pin').hidden, page.box().value], [true, '']);
+    }
+    await page.click(page.button('모델 고정'));
+    const box = page.$('#intake-pin');
+    for (const text of [...lines, '123456']) {
+      await page.write(box.querySelector('.it-q'), text);
+      await page.ring(200);
+      assert.match(box.textContent, /모델 이름이 아니라서 찾지 않았어요\. 손님 정보는 여기에 넣지 말아 주세요/, text);
+    }
+    await page.click(page.button('새 모델 만들기', box));
+    assert.doesNotMatch(box.all().map(el => (el.tag === 'input' && el.id.endsWith('-model') ? el.value : '')).join(''), /\d{5}/);
+    // 최근 것을 보여 주는 빈 찾기만 나갔어요
+    assert.deepEqual([...new Set(page.calls.map(c => c.path).filter(p => p.startsWith('/intake/models')))], ['/intake/models?q=']);
+    // 모델 이름은 그대로 찾아요
+    await page.write(box.querySelector('.it-q'), 'SM-S942N_256G 블랙');
+    await page.ring(200);
+    assert.equal(page.calls.at(-1).path, '/intake/models?q=SM-S942N_256G 블랙');
+  });
+});
+
+test('pin: 모델을 찾는 사이에 다른 화면에 가도, 정해지면 고정돼 있고 아니면 친 글이 큰 칸에 돌아와 있어요', async () => {
+  for (const [text, box, pin] of [['17 프로 256 오렌지', '', /코스믹 오렌지/], ['17 프로', '17 프로', null]]) {
+    const h1 = hold();
+    await withPage(server({ 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+      page.typeIn(text);
+      page.body.replaceChildren(new FakeNode('div'));
+      h1.go();
+      await page.settle();
+      await page.open();
+      assert.equal(page.box().value, box);
+      assert.doesNotMatch(page.status(), /찾고 있어요/, '찾는 중이라는 글이 그대로 남았어요');
+      assert.equal(page.$('#intake-pin').hidden, !pin);
+      if (pin) assert.match(page.text('#intake-pin'), pin);
+    });
+  }
+});
+
+test('pin: 모델을 찾은 답이 번호를 찍는 도중에 와도 번호가 잘리지 않아요. 커서는 찍던 칸에 있어요', async () => {
+  const h1 = hold();
+  await withPage(server({ 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+    page.typeIn('17 프로');
+    page.rest(900);
+    page.keys(APPLE1.slice(0, 5), 5);
+    h1.go();
+    await page.settle();
+    // 고르는 칸은 열리지만 커서를 가져가지 않아요
+    assert.equal(page.$('#intake-pin').querySelectorAll('.it-opt').length, 2);
+    page.keys(`${APPLE1.slice(5)}\n`, 5);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.equal(page.$('.it-pinned'), null, '찍은 글의 Enter가 모델을 골랐어요');
+    assert.equal(page.active(), page.box());
+  });
+});
+
+test('pin: 모델을 찾는 사이에 다른 칸을 적고 있으면, 답이 와도 커서가 그 칸에 있어요', async () => {
+  const h1 = hold();
+  await withPage(server({ 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+    page.typeIn('17 프로');
+    await page.click(page.button('더 적기'));
+    const note = page.$('#intake-note');
+    note.focus();
+    page.keys('급한', 180);
+    h1.go();
+    await page.settle();
+    page.keys(' 것', 180);
+    assert.equal(note.value, '급한 것');
+    assert.equal(page.$('#intake-pin').querySelector('.it-q').value, '17 프로');
+  });
+});
+
+test('pin: 모델을 찾는 사이에 [모델 고정]을 열어 따로 찾고 있으면, 늦게 온 답이 그 칸을 바꾸지 않아요', async () => {
+  const h1 = hold();
+  let n = 0;
+  await withPage(server({ 'GET /intake/models': async (b, p) => { n += 1; if (n === 1) await h1.wait; return finder(b, p); } }), async page => {
+    page.typeIn('17 프로');
+    await page.click(page.button('모델 고정'));
+    const q = page.active();
+    page.keys('S26', 180);
+    h1.go();
+    await page.settle();
+    assert.equal(page.active(), q);
+    assert.equal(q.value, 'S26');
+    assert.equal(page.status(), '');
+  });
+});
+
+test('scan: 찍는 도중에 늦은 답이 와서 그 칸이 없어져도, 찍던 글자까지 큰 칸으로 와서 번호가 그대로 들어가요', async () => {
+  // 1: 첫 글자만 친 뒤, 5: 가운데, 9: 마지막 글자 앞에서 칸이 없어져요
+  for (const cut of [1, 5, 9]) {
+    const h1 = hold();
+    let n = 0;
+    const read = async body => {
+      n += 1;
+      if (n === 1) await h1.wait;
+      return { status: 200, data: { rows: body.rows.map(r => seen(r, r.number === APPLE2 ? { verdict: 'blocked', message: '이미 재고에 있어요' } : {})) } };
+    };
+    await withPage(server({ 'POST /intake/read': read, 'GET /intake/models': finder }), async page => {
+      page.scan(APPLE2);
+      await page.settle();
+      await page.click(page.rows()[0].tr.querySelector('.it-model'));
+      const q = page.active();
+      assert.ok(q.classList.contains('it-q'));
+      page.box().value = '메모';
+      page.rest(900);
+      page.keys(APPLE1.slice(0, cut), 5);
+      h1.go();
+      await page.settle();
+      assert.equal(page.active(), page.box(), '못 넣는 번호인데 고르는 칸이 남았어요');
+      page.keys(`${APPLE1.slice(cut)}\n`, 5);
+      await page.settle();
+      assert.deepEqual(page.numbers(), [APPLE2, APPLE1], `${cut}글자에서 끊겼어요`);
+      assert.equal(page.box().value, '');
+    });
+  }
+});
+
+test('scan: 찾기 칸에 치던 글 뒤에 찍다가 칸이 없어지면, 찍던 글자만 큰 칸으로 와요', async () => {
+  const h1 = hold();
+  const read = async body => {
+    if (body.rows.some(r => r.number === APPLE2)) await h1.wait;
+    return { status: 200, data: { rows: body.rows.map(r => seen(r, r.number === APPLE2 ? { verdict: 'blocked', message: '이미 재고에 있어요' } : {})) } };
+  };
+  await withPage(server({ 'POST /intake/read': read, 'GET /intake/models': finder }), async page => {
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    page.keys('실버', 180);
+    page.rest(900);
+    page.keys(APPLE1.slice(0, 5), 5);
+    h1.go();
+    await page.settle();
+    assert.deepEqual([page.active(), page.box().value], [page.box(), APPLE1.slice(0, 5)]);
+    page.keys(`${APPLE1.slice(5)}\n`, 5);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE2, APPLE1]);
+    assert.ok(page.$('#intake-bad').hidden);
+  });
+});
+
+test('pin: [모델 고정]이 열려 있어도 큰 칸에 모델 이름을 치고 Enter를 누르면 그 이름으로 찾은 것이 보여요', async () => {
+  await withPage(server({ see: byName, 'GET /intake/models': finder }), async page => {
+    await page.click(page.button('모델 고정'));
+    page.keys('실버', 180);
+    page.box().focus();
+    page.rest(900);
+    page.keys('아이폰 17 프로', 180);
+    page.key('Enter');
+    await page.settle();
+    assert.match(page.status(), /어느 모델인지 골라 주세요/);
+    const q = page.$('.it-pin').querySelector('.it-q');
+    assert.equal(page.active(), q);
+    assert.equal(q.value, '아이폰 17 프로');
+    assert.equal(page.$('.it-pin').querySelectorAll('.it-opt').length, 2);
+  });
+});
+
+test('pick: 찾기 칸에서 Enter를 누르고 답이 오기 전에 [새 모델 만들기]를 열면, 늦게 온 하나를 저절로 고르지 않아요', async () => {
+  const h1 = hold();
+  const find = async (b, p) => { if (query({ path: p }) === '17 프로 256 오렌지') await h1.wait; return finder(b, p); };
+  await withPage(server({ see: r => ({ group: `text:${r.name}` }), 'GET /intake/models': find }), async page => {
+    await page.paste(`아이폰 처음기종 골드 ${APPLE1} SKT`);
+    const box = page.$('#intake-groups');
+    box.querySelector('.it-q').focus();
+    page.keys('17 프로 256 오렌지', 180);
+    page.key('Enter');
+    await page.click(page.button('새 모델 만들기'));
+    const name = page.active();
+    h1.go();
+    await page.settle();
+    assert.equal(page.active(), name);
+    assert.equal(box.querySelectorAll('.it-opt').length, 1, '찾은 것은 보여요');
+    assert.equal(page.rows()[0].model, '모델 고르기');
+  });
+});
+
+test('scan: 찾기 칸에서 Enter를 누르고 다른 칸에서 찍는 도중에 답이 와도, 모델은 골라지고 커서와 번호는 그대로예요', async () => {
+  for (const [where, open] of [['모델 고정', null], ['줄', APPLE2], ['골라 주세요', '1234567']]) {
+    const h1 = hold();
+    let n = 0;
+    const find = async (b, p) => { if (query({ path: p }) === '17 프로 256 오렌지') { n += 1; await h1.wait; } return finder(b, p); };
+    await withPage(server({ see: r => ({ group: r.name ? `text:${r.name}` : null }), 'GET /intake/models': find }), async page => {
+      await page.paste('SM-S942N 밤하늘 1234567 SKT');
+      page.scan(APPLE2);
+      await page.settle();
+      if (where === '모델 고정') await page.click(page.button('모델 고정'));
+      else if (where === '줄') await page.click(page.rows().find(r => r.number === open).tr.querySelector('.it-model'));
+      else page.$('#intake-groups').querySelector('.it-q').focus();
+      page.keys('17 프로 256 오렌지', 180);
+      page.key('Enter');
+      await page.click(page.button('더 적기'));
+      const note = page.$('#intake-note');
+      note.focus();
+      page.keys('급한 것', 180);
+      page.rest(900);
+      page.keys(APPLE1.slice(0, 5), 5);
+      assert.equal(n, 1, where);
+      h1.go();
+      await page.settle();
+      assert.equal(page.active(), note, `${where}: 커서를 가져갔어요`);
+      assert.match(page.body.textContent, /코스믹 오렌지/, where);
+      page.keys(`${APPLE1.slice(5)}\n`, 5);
+      await page.settle();
+      assert.deepEqual(page.numbers(), ['1234567', APPLE2, APPLE1], where);
+      assert.equal(note.value, '급한 것', where);
+    });
+  }
+});
+
+test('scan: 사람이 찾기 칸에 천천히 치던 글은 칸이 없어져도 큰 칸으로 안 옮겨요', async () => {
+  const h1 = hold();
+  const read = async body => { await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, { verdict: 'blocked', message: '이미 재고에 있어요' })) } }; };
+  await withPage(server({ 'POST /intake/read': read, 'GET /intake/models': finder }), async page => {
+    page.scan(APPLE2);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    page.rest(900);
+    page.keys('17 프', 180);
+    h1.go();
+    await page.settle();
+    assert.equal(page.active(), page.box());
+    assert.equal(page.box().value, '');
+  });
+});
+
+test('pin: 모델을 찾는 사이에 비우면, 늦게 온 답이 비운 목록에 모델을 고정하지 않아요', async () => {
+  for (const text of ['17 프로 256 오렌지', '17 프로']) {
+    const h1 = hold();
+    await withPage(server({ 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+      page.typeIn(text);
+      await page.click(page.button('비우기'));
+      page.scan(APPLE1);
+      h1.go();
+      await page.settle();
+      assert.ok(page.$('#intake-pin').hidden, text);
+      assert.deepEqual(page.rows().map(r => [r.number, /오렌지|실버/.test(r.model)]), [[APPLE1, false]]);
+      assert.equal(page.active(), page.box());
+    });
+  }
+});
+
+test('pin: 여럿이 찾아져도 적은 글과 이름 · 색이 똑같은 것이 하나면 바로 고정해요', async () => {
+  const max = { ...M.silver, model_id: 30, model_name: 'UIP17PM-256 (아이폰 17 프로맥스 256G)', pet_name: '아이폰 17 프로맥스 256G' };
+  await withPage(server({ 'GET /intake/models': () => ({ status: 200, data: { models: [max, M.silver] } }) }), async page => {
+    page.typeIn('아이폰 17 프로 256 실버');
+    await page.settle();
+    assert.match(page.text('#intake-pin'), /모델 고정: UIP17PR-256/);
+    assert.equal(page.active(), page.box());
+  });
+});
+
+test('pin: 여럿이면 고르게 하고, 먼저 찍어 둔 모델 없는 번호에도 붙일 수 있어요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    page.scan(APPLE1);
+    page.scan('1234567');
+    await page.settle();
+    page.typeIn('17 프로');
+    await page.settle();
+    const pin = page.$('#intake-pin');
+    assert.equal(pin.querySelectorAll('.it-opt').length, 2);
+    assert.equal(page.active(), pin.querySelector('.it-q'));
+    assert.equal(page.active().value, '17 프로');
+    page.key('ArrowDown');
+    page.key('Enter');
+    await page.settle();
+    assert.match(pin.textContent, /실버/);
+    await page.click(page.button('모델 없는 아이폰 1대에도'));
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [true, false]);
+  });
+});
+
+test('pin: 갈래를 모르는 모델은 먼저 찍어 둔 번호에도 갈래마다 따로 붙이고, 그 뒤로는 그 갈래에만 붙어요', async () => {
+  const odd = { ...M.silver, model_id: 40, model_name: '가상폰', pet_name: null, colour: '검정', capacity: null };
+  await withPage(server({ 'GET /intake/models': () => ({ status: 200, data: { models: [odd] } }) }), async page => {
+    for (const x of [APPLE1, '1234567', '7654321']) page.scan(x);
+    await page.settle();
+    page.typeIn('가상폰 검정');
+    await page.settle();
+    assert.ok(page.button('모델 없는 아이폰 1대에도'));
+    await page.click(page.button('모델 없는 갤럭시 2대에도'));
+    page.scan(APPLE2);
+    page.scan('1112899');
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /가상폰/.test(r.model)), [false, true, true, false, true]);
+    assert.match(page.rows()[3].note, /고정한 모델은 갤럭시에 붙이고 있어서 안 붙였어요/);
+  });
+});
+
+test('pin: [모델 고정]은 최근 모델부터 보여 주고, 맞는 것이 없는 글이면 말해요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    await page.click(page.button('모델 고정'));
+    assert.match(page.text('#intake-pin'), /뒤에 찍거나 붙이는 번호 가운데 모델이 없는 것에 붙어요/);
+    assert.deepEqual(asks(page).map(query), ['']);
+    assert.equal(page.$('#intake-pin').querySelectorAll('.it-opt').length, 3);
+    page.key('Escape');
+    await page.settle();
+    assert.ok(page.$('#intake-pin').hidden);
+    page.typeIn('없는모델');
+    await page.settle();
+    assert.match(page.status(), /맞는 모델이 없어요/);
+    assert.equal(page.active().value, '없는모델');
+    assert.deepEqual(page.numbers(), []);
+  });
+});
+
+test('pick: 모델 없는 번호가 더 있으면 한꺼번에 붙일 수 있어요', async () => {
+  await withPage(server({ 'GET /intake/models': finder }), async page => {
+    for (const x of [APPLE1, APPLE2, APPLE3, '1234567']) page.scan(x);
+    await page.settle();
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt')[0]);
+    assert.match(page.text('.it-pick'), /모델 없는 아이폰 2대도 이 모델로 할까요\?/);
+    await page.click(page.button('2대 모두'));
+    assert.deepEqual(page.rows().map(r => /실버/.test(r.model)), [true, true, true, false]);
+  });
+});
+
+// ───────── PW-5 넣기 ─────────
+
+const UUID4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const TWO = `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT`;
+const TWO2 = '거래처: 시험도매\nSM-S942N 블랙 1234567 KT';
+const blockedReply = (...units) => refuse(409, 'batch_blocked', '이미 재고에 있는 번호가 있어요', { units });
+
+test('send: 넣으면 무엇이 어디로 들어갔는지 말하고, 목록이 비고, 커서가 큰 칸으로 돌아와요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(COST_SHEET);
+    assert.match(page.rows()[0].note, /입고가 1,550,000원/);
+    await page.click(page.go());
+    const [c] = page.posts('/intake');
+    assert.match(c.body.batch_id, UUID4);
+    assert.deepEqual(c.body, {
+      batch_id: c.body.batch_id, supplier_id: 1, supplier_name: null, receive_method: 'parcel', tracking_no: null, note: null, place_id: 1, place_reason: null, rebind: [],
+      units: [{ brand: 'apple', number: APPLE1, via: 'paste', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false, name: 'UIP17PR-256 실버', model_id: 7, picked: false, new_model: null, carrier: 'SKT', defect: false, note: null, cost: 1550000 }],
+    });
+    assert.match(page.text('#intake-result'), /가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요/);
+    assert.equal(page.$('#intake-result').attrs.role, 'status', '화면 읽기가 결과를 안 읽어요');
+    assert.equal(page.status(), '1대를 넣었어요');
+    const link = page.$('#intake-result').querySelector('a');
+    assert.deepEqual([link.textContent, link.attrs.href], ['묶음 보기', `#batch/${c.body.batch_id}`]);
+    assert.deepEqual(page.numbers(), []);
+    assert.equal(page.active(), page.box());
+    assert.equal(page.titles, 1, '메뉴의 확인 대기 숫자를 고치지 않았어요');
+    assert.equal(page.$('#intake-supplier').value, '1', '거래처는 지난번 것으로 남아요');
+    // 다음 것을 바로 붙일 수 있어요
+    await page.paste(`UIP17PR-256 실버 ${APPLE2}`);
+    assert.equal(page.go().textContent, '입고 완료 (1대)');
+    assert.equal(page.$('#intake-carrier').value, 'SKT');
+  });
+});
+
+test('send: Ctrl+Enter로도 넣고, 두 번 눌러도 한 번만 가요. 넣는 동안 찍은 것은 다음 묶음이에요', async () => {
+  const h1 = hold();
+  await withPage(server({ see: byName, 'POST /intake': async body => { await h1.wait; return { status: 200, data: okAnswer(body) }; } }), async page => {
+    await page.paste(TWO);
+    page.key('Enter', { ctrlKey: true });
+    page.key('Enter', { ctrlKey: true });
+    page.go().click();
+    await page.settle();
+    assert.equal(page.posts('/intake').length, 1);
+    assert.match(page.go().textContent, /넣는 중이에요/);
+    assert.ok(page.go().disabled);
+    assert.ok(page.rows()[0].locked);
+    assert.ok(page.rows()[0].tr.querySelector('.it-del').disabled);
+    page.scan(APPLE2);
+    await page.settle();
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.equal(page.posts('/intake').length, 1);
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE2]);
+    assert.match(page.text('#intake-result'), /확인 대기에 들어갔어요/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.units.map(u => u.number)), [[APPLE1], [APPLE2]]);
+    assert.notEqual(page.posts('/intake')[0].body.batch_id, page.posts('/intake')[1].body.batch_id);
+  });
+});
+
+test('send: 빈 칸이 있으면 그 칸으로 커서를 옮기고 까닭을 말해요', async () => {
+  await withPage(server({ see: byName, lists: { ...LISTS, default_place_id: null } }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}`);
+    const tries = [['#intake-supplier', '거래처를 골라 주세요', '2'], ['#intake-carrier', '통신사를 골라 주세요', 'KT'], ['#intake-place', '매장을 골라 주세요', '2']];
+    for (const [id, why, value] of tries) {
+      await page.click(page.go());
+      assert.equal(page.active(), page.$(id), why);
+      assert.equal(page.status(), why);
+      await page.choose(page.$(id), value);
+    }
+    assert.equal(page.posts('/intake').length, 0);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.place_id, c.body.units[0].carrier]), [[2, 2, 'KT']]);
+  });
+});
+
+test('head: 통신사가 빈 줄이 있어서 고르면 그 줄만 채우고, 글에 적힌 통신사는 그대로예요. 모두 바꿀 수도 있어요', async () => {
+  const lists = { ...LISTS, suppliers: LISTS.suppliers.map(s => ({ ...s, default_carrier: null })) };
+  await withPage(server({ see: byName, lists }), async page => {
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT\nUIP17PR-256 실버 ${APPLE3}`);
+    await page.click(page.go());
+    assert.equal(page.status(), '통신사를 골라 주세요');
+    assert.equal(page.active(), page.$('#intake-carrier'));
+    await page.choose(page.$('#intake-carrier'), 'KT');
+    assert.deepEqual(page.rows().map(r => r.carrier), ['SKT', 'SKT', 'KT']);
+    assert.equal(page.status(), '비어 있던 1대만 KT(으)로 넣었어요. 정해져 있던 2대는 그대로예요');
+    await page.click(page.button('모두 바꾸기'));
+    assert.deepEqual(page.rows().map(r => r.carrier), ['KT', 'KT', 'KT']);
+    assert.equal(page.status(), '목록의 2대도 KT(으)로 바꿨어요');
+    await page.click(page.button('앞으로 넣는 것만'));
+    assert.deepEqual(page.rows().map(r => r.carrier), ['SKT', 'SKT', 'KT']);
+  });
+});
+
+/** 지난번에 시험도매 · SKT로 넣은 PC. 가상거래처의 기본 통신사는 KT예요. */
+const lastTime = () => {
+  const stores = { session: storage(), local: storage() };
+  stores.local.setItem('gp.pc.intake_last.office:김가상', JSON.stringify({ supplier_id: 2, carrier: 'SKT', method: 'parcel' }));
+  return stores;
+};
+const KT_LISTS = { ...LISTS, suppliers: [{ supplier_id: 1, name: '가상거래처', default_carrier: 'KT' }, { supplier_id: 2, name: '시험도매', default_carrier: null }] };
+
+test('head: 지난번 거래처로 보이던 채로 찍은 뒤 거래처를 바꾸면, 앞의 것까지 바뀐 것과 따라 바뀐 통신사를 말하고 되돌릴 수 있어요', async () => {
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    for (let i = 1; i <= 5; i += 1) page.scan(`GPTEST001${i}`);
+    await page.settle();
+    assert.equal(page.$('#intake-supplier').value, '2');
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.status(), '목록의 5대도 가상거래처(으)로 바꿨어요 · 통신사도 KT(으)로 바뀌었어요');
+    await page.click(page.button('앞으로 넣는 것만'));
+    page.scan('GPTEST0021');
+    page.scan('GPTEST0022');
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => r.carrier), ['SKT', 'SKT', 'SKT', 'SKT', 'SKT', 'KT', 'KT']);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 시험도매 5대 / 가상거래처 2대');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.units.map(u => u.carrier).join()]), [[2, 'SKT,SKT,SKT,SKT,SKT'], [1, 'KT,KT']]);
+  }, { stores: lastTime() });
+  // 새 거래처에 기본 통신사가 없어서 비게 되는 것도, 거래처가 비어 있다가 통신사가 바뀌는 것도 말해요
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    page.scan(APPLE1);
+    await page.settle();
+    await page.choose(page.$('#intake-supplier'), '2');
+    assert.equal(page.status(), '목록의 1대도 시험도매(으)로 바꿨어요 · 통신사는 비었으니 다시 골라 주세요');
+  });
+  const stores = lastTime();
+  stores.local.setItem('gp.pc.intake_last.office:김가상', JSON.stringify({ supplier_id: null, carrier: 'SKT', method: 'parcel' }));
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.status(), '통신사도 KT(으)로 바뀌었어요');
+  }, { stores });
+});
+
+test('paste: 지난번 거래처 · 기본 매장으로 찍어 둔 번호는, 다른 거래처 · 매장이 적힌 글을 붙여도 그대로예요', async () => {
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    for (let i = 1; i <= 3; i += 1) page.scan(`GPTEST001${i}`);
+    await page.settle();
+    await page.paste(`거래처: 가상거래처\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 시험도매 · 가상1호점 3대 / 가상거래처 · 가상2호점 2대');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.place_id, c.body.units.map(u => u.carrier).join()]), [[2, 1, 'SKT,SKT,SKT'], [1, 2, 'KT,KT']]);
+  }, { stores: lastTime() });
+});
+
+test('head: 고르기 칸을 화살표로 지나가거나 고쳐 골라도, 커서가 나갈 때까지는 처음 값에서 한 번 고른 것이에요', async () => {
+  const lists = { ...LISTS, suppliers: LISTS.suppliers.map(s => ({ ...s, default_carrier: null })) };
+  await withPage(server({ see: byName, lists }), async page => {
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} LG U+\nUIP17PR-256 실버 ${APPLE3}`);
+    const car = page.$('#intake-carrier');
+    const at = () => page.rows().map(r => r.carrier);
+    for (const c of ['SKT', 'KT', 'LG U+', 'KT']) {
+      await page.choose(car, c);
+      assert.deepEqual(at(), ['SKT', 'LG U+', c]);
+      assert.equal(car.value, c, '위 칸이 고른 값이 아니면 화살표가 다음 줄로 못 가요');
+    }
+    assert.equal(page.status(), '비어 있던 1대만 KT(으)로 넣었어요. 정해져 있던 2대는 그대로예요');
+    // 커서가 나가면 위 칸은 섞였다고 보이고, 다시 들어와 고르면 새로 고르는 것이에요
+    page.box().focus();
+    assert.equal(car.value, 'mixed');
+    await page.choose(car, 'KT');
+    assert.deepEqual(at(), ['KT', 'KT', 'KT']);
+    assert.equal(page.status(), '목록의 2대도 KT(으)로 바꿨어요');
+    // 여럿을 지나온 뒤의 [앞으로 넣는 것만]도 처음 값으로 돌려요
+    await page.choose(car, '자급제');
+    assert.equal(page.status(), '목록의 3대도 자급제(으)로 바꿨어요');
+    await page.click(page.button('앞으로 넣는 것만'));
+    assert.deepEqual(at(), ['SKT', 'LG U+', 'KT']);
+  });
+  // 처음 값으로 돌아왔으면 바뀐 것이 없어서, 바꿨다는 글도 없어져요. 거래처를 따라 바뀐 통신사도 돌아와요
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    const sup = page.$('#intake-supplier');
+    await page.choose(sup, '1');
+    assert.match(page.status(), /목록의 1대도 가상거래처/);
+    await page.choose(sup, '2');
+    assert.deepEqual([page.status(), page.button('앞으로 넣는 것만'), page.rows()[0].carrier], ['', undefined, 'SKT']);
+  }, { stores: lastTime() });
+});
+
+test('head: 고르기 칸에서 사람이 친 글자는 그 글자로 시작하는 것을 고르고, 없는 글자와 찍개의 글은 큰 칸으로 가요', async () => {
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    page.scan(APPLE1);
+    page.scan(APPLE2);
+    await page.settle();
+    const car = page.$('#intake-carrier');
+    const at = () => page.rows().map(r => r.carrier);
+    car.focus();
+    page.keys('k', 200);
+    assert.equal(page.box().value, '', '사람이 친 글자가 큰 칸으로 갔어요');
+    await page.ring(300);
+    assert.deepEqual([car.value, at(), page.active()], ['KT', ['KT', 'KT'], car]);
+    assert.equal(page.status(), '목록의 2대도 KT(으)로 바꿨어요');
+    page.rest(2000);
+    page.keys('l', 200);
+    page.key('Tab');
+    assert.deepEqual(at(), ['LG U+', 'LG U+'], '다음 글쇠를 바로 누르면 고른 것이 빠져요');
+    page.rest(2000);
+    page.keys('s', 200);
+    page.box().focus();
+    assert.deepEqual([at(), page.active()], [['SKT', 'SKT'], page.box()], '커서가 바로 나가면 고른 것이 빠져요');
+    // 찍개는 첫 글자 뒤에 멈칫해도, 그 글자로 고르지 않고 번호로 읽어요
+    await page.choose(car, 'KT');
+    page.rest(2000);
+    page.keys('S', 200);
+    page.rest(250);
+    page.scan(APPLE3);
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.rows()[0].carrier, page.box().value], [[APPLE1, APPLE2, APPLE3], 'KT', '']);
+    // 찍개는 큰 글자마다 Shift를 먼저 눌러요. 애플 바코드는 S로 시작해서, 그때 골라 버리면 SKT가 돼요
+    car.focus();
+    page.rest(2000);
+    for (const ch of 'SGPTEST0003') {
+      page.fire(page.active(), 'keydown', { key: 'Shift', isComposing: false, ctrlKey: false, altKey: false, metaKey: false, shiftKey: true });
+      page.keys(ch);
+    }
+    page.keys('\n');
+    await page.settle();
+    assert.deepEqual([page.numbers().at(-1), page.rows().map(r => r.carrier), page.box().value], ['GPTEST0003', ['KT', 'KT', 'KT', 'KT'], '']);
+    // 손으로 천천히 친 번호는 고를 것이 없으니 큰 칸으로 가요
+    car.focus();
+    page.rest(2000);
+    page.keys('1', 200);
+    await page.ring(300);
+    assert.deepEqual([page.active(), page.box().value], [page.box(), '1']);
+    page.typeIn('234567');
+    await page.settle();
+    assert.deepEqual([page.numbers().at(-1), page.rows()[0].carrier], ['1234567', 'KT']);
+    // 줄의 통신사 칸도 같아요. 누르고 있어서 이어진 글쇠는 찍개가 아니에요
+    const row = page.rows()[1].tr.querySelector('.it-carrier');
+    row.focus();
+    page.rest(2000);
+    page.key('l');
+    page.key('l', { repeat: true });
+    await page.ring(300);
+    assert.deepEqual([page.rows().map(r => r.carrier), page.active()], [['KT', 'LG U+', 'KT', 'KT', 'KT'], row]);
+  }, { stores: lastTime() });
+});
+
+test('head: 거래처가 섞인 글의 빈 줄에 새 거래처 이름을 적을 수 있어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`입고처\t일련번호\t통신사\n\t${APPLE3}\tSKT\n가상거래처\t${APPLE1}\tSKT\n시험도매\t${APPLE2}\tSKT`);
+    await page.choose(page.$('#intake-supplier'), 'new');
+    const name = page.$('#intake-supplier-name');
+    assert.equal(page.active(), name);
+    page.keys('처음도매', 150);
+    await page.settle();
+    assert.equal(name.value, '처음도매');
+    assert.match(page.text('.it-parts'), /묶음 3개로 들어가요: 처음도매 1대 \/ 가상거래처 1대 \/ 시험도매 1대/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.supplier_name]), [[null, '처음도매'], [1, null], [2, null]]);
+  });
+});
+
+test('head: 고르라는 줄과 여러 거래처 줄은 고를 수 없어요(고른 값이 말없이 지워지지 않게)', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const locked = id => page.$(id).children.filter(o => o.disabled || 'disabled' in o.attrs).map(o => o.textContent);
+    assert.deepEqual(['#intake-supplier', '#intake-carrier', '#intake-place'].map(locked), [['골라 주세요'], ['골라 주세요'], ['골라 주세요']]);
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    assert.deepEqual(locked('#intake-supplier'), ['여러 거래처', '골라 주세요']);
+    await page.choose(page.$('#intake-supplier'), '2');
+    assert.equal(page.status(), '목록의 1대도 시험도매(으)로 바꿨어요');
+  });
+});
+
+test('send: 직원은 오늘 매장으로 들어가고, 다른 매장이면 사유가 꼭 있어야 해요. 값 · 새 모델 · 기억하기는 안 나가요', async () => {
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    await page.paste(COST_SHEET);
+    await page.click(page.button('매장이 달라요'));
+    assert.equal(page.active(), page.$('#intake-place'));
+    // [매장이 달라요]만 누르고 안 골랐으면 오늘 매장으로 말없이 보내지 않아요
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    assert.equal(page.status(), '매장을 골라 주세요');
+    assert.ok(!page.$('#intake-place').children.some(o => o.textContent === '가상1호점'), '오늘 매장이 다른 매장으로 보여요');
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(page.go());
+    assert.equal(page.active(), page.$('#intake-reason'));
+    assert.match(page.status(), /사유/);
+    await page.click(page.button('다른 매장으로 감'));
+    await page.click(page.go());
+    const { body } = page.posts('/intake')[0];
+    assert.deepEqual([body.place_id, body.place_reason, body.rebind], [2, '다른 매장으로 감', []]);
+    assert.ok(!('cost' in body.units[0]));
+    assert.equal(body.units[0].new_model, null);
+    assert.match(page.text('#intake-result'), /개통실이 확인하면 재고가 돼요/);
+    assert.equal(page.$('#intake-result').querySelector('a'), null, '직원에게 묶음 보기가 보여요');
+    // 다음 것은 다시 오늘 매장이에요
+    assert.ok(page.$('#intake-place').hiddenUp());
+    await page.paste(`UIP17PR-256 실버 ${APPLE2}`);
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake')[1].body.place_id, page.posts('/intake')[1].body.place_reason], [null, null]);
+    // 앞에 적은 사유는 칸에도 안 남아요(보이는데 안 적었다고 하지 않게)
+    await page.click(page.button('매장이 달라요'));
+    await page.choose(page.$('#intake-place'), '2');
+    assert.equal(page.$('#intake-reason').value, '');
+  }, { session: STAFF });
+});
+
+test('send: 거래처와 매장마다 묶음 하나씩 가고, 안 된 것만 까닭과 함께 남아요', async () => {
+  await withPage(server({ see: byName, 'POST /intake': body => (body.supplier_id === 1 ? refuse(400, 'bad_request', '보낸 내용이 맞지 않아요', { field: 'note' }) : { status: 200, data: okAnswer(body) }) }), async page => {
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    assert.match(page.text('.it-parts'), /묶음 2개로 들어가요: 가상거래처 1대 \/ 시험도매 1대/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.supplier_id), [1, 2]);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.ok(!page.rows()[0].locked);
+    const text = page.text('#intake-result');
+    assert.match(text, /가상거래처 1대 · 가상1호점 — 안 들어갔어요. 보낸 내용이 맞지 않아요/);
+    assert.match(text, /시험도매 1대 · 가상1호점 — 확인 대기에 들어갔어요/);
+    assert.equal(page.go().textContent, '입고 완료 (1대)');
+  });
+});
+
+test('bar: 묶음마다 운송장이 다르면 어느 묶음의 것인지 보여요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`${TWO}\n운송장 1234-5678-9012`);
+    await page.paste(TWO2);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대(운송장 123456789012) / 시험도매 1대(운송장 없음)');
+    await page.write(page.$('#intake-tracking'), '999');
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대 / 시험도매 1대');
+  });
+});
+
+test('head: 거래처나 매장이 섞이면 줄마다 보이고 한 줄씩 고칠 수 있어요. 하나로 같아지면 안 보여요', async () => {
+  const own = (page, cls) => page.$$(`.it-own-${cls}`).filter(el => !el.hiddenUp()).map(el => el.value);
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`${TWO}\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    assert.deepEqual([own(page, 'supplier'), own(page, 'place'), page.$('.it-own-head').hidden], [[], [], true]);
+    await page.paste('거래처: 처음도매\n매장: 가상2호점\nSM-S942N 블랙 1234567 KT');
+    assert.deepEqual([own(page, 'supplier'), own(page, 'place')], [['1', '1', 'n:처음도매'], ['1', '1', '2']]);
+    assert.deepEqual([page.$('.it-own-head').hidden, page.text('.it-own-head')], [false, '거래처 · 매장']);
+    const cell = (i, cls) => page.rows()[i].tr.querySelector(`.it-own-${cls}`);
+    assert.equal(cell(1, 'supplier').attrs['aria-label'], 'GPTEST0001 거래처');
+    // 줄 아래에 연 칸은 넓어진 표에 맞아요
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    assert.equal(page.$('.it-pick').children[0].attrs.colspan, '6');
+    page.key('Escape');
+    await page.choose(cell(1, 'supplier'), '2');
+    assert.equal(page.text('.it-parts'), '묶음 3개로 들어가요: 가상거래처 · 가상1호점 1대 / 시험도매 · 가상1호점 1대 / 처음도매 · 가상2호점 1대');
+    await page.choose(cell(0, 'place'), '2');
+    await page.choose(cell(1, 'place'), '2');
+    // 글쇠로 고르는 중일 수 있어서, 그 칸에 커서가 있는 동안은 그대로 있어요
+    assert.deepEqual([page.active() === cell(1, 'place'), own(page, 'place')], [true, ['2', '2', '2']]);
+    await page.choose(cell(0, 'supplier'), 'n:처음도매');
+    assert.deepEqual([own(page, 'place'), page.text('.it-own-head')], [[], '거래처']);
+    await page.choose(cell(1, 'supplier'), '1');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.supplier_name, c.body.place_id, c.body.units.map(u => u.number)]), [[null, '처음도매', 2, [APPLE1, '1234567']], [1, null, 2, [APPLE2]]]);
+  });
+  // 직원의 매장은 하나뿐이에요
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    await page.paste(`${TWO}\n매장: 가상2호점`);
+    await page.paste(TWO2);
+    assert.deepEqual([own(page, 'supplier'), own(page, 'place'), page.text('.it-own-head')], [['1', '2'], [], '거래처']);
+  }, { session: STAFF });
+});
+
+test('head: 한 줄의 거래처를 바꿔서 통신사까지 바뀌면 말해요', async () => {
+  await withPage(server({ see: byName, lists: KT_LISTS }), async page => {
+    await page.paste(`거래처: 가상거래처\n아이폰 17 프로 256 실버 ${APPLE1}`);
+    await page.paste(`거래처: 시험도매\n아이폰 17 프로 256 실버 ${APPLE2}`);
+    const own = i => page.rows()[i].tr.querySelector('.it-own-supplier');
+    assert.deepEqual(page.rows().map(r => r.carrier), ['KT', '']);
+    await page.choose(own(0), '2');
+    assert.equal(page.status(), 'QW3RT5YU8P의 통신사는 비었으니 다시 골라 주세요');
+    await page.choose(own(0), '1');
+    assert.equal(page.status(), 'QW3RT5YU8P의 통신사도 KT(으)로 바뀌었어요');
+    assert.deepEqual(page.rows().map(r => r.carrier), ['KT', '']);
+  });
+});
+
+test('bar: 알림과 물음도 아래 줄에서 세고, 대수가 다르거나 매장을 못 찾은 것은 바로 말해요(목록이 길면 알림이 화면 아래로 밀려요)', async () => {
+  const rows = Array.from({ length: 15 }, (_, i) => `UIP17PR-256 실버\tGPTEST01${String(i).padStart(2, '0')}\t없는매장`);
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(['총 20대', '모델명\t일련번호\t매장', ...rows, rows[0]].join('\n'));
+    assert.equal(page.status(), '15대를 읽었어요 · 글에는 20대라고 적혀 있어요 · 매장이 목록에 없어요: 없는매장');
+    assert.ok(page.button('확인할 것 3개'), page.text('.it-bar'));
+    await page.paste('UIP17PR-256 실버 GPTEST001');
+    await page.click(page.button('못 읽은 줄 1개 · 확인할 것 3개'));
+    // 커서는 첫 줄로 가요: 이어서 누른 Enter가 [모두 지우기]가 되지 않게요
+    assert.equal(page.active() === page.button('지우기', page.$('#intake-bad')), true);
+    await page.click(page.button('모두 지우기'));
+    // 상품 바코드의 짝을 묻는 것도 세요
+    for (const x of [APPLE1, EAN, EAN2, APPLE3, EAN3]) page.scan(x);
+    await page.settle();
+    assert.ok(page.button('확인할 것 1개'), page.text('.it-bar'));
+  });
+});
+
+test('bar: 못 읽은 줄이 있으면 늘 보이는 아래 줄에서도 알려 주고, 누르면 그 줄로 가요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    assert.equal(page.button('못 읽은 줄 1개'), undefined);
+    await page.paste('아이폰 17 QW3RT5YU');
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.button('못 읽은 줄 1개'));
+    assert.equal(page.active(), page.button('고치기'));
+    await page.click(page.button('지우기'));
+    assert.equal(page.button('못 읽은 줄 1개'), undefined);
+  });
+});
+
+test('send: 막힌 번호는 빼고 보내고, 다 들어가면 목록에서도 치우고 알려요', async () => {
+  const see = r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see }), async page => {
+    await page.paste(`${TWO}\n${APPLE2}`);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[0].body.units.map(u => u.number), [APPLE1]);
+    assert.deepEqual(page.numbers(), []);
+    assert.match(page.text('#intake-result'), new RegExp(`뺀 번호 1대: ${APPLE2} — 창동 재고에 이미 있어요 ?$`));
+  });
+});
+
+test('send: 뺀 번호가 많아도 까닭마다 모두 볼 수 있어요. 까닭은 서버의 글 그대로예요', async () => {
+  const no = i => `GPTEST01${String(i).padStart(2, '0')}`;
+  const why = i => (i < 3 ? '창동 재고에 이미 있어요(12/4 입고)' : i < 7 ? '창동 확인 대기에 이미 있어요(12/4 입고)' : '다산으로 이동 중이에요(창동에서)');
+  const see = r => (r.number.startsWith('GPTEST01') ? { verdict: 'blocked', message: why(Number(r.number.slice(-2))) } : byName(r));
+  await withPage(server({ see }), async page => {
+    await page.paste(`${TWO}\n${Array.from({ length: 8 }, (_, i) => no(i)).join('\n')}`);
+    await page.click(page.go());
+    const text = () => page.text('#intake-result');
+    assert.ok(text().includes(`뺀 번호 8대: ${no(0)}, ${no(1)}, ${no(2)} — ${why(0)} / ${no(3)}, ${no(4)} — ${why(3)} / 그 밖에 3대`), text());
+    await page.click(page.button('모두 보기'));
+    assert.ok(text().includes(`뺀 번호 8대: ${no(0)}, ${no(1)}, ${no(2)} — ${why(0)} / ${[3, 4, 5, 6].map(no).join(', ')} — ${why(3)} / ${no(7)} — ${why(7)}`), text());
+    assert.equal(page.button('모두 보기'), undefined);
+  });
+});
+
+test('result: 다음 것을 찍기 시작하면 잘 들어간 결과는 한 줄로 접고, 안 들어간 까닭은 그대로 둬요', async () => {
+  let during = '';
+  const put = body => {
+    if (body.supplier_id !== 2) return { status: 200, data: okAnswer(body) };
+    during = document.querySelector('#intake-result').textContent;
+    return refuse(400, 'bad_request', '보낸 내용이 맞지 않아요', { field: 'note' });
+  };
+  await withPage(server({ see: byName, 'POST /intake': put }), async page => {
+    const text = () => page.text('#intake-result');
+    await page.paste(TWO);
+    await page.paste('거래처: 처음도매\nUIP17PR-256 실버 GPTEST0001 SKT\nUIP17PR-256 실버 GPTEST0002 SKT');
+    await page.paste(TWO2);
+    await page.click(page.go());
+    assert.match(text(), /가상거래처 1대 · 가상1호점 — 확인 대기에.*처음도매 2대 · 가상1호점 — 확인 대기에.*시험도매 1대 · 가상1호점 — 안 들어갔어요/);
+    // 보내는 중의 줄은 다음 것이 아니에요
+    assert.match(during, /^가상거래처 1대 · 가상1호점 — 확인 대기에/);
+    page.scan('7654321');
+    await page.settle();
+    assert.match(text(), /^앞에서 2묶음 3대를 넣었어요 자세히시험도매 1대 · 가상1호점 — 안 들어갔어요/);
+    await page.click(page.button('자세히'));
+    assert.match(text(), /가상거래처 1대 · 가상1호점 — 확인 대기에/);
+    page.scan('7654322');
+    await page.settle();
+    assert.match(text(), /^앞에서 2묶음 3대를 넣었어요/);
+    // 빼거나 고치기만 할 때는 그대로예요
+    await page.click(page.button('자세히'));
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    assert.match(text(), /가상거래처 1대 · 가상1호점 — 확인 대기에/);
+  });
+});
+
+test('send: 409면 그 번호를 빼는 번호로 바꾸고, 나머지를 새 묶음 번호로 넣을지 물어요', async () => {
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake': body => { n += 1; return n === 1 ? blockedReply({ brand: 'apple', number: APPLE1, verdict: 'blocked', message: '창동 재고에 이미 있어요', where: '가상1호점' }) : { status: 200, data: okAnswer(body) }; } }), async page => {
+    await page.paste(`${TWO}\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    await page.click(page.go());
+    assert.deepEqual(page.rows().map(r => [r.off, r.locked]), [[true, false], [false, false]]);
+    assert.match(page.rows()[0].note, /창동 재고에 이미 있어요/);
+    assert.equal(page.posts('/intake').length, 1, '묻지 않고 다시 보냈어요');
+    await page.click(page.button('나머지 1대 넣기'));
+    const [a, b] = page.posts('/intake').map(c => c.body);
+    assert.notEqual(a.batch_id, b.batch_id);
+    assert.deepEqual(b.units.map(u => u.number), [APPLE2]);
+    assert.deepEqual(page.numbers(), []);
+  });
+});
+
+test('send: Ctrl+Enter를 누르고 있거나 단추를 두 번 이어 눌러도, 막힌 뒤의 나머지는 다시 눌러야 들어가요', async () => {
+  const units = [{ brand: 'apple', number: APPLE1, verdict: 'blocked', message: '창동 재고에 이미 있어요' }];
+  await withPage(server({ see: byName, 'POST /intake': body => (body.units.some(u => u.number === APPLE1) ? blockedReply(...units) : { status: 200, data: okAnswer(body) }) }), async page => {
+    await page.paste(`${TWO}\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    const held = page.key('Enter', { ctrlKey: true, repeat: true });
+    page.fire(page.go(), 'click', { detail: 2 });
+    await page.settle();
+    assert.ok(held.defaultPrevented);
+    assert.deepEqual([page.posts('/intake').length, page.go().textContent], [1, '입고 완료 (1대)']);
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.numbers()], [2, []]);
+  });
+});
+
+test('send: 넣는 중이거나 막힌 줄에는 눌리지 않는 [모델 고르기]가 안 보여요', async () => {
+  const h1 = hold();
+  await withPage(server({ 'POST /intake': async () => { await h1.wait; return blockedReply({ brand: 'apple', number: APPLE1, verdict: 'blocked', message: '창동 재고에 이미 있어요', where: null }); } }), async page => {
+    page.scan(APPLE1);
+    page.scan(APPLE2);
+    await page.settle();
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.click(page.go());
+    assert.deepEqual(page.rows().map(r => [r.locked, r.model]), [[true, '모델 없음'], [true, '모델 없음']]);
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.off, r.model]), [[true, '모델 없음'], [false, '모델 고르기']]);
+  });
+});
+
+test('send: 답을 못 받으면 같은 묶음 번호로 같은 것을 다시 보내요(두 번 들어가지 않게)', async () => {
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake': body => { n += 1; return n === 1 ? null : n === 2 ? { status: 200, broken: true } : { status: 200, data: okAnswer(body) }; } }), async page => {
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 1, '답을 못 받았는데 다음 묶음을 보냈어요');
+    assert.deepEqual(page.rows().map(r => r.locked), [true, false]);
+    assert.match(page.text('#intake-result'), /가상거래처 1대 · 가상1호점 — 답을 못 받았어요/);
+    assert.equal(page.go().textContent, '다시 보내기 (1대)');
+    // 그사이 거래처를 바꾸거나 더 찍어도 처음 보낸 그대로 가요
+    await page.choose(page.$('#intake-supplier'), '2');
+    page.scan(APPLE3);
+    await page.settle();
+    await page.click(page.go());
+    assert.equal(page.go().textContent, '다시 보내기 (1대)', '2xx인데 몸이 깨진 답은 아직 모르는 거예요');
+    await page.click(page.go());
+    const bodies = page.posts('/intake').map(c => JSON.stringify(c.body));
+    assert.equal(bodies.length, 3);
+    assert.equal(new Set(bodies).size, 1);
+    assert.match(page.text('#intake-result'), /가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요/);
+    assert.deepEqual(page.numbers(), ['1234567', APPLE3]);
+    assert.equal(page.go().textContent, '입고 완료 (2대)');
+  });
+});
+
+test('send: 답을 기다리는 동안 다음 택배를 붙이고 찍어도, 안 들어가서 돌아온 번호는 보낼 때의 거래처로, 찍어 둔 번호는 보이던 통신사로 들어가요', async () => {
+  const answers = [() => null, () => refuse(409, 'batch_blocked', '1대는 넣을 수 없어요', { units: [{ brand: 'apple', number: APPLE1, verdict: 'blocked', message: '창동 재고에 이미 있어요' }] })];
+  const st = stores();
+  st.local.setItem('gp.pc.intake_last.office:김가상', JSON.stringify({ supplier_id: 2, carrier: '자급제', method: 'parcel' }));
+  await withPage(server({ see: byName, 'POST /intake': body => (answers.shift() || (() => ({ status: 200, data: okAnswer(body) })))() }), async page => {
+    await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    await page.click(page.go());
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE3} KT`);
+    await page.click(page.go());
+    await page.click(page.button('나머지 2대 넣기'));
+    assert.deepEqual(page.posts('/intake').slice(2).map(c => [c.body.supplier_id, c.body.units.map(u => [u.number, u.carrier])]), [[1, [[APPLE2, 'SKT']]], [2, [[APPLE3, 'KT']]]]);
+    // 넣는 동안 찍은 번호: 지난번 통신사로 보이던 것이, 앞 묶음이 들어갔다고 말없이 바뀌지 않아요
+    const h1 = hold();
+    answers.push(async () => { await h1.wait; return { status: 200, data: okAnswer({ batch_id: 'b', units: [1] }) }; });
+    await page.paste(`UIP17PR-256 실버 GPTEST0003 LGU+`);
+    await page.click(page.go());
+    page.scan('GPTEST0004');
+    await page.settle();
+    const before = page.rows()[1].carrier;
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, r.carrier]), [['GPTEST0004', before]]);
+  }, { stores: st });
+});
+
+test('send: 답을 기다리는 사이 다음 것으로 고르거나 적은 것은, 앞 묶음이 들어가도 그대로예요', async () => {
+  const h1 = hold();
+  let n = 0;
+  const put = async body => { n += 1; if (n === 1) await h1.wait; return { status: 200, data: okAnswer(body) }; };
+  await withPage(server({ see: byName, 'POST /intake': put }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    await page.choose(page.$('#intake-supplier'), 'new');
+    page.keys('처음도매', 180);
+    await page.choose(page.$('#intake-carrier'), 'KT');
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(page.button('더 적기'));
+    page.$('#intake-tracking').focus();
+    page.keys('5556667778', 180);
+    const note = page.$('#intake-note');
+    note.focus();
+    page.keys('다음 것', 180);
+    page.rest(900);
+    page.scan(EAN);
+    await page.settle();
+    h1.go();
+    await page.settle();
+    assert.match(page.text('#intake-result'), /가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요/);
+    assert.equal(page.active(), note);
+    assert.deepEqual(['supplier', 'supplier-name', 'carrier', 'place', 'tracking', 'note'].map(k => page.$(`#intake-${k}`).value), ['new', '처음도매', 'KT', '2', '5556667778', '다음 것']);
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.go());
+    const { body } = page.posts('/intake')[1];
+    assert.deepEqual([body.supplier_id, body.supplier_name, body.place_id, body.tracking_no, body.note], [null, '처음도매', 2, '5556667778', '다음 것']);
+    assert.deepEqual(body.units.map(u => [u.number, u.carrier, u.gtin]), [[APPLE2, 'KT', EAN]]);
+    // 이것까지 들어가면 비어요(통신사는 지난번 것이 보여요)
+    assert.deepEqual(['supplier', 'carrier', 'place', 'tracking', 'note'].map(k => page.$(`#intake-${k}`).value), ['', 'KT', '1', '', '']);
+    assert.ok(note.hiddenUp());
+  });
+});
+
+test('send: 답이 와도 [더 적기] 안에 커서가 있으면 안 닫고, 그사이 뺀 줄의 [되돌리기]도 안 가려요', async () => {
+  const h1 = hold();
+  let n = 0;
+  const put = async body => { n += 1; if (n === 1) await h1.wait; return { status: 200, data: okAnswer(body) }; };
+  await withPage(server({ see: byName, 'POST /intake': put }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.rows().find(r => r.number === APPLE2).tr.querySelector('.it-del'));
+    await page.click(page.button('더 적기'));
+    const note = page.$('#intake-note');
+    note.focus();
+    h1.go();
+    await page.settle();
+    assert.match(page.text('#intake-result'), /확인 대기에 들어갔어요/);
+    assert.equal(page.active(), note);
+    assert.ok(!note.hiddenUp(), '적으려던 칸이 닫혔어요');
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE2]);
+  });
+});
+
+test('scan: 직접 적는 거래처 칸에서 찍는 도중에 그 칸이 없어져도, 반쯤 찍힌 번호가 거래처 이름으로 안 남아요', async () => {
+  const h1 = hold();
+  const read = async body => {
+    if (body.rows.some(r => r.number === APPLE2)) await h1.wait;
+    return { status: 200, data: { rows: body.rows.map(r => seen(r, r.number === APPLE2 ? { verdict: 'blocked', message: '이미 재고에 있어요' } : byName(r))) } };
+  };
+  await withPage(server({ 'POST /intake/read': read }), async page => {
+    await page.paste(TWO);
+    await page.choose(page.$('#intake-supplier'), 'new');
+    await page.click(page.button('앞으로 넣는 것만'));
+    page.scan(APPLE2);
+    await page.settle();
+    const name = page.$('#intake-supplier-name');
+    name.focus();
+    page.keys('처음도매', 180);
+    page.rest(900);
+    page.keys(APPLE3.slice(0, 5), 5);
+    h1.go();
+    await page.settle();
+    assert.ok(name.hiddenUp());
+    page.keys(`${APPLE3.slice(5)}\n`, 5);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3]);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대 / 처음도매 1대');
+  });
+});
+
+test('place: 직원은 답을 기다리는 묶음이 있으면 매장을 못 바꾸고, 비워도 그 매장 그대로예요(돌아온 번호가 다른 매장으로 들어가지 않게)', async () => {
+  let n = 0;
+  const route = body => {
+    n += 1;
+    return n === 1 ? null : n === 2 ? refuse(409, 'batch_blocked', '1대는 넣을 수 없어요', { units: [{ brand: 'apple', number: APPLE1, verdict: 'blocked', message: '창동 재고에 이미 있어요' }] }) : { status: 200, data: okAnswer(body) };
+  };
+  await withPage(server({ see: byName, lists: STAFF_LISTS, 'POST /intake': route }), async page => {
+    const place = () => page.$('#intake-place');
+    await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT`);
+    await page.click(page.button('매장이 달라요'));
+    await page.choose(place(), '2');
+    await page.click(page.button('다른 매장으로 감'));
+    await page.click(page.go());
+    await page.choose(place(), 'today');
+    assert.equal(place().value, '2');
+    assert.equal(page.status(), '보낸 것의 답을 받은 뒤에 매장을 바꿀 수 있어요');
+    await page.click(page.button('비우기'));
+    assert.deepEqual([place().value, page.$('#intake-reason').value, place().hiddenUp()], ['2', '다른 매장으로 감', false]);
+    await page.click(page.go());
+    await page.click(page.button('나머지 1대 넣기'));
+    const { body } = page.posts('/intake')[2];
+    assert.deepEqual([body.units.map(u => u.number), body.place_id, body.place_reason], [[APPLE2], 2, '다른 매장으로 감']);
+    // 다 들어갔으면 다시 오늘 매장이에요. 오늘 매장으로 보낸 것의 답을 기다릴 때도 못 바꿔요
+    n = 0;
+    await page.paste(`UIP17PR-256 실버 ${APPLE3} SKT`);
+    await page.click(page.go());
+    await page.click(page.button('매장이 달라요'));
+    assert.ok(place().hiddenUp());
+    assert.equal(page.status(), '보낸 것의 답을 받은 뒤에 매장을 바꿀 수 있어요');
+  }, { session: STAFF });
+});
+
+test('send: 여러 번 보내도 답이 없으면 목록으로 돌려놓을 수 있어요. 들어갔던 것이면 다시 볼 때 막혀요', async () => {
+  let inStock = false;
+  const see = r => (inStock ? { ...byName(r), verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see, 'POST /intake': () => { inStock = true; return refuse(500, 'internal', '서버에서 오류가 났어요'); } }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    assert.equal(page.button('목록으로 돌려놓기'), undefined, '한 번 만에 돌려놓게 하면 안 돼요');
+    await page.click(page.go());
+    assert.equal(page.status(), '답을 못 받았어요. [다시 보내기]를 눌러 주세요');
+    await page.click(page.button('목록으로 돌려놓기'));
+    assert.deepEqual(page.rows().map(r => [r.locked, r.off]), [[false, true]]);
+    assert.match(page.rows()[0].note, /창동 재고에 이미 있어요/);
+    assert.ok(page.go().disabled);
+    // 새로 찍은 것은 그대로 넣을 수 있어요
+    inStock = false;
+    page.scan(APPLE2);
+    await page.settle();
+    assert.equal(page.go().textContent, '입고 완료 (1대)');
+  });
+});
+
+test('send: 출퇴근에 못 물으면(503) 안 들어간 것이라 줄이 풀리고 까닭이 보여요. 나머지는 보내지 않아요', async () => {
+  let ok = false;
+  await withPage(server({ see: byName, lists: STAFF_LISTS, 'POST /intake': body => (ok ? { status: 200, data: okAnswer(body) } : refuse(503, 'attendance_down', '출퇴근 확인이 안 돼요')) }), async page => {
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 1);
+    assert.deepEqual(page.rows().map(r => r.locked), [false, false]);
+    assert.match(page.text('#intake-result'), /출퇴근 확인이 안 돼요/);
+    assert.equal(page.status(), '안 들어간 것이 있어요. 까닭은 아래에 있어요');
+    ok = true;
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 3);
+    assert.notEqual(page.posts('/intake')[0].body.batch_id, page.posts('/intake')[1].body.batch_id);
+    assert.deepEqual(page.numbers(), []);
+  }, { session: STAFF });
+});
+
+test('send: 출근 전이면 안 들어가고, 출근을 찍은 뒤 다시 누르면 돼요', async () => {
+  let at = false;
+  const lists = () => ({ status: 200, data: { ...STAFF_LISTS, work: at ? STAFF_LISTS.work : { working: false, place_id: null, place_name: null, unmapped: false } } });
+  await withPage(server({ see: byName, 'GET /intake/lists': lists, 'POST /intake': body => (at ? { status: 200, data: okAnswer(body) } : refuse(409, 'not_working', '출근부터 찍어 주세요')) }), async page => {
+    assert.match(page.text('.it-place'), /출근부터 찍어 주세요/);
+    await page.paste(TWO);
+    at = true;
+    // 화면을 연 뒤에 출근을 찍었어요: 화면은 막지 않고 서버에 맡겨요
+    await page.click(page.go());
+    assert.deepEqual(page.numbers(), []);
+    at = false;
+    await page.paste(TWO);
+    await page.click(page.go());
+    assert.match(page.text('#intake-result'), /출근부터 찍어 주세요/);
+    assert.equal(page.calls.filter(c => c.path === '/intake/lists').length, 3, '근무 매장을 다시 읽지 않았어요');
+  }, { session: STAFF });
+});
+
+test('send: 서버가 넣은 매장이 화면의 오늘 매장과 다르면(하루가 지난 화면) 목록을 다시 받아요', async () => {
+  let place = '가상1호점';
+  const lists = () => ({ status: 200, data: { ...STAFF_LISTS, work: { ...STAFF_LISTS.work, place_name: place } } });
+  await withPage(server({ see: byName, 'GET /intake/lists': lists, 'POST /intake': b => ({ status: 200, data: { ...okAnswer(b), place: { place_id: 2, name: place } } }) }), async page => {
+    const got = () => page.calls.filter(c => c.path === '/intake/lists').length;
+    await page.paste(SHEET);
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.click(page.go());
+    assert.equal(got(), 1, '매장이 같은데 다시 받았어요');
+    place = '가상2호점';
+    await page.paste(`UIP17PR-256 실버 ${APPLE3}`);
+    await page.click(page.go());
+    assert.match(page.text('#intake-result'), /1대 · 가상2호점/);
+    assert.equal(got(), 2);
+    assert.match(page.text('.it-today'), /가상2호점/);
+  }, { session: STAFF });
+});
+
+test('send: 찍는 도중에 매장을 고르라는 답이 와도 커서를 안 가져가요', async () => {
+  for (const where of ['#intake-note', '#intake-text']) {
+    const h1 = hold();
+    const put = async () => { await h1.wait; return refuse(409, 'place_unmapped', '매장 짝이 없어요. 매장을 골라 주세요'); };
+    await withPage(server({ see: byName, lists: STAFF_LISTS, 'POST /intake': put }), async page => {
+      await page.paste(TWO);
+      await page.click(page.button('더 적기'));
+      await page.click(page.go());
+      const el = page.$(where);
+      el.focus();
+      page.keys(APPLE2.slice(0, 5), 5);
+      h1.go();
+      await page.settle();
+      assert.match(page.text('#intake-result'), /매장 짝이 없어요/);
+      assert.equal(page.active(), el, where);
+      page.keys(`${APPLE2.slice(5)}\n`, 5);
+      await page.settle();
+      assert.deepEqual(page.numbers(), [APPLE1, APPLE2], where);
+    }, { session: STAFF });
+  }
+});
+
+test('send: 앞 묶음의 매장이 달랐으면, 뒤 묶음이 안 들어가도 목록을 다시 받아요', async () => {
+  let place = '가상1호점';
+  const lists = () => ({ status: 200, data: { ...STAFF_LISTS, work: { ...STAFF_LISTS.work, place_name: place } } });
+  const put = b => (b.supplier_id === 1 ? { status: 200, data: { ...okAnswer(b), place: { place_id: 2, name: place } } } : refuse(409, 'batch_blocked', '이미 있는 번호가 있어요'));
+  await withPage(server({ see: byName, 'GET /intake/lists': lists, 'POST /intake': put }), async page => {
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    place = '가상2호점';
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.supplier_id), [1, 2]);
+    assert.match(page.text('.it-today'), /가상2호점/, '근무 매장을 다시 읽지 않았어요');
+  }, { session: STAFF });
+});
+
+test('send: 매장 짝이 없다고 하면 매장을 고르는 칸이 열려요', async () => {
+  await withPage(server({ see: byName, lists: STAFF_LISTS, 'POST /intake': body => (body.place_id ? { status: 200, data: okAnswer(body) } : refuse(409, 'place_unmapped', '매장 짝이 없어요. 매장을 골라 주세요')) }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    assert.equal(page.active(), page.$('#intake-place'));
+    assert.ok(!page.$('#intake-place').hiddenUp());
+    assert.match(page.text('#intake-result'), /매장 짝이 없어요/);
+  }, { session: STAFF });
+});
+
+/** 처음 묻는 답만 손으로 풀어 줘요. */
+const slowRead = (h1, see = byName) => {
+  let first = true;
+  return async body => { if (first) { first = false; await h1.wait; } return { status: 200, data: { rows: body.rows.map(r => seen(r, see(r))) } }; };
+};
+
+test('send: 붙이고 바로 누르면 기억했다가, 번호를 다 본 뒤에 이어서 한 번 넣어요', async () => {
+  for (const press of [page => page.click(page.go()), async page => { page.key('Enter', { ctrlKey: true }); page.key('Enter', { ctrlKey: true }); await page.settle(); }]) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1) }), async page => {
+      await page.paste(TWO);
+      await press(page);
+      assert.equal(page.posts('/intake').length, 0);
+      assert.equal(page.status(), '번호를 보고 있어요. 다 보면 이어서 넣을게요');
+      h1.go();
+      await page.settle();
+      assert.equal(page.posts('/intake').length, 1);
+      assert.deepEqual([page.numbers(), page.status()], [[], '1대를 넣었어요']);
+    });
+  }
+  // 그만두거나 비우면 안 넣어요
+  for (const text of ['그만두기', '비우기']) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1) }), async page => {
+      await page.paste(TWO);
+      await page.click(page.go());
+      await page.click(page.button(text));
+      h1.go();
+      await page.settle();
+      assert.equal(page.posts('/intake').length, 0);
+      assert.match(page.status(), text === '비우기' ? /^비웠어요$/ : /^안 넣었어요/);
+    });
+  }
+});
+
+test('send: 기다리는 사이 막힌 번호 · 모르는 모델 · 노란 글이 새로 생기면 넣지 않고 말해요. 누를 때 이미 보이던 것은 다시 안 물어요', async () => {
+  const see = r => ({
+    '1234567': { verdict: 'blocked', message: '창동 재고에 이미 있어요' }, '7654321': { group: 'text:X' }, '0193407': { ...byName(r), message: '예전에 나감: 12/4 판매', verdict: 'out_before' },
+  }[r.number] || byName(r));
+  for (const [line, text] of [['SM-S942N 블랙 1234567', '못 넣는 번호 1대'], ['퀀텀9 블루 7654321', '모델을 모르는 번호 1대'], ['SM-S942N 블랙 0193407', '다시 볼 번호 1대']]) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1, see) }), async page => {
+      await page.paste(`${TWO}\n${line} SKT`);
+      await page.click(page.go());
+      h1.go();
+      await page.settle();
+      assert.equal(page.posts('/intake').length, 0, text);
+      assert.equal(page.status(), `${text}가 있어서 아직 안 넣었어요. 목록을 보고 다시 눌러 주세요`);
+      await page.click(page.go());
+      assert.equal(page.posts('/intake').length, 1);
+    });
+  }
+  // 직접 친 번호라는 노란 글은 누를 때 이미 보였어요
+  const h1 = hold();
+  await withPage(server({ 'POST /intake/read': slowRead(h1), lists: KT_LISTS }), async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    page.box().focus();
+    page.typeIn(`UIP17PR-256 실버 ${APPLE1}`);
+    await page.settle();
+    await page.click(page.go());
+    h1.go();
+    await page.settle();
+    assert.equal(page.posts('/intake').length, 1);
+  });
+  // 서버가 못 봤으면 이미 있는 번호인지 몰라요
+  await withPage(server({ 'POST /intake/read': async () => null }), async page => {
+    page.fire(page.box(), 'paste', { clipboardData: { getData: () => TWO, files: [], items: [], types: ['text/plain'] } });
+    page.go().click();
+    await page.settle();
+    assert.equal(page.posts('/intake').length, 0);
+    assert.match(page.status(), /다시 볼 번호 1대가 있어서/);
+  });
+});
+
+test('send: 누른 뒤에 목록이나 위 칸을 바꿨으면 이어서 넣지 않고 말해요', async () => {
+  const acts = [
+    async page => { page.scan(APPLE2); await page.settle(); },
+    page => page.write(page.$('#intake-note'), '급한 것'),
+    page => page.choose(page.$('#intake-method'), 'quick'),
+    page => page.choose(page.rows()[0].tr.querySelector('.it-carrier'), 'KT'),
+  ];
+  for (const act of acts) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1) }), async page => {
+      await page.paste(TWO);
+      await page.click(page.go());
+      await act(page);
+      h1.go();
+      await page.settle();
+      assert.equal(page.posts('/intake').length, 0, `${act}`);
+      assert.match(page.status(), /누른 뒤에 바뀐 것이 있어서 아직 안 넣었어요/);
+    });
+  }
+  // 다른 화면에 가 있어도 이어서 넣고, 멈췄으면 거기서도 알려요
+  for (const see of [byName, () => ({ group: 'text:X' })]) {
+    const h1 = hold();
+    await withPage(server({ 'POST /intake/read': slowRead(h1, see) }), async page => {
+      await page.paste(TWO);
+      await page.click(page.go());
+      page.host.remove();
+      h1.go();
+      await page.settle();
+      assert.equal(page.posts('/intake').length, see === byName ? 1 : 0);
+      assert.match(page.text('.toast'), see === byName ? /확인 대기에 들어갔어요/ : /모델을 모르는 번호 1대가 있어서 아직 안 넣었어요/);
+    });
+  }
+});
+
+test('send: 비고처럼 적던 칸에서 Ctrl+Enter를 눌러도 커서가 큰 칸으로 와서, 다음에 붙인 것이 그 칸에 안 들어가요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    await page.click(page.button('더 적기'));
+    const note = page.$('#intake-note');
+    await page.write(note, '오전');
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual([page.posts('/intake')[0].body.note, page.active()], ['오전', page.box()]);
+    await page.paste(APPLE2);
+    assert.deepEqual(page.numbers(), [APPLE2]);
+  });
+});
+
+test('send: 서버가 안 받은 칸이 무엇인지 말해요. 거래처 · 매장 · 통신사면 목록을 다시 받아 그 칸으로 가요', async () => {
+  const gone = { supplier_id: { suppliers: LISTS.suppliers.slice(1) }, place_id: { places: LISTS.places.slice(1), default_place_id: null }, carrier: { carriers: LISTS.carriers.filter(c => c !== 'SKT') } };
+  for (const [field, id, name] of [['supplier_id', 'supplier', '거래처'], ['place_id', 'place', '매장'], ['carrier', 'carrier', '통신사']]) {
+    let more = {};
+    const no = field === 'carrier' ? refuse(400, 'bad_carrier', '통신사를 골라 주세요', { units: [{ brand: 'apple', number: APPLE1, verdict: 'new', message: '통신사를 골라 주세요' }] }) : refuse(400, 'bad_request', '보낸 내용이 맞지 않아요', { field });
+    await withPage(server({ see: byName, 'GET /intake/lists': () => ({ status: 200, data: { ...LISTS, ...more } }), 'POST /intake': () => { more = gone[field]; return no; } }), async page => {
+      await page.paste(TWO);
+      await page.click(page.go());
+      assert.match(page.text('#intake-result'), new RegExp(`안 들어갔어요. 이제 못 쓰는 ${name}예요|안 들어갔어요. 이제 못 쓰는 ${name}이에요`));
+      const el = page.$(`#intake-${id}`);
+      assert.deepEqual([page.active(), el.value], [el, ''], field);
+      assert.equal(page.calls.filter(c => c.path === '/intake/lists').length, 2);
+      await page.click(page.go());
+      assert.equal(page.posts('/intake').length, 1, '비어 있는데 또 보냈어요');
+    });
+  }
+  // 그 밖의 칸은 어느 번호의 무엇인지 말해요
+  for (const [field, text] of [['units[1].model_id', `${APPLE2}의 모델`], ['units[0].cost', `${APPLE1}의 입고가`], ['tracking_no', '운송장 번호'], ['units', ''], ['???', '']]) {
+    await withPage(server({ see: byName, 'POST /intake': () => refuse(400, 'bad_request', '보낸 내용이 맞지 않아요', { field }) }), async page => {
+      await page.paste(`${TWO}\nUIP17PR-256 실버 ${APPLE2} SKT`);
+      await page.click(page.go());
+      assert.ok(page.text('#intake-result').includes(`안 들어갔어요. 보낸 내용이 맞지 않아요${text ? `: ${text}` : ''}`), page.text('#intake-result'));
+      assert.deepEqual([page.numbers().length, page.active()], [2, page.box()]);
+    });
+  }
+});
+
+test('send: 큰 칸에 안 읽은 글이 있으면 먼저 읽고, 넣지 않아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    page.keys(`UIP17PR-256 실버 ${APPLE2} SKT`, 180);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    assert.equal(page.posts('/intake').length, 0, '눈으로 못 본 번호까지 넣었어요');
+    assert.match(page.status(), /남은 글을 먼저 읽었어요/);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.equal(page.posts('/intake')[0].body.units.length, 2);
+  });
+});
+
+test('send: 친 모델 이름을 찾는 동안에는 넣지 않고 알려요(그 뒤에 찍은 번호가 아직 목록에 없어요)', async () => {
+  const h1 = hold();
+  await withPage(server({ see: byName, 'GET /intake/models': async (b, p) => { await h1.wait; return finder(b, p); } }), async page => {
+    await page.paste(TWO);
+    page.typeIn('17 프로 256 오렌지');
+    page.scan(APPLE2);
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.status()], [0, '앞에 친 글을 읽고 있어요. 다 읽은 뒤에 다시 눌러 주세요']);
+    h1.go();
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.units.map(u => [u.number, u.model_id])), [[[APPLE1, M.silver.model_id], [APPLE2, M.orange.model_id]]]);
+  });
+});
+
+test('send: 다음부터도 고른 것은 rebind와 picked로, 새 모델은 그대로 가요', async () => {
+  const see = r => (r.brand === 'apple' ? { model: M.silver, how: 'text', group: 'text:A' } : { group: 'text:B' });
+  await withPage(server({ see, 'GET /intake/models': finder }), async page => {
+    await page.paste(TWO);
+    await page.paste('거래처: 가상거래처\n퀀텀9 블루 1234567 KT');
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    await page.click(page.$('.it-pick').querySelectorAll('.it-opt')[1]);
+    await page.click(page.button('다음부터도'));
+    await page.click(page.button('새 모델 만들기'));
+    const inputs = page.$('.it-new').querySelectorAll('input');
+    await page.write(inputs[0], '퀀텀9');
+    await page.write(inputs[3], '블루');
+    await page.click(page.button('이 모델로'));
+    await page.click(page.go());
+    const { body } = page.posts('/intake')[0];
+    assert.deepEqual(body.rebind, ['text:A']);
+    assert.deepEqual(body.units.map(u => [u.model_id, u.picked, u.new_model]), [[8, true, null], [null, true, { model_name: '퀀텀9', pet_name: null, capacity: null, colour: '블루', kind: '휴대폰' }]]);
+  });
+});
+
+test('send: 로그인이 끝났으면(401) 로그인 화면으로 가고, 안 넣은 목록은 잃지 않아요', async () => {
+  let ended = 0;
+  await withPage(server({ see: byName, 'POST /intake': () => refuse(401, 'unauthorized', '로그인이 끝났어요') }), async page => {
+    globalThis.window.addEventListener('gp-logout', () => { ended += 1; });
+    await page.paste(TWO);
+    await page.click(page.go());
+    assert.equal(ended, 1);
+    assert.deepEqual(page.rows().map(r => [r.number, r.locked]), [[APPLE1, false]]);
+  });
+});
+
+test('send: 다른 화면에 가 있는 동안 끝나도 결과가 남아 있어요', async () => {
+  const h1 = hold();
+  await withPage(server({ see: byName, 'POST /intake': async body => { await h1.wait; return { status: 200, data: okAnswer(body) }; } }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    page.body.replaceChildren(new FakeNode('div'));
+    h1.go();
+    await page.settle();
+    assert.match(page.body.textContent, /가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요/, '다른 화면에서 알려 주지 않았어요');
+    await page.open();
+    assert.deepEqual(page.numbers(), []);
+    assert.match(page.text('#intake-result'), /확인 대기에 들어갔어요/);
+    assert.ok(page.go().disabled);
+  });
+});
+
+// ───────── 비우기 ─────────
+
+test('remove: 여러 줄을 잇달아 빼도 하나씩 모두 되돌리고, 보는 중에 뺐던 줄은 서버에 다시 물어요', async () => {
+  const h1 = hold();
+  let n = 0;
+  const read = async body => { n += 1; if (n === 1) await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, byName(r))) } }; };
+  await withPage(server({ 'POST /intake/read': read }), async page => {
+    await page.paste(SHEET);
+    for (let i = 0; i < 3; i += 1) await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    assert.deepEqual([page.numbers(), page.status()], [[], '1234567을(를) 뺐어요']);
+    for (const left of [['1234567'], [APPLE2, '1234567'], [APPLE1, APPLE2, '1234567']]) {
+      await page.click(backs(page)[0]);
+      assert.deepEqual([page.numbers(), page.status()], [left, '되돌렸어요']);
+    }
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => r.wait), [false, false, false], '되돌린 줄이 늘 보는 중이에요');
+    assert.deepEqual(page.posts('/intake/read')[1].body.rows.map(r => r.number), [APPLE1, APPLE2, '1234567']);
+    // 되돌리는 단추가 없는 말이 뜬 뒤에는, 그 앞에 뺀 것까지 이어서 되돌리지 않아요
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    page.scan(APPLE3);
+    await page.settle();
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual([page.numbers(), backs(page).length], [[APPLE2, '1234567', APPLE3], 0]);
+  });
+});
+
+test('clear: [비우기]는 한 번에 비우고 되돌릴 수 있어요. 답을 기다리는 줄은 안 지워요', async () => {
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake': body => { n += 1; return n === 1 ? null : { status: 200, data: okAnswer(body) }; } }), async page => {
+    await page.paste(`총 9대\n${TWO}\n운송장 1234-5678-9012`);
+    await page.click(page.button('비우기'));
+    assert.deepEqual(page.numbers(), []);
+    assert.ok(page.$('#intake-bad').hidden);
+    assert.equal(page.$('#intake-tracking').value, '');
+    assert.equal(page.active(), page.box());
+    assert.equal(page.$('#intake-place').value, '1');
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.equal(page.$('#intake-tracking').value, '123456789012');
+    await page.click(page.go());
+    // 개통실은 답을 기다리는 동안에도 다음 것의 매장을 고를 수 있어요(보낸 줄은 제 매장을 들고 있어요). 비우면 다시 기본 매장이에요
+    await page.choose(page.$('#intake-place'), '2');
+    page.scan(APPLE2);
+    await page.settle();
+    assert.equal(page.$('#intake-place').value, '2');
+    await page.click(page.button('비우기'));
+    assert.deepEqual(page.numbers(), [APPLE1], '들어갔는지 모르는 줄을 지웠어요');
+    assert.equal(page.$('#intake-place').value, '1');
+    assert.match(page.status(), /답을 못 받은 1대는 남겼어요/);
+    // 비운 뒤에 다시 보내면 처음 그대로예요
+    await page.click(page.go());
+    assert.deepEqual(page.numbers(), []);
+    assert.equal(JSON.stringify(page.posts('/intake')[0].body), JSON.stringify(page.posts('/intake')[1].body));
+  });
+});
+
+// ───────── 사진 ─────────
+
+const PNG = name => ({ name, type: 'image/png' });
+const code = raw => ({ raw, format: 'CODE_128', bbox: [0, 0, 10, 10] });
+
+test('photo: 사진에서 읽은 번호가 목록에 들어가고, 읽는 동안과 다 읽은 뒤를 알려요', async () => {
+  const h1 = hold();
+  const asked = [];
+  await withPage(server({ see: byName, 'POST /intake/photo': body => { asked.push(body); return { status: 200, data: { rows: [{ brand: 'apple', number: APPLE1, raw: `S${APPLE1}`, format: 'CODE_128', gtin: EAN2, gtin_doubt: false, code: null, code_one_colour: false }, { brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: true, code: null, code_one_colour: false }], skipped: { imei: 2, other: 0 } } }; } }), async page => {
+    reader.read = async (files, { onProgress }) => { onProgress(0, files.length); await h1.wait; onProgress(1, files.length); return { photos: [[code(`S${APPLE1}`), code(EAN2)], [code('x'.repeat(201)), code('1234567')]], failed: [{ name: '흔들림.jpg', why: '20초를 넘어 그만뒀어요' }] }; };
+    const file = page.$('#intake-file');
+    Object.assign(file, { files: [PNG('a.png'), PNG('b.png'), PNG('흔들림.jpg')], value: 'a.png' });
+    page.fire(file, 'change', {});
+    assert.equal(file.value, '', '같은 사진을 다시 고를 수 없어요');
+    await page.settle();
+    assert.equal(page.status(), '사진 3장에서 바코드를 읽고 있어요');
+    assert.ok(page.button('사진 읽는 중 0/3'));
+    // 읽는 동안에도 찍을 수 있어요
+    page.scan(APPLE2);
+    await page.settle();
+    h1.go();
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE2, APPLE1, '1234567']);
+    assert.match(page.status(), /2대를 읽었어요/);
+    assert.ok(page.button('사진에서 읽기'));
+    assert.match(page.text('#intake-bad'), /흔들림.jpg: 20초를 넘어 그만뒀어요/);
+    assert.deepEqual(asked[0].photos.map(p => p.map(c => c.raw)), [[`S${APPLE1}`, EAN2], ['1234567']], '서버가 받지 않는 긴 글까지 보냈어요');
+  });
+});
+
+test('photo: 사진을 읽는 동안에는 넣지 않고 알려요. 그만 읽거나 비우면 늦게 온 사진의 번호는 안 들어와요', async () => {
+  const waits = [];
+  const rows = [{ brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows, skipped: { imei: 0, other: 0 } } }) }), async page => {
+    reader.read = async () => { const h1 = hold(); waits.push(h1.go); await h1.wait; return { photos: [[code('1234567')]], failed: [] }; };
+    await page.paste(TWO);
+    await page.paste('', page.box(), [PNG('a.png')]);
+    assert.ok(page.button('사진 그만 읽기'), '읽는 동안 바로 그만둘 수 없어요');
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    assert.match(page.status(), /사진을 읽고 있어요/);
+    await page.click(page.button('사진 그만 읽기'));
+    waits.shift()();
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    await page.paste('', page.box(), [PNG('a.png')]);
+    await page.click(page.button('비우기'));
+    waits.shift()();
+    await page.settle();
+    assert.deepEqual(page.numbers(), []);
+    // 그 뒤의 사진은 다시 읽혀요
+    await page.paste('', page.box(), [PNG('a.png')]);
+    waits.shift()();
+    await page.settle();
+    assert.deepEqual(page.numbers(), ['1234567']);
+    // 다른 화면에 가 있는 동안 다 읽어도 돌아오면 있어요. 사람이 바뀌면 버려요
+    await page.click(page.button('비우기'));
+    await page.paste('', page.box(), [PNG('a.png')]);
+    page.body.replaceChildren(new FakeNode('div'));
+    waits.shift()();
+    await page.settle();
+    await page.open();
+    assert.deepEqual(page.numbers(), ['1234567']);
+    await page.click(page.button('비우기'));
+    await page.paste('', page.box(), [PNG('a.png')]);
+    intakeClear();
+    page.session = STAFF;
+    await page.open();
+    waits.shift()();
+    await page.settle();
+    assert.deepEqual(page.numbers(), []);
+  });
+});
+
+test('photo: 그만 읽은 사진의 늦은 답은 안된 것도 안 쓰고 나머지도 더 안 읽어요. 그 뒤에 넣은 사진은 그대로 읽혀요', async () => {
+  const gates = [];
+  const later = async run => { const h1 = hold(); gates.push(h1.go); await h1.wait; return run(); };
+  const found = { photos: [[code('1234567')]], failed: [] };
+  const rows = [{ brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
+  for (const [how, read, ask] of [
+    ['다 읽음', () => later(() => found)],
+    ['못 읽은 사진', files => later(() => ({ photos: [], failed: files.map(f => ({ name: f.name, why: '20초를 넘어 그만뒀어요' })) }))],
+    ['못 읽는 PC', () => later(() => { throw new Error('이 PC에서는 사진을 못 읽어요'); })],
+    ['서버가 못 봄', async () => found, () => later(() => null)],
+  ]) {
+    let answer = ask;
+    const reads = [];
+    await withPage(server({ 'POST /intake/photo': () => (answer ? answer() : { status: 200, data: { rows, skipped: { imei: 0, other: 0 } } }) }), async page => {
+      reader.read = async files => { reads.push(files[0].name); return read(files); };
+      await page.paste('', page.box(), Array.from({ length: 21 }, (_, i) => PNG(`${i}.png`)));
+      await page.click(page.button('사진 그만 읽기'));
+      answer = null;
+      reader.read = async files => { reads.push(files[0].name); return later(() => found); };
+      await page.paste('', page.box(), [PNG('새것.png')]);
+      gates.shift()();
+      await page.settle();
+      assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden, page.status(), Boolean(page.button('사진 읽는 중 0/1'))], [[], true, '사진 1장에서 바코드를 읽고 있어요', true], how);
+      gates.shift()();
+      await page.settle();
+      assert.deepEqual([page.numbers(), reads, Boolean(page.button('사진에서 읽기')), page.$('#intake-bad').hidden], [['1234567'], ['0.png', '새것.png'], true, true], how);
+    });
+  }
+});
+
+test('photo: 번호를 아직 못 알아본 사진을 지워도 말하고 되돌릴 수 있어요', async () => {
+  await withPage(server({ 'POST /intake/photo': () => null }), async page => {
+    reader.read = async () => ({ photos: [[code('1234567')]], failed: [] });
+    await page.paste('', page.box(), [PNG('a.png')]);
+    assert.match(page.text('#intake-bad'), /사진 1장의 번호를 아직 못 알아봤어요/);
+    await page.click(page.button('지우기'));
+    assert.deepEqual([page.status(), page.$('#intake-bad').hidden], ['사진 1장을 지웠어요', true]);
+    await page.click(page.button('되돌리기'));
+    assert.match(page.text('#intake-bad'), /사진 1장의 번호를 아직 못 알아봤어요/);
+  });
+});
+
+test('photo: 사진에서 읽은 것도 되돌려요. 도중에 그만둔 것도요', async () => {
+  const waits = [];
+  const unit = number => ({ brand: 'samsung', number, raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false });
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake/photo': () => { n += 1; return { status: 200, data: { rows: [unit('1234567'), unit(`222222${n}`)], skipped: { imei: 0, other: 0 } } }; } }), async page => {
+    reader.read = async files => { const h1 = hold(); waits.push(h1.go); await h1.wait; return { photos: files.map(() => [code('1234567')]), failed: [{ name: '흔들림.jpg', why: '20초를 넘어 그만뒀어요' }] }; };
+    await page.paste(TWO);
+    await page.paste('', page.box(), Array.from({ length: 21 }, (_, i) => PNG(`${i}.png`)));
+    waits.shift()();
+    await page.settle();
+    // 읽는 사이에 뺀 것은 뺀 것대로 되돌려요
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    waits.shift()();
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [['1234567', '2222221', '2222222'], false]);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [[], true]);
+    await page.click(page.button(`하나 더 되돌리기(${APPLE1} 빼기)`));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    // 그만 읽어도 그때까지 넣은 것을 되돌릴 수 있어요
+    await page.paste('', page.box(), Array.from({ length: 21 }, (_, i) => PNG(`${i}.png`)));
+    waits.shift()();
+    await page.settle();
+    assert.equal(page.numbers().length, 3);
+    await page.click(page.button('사진 그만 읽기'));
+    assert.equal(page.status(), '사진은 그만 읽었어요');
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    // 번호를 못 읽은 사진의 말이 저절로 와도, 그사이 한 일의 [되돌리기]는 그대로예요
+    reader.read = async () => { const h1 = hold(); waits.push(h1.go); await h1.wait; return { photos: [[]], failed: [] }; };
+    waits.length = 0;
+    await page.paste('', page.box(), [PNG('a.png')]);
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    waits.shift()();
+    await page.settle();
+    assert.match(page.status(), /^바코드를 못 읽었어요.* · QW3RT5YU8P을\(를\) 뺐어요$/);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+  });
+});
+
+test('photo: 목록이 차서 못 넣은 것은 모두 몇 대인지 말하고, 앞의 것을 넣은 뒤에도 남아요', async () => {
+  const unit = number => ({ brand: 'samsung', number, raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false });
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake/photo': () => { n += 1; return { status: 200, data: { rows: [unit(`222222${n}`), unit(`333333${n}`)], skipped: { imei: 0, other: 0 } } }; } }), async page => {
+    reader.read = async files => ({ photos: files.map(() => [code('1234567')]), failed: [] });
+    await page.paste(Array.from({ length: 999 }, (_, i) => String(4000000 + i)).join('\n'));
+    // 21장이라 두 번에 나눠 물어요: 네 대 가운데 하나만 들어가요
+    await page.paste('', page.box(), Array.from({ length: 21 }, (_, i) => PNG(`${i}.png`)));
+    assert.equal(page.numbers().length, 1000);
+    assert.equal(page.status(), '1대를 읽었어요 · 사진의 3대는 안 들어갔어요');
+    const said = '한 번에 1000대까지라 사진의 3대는 안 들어갔어요. 이것을 넣은 다음에 다시 넣어 주세요';
+    assert.ok(page.text('#intake-bad').includes(said));
+    // 하나도 못 넣었을 때 바코드를 못 읽었다고 하지 않아요
+    await page.paste('', page.box(), [PNG('a.png')]);
+    assert.equal(page.status(), '사진의 2대는 안 들어갔어요');
+    await page.click(page.button('되돌리기'));
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.click(page.go());
+    assert.equal(page.status(), '1000대를 넣었어요. 사진의 3대는 안 들어갔어요');
+    assert.ok(page.text('#intake-bad').includes(said), '넣은 뒤에 말없이 없어졌어요');
+  });
+});
+
+test('photo: 끌어다 놓기와 그림 붙이기도 되고, 글이 같이 있으면 글이 먼저예요', async () => {
+  const got = [];
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows: [], skipped: { imei: 0, other: 0 } } }) }), async page => {
+    reader.read = async files => { got.push(files.map(f => f.name)); return { photos: files.map(() => []), failed: [] }; };
+    const over = page.fire(page.body, 'dragover', { dataTransfer: { types: ['Files'], files: [] } });
+    assert.ok(over.defaultPrevented, '놓으면 브라우저가 사진을 열어 화면이 사라져요');
+    const drop = page.fire(page.body, 'drop', { dataTransfer: { types: ['Files'], files: [PNG('c.png'), { name: '메모.txt', type: 'text/plain' }], getData: () => '' } });
+    assert.ok(drop.defaultPrevented);
+    await page.settle();
+    assert.equal(page.status(), '바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요');
+    assert.match(page.text('#intake-bad'), /메모.txt: 사진 파일이 아니에요/);
+    await page.paste('', page.box(), [PNG('d.png')]);
+    await page.paste(`UIP17PR-256 실버 ${APPLE1}`, page.box(), [PNG('e.png')]);
+    assert.deepEqual(got, [['c.png'], ['d.png']]);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    page.fire(page.body, 'drop', { dataTransfer: { types: ['text/plain'], files: [], getData: () => APPLE2 } });
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    page.fire(page.body, 'drop', { dataTransfer: { types: ['Files'], files: [{ name: '메모.txt', type: 'text/plain' }], getData: () => '' } });
+    await page.settle();
+    assert.equal(page.status(), '사진 파일만 넣을 수 있어요: 메모.txt');
+    // 다른 글 칸에 끌어다 놓는 글은 브라우저가 그 칸에 넣게 둬요. 사진이면 그 칸에 놓아도 읽어요
+    const note = page.$('#intake-note');
+    for (const type of ['dragover', 'drop']) assert.ok(!page.fire(note, type, { dataTransfer: { types: ['text/plain'], files: [], getData: () => APPLE3 } }).defaultPrevented, type);
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    for (const type of ['dragover', 'drop']) assert.ok(page.fire(note, type, { dataTransfer: { types: ['Files'], files: [PNG('f.png')], getData: () => '' } }).defaultPrevented, type);
+    await page.settle();
+    assert.deepEqual(got.at(-1), ['f.png']);
+  });
+});
+
+test('photo: 사진을 못 읽는 PC면 까닭을 말하고, 서버가 못 봤으면 다시 사진을 읽지 않고 다시 물어요', async () => {
+  let n = 0;
+  let reads = 0;
+  await withPage(server({ see: byName, 'POST /intake/photo': () => { n += 1; return n === 1 ? null : { status: 200, data: { rows: [{ brand: 'apple', number: APPLE1, raw: `S${APPLE1}`, format: 'CODE_128', gtin: null, gtin_doubt: false, code: null, code_one_colour: false }], skipped: { imei: 0, other: 0 } } }; } }), async page => {
+    reader.read = async () => { throw new Error('이 PC에서는 사진을 못 읽어요'); };
+    await page.paste('', page.box(), [PNG('a.png')]);
+    assert.match(page.status(), /이 PC에서는 사진을 못 읽어요/);
+    reader.read = async () => { reads += 1; return { photos: [[code(`S${APPLE1}`)]], failed: [] }; };
+    await page.paste('', page.box(), [PNG('a.png')]);
+    assert.match(page.status(), /사진은 읽었는데 번호를 못 알아봤어요/);
+    // 그사이 다른 것을 찍어도 사진의 바코드를 잃지 않아요
+    page.scan(APPLE2);
+    await page.settle();
+    assert.match(page.text('#intake-bad'), /사진 1장의 번호를 아직 못 알아봤어요/);
+    await page.click(page.button('다시'));
+    assert.deepEqual([page.numbers(), reads, n], [[APPLE2, APPLE1], 1, 2]);
+    assert.doesNotMatch(page.text('#intake-bad'), /못 알아봤어요/);
+  });
+});
+
+test('photo: 사진이 많으면 20장씩 읽고 묻고, 먼저 넣은 사진부터 차례대로 읽어요', async () => {
+  const asked = [];
+  const read = [];
+  const h1 = hold();
+  const drop = (page, names) => page.fire(page.body, 'drop', { dataTransfer: { types: ['Files'], files: names.map(PNG), getData: () => '' } });
+  await withPage(server({ 'POST /intake/photo': body => { asked.push(body.photos.length); return { status: 200, data: { rows: [], skipped: { imei: 0, other: 1 } } }; } }), async page => {
+    reader.read = async (files, { onProgress }) => { read.push([files[0].name, files.length]); if (read.length === 1) await h1.wait; onProgress(files.length, files.length); return { photos: files.map(() => [code('Q')]), failed: [] }; };
+    drop(page, Array.from({ length: 45 }, (_, i) => `첫${i}.png`));
+    drop(page, ['둘째.png']);
+    await page.settle();
+    assert.deepEqual(read, [['첫0.png', 20]]);
+    assert.ok(page.button('사진 읽는 중 0/46'));
+    h1.go();
+    await page.settle();
+    assert.deepEqual(read, [['첫0.png', 20], ['첫20.png', 20], ['첫40.png', 5], ['둘째.png', 1]]);
+    assert.deepEqual(asked, [20, 20, 5, 1]);
+    assert.equal(page.status(), '바코드는 읽었는데 폰 번호가 없어요. 일련번호(S/N) 바코드가 보이게 찍어 주세요');
+  });
+});
+
+// ───────── PW-6 놓치지 않기 ─────────
+
+const KEY = 'gp.pc.intake';
+/** 새로 고침 흉내: 화면 파일을 새로 불러와요(기억은 비고 저장소만 남아요). */
+let reloads = 0;
+const reloaded = () => import(`../view-intake.js?again=${reloads += 1}`);
+const stores = () => ({ session: storage(), local: storage() });
+
+test('keep: 다른 화면에 다녀와도 목록과 치던 글이 남고, 돌아오면 번호를 다시 봐요', async () => {
+  let inStock = true;
+  const see = r => (r.number === APPLE2 && inStock ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see }), async page => {
+    await page.paste(`${TWO}\n${APPLE2}`);
+    page.keys('치던 글', 180);
+    page.body.replaceChildren(new FakeNode('div'));
+    inStock = false;
+    await page.open();
+    assert.equal(page.box().value, '치던 글');
+    assert.equal(page.active(), page.box());
+    assert.deepEqual(page.rows().map(r => [r.number, r.off]), [[APPLE1, false], [APPLE2, false]], '그사이 풀린 번호가 계속 막혀 있어요');
+    assert.equal(page.$('#intake-supplier').value, '1');
+  });
+});
+
+test('keep: 새로 고쳐도 목록 · 고른 것 · 고정 · 적은 것이 그대로예요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName, 'GET /intake/models': finder }), async page => {
+    await page.paste(`총 5대\n${TWO}\n운송장 1234-5678-9012`);
+    await page.paste('퀀텀9 블루 1234567 KT');
+    await page.click(page.button('새 모델 만들기'));
+    const inputs = page.$('.it-new').querySelectorAll('input');
+    await page.write(inputs[0], '퀀텀9');
+    await page.write(inputs[3], '블루');
+    await page.click(page.button('이 모델로'));
+    await page.choose(page.$('#intake-method'), 'quick');
+  }, { stores: st });
+  await withPage(server({ see: byName }), async page => {
+    assert.deepEqual(page.rows().map(r => [r.number, r.model, r.carrier]), [[APPLE1, 'UIP17PR-256 (아이폰 17 프로 256G) · 실버', 'SKT'], ['1234567', '퀀텀9 · 블루', 'KT']]);
+    assert.equal(page.$('#intake-method').value, 'quick');
+    assert.equal(page.$('#intake-tracking').value, '123456789012');
+    assert.match(page.text('#intake-bad'), /글에는 5대라고/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[0].body.units[1].new_model.model_name, '퀀텀9');
+  }, { stores: st, view: await reloaded() });
+});
+
+test('keep: 보내는 중에 새로 고쳐도 같은 묶음 번호로 다시 보내서 두 번 들어가지 않아요', async () => {
+  const st = stores();
+  let sent;
+  await withPage(server({ see: byName, 'POST /intake': body => { sent = body; return new Promise(() => {}); } }), async page => {
+    await page.paste(TWO);
+    await page.paste(TWO2);
+    await page.click(page.go());
+  }, { stores: st });
+  await withPage(server({ see: byName }), async page => {
+    assert.deepEqual(page.rows().map(r => r.locked), [true, false], '아직 안 보낸 묶음은 풀려야 해요');
+    assert.match(page.text('#intake-result'), /답을 못 받았어요/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[0].body, sent);
+    assert.deepEqual(page.numbers(), ['1234567']);
+  }, { stores: st, view: await reloaded() });
+});
+
+test('keep: 새로 고친 뒤 거래처 목록을 못 받았으면 까닭을 말해요. 답을 못 받은 것은 그래도 다시 보낼 수 있어요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName, 'POST /intake': () => null }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    await page.paste(TWO2);
+  }, { stores: st });
+  let up = false;
+  await withPage(server({ see: byName, 'GET /intake/lists': () => (up ? { status: 200, data: LISTS } : null) }), async page => {
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.units.map(u => u.number)), [[APPLE1]]);
+    assert.deepEqual(page.numbers(), ['1234567']);
+    await page.click(page.go());
+    assert.equal(page.status(), '목록을 받은 뒤에 넣을 수 있어요. [다시 받기]를 눌러 주세요');
+    assert.equal(page.posts('/intake').length, 1);
+    up = true;
+    await page.click(page.button('다시 받기'));
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[1].body.supplier_id, 2, '목록을 못 받은 동안 거래처가 지워졌어요');
+    assert.deepEqual(page.numbers(), []);
+  }, { stores: st, view: await reloaded() });
+});
+
+test('lists: 겹쳐 받은 목록은 나중에 부른 것만 써요. 앞의 늦은 답이나 실패가 새 목록을 안 덮어요', async () => {
+  for (const late of [{ status: 200, data: { ...LISTS, suppliers: [{ supplier_id: 9, name: '옛거래처', default_carrier: null }] } }, null]) {
+    const h1 = hold();
+    let n = 0;
+    await withPage(server({ 'GET /intake/lists': async () => { n += 1; if (n > 1) return { status: 200, data: LISTS }; await h1.wait; return late; } }), async page => {
+      page.open();
+      await page.settle();
+      await page.open();
+      h1.go();
+      await page.settle();
+      assert.match(page.text('#intake-supplier'), /가상거래처/);
+      assert.doesNotMatch(page.body.textContent, /옛거래처|목록을 못 받았어요/);
+    }, { open: false });
+  }
+});
+
+test('keep: 목록을 받기 전에 붙이거나 찍은 것도 세고, 새로 고쳐도 이어 읽어요. 글 그대로는 안 적어 둬요', async () => {
+  const st = stores();
+  const view = await reloaded();
+  const down = { see: byName, 'GET /intake/lists': () => null };
+  await withPage(server(down), async page => {
+    await page.paste(`시험도매\n김가상 900101-1234567 UIP17PR-256 실버 ${APPLE1} SKT\n010-1234-5678\n서울시 가상구 시험로 12`);
+    await page.paste(`거래처\t일련번호\t입고가\t통신사\n시험도매\t${APPLE2}\t1,350,000\tKT`);
+    page.scan('1234567');
+    page.scan(EAN);
+    page.typeIn('17 프로 실버');
+    await page.settle();
+    assert.deepEqual(page.numbers(), []);
+    assert.match(view.intakeLeft(OFFICE), /안 넣은 폰이 3대 있어요/);
+    const kept = st.session.getItem(KEY);
+    for (const n of [APPLE1, APPLE2, '1234567', EAN]) assert.match(kept, new RegExp(n));
+    assert.doesNotMatch(kept, /900101|010-1234|서울시/);
+  }, { stores: st, view });
+  // 또 못 받아도 남아 있고, 받으면 붙인 차례대로 들어가요. 두 번 들어가지는 않아요
+  for (const [lists, want] of [[() => null, []], [() => ({ status: 200, data: LISTS }), [APPLE1, APPLE2, '1234567']], [() => ({ status: 200, data: LISTS }), [APPLE1, APPLE2, '1234567']]]) {
+    const again = await reloaded();
+    await withPage(server({ see: byName, 'GET /intake/lists': lists }), async page => {
+      assert.deepEqual(page.numbers(), want);
+      assert.match(again.intakeLeft(OFFICE), /안 넣은 폰이 3대 있어요/);
+      if (!want.length) { assert.equal(page.status(), '앞에 붙이거나 찍은 3대는 목록을 받은 뒤에 읽을게요'); return; }
+      const [first, sheet] = page.rows();
+      assert.deepEqual([first.model, first.carrier, sheet.carrier], ['UIP17PR-256 (아이폰 17 프로 256G) · 실버', 'SKT', 'KT']);
+      assert.match(sheet.note, /입고가 1,350,000원/);
+      // 이름표 없이 적힌 거래처는 목록이 있어야 알아봐서, 맞는지 봐 달라고 해요
+      assert.match(page.text('#intake-bad'), /앞에 붙인 글을 이어 읽었어요. 거래처가 맞는지 봐 주세요/);
+    }, { stores: st, view: again });
+  }
+  // 직원의 것에는 입고가를 안 적어 둬요. 뺐다는 말은 이어 읽을 때도 해요
+  const mine = stores();
+  await withPage(server(down), async page => {
+    await page.paste(`거래처\t일련번호\t입고가\n시험도매\t${APPLE2}\t1,350,000`);
+    assert.match(mine.session.getItem(KEY), new RegExp(APPLE2));
+    assert.doesNotMatch(mine.session.getItem(KEY), /1,?350,?000/);
+  }, { stores: mine, view: await reloaded(), session: STAFF });
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    assert.deepEqual([page.numbers(), page.status()], [[APPLE2], '1대를 읽었어요 · 입고가는 개통실이 넣어요. 빼고 읽었어요']);
+    assert.doesNotMatch(page.text('#intake-bad'), /거래처가 맞는지/, '거래처가 적힌 글인데 봐 달라고 해요');
+  }, { stores: mine, view: await reloaded(), session: STAFF });
+});
+
+test('keep: 목록을 적어 둘 수 없는 브라우저면 한 번 알려요. 로그인이 저절로 끝나도 같은 사람이면 이어서 하고, 로그아웃하면 없어져요', async () => {
+  // 꽉 찬 저장소에는 앞서 적은 것이 남아 있어요
+  const old = {};
+  const full = { getItem: k => old[k] ?? null, setItem(k, v) { if (v.includes(APPLE2)) throw new Error('꽉 참'); old[k] = v; }, removeItem(k) { delete old[k]; } };
+  const shut = { getItem() { throw new Error('막힘'); }, setItem() { throw new Error('막힘'); }, removeItem() { throw new Error('막힘'); } };
+  for (const session of [full, shut]) {
+    const view = await reloaded();
+    await withPage(server({ see: byName }), async page => {
+      const told = () => page.$$('.toast').filter(el => /목록을 적어 둘 수 없어요. 새로 고치거나 창을 닫으면 없어지니 먼저 넣어 주세요/.test(el.textContent)).length;
+      assert.equal(told(), 0, '넣을 것이 없는데 알렸어요');
+      await page.paste(TWO);
+      await page.paste(TWO2);
+      page.scan(APPLE2);
+      await page.settle();
+      const all = page.numbers();
+      assert.deepEqual([told(), all.length], [1, 3]);
+      view.intakeClear();
+      view.intakeForget(OFFICE);
+      await page.open();
+      assert.deepEqual(page.numbers(), all);
+      view.intakeClear();
+      assert.match(view.intakeForget(), /안 넣은 폰 3대가 지워졌어요/);
+      await page.open();
+      assert.deepEqual(page.numbers(), []);
+    }, { stores: { session, local: storage() }, view });
+  }
+});
+
+test('app: 다른 탭에서 로그아웃하면 지운 폰이 몇 대인지 로그인 화면이 말해요. 서버에 못 물었으면 지우지 않아요', async () => {
+  const st = stores();
+  const who = { now: OFFICE };
+  const h1 = hold();
+  await withApp(who, { 'POST /intake': async () => { await h1.wait; return null; } }, async page => {
+    await page.paste(TWO);
+    await page.other('down');
+    assert.match(st.session.getItem(KEY), new RegExp(APPLE1), '같은 사람인지 아직 모르는데 지웠어요');
+    who.now = OFFICE;
+    await page.click(page.button('다시 해 보기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    await page.other('down');
+    who.now = null;
+    await page.click(page.button('다시 해 보기'));
+    assert.match(page.note(), /\[입고하기\]에 안 넣은 폰 1대가 지워졌어요\. 다시 붙여 주세요\./);
+    assert.equal(st.session.getItem(KEY), null);
+    // 같은 사람이 다른 탭에서 다시 로그인한 것이면 그대로 이어서 해요
+    who.now = OFFICE;
+    await page.reload();
+    await page.paste(TWO);
+    await page.other(OFFICE);
+    assert.deepEqual([page.numbers(), page.toasts()], [[APPLE1], []]);
+    // 넣는 중이었으면 들어갔을 수 있어요
+    await page.click(page.go());
+    await page.other(null);
+    assert.match(page.note(), /안 넣은 폰 1대가 지워졌어요\. 다시 붙여 주세요\. 그 가운데 1대는 답을 못 받은 것이라, 벌써 들어갔으면 다시 붙일 때 알려 줘요/);
+    h1.go();
+  }, { stores: st });
+});
+
+test('app: 다른 사람이 로그인해서 앞 사람 목록을 지우면 그 자리에서 말하고, 앞 사람이 돌아왔을 때도 한 번 말해요', async () => {
+  const who = { now: OFFICE };
+  await withApp(who, { 'GET /intake/lists': () => ({ status: 200, data: who.now === STAFF ? STAFF_LISTS : LISTS }) }, async page => {
+    await page.paste(`${TWO}\n${APPLE2}`);
+    page.toasts();
+    await page.other(STAFF);
+    assert.deepEqual([page.numbers(), page.toasts()], [[], ['앞에 쓰던 사람이 [입고하기]에 안 넣은 폰 2대가 지워졌어요']]);
+    assert.equal(page.status(), '');
+    await page.other(OFFICE);
+    assert.deepEqual([page.status(), page.toasts()], ['[입고하기]에 안 넣은 폰 2대가 지워졌어요. 다시 붙여 주세요', []]);
+    await page.other(STAFF);
+    await page.other(OFFICE);
+    assert.deepEqual([page.status(), page.toasts()], ['', []]);
+    // [로그아웃]을 누른 것은 물어보고 지워서 또 말하지 않아요
+    await page.paste(TWO);
+    await page.click(page.button('로그아웃'));
+    who.now = null;
+    await page.click(page.button('예'));
+    assert.doesNotMatch(page.note(), /지워졌어요/);
+    who.now = OFFICE;
+    await page.reload();
+    assert.deepEqual([page.numbers(), page.status()], [[], '']);
+  });
+});
+
+test('app: 로그아웃을 서버에 못 알렸어도 지운 폰을 말하고, 안 넣은 폰이 있으면 새로 고침 · 창 닫기 전에 물어요', async () => {
+  const who = { now: OFFICE };
+  const h1 = hold();
+  await withApp(who, { 'POST /logout': () => null, 'POST /intake': async body => { await h1.wait; return { status: 200, data: okAnswer(body) }; } }, async page => {
+    const asks = () => { const ev = makeEvent('beforeunload'); window.dispatchEvent(ev); return ev.defaultPrevented; };
+    assert.equal(asks(), false, '빈 목록인데 물었어요');
+    await page.paste(TWO);
+    assert.equal(asks(), true, '안 넣은 폰이 있는데 안 물어요');
+    await page.click(page.go());
+    assert.equal(asks(), true, '넣는 중인데 안 물어요');
+    h1.go();
+    await page.settle();
+    assert.equal(asks(), false, '다 넣었는데 물어요');
+    // 다른 탭의 로그아웃이 서버에 안 닿았으면 이 탭이 다시 로그아웃해요
+    await page.paste(TWO2);
+    page.stores.local.setItem('gp.pc.logout_pending', '1');
+    await page.other(OFFICE);
+    assert.match(page.note(), /로그아웃을 서버에 알리지 못했어요.*안 넣은 폰 1대가 지워졌어요/);
+    assert.equal(asks(), false);
+  });
+});
+
+test('keep: 다른 사람이 로그인하면 앞 사람 목록은 안 보이고 지워져요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName }), async page => { await page.paste(COST_SHEET); }, { stores: st });
+  assert.match(st.session.getItem(KEY), new RegExp(APPLE1));
+  const view = await reloaded();
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    view.intakeForget(STAFF);
+    assert.equal(st.session.getItem(KEY), null, '앞 사람 목록(입고가까지)이 남아 있어요');
+    await page.open();
+    assert.deepEqual(page.numbers(), []);
+  }, { stores: st, view, session: STAFF, open: false });
+  // 화면 틀이 안 불러도(다른 길로 들어와도) 앞 사람 것은 쓰지 않아요
+  await withPage(server({ see: byName }), async page => { await page.paste(COST_SHEET); }, { stores: st, view: await reloaded() });
+  await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
+    assert.deepEqual(page.numbers(), []);
+    assert.doesNotMatch(st.session.getItem(KEY) || '', new RegExp(APPLE1));
+  }, { stores: st, view: await reloaded(), session: STAFF });
+});
+
+test('keep: 로그아웃하면 지우고, 같은 사람의 로그인이 저절로 끝난 것이면 남겨요', async () => {
+  const st = stores();
+  const view = await reloaded();
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    // 12시간이 지나 저절로 끝남: 기억만 비워요. 같은 사람이 다시 들어오면 있어요
+    view.intakeClear();
+    assert.equal(view.intakeForget(OFFICE), '');
+    await page.open();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    view.intakeClear();
+    assert.equal(view.intakeForget(), '[입고하기]에 안 넣은 폰 1대가 지워졌어요. 다시 붙여 주세요.', '자동 로그아웃 뒤 로그인 화면에서 말해요');
+    assert.equal(view.intakeForget(), '');
+    assert.equal(st.session.getItem(KEY), null);
+    await page.open();
+    assert.deepEqual(page.numbers(), []);
+  }, { stores: st, view });
+});
+
+test('keep: 사람이 바뀐 뒤 늦게 온 답은 다음 사람 화면에도 저장소에도 안 들어가요', async () => {
+  for (const [name, more, act] of [
+    ['목록', h1 => { let n = 0; return { 'GET /intake/lists': async () => { n += 1; if (n === 1) await h1.wait; return { status: 200, data: n === 1 ? { ...LISTS, places: [{ place_id: 9, name: '앞사람점' }] } : STAFF_LISTS }; } }; }, async page => { await page.paste(TWO); }],
+    ['보기', h1 => ({ 'POST /intake/read': async body => { await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, byName(r))) } }; } }), async page => { await page.paste(TWO); }],
+    ['넣기', h1 => ({ see: byName, 'POST /intake': async body => { await h1.wait; return { status: 200, data: okAnswer(body) }; } }), async page => { await page.paste(TWO); await page.click(page.go()); }],
+    ['넣기 안 됨', h1 => ({ see: byName, 'POST /intake': async () => { await h1.wait; return refuse(400, 'bad_request', '앞 사람 까닭'); } }), async page => { await page.paste(TWO); await page.click(page.go()); }],
+    ['모델 찾기', h1 => ({ 'GET /intake/models': async () => { await h1.wait; return { status: 200, data: { models: [M.silver] } }; } }), async page => { page.typeIn('17 프로 실버'); await page.settle(); }],
+  ]) {
+    const h1 = hold();
+    const st = stores();
+    const view = await reloaded();
+    let staff = false;
+    const base = more(h1);
+    const route = server({ ...base, lists: LISTS });
+    await withPage((m, p, b, c) => (staff && p === '/intake/lists' ? { status: 200, data: STAFF_LISTS } : route(m, p, b, c)), async page => {
+      page.open();
+      await page.settle();
+      await act(page);
+      view.intakeClear();
+      view.intakeForget(STAFF);
+      staff = true;
+      page.session = STAFF;
+      await page.open();
+      const before = [page.numbers(), page.status(), page.text('#intake-result'), page.text('#intake-pin')];
+      h1.go();
+      await page.settle();
+      assert.deepEqual([page.numbers(), page.status(), page.text('#intake-result'), page.text('#intake-pin')], before, name);
+      assert.deepEqual(before[0], [], name);
+      assert.match(page.text('.it-place'), /가상1호점/, name);
+      assert.doesNotMatch(st.session.getItem(KEY) || '', new RegExp(APPLE1), name);
+      assert.doesNotMatch(page.body.textContent, /앞 ?사람/, name);
+      // 다음 사람은 그대로 쓸 수 있어요
+      await page.paste(`UIP17PR-256 실버 ${APPLE3}`);
+      assert.deepEqual(page.numbers(), [APPLE3], name);
+    }, { stores: st, view, open: false });
+  }
+});
+
+test('keep: 앞 사람의 늦은 답이 다음 사람의 같은 자리 줄이나 사진에 붙지 않아요', async () => {
+  const rows = [{ brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
+  for (const bad of [null, () => null]) {
+    const waits = [];
+    const view = await reloaded();
+    // 앞 사람의 것 둘은 안된 답으로도 늦게 와 봐요
+    const answer = async data => { const h1 = hold(); const mine = waits.push(h1.go) <= 2; await h1.wait; return mine && bad ? bad() : { status: 200, data }; };
+    await withPage(server({
+      'POST /intake/read': body => answer({ rows: body.rows.map(r => seen(r, { model: r.number === APPLE1 ? M.orange : M.silver, how: 'name' })) }),
+      'POST /intake/photo': () => answer({ rows, skipped: { imei: 0, other: 0 } }),
+    }), async page => {
+      view.reader.read = async () => ({ photos: [[code('1234567')]], failed: [] });
+      await page.paste(`아이폰 17 ${APPLE1}`);
+      await page.paste('', page.box(), [PNG('a.png')]);
+      view.intakeClear();
+      view.intakeForget();
+      page.session = { ...OFFICE, name: '최가상' };
+      await page.open();
+      await page.paste(`아이폰 17 ${APPLE2}`);
+      const [read1, photo1, read2] = waits;
+      read1();
+      photo1();
+      await page.settle();
+      assert.deepEqual(page.rows().map(r => [r.number, r.wait]), [[APPLE2, true]], '앞 사람의 답이 다음 사람 줄에 붙었어요');
+      assert.ok(page.$('#intake-bad').hidden, '앞 사람의 사진이 다음 사람에게 보여요');
+      // 앞 사람의 것이 끝났다고 다음 사람의 것을 두 번 묻지 않아요
+      page.scan('1234567');
+      await page.settle();
+      assert.equal(page.posts('/intake/read').length, 2);
+      read2();
+      await page.settle();
+      assert.match(page.rows()[0].model, /실버/);
+    }, { view, stores: stores() });
+  }
+});
+
+test('keep: 앞 사람이 친 모델 이름을 늦게 찾아도, 다음 사람이 찍은 것은 다음 사람의 모델이 정해진 뒤에 읽어요', async () => {
+  const gates = [];
+  const view = await reloaded();
+  await withPage(server({ 'GET /intake/models': async (b, p) => { const h1 = hold(); gates.push(h1.go); await h1.wait; return finder(b, p); } }), async page => {
+    page.typeIn('17 프로 256 실버');
+    await page.settle();
+    view.intakeClear();
+    view.intakeForget();
+    page.session = { ...OFFICE, name: '최가상' };
+    await page.open();
+    page.typeIn('17 프로 256 오렌지');
+    page.scan(APPLE1);
+    await page.settle();
+    const [first, second] = gates;
+    first();
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.status()], [[], '모델을 찾고 있어요…'], '모델이 정해지기 전에 읽었어요');
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(page.numbers(), []);
+    second();
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => [r.number, /오렌지/.test(r.model)]), [[APPLE1, true], [APPLE2, true]]);
+  }, { view, stores: stores() });
+});
+
+test('keep: 저장소가 막힌 PC에서도 그대로 되고, 망가진 저장 글은 버려요', async () => {
+  const broken = { getItem() { throw new Error('막힘'); }, setItem() { throw new Error('막힘'); }, removeItem() { throw new Error('막힘'); } };
+  const view = await reloaded();
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    page.body.replaceChildren(new FakeNode('div'));
+    await page.open();
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    view.intakeForget();
+    await page.click(page.go());
+    assert.deepEqual(page.numbers(), []);
+  }, { stores: { session: broken, local: broken }, view });
+  const st = stores();
+  st.session.setItem(KEY, '{"v":1,"who":"office:김가상","list":{"v":1');
+  st.local.setItem('gp.pc.intake_last.office:김가상', '[');
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    assert.deepEqual(page.numbers(), [APPLE1]);
+  }, { stores: st, view: await reloaded() });
+});
+
+test('keep: 지난번 거래처 · 통신사 · 받은 방법은 이 PC의 이 사람만 이어 써요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO2);
+    await page.choose(page.$('#intake-method'), 'direct');
+    await page.click(page.go());
+  }, { stores: st });
+  await withPage(server({ see: byName }), async page => {
+    assert.deepEqual(['#intake-supplier', '#intake-carrier', '#intake-method'].map(id => page.$(id).value), ['2', 'KT', 'direct']);
+  }, { stores: st, view: await reloaded() });
+  await withPage(server({ see: byName }), async page => {
+    assert.deepEqual(['#intake-supplier', '#intake-carrier', '#intake-method'].map(id => page.$(id).value), ['', '', 'parcel']);
+  }, { stores: st, view: await reloaded(), session: { ...OFFICE, name: '최가상' } });
+});
+
+test('keep: 손님 줄을 잘못 붙여도 주민번호 · 전화는 서버로도 저장소로도 안 가요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName }), async page => {
+    await page.paste([
+      '거래처: 가상거래처', `김가상 900101-1234567 UIP17PR-256 실버 ${APPLE1} SKT`,
+      'S26 울트라 512 12345 010-1234-5678 900101-1234567 KT', '아이폰 17 QW3RT5YU 010-1234-5678',
+    ].join('\n'));
+    assert.deepEqual(page.numbers(), [APPLE1, '0012345']);
+    assert.match(page.text('#intake-bad'), /자릿수가 달라요/);
+    const kept = JSON.stringify(st.session.dump()) + JSON.stringify(st.local.dump());
+    assert.match(kept, new RegExp(APPLE1));
+    await page.click(page.go());
+    assert.equal(page.posts('/intake')[0].body.units.length, 2);
+    assert.doesNotMatch(kept + JSON.stringify(page.calls.map(c => [c.path, c.body])), /900101|1234-5678|QW3RT5YU 010/);
+  }, { stores: st });
+});
+
+test('keep: 사진 파일 이름에는 손님 이름이 있을 수 있어서 화면에만 보이고 저장소에는 안 적어요', async () => {
+  const st = stores();
+  await withPage(server(), async page => {
+    reader.read = async () => ({ photos: [], failed: [{ name: '김가상.jpg', why: '20초를 넘어 그만뒀어요' }, { name: '박가상.jpg', why: '20초를 넘어 그만뒀어요' }] });
+    page.fire(page.body, 'drop', { dataTransfer: { types: ['Files'], files: [PNG('김가상.jpg'), PNG('박가상.jpg'), { name: '최가상.pdf', type: 'application/pdf' }], getData: () => '' } });
+    await page.settle();
+    assert.match(page.text('#intake-bad'), /최가상\.pdf: 사진 파일이 아니에요.*김가상\.jpg: 20초를.*박가상\.jpg: 20초를/);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.doesNotMatch(JSON.stringify([st.session.dump(), st.local.dump()]), /가상\.(jpg|pdf)/);
+  }, { stores: st });
+  // 새로 고친 뒤에도 못 읽은 것이 있었다는 것은 남아요
+  await withPage(server(), async page => {
+    assert.deepEqual(page.numbers(), [APPLE1]);
+    assert.equal(page.$('#intake-bad').querySelectorAll('li').length, 3);
+    assert.match(page.text('#intake-bad'), /파일: 사진 파일이 아니에요.*파일: 20초를/);
+  }, { stores: st, view: await reloaded() });
+});
+
+test('keep: 로그아웃 전에 화면 틀이 물을 글과, 보내는 중인지를 알려 줘요', async () => {
+  const st = stores();
+  const h1 = hold();
+  const view = await reloaded();
+  let n = 0;
+  await withPage(server({ see: byName, 'POST /intake': async () => { n += 1; if (n === 1) { await h1.wait; return null; } return null; } }), async page => {
+    assert.deepEqual([view.intakeBusy(), view.intakeLeft(OFFICE)], [false, null]);
+    await page.paste(TWO);
+    assert.equal(view.intakeLeft(OFFICE), '[입고하기]에 아직 안 넣은 폰이 1대 있어요. 로그아웃하면 지워져요. 로그아웃할까요?');
+    await page.click(page.go());
+    assert.equal(view.intakeBusy(), true);
+    h1.go();
+    await page.settle();
+    assert.equal(view.intakeBusy(), false);
+    assert.equal(view.intakeLeft(OFFICE), '[입고하기]에 답을 못 받은 폰이 1대 있어요. 들어갔는지 모르니 [다시 보내기]를 먼저 눌러 보는 것이 좋아요. 그래도 로그아웃할까요?');
+  }, { stores: st, view });
+  // 읽는 중인 사진과, 읽었는데 서버가 아직 못 본 사진도 없어져요
+  const [h2, photos] = [hold(), await reloaded()];
+  await withPage(server({ 'POST /intake/photo': () => null }), async page => {
+    photos.reader.read = async files => { await h2.wait; return { photos: files.map(() => [code(APPLE1)]), failed: [] }; };
+    await page.paste('', page.box(), [PNG('a.png')]);
+    for (const when of ['읽는 중', '서버가 못 봄']) {
+      assert.equal(photos.intakeLeft(OFFICE), '[입고하기]에 아직 다 못 읽은 사진이 있어요. 로그아웃하면 지워져요. 로그아웃할까요?', when);
+      h2.go();
+      await page.settle();
+    }
+    await page.click(page.button('지우기', page.$('#intake-bad')));
+    assert.equal(photos.intakeLeft(OFFICE), null);
+  }, { view: photos });
+  // 새로 고친 뒤 [입고하기]를 아직 안 열었어도 물어요. 다른 사람 것은 묻지 않아요
+  const again = await reloaded();
+  await withPage(server(), async () => {
+    assert.match(again.intakeLeft(OFFICE), /답을 못 받은 폰이 1대/);
+    assert.equal(again.intakeLeft(STAFF), null);
+  }, { stores: st, view: again, open: false });
+});
+
+test('say: 못 넣는 번호라는 답이 늦게 와도, 그사이 한 말(IMEI · 다음 번호)을 지우지 않아요. 넣었다고 한 그 번호면 바꿔 말해요', async () => {
+  const see = r => ([APPLE2, '1234567'].includes(r.number) ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : {});
+  const why = `${APPLE2}은(는) 못 넣어요: 창동 재고에 이미 있어요`;
+  await withPage(server({ see }), async page => {
+    page.scan(APPLE2);
+    page.scan(IMEI);
+    assert.equal(page.status(), 'IMEI는 넣지 않아요');
+    await page.settle();
+    assert.equal(page.status(), `IMEI는 넣지 않아요 · ${why}`);
+    await page.click(page.button('비우기'));
+    page.scan(APPLE2);
+    page.scan(APPLE1);
+    await page.settle();
+    assert.equal(page.status(), `${APPLE1} 넣었어요 · 모두 2대 · ${why}`);
+    await page.click(page.button('비우기'));
+    // 두 대를 한꺼번에 물었어도, 마지막에 넣었다고 한 번호가 못 넣는 것이면 바꿔 말해요
+    page.scan(APPLE3);
+    page.scan(APPLE1);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.equal(page.status(), why);
+    // 앞 번호의 답을 뒤에 붙인 다음에도, 마지막 번호가 못 넣는 것이면 "넣었어요"는 남지 않아요
+    await page.click(page.button('비우기'));
+    page.scan(APPLE2);
+    page.scan('1234567');
+    await page.settle();
+    assert.equal(page.status(), '1234567은(는) 못 넣어요: 창동 재고에 이미 있어요');
+  });
+});
+
+test('head: 거래처를 직접 적으려다 이름을 비워 둔 번호는 정해져 있던 번호로 세지 않아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(TWO);
+    await page.choose(page.$('#intake-supplier'), 'new');
+    await page.click(page.button('앞으로 넣는 것만'));
+    await page.paste(`${APPLE2} SKT\n${APPLE3} SKT`);
+    assert.equal(page.$('#intake-supplier').value, 'mixed');
+    await page.choose(page.$('#intake-supplier'), '2');
+    assert.equal(page.status(), '비어 있던 2대만 시험도매(으)로 넣었어요. 정해져 있던 1대는 그대로예요');
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대 / 시험도매 2대');
+    await page.click(page.button('모두 바꾸기'));
+    assert.equal(page.$('#intake-supplier').value, '2');
+  });
+  // 모두 비어 있었으면 바뀐 번호가 없는 것이라 말하지 않아요
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`${APPLE2} SKT\n${APPLE3} SKT`);
+    await page.choose(page.$('#intake-supplier'), 'new');
+    const was = page.status();
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.status(), was);
+    assert.equal(page.button('앞으로 넣는 것만'), undefined);
+  });
+});
+
+test('cursor: 다시 그려서 커서가 있던 단추가 없어지거나 잠기거나 숨으면 큰 칸으로 와요. 화면 밖에 있던 커서는 안 옮겨요', async () => {
+  let down = true;
+  const gates = [];
+  const work = {
+    'POST /intake/read': async body => {
+      if (down) return refuse(500, 'internal', '안 돼요');
+      return { status: 200, data: { rows: body.rows.map(r => seen(r)) } };
+    },
+    'POST /intake': async body => { await new Promise(done => gates.push(done)); return { status: 200, data: okAnswer(body) }; },
+  };
+  await withPage(server(work), async page => {
+    const home = why => assert.equal(page.active(), page.box(), why);
+    await page.paste(`${APPLE1} SKT\n${APPLE2} SKT\n아이폰 17 QW3RT5YU\n아이폰 17 QW3RT5YV`);
+    assert.equal(page.$('#intake-bad').querySelector('h3').textContent, '못 읽은 줄 2개');
+    down = false;
+    await page.click(page.button('다시'));
+    home('[다시]를 누른 뒤에 커서가 없어졌어요');
+    // 지울 것이 더 있으면 다음 [지우기]에, 다 지웠으면 큰 칸에 있어요
+    await page.click(page.button('지우기', page.$('#intake-bad')));
+    assert.equal(page.active(), page.button('지우기', page.$('#intake-bad')));
+    await page.click(page.button('지우기', page.$('#intake-bad')));
+    home('[지우기]로 다 지운 뒤에 커서가 없어졌어요');
+    // 단추에 커서를 둔 채 넣어도, 답을 기다리는 동안 바로 이어서 칠 수 있어요
+    await page.choose(page.$('#intake-supplier'), '1');
+    page.rows()[0].tr.querySelector('.it-del').focus();
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.equal(gates.length, 1);
+    home('줄이 잠긴 뒤에 커서가 없어졌어요');
+    // 위의 메뉴에 커서가 있으면 답이 와도 그대로예요
+    const menu = new FakeNode('button');
+    page.body.append(menu);
+    page.scan(APPLE3);
+    menu.focus();
+    await page.settle();
+    assert.equal(page.active(), menu, '늦게 온 답이 화면 밖의 커서를 가져가요');
+    gates.shift()();
+    await page.settle();
+  });
+  await withPage(server({ lists: STAFF_LISTS }), async page => {
+    await page.click(page.button('매장이 달라요'));
+    assert.equal(page.active(), page.$('#intake-place'));
+    await page.choose(page.$('#intake-place'), 'today');
+    assert.equal(page.active(), page.box(), '매장 칸이 숨은 뒤에 커서가 없어졌어요');
+  }, { session: STAFF });
+});
+
+test('hand: 다른 화면에서 붙이거나 찍은 글을 넘겨받아요. 화면을 열기 전이든 열린 뒤든 한 번만 들어가요', async () => {
+  const view = await reloaded();
+  await withPage(server({ see: byName }), async page => {
+    view.intakeHand(TWO);
+    view.intakeHand(APPLE2, 'scan');
+    await page.open();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2]);
+    assert.deepEqual(page.posts('/intake/read').flatMap(c => c.body.rows.map(r => r.number)), [APPLE1, APPLE2]);
+    view.intakeHand(APPLE3, 'scan');
+    await page.settle();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3]);
+    await page.open();
+    assert.deepEqual(page.numbers(), [APPLE1, APPLE2, APPLE3]);
+    // 로그아웃하면 넘겨받은 글도 다음 사람에게 안 가요
+    page.body.replaceChildren(new FakeNode('div'));
+    view.intakeHand('1234567', 'scan');
+    view.intakeClear();
+    view.intakeForget();
+    page.session = STAFF;
+    await page.open();
+    assert.deepEqual(page.numbers(), []);
+  }, { view, stores: stores(), open: false });
+});
+
+test('hand: 다른 화면에서 붙인 그림도 넘겨받아 사진 읽기로 가요', async () => {
+  const [got, view] = [[], await reloaded()];
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows: [{ brand: 'apple', number: APPLE1, raw: `S${APPLE1}`, format: 'CODE_128', gtin: null, gtin_doubt: false, code: null, code_one_colour: false }], skipped: { imei: 0, other: 0 } } }) }), async page => {
+    view.reader.read = async files => { got.push(files.map(f => f.name)); return { photos: files.map(() => [code(`S${APPLE1}`)]), failed: [] }; };
+    // 브라우저의 파일 목록(FileList)은 배열이 아니고, 붙이기가 끝나면 비어요
+    const files = { 0: PNG('image.png'), length: 1, * [Symbol.iterator]() { for (let i = 0; i < this.length; i += 1) yield this[i]; } };
+    view.intakeHand(files, 'photo');
+    files.length = 0;
+    view.intakeHand(APPLE2, 'scan');
+    assert.deepEqual(got, []);
+    await page.open();
+    assert.deepEqual([got, page.numbers().sort()], [[['image.png']], [APPLE1, APPLE2].sort()]);
+    view.intakeHand([PNG('둘.png')], 'photo');
+    await page.settle();
+    assert.equal(got.length, 2);
+  }, { view, open: false });
+});
+
+test('wiring: 화면 틀이 로그아웃 · 사람 바뀜 때 [입고하기]를 비우고, 로그아웃 전에 물어요', () => {
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to));
+  assert.ok(part('function wipeScreen()', 'function showLogin(').includes('intakeClear();'));
+  const out = part('async function logout(', 'function drawFrame(');
+  assert.ok(out.indexOf('wipeScreen()') < out.indexOf('intakeForget('), '로그아웃해도 목록이 남아요');
+  const ask = part('const onLogout = async () => {', "const out = h('button'");
+  assert.ok(ask.indexOf('intakeBusy()') > 0 && ask.indexOf('intakeBusy()') < ask.indexOf('f0.leave'));
+  assert.match(ask, /const left = intakeLeft\(session\);\s*if \(left && !\(await askYes\(left\)\)\) return;\s*if \(frame !== f0 \|\| intakeBusy\(\)\) return;/);
+});

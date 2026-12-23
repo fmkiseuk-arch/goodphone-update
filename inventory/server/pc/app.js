@@ -15,6 +15,7 @@ import { closeSlipDetails } from './view-slips.js';
 import { printLayerClear, setServerNow } from './forms-print.js';
 import { priceDraftClear, priceDirty } from './view-price.js';
 import { cartClear, consultClear } from './view-consult.js';
+import { intakeBusy, intakeClear, intakeForget, intakeLeft } from './view-intake.js';
 
 const REFRESH_MS = 30_000;
 /** 30초 새로 고침이 세션 답을 기다리는 시간: 줄이 멈춰도 다음 새로 고침 전에 '서버에 닿지 않아요'를 보여요(점검 PCADMIN-2). */
@@ -33,6 +34,7 @@ const LOGOUT_FAILED = '로그아웃을 서버에 알리지 못했어요. 인터�
 const IDLE_OUT = '오래 손대지 않아 자동으로 로그아웃됐어요. 적던 접수가 있었다면 지워졌어요. 다시 로그인해 주세요.';
 // 접수를 보내는 중에 [로그아웃]을 누르면 띄우는 글(2차 점검 MSEAMPC-1).
 const LOGOUT_BUSY = '접수를 보내는 중이에요. 답을 받은 뒤 로그아웃해 주세요';
+const INTAKE_BUSY = '[입고하기]에서 넣는 중이에요. 답을 받은 뒤 로그아웃해 주세요';
 // 30초마다 (조용할 때) 새로 그리는 탭: 목록 셋과 [오늘].
 const LIST_TABS = new Set(['pending', 'confirmed', 'rejected', 'today']);
 const root = document.getElementById('app');
@@ -50,6 +52,11 @@ let pageVer = null;
 // endsAt은 로그인이 끝나는 때를 이 브라우저 시계로 바꾼 값이에요(모르면 null, logic.js endsAtLocal).
 // links는 메뉴 링크들, badges는 숫자 표시 열쇠('pending'·'cost'·'checks'·'devices') → 그 span. gen은 그리기마다 커요.
 let frame = null;
+// 묻지 않고 지운 입고 목록의 말. 다음 로그인 화면에 한 번 붙여요.
+let lost = '';
+// 다른 탭에서 로그인 · 로그아웃을 해서 세션을 다시 보는 중이에요. 로그아웃이었으면 이 탭의 입고 목록도 지워요. 저절로 끝난 로그인이면 같은
+// 사람이 돌아와 이어서 하게, 서버에 못 물었으면 물을 때까지 남겨요.
+let away = false;
 
 function stopFrame() {
   if (frame && frame.timer !== null) clearInterval(frame.timer);
@@ -81,8 +88,8 @@ function announceAuth() {
 
 /**
  * 앞 사람 화면을 모두 비워요: 틀 · 판매 접수 칸의 손님 값(모듈 값, 약속 6-2) · 접수 상세 창 · 적던 단가표 설정 · 담은 견적
- * (앞 사람 견적이 다음 사람의 [한 번에 복사]에 섞이지 않게, 2차 점검 FLOWS-5) · 지금 상담(고른 단말 · 금액) · 본문.
- * 최근 견적은 이 브라우저에 남겨요(설계).
+ * (앞 사람 견적이 다음 사람의 [한 번에 복사]에 섞이지 않게, 2차 점검 FLOWS-5) · 지금 상담(고른 단말 · 금액) · [입고하기]의 목록 · 본문.
+ * 최근 견적은 이 브라우저에 남겨요(설계). 저장소에 적어 둔 입고 목록은 로그아웃할 때와 다른 사람이 들어올 때 지우고 말해요(intakeForget).
  */
 function wipeScreen() {
   stopFrame();
@@ -105,11 +112,16 @@ function wipeScreen() {
   priceDraftClear();
   cartClear();
   consultClear();
+  intakeClear();
   clear(root);
 }
 
 function showLogin(note = '') {
   wipeScreen();
+  if (away) lost ||= intakeForget();
+  const said = [note, lost].filter(Boolean).join(' ');
+  lost = '';
+  away = false;
   // 로그인 화면에서 막 로그인했으면 지금을 마지막으로 손댄 때로 적어요(예전 때가 남아 바로 로그아웃되지 않게).
   // 서버에도 바로 알려요: 서버는 한 번이라도 알린 세션의 손 놓은 시간만 세요(AUTH-1).
   renderLogin(root, () => {
@@ -118,7 +130,7 @@ function showLogin(note = '') {
     markActive(true);
     pingActive(true);
     start();
-  }, note);
+  }, said);
 }
 
 // 브라우저 기억이 막힌 PC에서는 이 탭 안에서만 세요.
@@ -259,6 +271,7 @@ async function start(unsure = false) {
 async function logout(note = '', wasUnsure = false) {
   const unsure = wasUnsure || slipUnsure();
   wipeScreen();
+  lost = intakeForget();
   root.append(h('p', { class: 'sub' }, '로그아웃하는 중이에요…'));
   let done = false;
   // 답을 기다리는 동안(8초까지) 창을 닫아도 다음에 열 때 로그아웃을 다시 하게 먼저 적어 둬요(점검 PCADMIN-6).
@@ -275,6 +288,9 @@ async function logout(note = '', wasUnsure = false) {
 }
 
 function drawFrame(session) {
+  away = false;
+  const gone = intakeForget(session);
+  if (gone) toast(gone);
   clear(root);
   const staff = session.role === 'staff';
   const notices = h('div', { class: 'notices' });
@@ -305,11 +321,20 @@ function drawFrame(session) {
       toast(LOGOUT_BUSY);
       return;
     }
+    if (intakeBusy()) {
+      toast(INTAKE_BUSY);
+      return;
+    }
     const f0 = frame;
     const rows = f0 && f0.leave ? f0.leave() : 0;
     if (rows > 0 && !(await askYes(leaveAsk(false, rows)))) return;
     if (frame !== f0) return;
+    const left = intakeLeft(session);
+    if (left && !(await askYes(left))) return;
+    if (frame !== f0 || intakeBusy()) return;
     if (!(await slipLogoutOk(priceDirty())) || slipBusy()) return;
+    // 안 넣은 폰의 목록은 물어보고 지우는 것이라, 로그인 화면에서 또 말하지 않아요
+    intakeForget(null, true);
     logout();
   };
   const out = h('button', { type: 'button', class: 'logout', on: { click: onLogout } }, '로그아웃');
@@ -557,9 +582,10 @@ async function tick() {
 window.addEventListener('hashchange', () => route());
 // 적던 접수가 있을 때 새로 고침(F5) · 창 닫기를 하면 브라우저가 '나갈까요?'를 물어요(전체 점검 UX-12). 손님 값은 어디에도
 // 적어 두지 않아요: 묻기만 해요. 로그아웃은 화면을 먼저 비우니 묻지 않아요. 화면이 맡긴 '저장 안 한 줄'(ctx.setLeave)이 있을
-// 때도 물어요(설치 전 점검 PCADMIN-4).
+// 때도 물어요(설치 전 점검 PCADMIN-4). 안 넣은 폰의 목록도 창을 닫으면 없어져서 물어요(새로 고침이면 남지만, 브라우저는 둘을 안
+// 가려 줘요).
 window.addEventListener('beforeunload', e => {
-  if (!frame || !(slipDirty() || (frame.leave && frame.leave() > 0))) return;
+  if (!frame || !(slipDirty() || (frame.leave && frame.leave() > 0) || intakeLeft(frame.session))) return;
   e.preventDefault();
   // 예전 브라우저는 이 값이 있어야 물어요.
   e.returnValue = true;
@@ -580,6 +606,7 @@ window.addEventListener('gp-logout', () => {
 window.addEventListener('storage', e => {
   if (e.key === AUTH_KEY && frame) {
     const unsure = slipUnsure() || slipBusy();
+    away = true;
     wipeScreen();
     start(unsure);
   }

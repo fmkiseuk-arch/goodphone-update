@@ -181,6 +181,7 @@ const MENU_OFFICE = [
   {
     group: '입고',
     items: [
+      { id: 'intake', label: '입고하기' },
       { id: 'pending', label: '확인 대기', badge: 'pending' },
       { id: 'confirmed', label: '최근 확인' },
       { id: 'rejected', label: '최근 반려' },
@@ -212,10 +213,10 @@ const MENU_ADMIN_MORE = [
   { id: 'settings', label: '설정', badge: 'devices' },
 ];
 
-/** 역할마다 왼쪽 메뉴: 직원은 [상담]·[내 접수](판매 ② 설계 5-4), 개통실은 묶음 다섯([판매]에 [접수]), 관리자는 [관리]에 셋 더.
+/** 역할마다 왼쪽 메뉴: 직원은 [상담]·[입고하기]·[내 접수](판매 ② 설계 5-4), 개통실은 묶음 다섯([판매]에 [접수]), 관리자는 [관리]에 셋 더.
  *  늘 새 사본이에요. */
 export function menuFor(role) {
-  if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'myslips', label: '내 접수' }] }];
+  if (role === 'staff') return [{ group: null, items: [{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }] }];
   const menu = MENU_OFFICE.map(g => ({ group: g.group, items: g.items.map(i => ({ ...i })) }));
   if (role === 'admin') menu[menu.length - 1].items.push(...MENU_ADMIN_MORE.map(i => ({ ...i })));
   return menu;

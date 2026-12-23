@@ -1,4 +1,5 @@
 // 탭마다 그리는 함수: async (root, ctx) => void. null이면 화면 틀이 '준비 중이에요'를 보여 줘요.
+import { renderIntake } from './view-intake.js';
 import { renderList } from './view-list.js';
 import { renderBatch } from './view-batch.js';
 import { renderCost } from './view-cost.js';
@@ -21,6 +22,7 @@ export const VIEWS = {
   stock: renderStock,
   moves: renderMoves,
   stocktakes: renderStocktakes,
+  intake: renderIntake,
   pending: renderList,
   confirmed: renderList,
   rejected: renderList,

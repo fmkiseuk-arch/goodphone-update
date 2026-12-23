@@ -1,0 +1,1368 @@
+// [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
+// 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
+import { LINE_MAX, pair, readStock, scan, tidy } from './paste-read.js';
+import { fmtWon } from './logic.js';
+
+/** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
+export const MAX_UNITS = LINE_MAX;
+/** 목록에 둘 수 있는 대수. */
+export const LIST_MAX = 1000;
+const NAME_MAX = 120;
+const TEXT_MAX = 200;
+const SUPPLIER_MAX = 60;
+const TRACKING_MAX = 40;
+const OUT = new Set(['blocked', 'blocked_other_model', 'invalid']);
+/** 못 넣는 까닭(서버의 where.state)마다 아래 줄에서 할 말. 모르는 것은 재고로 봐요. */
+const OUT_TEXT = { stock: '이미 재고에 있어요', pending: '이미 확인 대기에 있어요', transit: '매장 사이를 옮기는 중이에요', customer_out: '고객분출이에요', invalid: '번호 규칙에 안 맞아요' };
+const stateOf = a => (a.where && Object.hasOwn(OUT_TEXT, a.where.state || '') ? a.where.state : null);
+
+const squeeze = s => String(s ?? '').toUpperCase().replace(/[^A-Z0-9\uAC00-\uD7A3+]/g, '');
+/** 서버가 받는 글: 보이지 않는 글자는 빈칸으로, 길이는 max까지. */
+const clean = (s, max) => String(s ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max).trim();
+// 손님 줄을 잘못 붙였을 때 주민번호 · 전화가 모델 글이나 비고로 서버와 저장소에 가지 않게 빼요.
+const PRIVATE = /(?<!\d)(?:\d{6}\s?-?\s?[1-8]\d{6}|01[016789][-. ]?\d{3,4}[-. ]?\d{4})(?!\d)/g;
+const plain = (s, max) => clean(String(s ?? '').replace(PRIVATE, ' ').replace(/ {2,}/g, ' '), max);
+/** 모델 이름일 리 없는 글: 긴 숫자나 끊어 적은 전화 · 주민번호 · 계좌가 들었어요. 손님 글일 수 있어서 모델 찾기로 보내지 않아요. */
+export const personal = text => /\d{5}|\d{4}[-. ]\d{4}|\d{2,4}[-.]\d{2,4}[-.]\d{2}|\b0\d{1,2}[-. ]\d{3}/.test(text);
+const uniq = list => [...new Set(list)];
+
+export function newList() {
+  return {
+    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], fresh: [], was: null,
+    head: { supplier: null, supplierSure: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
+  };
+}
+
+const byId = (list, id) => list.rows.find(r => r.id === id) || null;
+const groupOf = row => (row.seen && row.seen.group) || null;
+/** 서버가 받지 않을 번호가 아니면 true(보는 중 · 못 찾아본 번호도 넣을 수 있어요). */
+export const canSend = row => !(row.seen && OUT.has(row.seen.verdict));
+
+// ───────── 거래처 · 통신사 · 매장 ─────────
+
+function supplierIn(env, text) {
+  const key = squeeze(text);
+  if (!key) return null;
+  const s = (env.suppliers || []).find(x => squeeze(x.name) === key);
+  return s ? { id: s.supplier_id } : { name: clean(text, SUPPLIER_MAX) };
+}
+
+function carrierIn(env, text) {
+  const key = squeeze(text);
+  return (key && (env.carriers || []).find(c => squeeze(c) === key || squeeze(c).replace('+', '') === key.replace('+', ''))) || '';
+}
+
+function placeIn(env, text) {
+  const key = squeeze(text);
+  const p = key && (env.places || []).find(x => squeeze(x.name) === key);
+  return p ? p.place_id : null;
+}
+
+const supplierName = (env, s) => (s ? s.name || ((env.suppliers || []).find(x => x.supplier_id === s.id) || {}).name || '' : '');
+const placeName = (env, id) => ((env.places || []).find(x => x.place_id === id) || {}).name
+  || (env.work && env.work.place_id === id ? env.work.place_name : '') || '';
+
+export const supplierOf = (list, row) => row.supplier || list.head.supplier;
+
+/** 통신사: 줄에 적힌 것 → 고른 것 → 거래처의 기본 → 지난번 것. 없으면 ''. */
+export function carrierOfRow(list, row, env) {
+  if (row.carrier || list.head.carrier) return row.carrier || list.head.carrier;
+  const s = supplierOf(list, row);
+  const own = s && s.id && (env.suppliers || []).find(x => x.supplier_id === s.id);
+  return carrierIn(env, own && own.default_carrier) || carrierIn(env, row.guess);
+}
+
+/** 매장: 직원은 고른 매장이 없으면 오늘 근무 매장이에요(글의 매장은 쓰지 않아요). */
+export function placeOf(list, row, env) {
+  if (env.role === 'staff') return list.head.place ?? ((env.work && env.work.place_id) ?? null);
+  return row.place ?? list.head.place;
+}
+
+const VALUE = {
+  supplier: supplierOf,
+  carrier: carrierOfRow,
+  place: placeOf,
+};
+// 아직 비어 있는지: 하나라도 비면 넣을 수 없어요.
+const EMPTY = {
+  supplier: (list, row, env) => !supplierName(env, supplierOf(list, row)).trim(),
+  carrier: (list, row, env) => !carrierOfRow(list, row, env),
+  place: (list, row, env) => placeOf(list, row, env) === null,
+};
+// 지난번 통신사. 줄마다 들고 있어서, 앞서 보낸 묶음이 들어가 지난번 것이 바뀌어도 보고 있던 줄은 그대로예요.
+const guessOf = env => (env.last && env.last.carrier) || null;
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** 정해진 거래처 · 매장인지. 직접 적기를 고르고 이름을 비워 둔 것은 아직 안 정한 것이에요. */
+const decided = v => v !== null && (v.name === undefined || v.name.trim() !== '');
+const loose = list => list.rows.filter(r => !r.send);
+const live = list => loose(list).filter(canSend);
+
+/** 처음 값: 지난번 거래처 · 받은 방법, 기본 매장. 정해 둔 것은 바꾸지 않고, 서버 목록에서 없어진 것은 비워요. */
+export function defaults(list, env) {
+  const { head } = list;
+  const last = env.last || {};
+  const known = id => (env.suppliers || []).some(s => s.supplier_id === id);
+  const open = id => (env.places || []).some(p => p.place_id === id);
+  for (const x of [head, ...loose(list)]) if (x.carrier !== 'unknown') x.carrier = carrierIn(env, x.carrier);
+  if (head.supplier && head.supplier.id && !known(head.supplier.id)) Object.assign(head, { supplier: null, supplierSure: false });
+  if (!head.supplier && known(last.supplier_id)) head.supplier = { id: last.supplier_id };
+  const ways = env.receive_methods || [];
+  if (!ways.includes(head.method)) head.method = [last.method, 'parcel'].find(m => ways.includes(m)) || ways[0] || '';
+  if (head.place !== null && !open(head.place)) Object.assign(head, { place: null, placeSure: false });
+  if (head.place === null && env.role !== 'staff' && open(env.default_place_id)) head.place = env.default_place_id;
+  for (const row of loose(list)) {
+    if (row.supplier && row.supplier.id && !known(row.supplier.id)) row.supplier = null;
+    if (row.place !== null && !open(row.place)) row.place = null;
+  }
+}
+
+/**
+ * 위 줄에서 손으로 고른 값(supplier · carrier · place)을 목록에 써요. 비어 있던 줄이 있으면 그것을 채우려고 고른 것이라 값이 보이던
+ * 줄은 그대로 두고, 없으면 모두 바꿔요. filled: 채운 대수(모두 바꿨으면 0). had: 다른 값이 보이던 줄들 [번호, 앞 값](되돌릴 때 putBack).
+ * 지난번 것 · 거래처의 기본으로 보이던 것도 세요: 사람은 보이는 대로 믿고 찍어요. carriers: 거래처를 따라 바뀐 통신사들(비게 됐으면 '').
+ */
+export function setHead(list, field, value, env) {
+  const rows = loose(list);
+  // 직원의 매장은 위 줄 하나뿐이라 줄마다 남겨 둘 수 없어요
+  const own = field === 'place' && env.role === 'staff' ? [] : rows.filter(r => !EMPTY[field](list, r, env));
+  const had = own.map(r => [r.id, VALUE[field](list, r, env)]).filter(([, v]) => !same(v, value));
+  const filled = had.length ? live(list).filter(r => EMPTY[field](list, r, env)).length : 0;
+  const before = rows.map(r => carrierOfRow(list, r, env));
+  if (filled) putBack(list, field, had);
+  list.head[field] = value;
+  if (field !== 'carrier') list.head[`${field}Sure`] = decided(value);
+  if (!filled) for (const row of rows) row[field] = field === 'carrier' ? '' : null;
+  const after = rows.map(r => carrierOfRow(list, r, env));
+  return { had, filled, carriers: field === 'carrier' ? [] : uniq(after.filter((c, i) => before[i] && before[i] !== c)) };
+}
+
+/** 위 칸 하나와 줄들의 지금 값. 여러 번 고쳐 골라도 처음에서 한 번 고른 것이 되게, setHead를 다시 부르기 전에 headBack으로 돌려요. */
+export const headNow = (list, field) => ({ value: list.head[field], rows: list.rows.map(r => [r.id, r[field]]) });
+export function headBack(list, field, was) {
+  list.head[field] = was.value;
+  putBack(list, field, was.rows);
+}
+
+export function putBack(list, field, had) {
+  for (const [id, value] of had) {
+    const row = byId(list, id);
+    if (row && !row.send) row[field] = value;
+  }
+}
+
+const keyOf = u => `${u.brand}:${u.number}`;
+
+/**
+ * 글에서 찾은 거래처 · 매장이 하나면 뒤에 넣을 번호도 그것이에요. 앞의 줄은 위 칸을 보고 넣은 것이라 그 값을 지켜요. 이 글에 든 번호(told)만은,
+ * 지난번 것이나 기본으로 보이던 것이면 글을 따라요.
+ */
+function found(list, field, value, told) {
+  const { head } = list;
+  const sure = `${field}Sure`;
+  if (!same(head[field], value)) {
+    if (decided(head[field])) for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = head[field];
+    head[field] = value;
+  }
+  head[sure] = true;
+}
+
+/** 위 줄에 보일 값: 넣을 번호가 모두 같으면 그 값, 다르면 mixed예요. */
+export function shown(list, field, env) {
+  const rows = loose(list).filter(canSend);
+  const blank = { supplier: null, carrier: '', guess: guessOf(env), place: null };
+  const all = (rows.length ? rows : [blank]).map(r => VALUE[field](list, r, env));
+  return all.every(v => same(v, all[0])) ? { mixed: false, value: all[0] } : { mixed: true, value: null };
+}
+
+/** 직접 적는 이름 칸에 보일 이름: 넣을 번호가 모두 그 이름이거나, 위에서 [목록에 없어요]를 고른 것을 따르는 번호가 있으면 그 이름. 없으면 null. */
+export function freeName(list, env) {
+  const { mixed, value } = shown(list, 'supplier', env);
+  const own = mixed && live(list).some(r => !r.supplier) ? list.head.supplier : value;
+  return own && !own.id ? own.name : null;
+}
+
+/** 직접 적은 거래처 이름을 고쳐요. 그 이름이던 번호가 모두 따라와요. */
+export function renameSupplier(list, name, env) {
+  const old = { name: freeName(list, env) };
+  for (const row of loose(list)) if (same(row.supplier, old)) row.supplier = null;
+  Object.assign(list.head, { supplier: { name }, supplierSure: decided({ name }) });
+}
+
+/** 한 줄의 거래처 · 통신사 · 매장만 바꿔요. */
+export function setRow(list, id, field, value) {
+  putBack(list, field, [[id, value]]);
+}
+
+/** 두 글이 같아지게 고칠 글자 수. */
+function apart(a, b) {
+  let row = [...Array(b.length + 1).keys()];
+  [...a].forEach((c, i) => {
+    const now = [i + 1];
+    for (let j = 0; j < b.length; j += 1) now.push(Math.min(now[j] + 1, row[j + 1] + 1, row[j] + (c === b[j] ? 0 : 1)));
+    row = now;
+  });
+  return row.at(-1);
+}
+
+/** 이 이름과 비슷한 거래처들(가까운 것부터 셋까지): 세 글자에 하나까지 다르거나, 한쪽이 다른 쪽을 품은 것이에요. */
+function suppliersLike(env, name) {
+  const key = squeeze(name);
+  return (env.suppliers || []).map(s => {
+    const own = squeeze(s.name);
+    const [short, long] = own.length < key.length ? [own, key] : [key, own];
+    const n = apart(own, key);
+    return { s, n, near: short.length > 1 && (long.includes(short) || n <= Math.floor(long.length / 3)) };
+  }).filter(x => x.near).sort((a, b) => a.n - b.n).slice(0, 3).map(x => x.s);
+}
+/** 목록에 없는 거래처 이름 가운데 비슷한 거래처가 있는 것들 [{name, like}]. 새 거래처라고 답한 이름(fresh)은 빼요. */
+export function likeSuppliers(list, env) {
+  const names = uniq(live(list).map(r => supplierOf(list, r)).filter(s => s && !s.id && squeeze(s.name)).map(s => s.name));
+  return names.filter(name => !supplierIn(env, name).id && !list.fresh.includes(name)).map(name => ({ name, like: suppliersLike(env, name) })).filter(x => x.like.length);
+}
+export function takeSupplier(list, name, id) {
+  const old = { name };
+  for (const x of [list.head, ...loose(list)]) if (same(x.supplier, old)) x.supplier = { id };
+}
+export function newSupplier(list, name) {
+  list.fresh = uniq([...list.fresh, name]);
+}
+
+/** 운송장들을 칸(40자)에 담아요: [담은 글, 못 담은 것들]. 번호 가운데를 자르지 않아요. */
+const fit = parts => parts.reduce(([kept, lost], t) => {
+  const more = kept ? `${kept}, ${t}` : t;
+  return more.length > TRACKING_MAX ? [kept, [...lost, t]] : [more, lost];
+}, ['', []]);
+const rowTrackings = rows => uniq(rows.flatMap(r => r.tracking.split(', ')).filter(Boolean));
+const trackingOf = rows => fit(rowTrackings(rows))[0];
+const words = text => text.split(/[\s,;/]+/).filter(Boolean);
+/** 손으로 적은 운송장. 칸보다 길 때만 번호마다 나눠요. */
+function handTrackings(list) {
+  const text = clean(list.head.tracking, TEXT_MAX);
+  return text.length > TRACKING_MAX ? words(text) : text ? [text] : [];
+}
+/** 위 줄의 운송장: 손으로 적은 것, 없으면 넣을 번호들의 글에서 찾은 것. */
+export const trackingShown = list => (list.head.trackingHand ? list.head.tracking : trackingOf(live(list)));
+export function setTracking(list, text) {
+  Object.assign(list.head, { tracking: text, trackingHand: text !== trackingOf(live(list)) });
+}
+/** 운송장 하나를 더해요: 앞의 것을 덮지 않아요. 모두 몇 개인지 돌려줘요. */
+export function addTracking(list, text) {
+  const had = list.head.trackingHand ? list.head.tracking.trim() : rowTrackings(live(list)).join(', ');
+  const all = had.includes(text) ? had : [had, text].filter(Boolean).join(', ');
+  if (all !== had) setTracking(list, all);
+  return words(all).length;
+}
+/** 칸에 다 못 담아서 빠지는 운송장들. 비고에 적힌 것은 빠지는 것이 아니에요. */
+export function trackingLost(list, env) {
+  const { trackingHand, note } = list.head;
+  const all = trackingHand ? [handTrackings(list)] : batchesOf(list, env).map(b => rowTrackings(b.rows));
+  return uniq(all.flatMap(parts => fit(parts)[1])).filter(t => !note.includes(t));
+}
+export function trackingToNote(list, env) {
+  const { head } = list;
+  const mark = '운송장 더: ';
+  for (const t of trackingLost(list, env)) {
+    const more = head.note.includes(mark) ? `${head.note}, ${t}` : [head.note.trim(), mark + t].filter(Boolean).join(' · ');
+    if (more.length <= TEXT_MAX) head.note = more;
+  }
+}
+
+// ───────── 긴 글 읽기 ─────────
+
+/** 이어 읽을 때 앞의 것과 겹쳐 읽는 대수. */
+const BACK = 20;
+/** 시트의 칸 안 줄바꿈 자리. 그 칸은 읽개가 한 줄로 세요. */
+const BREAK = '\u0001';
+
+/**
+ * 앞에서 읽은 번호(from번째 줄 위의 것)를 뺀 글 둘: 번호만 빼서 모양을 지킨 것과, 첫 번호 위의 줄들에 from부터 바로 이은 것. 시트는 그 줄에 합친 칸의
+ * 모델 · 거래처가 있을 수 있어 번호 칸만 비우고, 글은 잇단 번호의 첫 줄을 남겨요(다 빼면 모델 줄끼리 붙어서 달리 읽혀요).
+ */
+function shorter(lines, rows, from) {
+  const at = new Map();
+  for (const r of rows) if (r.line < from) at.set(r.line, [...(at.get(r.line) || []), r.number]);
+  const head = lines.slice(0, from - 1);
+  const rest = lines.slice(from - 1);
+  const empty = (line, numbers) => line.split('\t').map(c => (numbers.some(x => squeeze(c).includes(x)) ? '' : c)).join('\t');
+  const bare = lines.some(l => l.includes('\t'))
+    ? head.map((l, i) => (at.has(i + 1) ? empty(l, at.get(i + 1)) : l))
+    : head.filter((_, i) => !(at.has(i + 1) && at.has(i)));
+  return [[...bare, ...rest], [...head.slice(0, Math.min(...rows.map(r => r.line)) - 1), ...rest]];
+}
+
+/**
+ * 글을 끝까지 읽어요. readStock은 앞의 500대만 주고 나머지는 세기만 해서(cut), 읽은 번호를 뺀 글을 다시 읽어 이어요. 겹쳐 읽은 번호들이 앞에서와
+ * 똑같이 읽힐 때만 믿어요: 다르면 뒤의 모델이나 거래처도 틀려요. 끝내 못 읽은 대수는 cut에 남아요.
+ */
+export function readLong(text, opt) {
+  const read = readStock(text, opt);
+  if (!read.cut) return read;
+  const got = new Map(read.rows.map(r => [keyOf(r), r]));
+  const all = tidy(text);
+  let lines = (all.includes('\t') ? all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (_, a, b) => `${a}"${b.split('\n').join(BREAK)}"`) : all).split('\n');
+  let { rows, cut } = read;
+  const follow = () => {
+    const back = rows.slice(-BACK);
+    for (const some of shorter(lines, rows, Math.min(...back.map(r => r.line)))) {
+      const more = readStock(some.join('\n').split(BREAK).join('\n'), opt);
+      const now = new Map(more.rows.map(r => [keyOf(r), r]));
+      const joined = back.slice(-BACK / 2).map(keyOf).every(k => now.has(k) && same({ ...now.get(k), line: 0 }, { ...got.get(k), line: 0 }));
+      if (joined && (!more.cut || more.rows.some(r => !got.has(keyOf(r))))) return [some, more];
+    }
+    return null;
+  };
+  while (cut && got.size < LIST_MAX) {
+    const next = follow();
+    if (!next) break;
+    [lines, { rows, cut }] = next;
+    for (const r of rows) if (!got.has(keyOf(r))) got.set(keyOf(r), r);
+  }
+  return { ...read, rows: [...got.values()], dup: read.rows.length + read.dup + read.cut - got.size - cut, cut };
+}
+
+// ───────── 줄 넣기 ─────────
+
+/** 갈래(아이폰 · 갤럭시)를 모델 이름 글로 봐요. 사람이 만든 모델은 'S26 울트라'처럼 이름뿐이기도 해요. 모르면 null이에요(서버의 kind_warn과 같은 뜻). */
+export function kindOf(model) {
+  const text = model ? `${model.model_name ?? ''} ${model.pet_name ?? ''}` : '';
+  const apple = /아이폰|아이패드|애플|IPHONE|IPAD|APPLE|(?:^|[^A-Z])(?!FLIP)[A-Z]{0,2}IP\d/i.test(text);
+  const samsung = /갤럭시|삼성|플립|폴드|퀀텀|점프|와이드|버디|GALAXY|SAMSUNG|FLIP|FOLD|QUANTUM|JUMP|WIDE|BUDDY|(?:^|[^A-Z])SM-?[A-Z]\d|(?:^|[^A-Z0-9])[SAF](?:\d{1,2}(?!\d)|\d{3}N)/i.test(text);
+  return apple === samsung ? null : apple ? 'apple' : 'samsung';
+}
+const choiceModel = c => (c ? c.model || c.new_model : null);
+
+/** 견주는 모델 글: 빈칸은 안 보고, 용량은 한 모양으로 봐요(256G · 256GB · 256기가 → 256, 1TB · 1테라 → 1T). */
+const modelKey = text => squeeze(text).replace(/(\d)(?:GB?|기가)(?=\D|$)/g, '$1').replace(/(\d)(?:TB?|테라)/g, '$1T');
+
+/** 모델 한 줄 글: 이름에 펫네임 · 용량이 이미 들어 있으면 두 번 적지 않아요. */
+export function modelLine(m) {
+  const pet = m.pet_name && !squeeze(m.model_name).includes(squeeze(m.pet_name)) ? m.pet_name : null;
+  const cap = m.capacity && !modelKey(`${m.model_name} ${pet ?? ''}`).includes(modelKey(m.capacity)) ? m.capacity : null;
+  return [m.model_name, pet, cap, m.colour].filter(Boolean).join(' · ');
+}
+
+/** 이 모델을 다 적은 글들(이름 · 용량 · 색의 차례, 제조사 이름과 긴 색 이름의 앞말, 펫네임 대신 모델 코드는 사람마다 달라요). */
+function spellings(m) {
+  const cap = modelKey(m.capacity);
+  const [, code, inside] = /^([^(]+)\((.+)\)$/.exec(m.model_name || '') || [];
+  const names = [m.pet_name, m.model_name, code, inside].map(modelKey).filter(Boolean);
+  const colours = uniq([m.colour, String(m.colour ?? '').split(' ').at(-1)].map(modelKey));
+  const out = new Set();
+  for (const full of names.flatMap(n => uniq([n, n.replace(/^(?:아이폰|갤럭시)(?=.)/, '')]))) {
+    const has = Boolean(cap) && full.includes(cap);
+    const name = has ? full.replace(cap, '') : full;
+    for (const c of colours) {
+      const ways = [[name, cap, c], [name, c, cap], [c, name, cap], ...(has ? [[full, c]] : [])];
+      ways.forEach(w => out.add(w.join('')));
+    }
+  }
+  return out;
+}
+
+/**
+ * 찾은 모델 가운데 적은 글과 갈래 · 용량 · 색이 모두 맞는 하나. 다르거나 덜 적었으면 하나뿐이어도 null이에요: 서버는 딱 맞는 것이 없으면 비슷한
+ * 것을 줘요.
+ */
+export function exactModel(text, models) {
+  const said = modelKey(text);
+  const hit = models.filter(m => spellings(m).has(said));
+  return hit.length === 1 ? hit[0] : null;
+}
+
+/** 고정한 모델. 다른 갈래의 번호에는 안 붙어요. 이름으로 갈래를 모르면 처음 붙은 번호의 갈래로 봐요. */
+function pinFor({ pin }, brand) {
+  if (!pin) return null;
+  pin.brand = pin.brand || kindOf(choiceModel(pin)) || brand;
+  return pin.brand === brand ? pin : null;
+}
+
+function rowOf(list, u, via, env) {
+  const staff = env.role === 'staff';
+  const name = plain(u.name, NAME_MAX);
+  const pin = name ? null : pinFor(list, u.brand);
+  return {
+    id: list.seq += 1, brand: u.brand, number: u.number, via, raw: u.raw || null, format: u.format || null,
+    gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
+    carrier: carrierIn(env, u.carrier), guess: guessOf(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
+    supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
+    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), next: null,
+    look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
+  };
+}
+
+/** 화면을 다시 열 때: 그사이 재고가 바뀌었을 수 있어서 안 보낸 줄을 모두 다시 물어요. */
+export function lookAll(list) {
+  loose(list).forEach(lookAgain);
+}
+
+const lookAgain = row => Object.assign(row, { look: 'wait', ask: 0 });
+
+/** 다시 붙인 글과 견줄 칸들. */
+const CHANGED = { supplier: '거래처', carrier: '통신사', place: '매장', cost: '입고가' };
+const blank = v => v === null || v === '';
+/** 정해진 값: 줄의 것, 없으면 위 칸에서 고른 것. 지난번 것이나 기본으로 보이던 것은 null이에요(글이 먼저예요). */
+function setValue(list, row, key) {
+  const { head } = list;
+  if (!blank(row[key])) return row[key];
+  return key === 'carrier' ? head.carrier || null : key !== 'cost' && head[`${key}Sure`] ? head[key] : null;
+}
+/** 새로 붙인 글(next)이 다르게 적은 칸들. */
+const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && !same(setValue(list, row, k), row.next[k])) : []);
+const changedRows = list => live(list).filter(r => changedOf(list, r).length);
+
+/** 이미 있는 번호가 새로 붙인 글과 다르다는 글. 없으면 ''. */
+export function changedText(list) {
+  const rows = changedRows(list);
+  if (!rows.length) return '';
+  const keys = new Set(rows.flatMap(r => changedOf(list, r)));
+  return `${rows.length > 1 ? `이미 있는 ${rows.length}대가` : `${rows[0].number}이(가)`} 새로 붙인 글과 달라요: ${Object.keys(CHANGED).filter(k => keys.has(k)).map(k => CHANGED[k]).join(' · ')}`;
+}
+/** 새로 붙인 글의 값으로 바꿔요. 바꾼 대수를 돌려줘요. */
+export function takeChanged(list) {
+  const rows = changedRows(list);
+  for (const row of rows) {
+    for (const k of changedOf(list, row)) row[k] = row.next[k];
+    row.next = null;
+  }
+  return rows.length;
+}
+export function keepChanged(list) {
+  for (const row of loose(list)) row.next = null;
+}
+
+/** 이미 있는 줄의 빈 칸만 채워요. 다르게 적힌 것은 안 바꾸고 next에 적어 둬요. 채운 것이 있으면 true. */
+function fill(list, row, u, via, env) {
+  const more = rowOf({ seq: 0, pin: null }, u, via, env);
+  let any = false;
+  let again = false;
+  if (!row.raw && more.raw) {
+    // 바코드로 읽은 번호라 손으로 치거나 짐작한 것이라는 노란 글은 없애요
+    Object.assign(row, { raw: more.raw, format: more.format, via: more.via, doubt: row.doubt.filter(d => !['typed', 'zero', 'money'].includes(d)) });
+    any = true;
+  }
+  for (const [key, side] of [['name', []], ['gtin', ['gtin_doubt']], ['code', ['code_one_colour']]]) {
+    if (row[key] || !more[key]) continue;
+    for (const k of [key, ...side]) row[k] = more[k];
+    if (key === 'name' && more.doubt.includes('above')) row.doubt.push('above');
+    any = again = true;
+  }
+  if (!row.note && more.note) { row.note = more.note; any = true; }
+  if (more.tracking && !row.tracking.includes(more.tracking)) { row.tracking = [row.tracking, more.tracking].filter(Boolean).join(', '); any = true; }
+  const next = { ...row.next };
+  for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]))) {
+    const own = setValue(list, row, key);
+    delete next[key];
+    if (own !== null && !same(own, more[key])) next[key] = more[key];
+    else if (blank(row[key])) { row[key] = more[key]; any = true; }
+  }
+  row.next = Object.keys(next).length ? next : null;
+  if (!row.defect && more.defect) any = row.defect = true;
+  if (again) lookAgain(row);
+  return any;
+}
+
+/** 폰들을 목록에 합쳐요: 새 번호는 뒤에, 있는 번호는 빈 칸만. 돌려주는 것은 줄 번호(id)들과 넘친 대수예요. differ: 다르게 적혀서 물을 줄들. last: 넘치기 전의 끝 번호. */
+export function addUnits(list, units, via, env) {
+  const out = { added: [], filled: [], same: [], differ: [], over: 0, last: null };
+  for (const u of units) {
+    const had = list.rows.find(r => r.brand === u.brand && r.number === u.number);
+    if (had) {
+      (!had.send && fill(list, had, u, via, env) ? out.filled : out.same).push(had.id);
+      if (!had.send && changedOf(list, had).length) out.differ.push(had.id);
+    }
+    else if (list.rows.length >= LIST_MAX) out.over += 1;
+    else {
+      const row = rowOf(list, u, via, env);
+      list.rows.push(row);
+      out.added.push(row.id);
+    }
+    if (!out.over) out.last = u.number;
+  }
+  return out;
+}
+
+const tell = (list, where, item) => {
+  if (!list[where].some(x => x.text === item.text && x.why === item.why && x.file === item.file)) list[where].push({ id: list.seq += 1, ...item });
+};
+
+/** 알려 줄 글 하나. file은 그 글이 말하는 파일의 이름이에요. stay: 앞의 것을 넣은 뒤에도 남겨 둘 때 짧게 한 말(안 들어간 것이 있어요). */
+export const addTip = (list, text, file, stay) => tell(list, 'tips', { text, file, stay });
+const placeText = (said, to) => `글에 적힌 매장: ${said}. ${to ? `${to}(으)로` : '오늘 근무 매장으로'} 넣어요`;
+/** 보일 알림들. 글에 적힌 매장(place)의 말은 직원이 매장을 바꾸면 따라 바뀌고, 그 매장으로 바꿨으면 없어져요. */
+export function tipsOf(list, env) {
+  const { place } = list.head;
+  const shut = t => t.place && place !== null && placeIn(env, t.place) === place;
+  return list.tips.filter(t => !shut(t)).map(t => (t.place && place !== null ? { ...t, text: placeText(t.place, placeName(env, place)) } : t));
+}
+/** 못 넣은 글 하나. */
+export const addBad = (list, text, why) => tell(list, 'bad', { text, why });
+
+/** readStock이 읽은 글 하나를 목록에 합쳐요(못 읽은 줄 · 대수가 다름 · 겹친 번호도 모아 둬요). warn: 모아 두기만 하지 않고 바로 말할 것들이에요. */
+export function addRead(list, read, via, env) {
+  const warn = [];
+  // 붙인 번호는 찍은 차례에 안 들어가요. 번호를 먼저 찍는 중이면 이어지고, 상품 바코드를 먼저 찍던 것은 붙인 뒤의 번호에 안 붙어요
+  if (via !== 'scan' && list.scans.length && list.scans[0].kind === 'ean') list.scans = carry(list);
+  if (via === 'scan' && !read.rows.length && !read.tracking) scanOther(list);
+  const told = field => new Set(read.rows.filter(r => squeeze(r[field])).map(keyOf));
+  const names = uniq(read.rows.map(r => r.supplier).filter(s => squeeze(s)));
+  const known = new Set(likeSuppliers(list, env).map(x => x.name));
+  if (names.length === 1) found(list, 'supplier', supplierIn(env, names[0]), told('supplier'));
+  const places = uniq(read.rows.map(r => r.place).filter(p => squeeze(p)));
+  if (env.role === 'staff') {
+    const today = placeOf(list, null, env);
+    for (const p of places.map(x => clean(x, SUPPLIER_MAX))) if (placeIn(env, p) !== today || today === null) tell(list, 'tips', { text: placeText(p), place: p });
+  } else {
+    if (places.length === 1 && placeIn(env, places[0]) !== null) found(list, 'place', placeIn(env, places[0]), told('place'));
+    for (const p of places.filter(x => placeIn(env, x) === null).map(x => clean(x, SUPPLIER_MAX))) {
+      tell(list, 'tips', { text: `글에 적힌 매장이 목록에 없어요: ${p}` });
+      warn.push(`매장이 목록에 없어요: ${p}`);
+    }
+  }
+  // 손으로 적은 운송장은 줄의 것보다 먼저라서, 거기에 안 더하면 이 글의 운송장이 말없이 빠져요
+  const trackings = read.tracking && (list.head.trackingHand || !read.rows.length) ? addTracking(list, read.tracking) : 0;
+  const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: read.tracking || '' })), via, env);
+  for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
+  if (env.role === 'staff' && out.added.length && read.rows.some(r => !blank(r.cost ?? null))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
+  if (via === 'scan') {
+    for (const r of read.rows) scanned(list, r);
+    repair(list);
+  }
+  for (const b of read.bad) tell(list, 'bad', { text: b.text, why: b.why });
+  const cut = read.cut || 0;
+  if (read.said && read.said !== read.rows.length + cut) {
+    tell(list, 'tips', { text: `글에는 ${read.said}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요` });
+    warn.unshift(`글에는 ${read.said}대라고 적혀 있어요`);
+  }
+  if (read.dup) tell(list, 'tips', { text: `같은 번호가 ${read.dup}번 더 있어서 한 번만 넣었어요` });
+  if (out.over + cut) {
+    const [behind, from] = out.last ? ['뒤 ', `${out.last} 다음 줄부터 골라서 `] : ['', ''];
+    const [why, when] = out.over ? [`한 번에 ${LIST_MAX}대까지라 `, '이것을 넣은 다음에 '] : ['', ''];
+    const stay = `붙인 글의 ${behind}${out.over + cut}대는 안 들어갔어요`;
+    addTip(list, `${why}${stay}. ${when}${from}붙여 주세요`, undefined, stay);
+    warn.push(stay);
+  }
+  return { ...out, bad: read.bad.length, trackings, warn };
+}
+
+export function dropBad(list, id) {
+  for (const k of ['bad', 'tips']) list[k] = list[k].filter(x => x.id !== id);
+}
+
+// ───────── 찍개 ─────────
+
+// 찍개는 글쇠 사이가 50ms보다 짧고 한 번에 7자 이상을 치고, 끝의 Enter도 바로 이어 쳐요(설계 4-2). 쉬었다 이어지면 새로 세요.
+export const FAST_MS = 50;
+const FAST_LEN = 7;
+export const REST_MS = 300;
+/** 사람 손은 글쇠 사이가 이만큼은 돼요. 찍개도 가운데서 한 번쯤은 이만큼 멈칫해요. */
+const HAND_MS = 100;
+
+/**
+ * 글쇠 사이를 재요. hit(때, 그때의 커서 자리)를 글쇠마다 부르면, fast(Enter를 친 때, ok)는 찍개로 친 것인지, at(ok)은 찍은 글이 시작된
+ * 자리예요. ok(자리)는 그 자리부터가 통째로 번호인지예요.
+ */
+export function keyMeter() {
+  let last = 0;
+  let heard = 0;
+  // 쉬지 않고 이어 친 것 전부와, 그 끝의 빠른 것만(손으로 친 글에 바로 이어서 찍었을 때). slow: 손만큼 느린 사이의 수
+  let all = null;
+  let tail = null;
+  const speedy = r => r.n < 2 || (last - r.from) / (r.n - 1) < FAST_MS;
+  const quick = r => r.slow < 2 && speedy(r);
+  const run = () => (quick(all) ? all : tail);
+  const no = () => false;
+  // 쉰 곳이 있으면 멈칫한 찍개인지, 손으로 한두 글자 친 바로 뒤에 찍은 것인지 몰라요. 통째로 번호면 멈칫한 것이에요: 끝의 것부터 보면
+  // 바쁜 PC에서 잘린 상품 바코드의 뒤 7자리가 갤럭시 번호로 들어가요
+  const shot = ok => {
+    const long = r => r.n >= FAST_LEN && speedy(r);
+    if (!all || !(long(all) || long(tail))) return null;
+    if (ok(all.start)) return all;
+    if (long(tail) && ok(tail.start)) return tail;
+    return long(run()) ? run() : null;
+  };
+  return {
+    hit(time, caret) {
+      const first = { n: 0, slow: 0, from: time, start: caret };
+      const gap = all ? time - last : Infinity;
+      if (gap > REST_MS) all = { ...first };
+      else if (gap >= HAND_MS) all.slow += 1;
+      if (gap >= HAND_MS) tail = first;
+      all.n += 1;
+      tail.n += 1;
+      last = time;
+      heard = performance.now();
+    },
+    fast: (time, ok = no) => time - last <= REST_MS && Boolean(shot(ok)),
+    at: (ok = no) => (shot(ok) || { start: 0 }).start,
+    reset() { all = tail = null; },
+    /** 지금 찍는 중이면(첫 글자뿐이라 아직 몰라도) 센 것을 다른 칸의 to에 caret 자리부터로 넘기고, 이 칸에서 시작된 자리를 돌려줘요. 아니면 null. */
+    pass(to, caret) {
+      const r = all && performance.now() - heard <= REST_MS ? run() : null;
+      if (!r || !quick(r) || (r === tail && r.n < 3)) return null;
+      to.join({ ...r, start: caret }, { ...tail, start: caret + tail.start - r.start }, last);
+      all = tail = null;
+      return r.start;
+    },
+    join(whole, end, time) {
+      all = whole;
+      tail = end;
+      last = time;
+    },
+  };
+}
+
+// list.scans는 찍은 차례예요: {kind:'unit', brand, number} · {kind:'ean', gtin}. number가 '?…'인 것은 번호가 있을 자리인데 다른 것을 찍은
+// 것이에요(IMEI · 못 알아본 바코드, 이미 짝이 있는 번호(of)를 다시 찍음). 첫 것이 maybe면 앞에 넣은 번호의 자리예요: 이어 온 상품 바코드가
+// 그 번호의 것일 수도, 다음 번호의 것일 수도 있어요.
+const hole = (list, more = {}) => ({ kind: 'unit', brand: '', number: `?${list.seq += 1}`, ...more });
+const rowOfScan = (list, x) => list.rows.find(r => keyOf(r) === (x.of || keyOf(x)));
+
+/** 번호를 먼저 찍다가 상품 바코드 둘이 잇달아 온 자리(그 사이의 번호를 못 찍었거나, 이제 상품 바코드를 먼저 찍어요). 없으면 -1. */
+const turnOf = scans => (scans.length && scans[0].kind === 'unit' ? scans.findIndex((x, i) => i > 0 && x.kind === 'ean' && scans[i - 1].kind === 'ean') : -1);
+/** 그 자리의 둘이 같은 상품 바코드인지: 한 상자를 두 번 찍었거나, 같은 모델의 번호를 빠뜨렸거나, 이제 상품 바코드를 먼저 찍어요. */
+const twiceAt = (scans, at) => at > 0 && scans[at].gtin === scans[at - 1].gtin;
+/** 같은 상품 바코드가 잇달아 온 것을 하나로 봐요. */
+const once = scans => scans.filter((x, i) => !i || !x.gtin || x.gtin !== scans[i - 1].gtin);
+
+/** 차례를 한 가지로 읽은 짝: 번호 → 상품 바코드 · null(아직) · ''(모름) · false(하나씩 밀렸을 수 있어서 모름). */
+function read(scans) {
+  const at = turnOf(scans);
+  if (twiceAt(scans, at)) {
+    // 하나로 보고 읽은 짝과, 거기부터 상품 바코드를 먼저 찍은 것으로 읽은 짝이 다르면 몰라요
+    const got = read(once(scans));
+    for (const [key, gtin] of read(scans.slice(at))) if (got.get(key) && got.get(key) !== gtin) got.set(key, false);
+    return got;
+  }
+  const got = new Map(pair(scans).map(u => [keyOf(u), u.gtin_doubt ? '' : u.gtin || null]));
+  const spare = (x, i) => i >= at && x.kind === 'ean' && ![scans[i - 1], scans[i + 1]].some(n => n && got.get(keyOf(n)) === x.gtin);
+  // 곁의 번호에 안 붙고 남은 상품 바코드가 있으면 그 자리 뒤로는 하나씩 밀렸을 수 있어요. 같은 모델이 이어지면 곁만 봐서는 몰라서 수도 견줘요
+  const after = scans.slice(Math.max(at, 0));
+  const more = after.filter(x => x.kind === 'ean').length > after.length / 2;
+  if (at > 0 && (more || scans.some(spare))) for (const x of scans.slice(at)) if ((got.get(keyOf(x)) ?? null) !== null) got.set(keyOf(x), false);
+  return got;
+}
+function pairs(list) {
+  const { scans } = list;
+  const got = read(scans);
+  if (scans.length && scans[0].maybe) for (const [key, gtin] of read(scans.slice(1))) if (got.get(key) !== gtin) got.set(key, '');
+  const at = turnOf(scans);
+  if (at < 0) return got;
+  // 물음에 답하기 전에는 그 뒤에 찍은 번호도 몰라요. 지금은 맞아 보여도, 이어 찍는 상품 바코드 하나로 달라져요
+  const rows = new Map(list.rows.map(r => [keyOf(r), r]));
+  let open = false;
+  for (const key of scans.slice(at).map(keyOf).filter(k => rows.has(k))) {
+    open ||= rows.get(key).slipped || got.get(key) === '';
+    if (open && got.get(key)) got.set(key, false);
+  }
+  return got;
+}
+
+/** 짝이 바뀐 줄만 고치고 다시 물어요. 글 · 사진에 있던 상품 바코드는 안 바꾸고, 밀렸을 수 있는 짝은 뒤에 찍은 것과 수가 맞아져도 저절로 믿지 않아요. */
+function repair(list) {
+  const got = pairs(list);
+  const rows = new Map(loose(list).map(r => [keyOf(r), r]));
+  const moved = [];
+  for (const [key, row] of rows) {
+    const now = got.get(key);
+    if (now === undefined || (row.gtin && !row.paired)) continue;
+    const slipped = row.slipped || now === false;
+    const gtin = (!slipped && now) || null;
+    if (gtin !== row.gtin) moved.push(lookAgain(row).id);
+    Object.assign(row, { gtin, gtin_doubt: slipped || now === '', slipped, paired: Boolean(gtin), share: null });
+  }
+  // 번호 여럿 뒤에 온 상품 바코드 하나는 모두의 것일 수도, 마지막 상자의 것일 수도 있어요. share는 그 마지막 번호의 열쇠예요.
+  // 상품 바코드를 먼저 찍는 사람이면 같은 바코드가 또 와도 앞의 번호들은 앞에 찍은 것과 짝이에요
+  let run = [];
+  let before = null;
+  for (const x of list.scans) {
+    if (x.kind === 'unit') { run.push(x); continue; }
+    const keys = x.gtin === before && list.scans[0].kind === 'ean' ? [] : run.filter(u => u.brand).map(keyOf).filter(k => got.get(k) === x.gtin);
+    const mine = keys.filter(k => rows.has(k) && rows.get(k).paired && rows.get(k).gtin === x.gtin);
+    if (mine.some(k => k !== keys.at(-1))) for (const k of mine) rows.get(k).share = keys.at(-1);
+    [run, before] = [[], x.gtin];
+  }
+  return moved;
+}
+
+/** 짝을 모르게 된 줄을 모두 뺐으면 그 차례는 잊어요: 그 상자들을 처음부터 다시 찍는 것이에요. */
+function forget(list) {
+  const at = turnOf(list.scans);
+  const units = at < 0 || list.scans.at(-1).kind === 'unit' ? [] : list.scans.slice(at).filter(x => x.kind === 'unit');
+  if (units.length && !units.some(x => loose(list).includes(rowOfScan(list, x)))) list.scans = list.scans.slice(0, at);
+}
+
+function scanned(list, { brand, number }) {
+  forget(list);
+  const of = keyOf({ brand, number });
+  const had = pairs(list).get(of);
+  if (had === undefined) list.scans.push({ kind: 'unit', brand, number });
+  else if (had !== null) list.scans.push(hole(list, { of }));
+}
+
+/** 찍은 번호 하나. what: 'new' · 'filled' · 'same' · 'full'. moved는 이것 때문에 짝이 바뀐 앞의 줄들이에요. */
+export function scanUnit(list, hit, via, env) {
+  scanned(list, hit);
+  const r = addUnits(list, [hit], via, env);
+  const id = r.added[0] ?? r.filled[0] ?? r.same[0] ?? null;
+  const moved = repair(list).filter(x => x !== id);
+  return { what: r.over ? 'full' : r.added.length ? 'new' : r.filled.length ? 'filled' : 'same', id, moved };
+}
+
+/** 번호가 아닌 것(IMEI · 부품 번호 …)을 찍었어요. 번호 자리에 찍은 것일 수 있어서 차례에 남겨요. */
+export function scanOther(list) {
+  forget(list);
+  list.scans.push(hole(list, list.scans.length ? {} : { maybe: true }));
+  repair(list);
+}
+
+/**
+ * 찍은 상품 바코드 하나. what: 'pair' 앞의 번호들(ids)에 붙였어요 · 'hold' 다음 번호를 기다려요 · 'maybe' 앞 상자의 것일 수도 있어요 ·
+ * 'doubt' 짝을 모르게 됐어요(ids) · 'again' 이미 붙은 것이에요 · 'has' 그 번호(ids)에는 다른 것이 붙어 있어요 · 'lost' 번호를 못 읽은 상자의
+ * 것이에요 · 'past' 앞에 넣었거나 뺀 번호의 것이에요.
+ */
+export function scanEan(list, gtin) {
+  forget(list);
+  const { scans } = list;
+  // 번호를 먼저 찍다가 바로 앞과 같은 것이 또 왔어요. 셋째부터의 것과, 두 번 찍은 것이라고 답한 뒤의 것은 안 모아요
+  const twice = Boolean(scans.length) && scans[0].kind === 'unit' && scans.at(-1).gtin === gtin;
+  if (twice && (scans.at(-2).gtin === gtin || scans.some(x => x.twice))) return { what: 'again', ids: [], moved: [] };
+  const known = new Set(loose(list).filter(r => r.slipped).map(r => r.id));
+  const start = scans.map(x => x.kind).lastIndexOf('ean') + 1;
+  const run = scans.slice(start);
+  scans.push({ kind: 'ean', gtin });
+  const moved = repair(list);
+  // 짝을 몰라서 묻고 있는 번호 바로 뒤에 찍은 것도 어느 번호의 것인지 몰라요
+  const asked = run.map(x => rowOfScan(list, x)).filter(r => r && r.slipped).map(r => r.id);
+  const slipped = loose(list).filter(r => r.slipped && (!known.has(r.id) || asked.includes(r.id))).map(r => r.id);
+  if (slipped.length) return { what: 'doubt', ids: slipped, moved: [] };
+  const got = pairs(list);
+  const near = run.filter(x => got.get(keyOf(x)) === gtin);
+  const rows = near.map(x => [x, rowOfScan(list, x)]).filter(([, r]) => r && !r.send);
+  const ids = rows.filter(([x, r]) => !x.of && r.paired && r.gtin === gtin).map(([, r]) => r.id);
+  const other = rows.filter(([, r]) => r.gtin && r.gtin !== gtin).map(([, r]) => r.id);
+  const unsure = run.some(x => got.get(keyOf(x)) === '');
+  const what = ids.length ? 'pair' : other.length ? 'has' : rows.length || twice ? 'again' : !near.length ? (unsure ? 'maybe' : 'hold') : near[0].maybe ? 'maybe' : near.some(x => x.brand || x.of) ? 'past' : 'lost';
+  return { what, ids: ids.length ? ids : other, moved: moved.filter(id => !ids.includes(id)) };
+}
+
+/** 상품 바코드 하나로 함께 정한 번호들: [{last: 마지막 번호의 열쇠, rows}]. 모델을 모두 손으로 고른 것은 물을 것이 없어요. */
+export function shared(list) {
+  const rows = loose(list).filter(r => r.share);
+  return uniq(rows.map(r => r.share)).map(last => ({ last, rows: rows.filter(r => r.share === last) })).filter(g => !g.rows.every(r => byHand(modelOf(list, r))));
+}
+/** 앞의 여러 번호에 함께 붙은 상품 바코드를 마지막 번호(last)에만 남겨요. 뗀 대수를 돌려줘요. */
+export function onlyLast(list, last) {
+  const rows = loose(list).filter(r => r.share === last && keyOf(r) !== last);
+  const keys = new Set(rows.map(keyOf));
+  list.scans = list.scans.filter(x => !keys.has(keyOf(x)));
+  for (const row of rows) lookAgain(Object.assign(row, { gtin: null, paired: false, share: null }));
+  repair(list);
+  return rows.length;
+}
+
+/** 짝을 몰라서 모델을 짐작도 못 한 줄인지. 손으로 골랐거나 다른 것으로 알아냈으면 아니에요. */
+function unpaired(list, row) {
+  const m = modelOf(list, row);
+  return Boolean(row.gtin_doubt) && !row.send && (!m || m.from === 'pin');
+}
+/**
+ * 사람이 한 번 알려 주면 풀리는 것: 'turn' 상품 바코드 둘이 잇달아 와서 밀렸을 수 있어요 · 'twice' 그 둘이 같은 것이에요 · 'maybe' 첫 바코드가
+ * 앞 상자의 것일 수 있어요. 없으면 null.
+ */
+export function pairAsk(list) {
+  const { scans } = list;
+  const rows = scans.map(x => rowOfScan(list, x)).filter(r => r && unpaired(list, r));
+  if (!rows.length || scans[0].maybe) return rows.length ? 'maybe' : null;
+  const at = turnOf(scans);
+  return !rows.some(r => r.slipped) ? null : twiceAt(scans, at) ? 'twice' : 'turn';
+}
+/** 그 물음의 답. missed: 그 자리에 번호 하나가 더 있었어요. 아니면 거기부터 상품 바코드를 먼저 찍은 것이에요. */
+export function settlePairs(list, missed) {
+  const { scans } = list;
+  const { maybe } = scans[0] || {};
+  const at = maybe ? 0 : turnOf(scans);
+  for (const x of scans) {
+    const row = rowOfScan(list, x);
+    if (row) row.slipped = false;
+  }
+  if (!missed) list.scans = scans.slice(maybe ? 1 : at);
+  else if (maybe) delete scans[0].maybe;
+  else if (twiceAt(scans, at)) {
+    scans[at - 1].twice = true;
+    list.scans = once(scans);
+  } else scans.splice(at, 0, hole(list));
+  repair(list);
+}
+
+/**
+ * 묶음을 보낸 뒤에도 이어질 차례. 번호를 먼저 찍는 사람이면 마지막 번호부터 남겨요: 늦게 찍은 그 번호의 상품 바코드가 다음 번호에 붙지 않게요.
+ * 번호 없이 남았거나 짝을 묻고 있을 때 찍은 마지막 상품 바코드는 앞 상자의 것인지 다음 번호의 것인지 몰라서, 남겨 두고 물어요.
+ */
+function carry(list) {
+  // 번호를 먼저 찍다가 같은 상품 바코드가 두 번 온 것은 하나로 봐요
+  const scans = once(list.scans);
+  if (!scans.length) return [];
+  const got = pairs(list);
+  const doubt = [...got.values()].some(x => x === '' || x === false);
+  const at = scans.map(x => x.kind).lastIndexOf('ean');
+  const [first, before, last] = [scans[0], scans[at - 1], scans.at(-1)];
+  const took = x => Boolean(x) && got.get(keyOf(x)) === scans[at].gtin;
+  const twice = first.kind === 'unit' && scans.length < list.scans.length;
+  // 상품 바코드를 먼저 찍는 사람이면, 앞의 것과 같은 것은 앞 번호의 것인지(차례를 바꿨어요) 다음 번호의 것인지 몰라요
+  const same = () => took(before) && scans.slice(0, at).filter(x => x.kind === 'ean').at(-1)?.gtin === last.gtin;
+  if (last.kind === 'ean' && (doubt || (first.kind === 'ean' ? same() : before.kind === 'ean' || (first.maybe && scans[1].kind === 'ean')))) return [hole(list, { maybe: true }), last];
+  if (first.maybe || doubt || at < 0 || (twice && last.kind === 'unit')) return [hole(list, { maybe: true })];
+  if (took(scans[at + 1])) return [];
+  return scans.slice(at > 0 && (first.kind === 'unit' || took(before)) ? at - 1 : at);
+}
+
+// ───────── 서버가 본 것(3-4) ─────────
+
+/** 아직 안 물은 줄들을 물을 몸. 없으면 null. token은 늦게 온 답을 가리는 표예요. */
+export function takeAsk(list) {
+  const rows = loose(list).filter(r => r.look === 'wait' && !r.ask).slice(0, MAX_UNITS);
+  if (!rows.length) return null;
+  const token = list.seq += 1;
+  for (const r of rows) r.ask = token;
+  return {
+    token, ids: rows.map(r => r.id),
+    body: { rows: rows.map(r => ({ brand: r.brand, number: r.number, raw: r.raw, format: r.format, gtin: r.gtin, gtin_doubt: r.gtin_doubt, code: r.code, code_one_colour: r.code_one_colour, name: r.name || null })) },
+  };
+}
+
+const asked = (list, ask) => ask.ids.map((id, i) => [byId(list, id), i]).filter(([r]) => r && r.ask === ask.token);
+
+/** 답을 줄에 적어요. 이번에 못 넣는 것으로 밝혀진 줄들을 돌려줘요. */
+export function putSeen(list, ask, answer) {
+  const got = answer && Array.isArray(answer.rows) ? answer.rows : [];
+  const out = [];
+  for (const [row, i] of asked(list, ask)) {
+    const a = got[i];
+    const could = canSend(row);
+    row.ask = 0;
+    // 차례가 어긋난 답은 다른 폰의 모델이라 쓰지 않아요
+    if (!a || a.brand !== row.brand || a.number !== row.number) { row.look = 'fail'; continue; }
+    const m = modelOf(list, row);
+    const g = groupOf(row);
+    const { model: old = null, late = false } = row.seen || {};
+    row.look = 'ok';
+    // 글을 보고 고른 모델은 상품 바코드가 붙어 묶음이 바뀌어도 그 번호의 것이에요. 상품 바코드를 보고 고른 것은 그 바코드의 것이라 안 따라가요
+    if (g && g !== a.group && !g.startsWith('gtin:') && Object.hasOwn(list.picks, g)) row.held = g;
+    row.seen = {
+      verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
+      candidates: a.model ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
+      // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요
+      late: byHand(m) && Boolean(a.model) && FROM_CODE.has(a.how) && !agrees(m, a) && (late || !sameModel({ model: old }, a)),
+    };
+    if (could && !canSend(row)) out.push(row);
+  }
+  return out;
+}
+
+export function askFailed(list, ask) {
+  for (const [row] of asked(list, ask)) Object.assign(row, { look: 'fail', ask: 0 });
+}
+
+export function askAgain(list) {
+  for (const row of loose(list)) if (row.look === 'fail') lookAgain(row);
+}
+
+// ───────── 모델 ─────────
+
+/** 서버가 글이 아니라 바코드로 찾은 모델(how). */
+const FROM_CODE = new Set(['gtin', 'label_key', 'code']);
+const byHand = m => Boolean(m) && (m.from === 'row' || m.from === 'group');
+export const sameModel = (a, b) => Boolean(a && b && a.model && b.model) && a.model.model_id === b.model.model_id;
+/** 새로 만들기로 한 모델은 번호가 없어서 이름 · 색으로 봐요. */
+const agrees = (m, seen) => sameModel(m, seen) || Boolean(m.new_model && seen.model && squeeze(modelLine(m.new_model)) === squeeze(modelLine(seen.model)));
+/**
+ * 이 줄의 모델 {model | new_model, from}: 이 번호만 고른 것 → 같은 글 · 바코드로 고른 것(held: 묶음이 바뀌기 전의 글로 고른 것) → 서버가 찾은 것 →
+ * 고정한 것. 없으면 null. 보낸 줄은 보낸 그대로예요.
+ */
+export function modelOf(list, row) {
+  if (row.send) return row.sent;
+  if (row.pick) return { ...row.pick, from: 'row' };
+  const g = groupOf(row);
+  for (const k of [g, row.held]) if (k && Object.hasOwn(list.picks, k)) return { ...list.picks[k], from: 'group', ...(k === g ? {} : { held: true }) };
+  if (row.seen && row.seen.model) return { model: row.seen.model, from: 'auto' };
+  return row.pin ? { ...row.pin, from: 'pin' } : null;
+}
+
+/** [골라 주세요]의 줄들: 모르는 이름 · 상품 바코드마다 하나({key, kind, label, count, brand, candidates, suggest}). */
+export function openGroups(list) {
+  const out = new Map();
+  for (const row of live(list)) {
+    const key = groupOf(row);
+    if (!key || row.look !== 'ok' || modelOf(list, row)) continue;
+    let g = out.get(key);
+    if (!g) {
+      const kind = key.slice(0, key.indexOf(':'));
+      out.set(key, g = { key, kind, label: kind === 'text' ? row.name : key.slice(kind.length + 1), count: 0, brand: row.brand, candidates: [], suggest: null, split: null });
+    }
+    g.count += 1;
+    if (g.brand !== row.brand) g.brand = null;
+    if (!g.candidates.length) g.candidates = row.seen.candidates;
+    g.suggest = g.suggest || row.seen.suggest;
+    g.split = g.split || row.seen.split;
+  }
+  return [...out.values()];
+}
+
+/** 한 번 고르면 같은 묶음이 모두(뒤에 들어올 것도) 그 모델이에요. choice는 {model} 또는 {new_model}. */
+export function pickGroup(list, key, choice, bind = true) {
+  list.picks[key] = { ...choice, bind };
+  for (const r of loose(list)) if (groupOf(r) === key) r.seen.late = false;
+}
+/** 이 글 · 바코드로 고르면 바뀌는 줄들. */
+const members = (list, g) => live(list).filter(r => groupOf(r) === g || (r.held === g && !Object.hasOwn(list.picks, groupOf(r))));
+/** 고른 모델이 맞는지 다시 볼 까닭. 없으면 ''. */
+export function oddPick(list, row) {
+  const m = modelOf(list, row);
+  if (!byHand(m)) return '';
+  if (row.seen && row.seen.late && !agrees(m, row.seen)) return `바코드로 찾은 모델은 달라요(${modelLine(row.seen.model)}). 고른 모델이 맞나요?`;
+  return m.held && row.gtin && list.rows.some(r => r.held === row.held && r.gtin && r.gtin !== row.gtin) ? '같은 글인데 상품 바코드가 서로 달라요. 고른 모델이 맞나요?' : '';
+}
+
+/** 이 번호와 같은 글 · 바코드인 대수(이 번호까지). 묶음이 없으면 1. */
+export function sameGroup(list, id) {
+  const g = groupOf(byId(list, id) || {});
+  return g ? members(list, g).length : 1;
+}
+
+/** 한 줄의 모델을 바꿔요. scope: 'row' 이 번호만 · 'group' 이번만 같은 글 모두 · 'always' 다음부터도. */
+export function pickRow(list, id, choice, scope) {
+  const row = byId(list, id);
+  if (!row || row.send) return;
+  const g = groupOf(row);
+  if (scope === 'row' || !g) {
+    row.pick = choice;
+    if (row.seen) row.seen.late = false;
+    return;
+  }
+  // 앞서 따로 고른 번호도 물을 때 센 대수(sameGroup)에 들어 있어요
+  for (const r of members(list, g)) r.pick = null;
+  pickGroup(list, g, choice, scope === 'always');
+  list.rebind = list.rebind.filter(x => x !== g);
+  if (scope === 'always') list.rebind.push(g);
+}
+
+/** 이 갈래(아이폰 · 갤럭시)의 번호 가운데 모델도 글도 바코드도 없는 것들(모델을 한꺼번에 채울 때). */
+export function blanksOf(list, brand) {
+  return live(list).filter(r => r.brand === brand && r.look !== 'wait' && !groupOf(r) && !modelOf(list, r)).map(r => r.id);
+}
+
+export function blanksLike(list, id) {
+  const row = byId(list, id);
+  return row ? blanksOf(list, row.brand).filter(x => x !== id) : [];
+}
+
+export function pickRows(list, ids, choice) {
+  for (const id of ids) pickRow(list, id, choice, 'row');
+}
+
+/** brand: 이미 붙인 번호의 갈래(이름으로 모를 때 써요). */
+export function setPin(list, choice, brand = null) {
+  list.pin = choice && { ...choice, brand };
+}
+
+// ───────── 알림 글과 대수 ─────────
+
+export const KIND_TEXT = { apple: ['아이폰', '아이폰이에요'], samsung: ['갤럭시', '갤럭시예요'] };
+const DOUBT_TEXT = {
+  zero: '앞의 0이 빠진 것 같아 채웠어요',
+  money: '금액일 수도 있어요. 번호가 맞나요?',
+  above: '위 줄 모델로 봤어요',
+  typed: '직접 친 번호예요. 한 번 더 봐 주세요',
+  ask: '입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요',
+};
+
+/** 한 줄의 알림 [{tone: 'bad' | 'warn' | 'info', text}]. */
+export function notesOf(list, row, env) {
+  const send = row.send && list.sends.find(s => s.batch_id === row.send);
+  if (send) return [send.state === 'unsure' ? { tone: 'bad', text: '답을 못 받았어요' } : { tone: 'info', text: '넣는 중이에요' }];
+  if (!canSend(row)) return [{ tone: 'bad', text: row.seen.message || '넣을 수 없는 번호예요' }];
+  const warn = [];
+  const info = [];
+  if (row.seen && row.seen.message) warn.push(row.seen.message);
+  const m = modelOf(list, row);
+  if (row.look === 'wait') info.push('보는 중이에요');
+  if (row.look === 'fail') warn.push(m ? '이미 있는 번호인지 못 봤어요' : '모델을 못 찾아봤어요');
+  const hand = byHand(m);
+  const kind = kindOf(choiceModel(m));
+  const other = row.brand === 'apple' ? 'samsung' : 'apple';
+  if (row.unpinned && !m) warn.push(`고정한 모델은 ${KIND_TEXT[other][0]}에 붙이고 있어서 안 붙였어요. 모델을 골라 주세요`);
+  if (m && (m.from === 'auto' ? row.seen.kind_warn : kind === other)) warn.push(`번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`);
+  for (const d of row.doubt) if (!(hand && d === 'above')) warn.push(DOUBT_TEXT[d] || '한 번 더 봐 주세요');
+  if (unpaired(list, row)) warn.push(m ? '상품 바코드 짝을 모르겠어요. 모델이 맞나요?' : '어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요');
+  if (row.share && !hand) warn.push('상품 바코드 하나로 함께 정한 모델이에요');
+  const odd = oddPick(list, row);
+  if (odd) warn.push(odd);
+  const next = changedOf(list, row).map(k => `${CHANGED[k]} ${{ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v), carrier: (_, v) => v }[k](env, row.next[k])}`);
+  if (next.length) warn.push(`새로 붙인 글: ${next.join(' · ')}`);
+  if (row.defect) info.push('불량');
+  if (row.note) info.push(`비고: ${row.note}`);
+  if (row.cost !== null && env.role !== 'staff') info.push(`입고가 ${fmtWon(row.cost)}`);
+  return [...warn.map(text => ({ tone: 'warn', text })), ...info.map(text => ({ tone: 'info', text }))];
+}
+
+/** 사람이 봐야 하는 것들 [out: 못 넣는 번호 · model: 모델을 모르는 번호 · warn: 노란 글, 줄, 글]. 보는 중인 줄의 모델은 아직 몰라요. */
+export function alarms(list, env) {
+  return loose(list).flatMap(r => {
+    const can = canSend(r);
+    const said = notesOf(list, r, env).filter(n => n.tone !== 'info').map(n => [can ? 'warn' : 'out', r.id, n.text]);
+    return can && r.look === 'ok' && !modelOf(list, r) ? [...said, ['model', r.id, '']] : said;
+  });
+}
+
+/** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸은 안 들어 있어요. */
+export const madeUp = list => JSON.stringify([list.head, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
+
+/** 대수: 모두 · 넣을 것 · 보는 중 · 보낸 것과, 빼는 번호의 글. */
+export function tally(list) {
+  const rows = loose(list);
+  const ok = rows.filter(canSend).length;
+  const out = rows.filter(r => !canSend(r)).map(r => (r.seen.verdict === 'invalid' ? 'invalid' : r.seen.state || 'stock'));
+  const say = (n, why) => (n ? [ok ? `${n}대는 빼고 넣어요 · ${why}` : `${n}대는 ${why}`] : []);
+  return {
+    all: list.rows.length, send: ok, wait: rows.filter(r => r.look === 'wait').length, locked: list.rows.length - rows.length,
+    outText: Object.keys(OUT_TEXT).flatMap(k => say(out.filter(x => x === k).length, OUT_TEXT[k])).join(' / '),
+  };
+}
+
+// ───────── 넣기(3-7) ─────────
+
+/** 넣을 번호를 거래처와 매장마다, 많으면 MAX_UNITS대씩 나눠요(처음 나온 차례). 이미 보낸 줄 · 막힌 번호는 빼요. */
+export function batchesOf(list, env) {
+  const out = new Map();
+  for (const row of live(list)) {
+    const own = supplierOf(list, row);
+    // 직접 적은 이름이 목록에 있는 거래처면 그 거래처예요
+    const supplier = own && !own.id ? supplierIn(env, own.name) || own : own;
+    const place = placeOf(list, row, env);
+    const key = JSON.stringify([supplier, place]);
+    if (!out.has(key)) out.set(key, { supplier, supplierName: supplierName(env, supplier), place, placeName: placeName(env, place), rows: [] });
+    out.get(key).rows.push(row);
+  }
+  const cut = b => Array.from({ length: Math.ceil(b.rows.length / MAX_UNITS) }, (_, i) => ({ ...b, rows: b.rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS) }));
+  return [...out.values()].flatMap(cut).map(b => ({ ...b, count: b.rows.length, tracking: list.head.trackingHand ? fit(handTrackings(list))[0] : trackingOf(b.rows) }));
+}
+
+/** [입고 완료] 전에 비어 있는 칸 {at, text}. 다 찼으면 null. */
+export function lacking(list, env) {
+  const rows = live(list);
+  if (!rows.length) return { at: 'text', text: '넣을 번호가 없어요' };
+  const empty = field => rows.some(r => EMPTY[field](list, r, env));
+  if (empty('supplier')) return { at: 'supplier', text: '거래처를 골라 주세요' };
+  if (empty('carrier')) return { at: 'carrier', text: '통신사를 골라 주세요' };
+  const staff = env.role === 'staff';
+  // 직원의 근무 매장은 서버가 정해요. 출근 전 · 못 물음은 서버의 답에 맡기고, 매장 짝이 없을 때만 고르게 해요
+  // [매장이 달라요]만 누르고 안 골랐으면 오늘 매장으로 말없이 보내지 않아요
+  if (staff ? list.head.place === null && (env.other || (env.work && env.work.unmapped)) : empty('place')) return { at: 'place', text: '매장을 골라 주세요' };
+  if (staff && list.head.place !== null && !clean(list.head.reason, TEXT_MAX)) return { at: 'reason', text: '매장이 다른 사유를 적어 주세요' };
+  return null;
+}
+
+function unitBody(list, row, env) {
+  const m = modelOf(list, row);
+  const fresh = m && m.new_model && env.role !== 'staff' ? m.new_model : null;
+  return {
+    brand: row.brand, number: row.number, via: row.via, raw: row.raw, format: row.format, gtin: row.gtin, gtin_doubt: row.gtin_doubt,
+    code: row.code, code_one_colour: row.code_one_colour, name: row.name || null,
+    model_id: m && m.model ? m.model.model_id : null, picked: Boolean(m && m.from === 'group' && m.bind && !oddPick(list, row)), new_model: fresh,
+    carrier: carrierOfRow(list, row, env), defect: row.defect, note: row.note || null, ...(env.role === 'staff' ? {} : { cost: row.cost }),
+  };
+}
+
+/**
+ * 넣을 묶음들을 만들어 줄을 잠가요. 몸은 여기서 굳어서, 답을 못 받아 다시 보낼 때도 처음 보낸 그대로예요. 모델 · 거래처 · 통신사 · 매장과 손으로
+ * 적은 운송장 번호는 줄에도 적어요: 답을 기다리는 동안 다음 택배로 위 줄이 바뀌어도, 안 들어가서 돌아온 번호가 그것을 따라가지 않게요.
+ * 직원의 매장은 위 줄 하나뿐이라 적지 않아요(그동안 화면이 못 바꾸게 해요). 비고는 안 들어가면 돌려놔요(releaseSend).
+ */
+export function startSends(list, env, uuid) {
+  const staff = env.role === 'staff';
+  const { trackingHand, note } = list.head;
+  const { scans } = list;
+  const made = batchesOf(list, env).map(b => {
+    const groups = new Set(b.rows.flatMap(r => [groupOf(r), r.held]));
+    const batch_id = uuid();
+    const send = {
+      batch_id, state: 'new', tries: 0, note, scans, count: b.count, supplierName: b.supplierName, placeName: b.placeName, ids: b.rows.map(r => r.id),
+      body: {
+        batch_id, supplier_id: (b.supplier && b.supplier.id) || null, supplier_name: b.supplier && !b.supplier.id ? clean(b.supplier.name, SUPPLIER_MAX) : null,
+        receive_method: list.head.method, tracking_no: b.tracking || null, note: clean(note, TEXT_MAX) || null,
+        place_id: staff ? list.head.place : b.place, place_reason: staff && list.head.place !== null ? clean(list.head.reason, TEXT_MAX) : null,
+        rebind: staff ? [] : list.rebind.filter(g => groups.has(g)), units: b.rows.map(r => unitBody(list, r, env)),
+      },
+    };
+    for (const r of b.rows) {
+      Object.assign(r, { send: batch_id, sent: modelOf(list, r), supplier: b.supplier, carrier: carrierOfRow(list, r, env) });
+      if (!staff) r.place = b.place;
+      if (trackingHand) r.tracking = b.tracking;
+    }
+    return send;
+  });
+  list.sends.push(...made);
+  if (!made.length) return made;
+  Object.assign(list.head, { tracking: '', trackingHand: false, note: '' });
+  list.scans = carry(list);
+  stamp(list);
+  return made;
+}
+
+const sendOf = (list, id) => list.sends.find(s => s.batch_id === id) || {};
+export function goSend(list, id) {
+  const s = sendOf(list, id);
+  Object.assign(s, { state: 'going', tries: (s.tries || 0) + 1 });
+}
+export function doubtSend(list, id) {
+  sendOf(list, id).state = 'unsure';
+}
+
+/** 안 들어간 것이 확실한 묶음: 줄을 풀어요. 다음에는 새 batch_id로 보내요. */
+export function releaseSend(list, id) {
+  const { note, scans } = sendOf(list, id);
+  const was = list.was || {};
+  if (note && !list.head.note) list.head.note = was.note = note;
+  // 그사이 더 찍지 않았으면 찍은 차례도 보내기 전으로요
+  if (scans && was.scans === JSON.stringify(list.scans)) {
+    list.scans = scans;
+    was.scans = JSON.stringify(scans);
+  }
+  list.sends = list.sends.filter(s => s.batch_id !== id);
+  for (const row of list.rows.filter(r => r.send === id)) {
+    const { sent } = row;
+    Object.assign(row, { send: null, sent: null });
+    const now = modelOf(list, row);
+    // 기다리는 동안 비우거나 같은 글의 모델을 다시 골랐으면, 보낼 때의 모델을 이 번호에 적어 둬요. 고정한 것은 짐작이라 서버가 알아낸 것에 져요
+    if (sent && sent.from !== 'pin' && [sent, now].some(m => m && m.from === 'group') && !same(choiceModel(sent), choiceModel(now))) row.pick = sent;
+  }
+}
+
+/** 답을 끝내 못 받은 묶음을 목록으로 돌려놔요. 들어갔던 번호면 다시 물을 때(또는 넣을 때) 서버가 막아서, 두 번 들어가지 않아요. */
+export function giveBack(list, id) {
+  const { ids = [] } = sendOf(list, id);
+  releaseSend(list, id);
+  for (const row of list.rows) if (ids.includes(row.id)) lookAgain(row);
+}
+
+/** 서버가 안 받은 묶음: 줄을 풀고, 막혔다고 한 번호는 빼는 번호로 바꿔요. */
+export function refuseSend(list, id, e) {
+  const ids = sendOf(list, id).ids || [];
+  releaseSend(list, id);
+  const verdict = { batch_blocked: 'blocked', bad_number: 'invalid' }[e && e.code];
+  for (const u of (verdict && Array.isArray(e.units) && e.units) || []) {
+    const row = list.rows.find(r => ids.includes(r.id) && r.brand === u.brand && r.number === u.number);
+    if (!row) continue;
+    const base = row.seen || { group: null, model: null, how: null, candidates: [], suggest: null, kind_warn: false };
+    Object.assign(row, { look: 'ok', ask: 0, seen: { ...base, verdict: OUT.has(u.verdict) ? u.verdict : verdict, state: stateOf(u), message: u.message || OUT_TEXT[verdict === 'invalid' ? 'invalid' : 'stock'] } });
+  }
+}
+
+/** 들어간 묶음: 그 줄만 목록에서 빼요. 다 비었으면 다음 묶음을 받을 수 있게 이번 것(운송장 · 비고 · 고른 것)을 비워요. */
+export function doneSend(list, id) {
+  list.sends = list.sends.filter(s => s.batch_id !== id);
+  list.rows = list.rows.filter(r => r.send !== id);
+  if (!list.rows.length) rest(list, list.was);
+}
+
+/** 다 넣고 재고에 있던 번호만 남았으면 목록에서 치워요(다음 것을 바로 붙이게). 번호 규칙에 안 맞는 것은 남겨요. 치운 번호와 서버가 말한 까닭들을 돌려줘요. */
+export function sweep(list) {
+  if (list.rows.some(r => r.send || canSend(r))) return [];
+  const gone = list.rows.filter(r => r.seen.verdict !== 'invalid');
+  list.rows = list.rows.filter(r => r.seen.verdict === 'invalid');
+  if (gone.length && !list.rows.length) rest(list, list.was);
+  return gone.map(r => ({ number: r.number, why: r.seen.message || OUT_TEXT.stock }));
+}
+
+/** 보낼 때의 위 줄과 상품 바코드 차례. 이 뒤에 바뀐 것은 답을 기다리는 사이 다음 것으로 고르거나 적거나 찍은 것이에요. */
+function stamp(list) {
+  list.was = { ...list.head, scans: JSON.stringify(list.scans), seq: list.seq };
+}
+
+/** 이번 것을 비워요. was를 주면 그 뒤에 바뀐 것은 다음 것이라 그대로 둬요. */
+function rest(list, was = null) {
+  const { head } = list;
+  const mine = key => !was || same(head[key], was[key]);
+  if (mine('supplier')) Object.assign(head, { supplier: head.supplier && head.supplier.id ? head.supplier : null, supplierSure: false });
+  if (mine('place')) Object.assign(head, { place: null, placeSure: false });
+  if (mine('tracking')) Object.assign(head, { tracking: '', trackingHand: false });
+  for (const key of ['carrier', 'note', 'reason']) if (mine(key)) head[key] = '';
+  if (!was) list.scans = [];
+  else if (was.scans === JSON.stringify(list.scans)) list.scans = carry(list);
+  Object.assign(list, { picks: {}, rebind: [], tips: was ? list.tips.filter(t => t.stay || t.id > was.seq) : [], was: null });
+}
+
+/** 이 PC의 이 사람이 다음에 처음 값으로 볼 것(보낸 묶음에서). '모름'은 기억하지 않아요. */
+export function lastOf(send) {
+  const { supplier_id, receive_method, units } = send.body;
+  const carriers = uniq(units.map(u => u.carrier));
+  return { supplier_id, carrier: carriers.length === 1 && carriers[0] !== 'unknown' ? carriers[0] : null, method: receive_method };
+}
+
+/**
+ * 답을 알 수 없는 실패인지: 들어갔을 수 있어서 같은 batch_id로 같은 몸을 다시 보내야 해요. tries는 앞서 답을 못 받은 횟수예요.
+ * 앞서 답을 못 받은 것을 다시 보낼 때는, 서버가 그 batch_id를 찾아본 뒤의 거절(400 · 409 …)만 '안 들어갔다'고 믿어요.
+ */
+export function unsureError(e, tries) {
+  const status = Number(e && e.status) || 0;
+  if (tries > 0) return !(status >= 400 && status < 500) || [401, 403, 408, 429].includes(status);
+  if (status === 503) return !['attendance_down', 'moving', 'not_active', 'clock_wrong'].includes(e.code);
+  return !(status >= 400 && status < 500);
+}
+
+// ───────── 빼기 · 비우기 · 되돌리기 ─────────
+
+const lift = (list, gone) => {
+  const rows = list.rows.map((row, at) => ({ at, row })).filter(({ row }) => gone(row));
+  list.rows = list.rows.filter(r => !gone(r));
+  return rows;
+};
+
+/** 한 줄을 빼요. 되돌릴 것을 돌려주고, 보낸 줄이면 null이에요. */
+export function removeRow(list, id) {
+  const row = byId(list, id);
+  if (!row || row.send) return null;
+  const rows = lift(list, r => r === row);
+  repair(list);
+  return { rows };
+}
+
+/** 보낸 줄만 남기고 비워요. 직원의 매장은 위 줄 하나뿐이라, 보낸 줄이 있으면 그대로 둬요(안 들어가서 돌아오면 그 매장이어야 해요). */
+export function clearAll(list, env) {
+  const { place, placeSure, reason } = list.head;
+  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, head: { ...list.head } };
+  const rows = lift(list, r => !r.send);
+  Object.assign(list, { bad: [] });
+  rest(list);
+  if (list.rows.length && env.role === 'staff') Object.assign(list.head, { place, placeSure, reason });
+  defaults(list, env);
+  if (list.rows.length) stamp(list);
+  return { rows, keep };
+}
+
+/** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 고른 모델 · 보낸 것은 안 되돌려요. */
+const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'paired', 'slipped', 'share', 'carrier', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
+/** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
+const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
+const copy = x => JSON.parse(JSON.stringify(x));
+const cellsOf = row => copy(Object.fromEntries(CELLS.map(k => [k, row[k] ?? null])));
+
+/** run이 목록에서 바꾼 것을 적어 둬요: {out: run이 돌려준 것, token}. undo(list, token)이 그것만 되돌려요. 바뀐 것이 없으면 token은 null이에요. */
+export function track(list, run) {
+  const rows = new Map(list.rows.map(r => [r.id, cellsOf(r)]));
+  const was = copy({ head: list.head, scans: list.scans });
+  const notes = { bad: list.bad, tips: list.tips };
+  const had = new Set([list.rows, list.bad, list.tips].flat().map(x => x.id));
+  const out = run();
+  const added = [list.rows, list.bad, list.tips].flat().map(x => x.id).filter(id => !had.has(id));
+  const cells = list.rows.filter(r => rows.has(r.id)).map(r => [r.id, rows.get(r.id), cellsOf(r)]).filter(([, a, b]) => !same(a, b));
+  const gone = Object.entries(notes).flatMap(([k, items]) => items.map((item, at) => [k, at, item]).filter(([, , item]) => !list[k].includes(item)));
+  const now = copy({ head: list.head, scans: list.scans });
+  const token = added.length || cells.length || gone.length || !same(was, now) ? { rows: [], added, cells, gone, head: [was.head, now.head], scans: [was.scans, now.scans] } : null;
+  return { out, token };
+}
+
+/** was에서 now로 바뀐 칸을 도로 돌리고 그 칸들을 돌려줘요. 그 뒤에 또 바뀐 칸은 사람이 고친 것이라 그대로 둬요. */
+function putCells(at, was, now) {
+  const still = k => same(at[k], now[k]);
+  const keys = Object.keys(now).filter(k => !same(was[k], now[k]) && still(k) && still(WITH[k] || k));
+  for (const k of keys) at[k] = was[k];
+  return keys;
+}
+
+export function undo(list, { rows, keep, added = [], cells = [], head, scans, gone = [] }) {
+  const mine = new Set(added);
+  list.rows = list.rows.filter(r => r.send || !mine.has(r.id));
+  for (const [id, was, now] of cells) {
+    const row = byId(list, id);
+    if (row && !row.send && putCells(row, was, now).some(k => READ_CELLS.includes(k))) lookAgain(row);
+  }
+  if (head) putCells(list.head, ...head);
+  if (scans && same(list.scans, scans[1])) [list.scans] = scans;
+  for (const k of ['bad', 'tips']) list[k] = list[k].filter(x => !mine.has(x.id));
+  for (const [k, at, item] of gone) if (!list[k].some(x => x.id === item.id)) list[k].splice(at, 0, item);
+  for (const { at, row } of rows) {
+    // 빠져 있던 동안 온 답은 버려졌어요. 보던 줄은 다시 물어요
+    row.ask = 0;
+    if (!list.rows.some(r => r.brand === row.brand && r.number === row.number)) list.rows.splice(Math.min(at, list.rows.length), 0, row);
+  }
+  if (keep) Object.assign(list, keep);
+  repair(list);
+}
+
+// ───────── 적어 둔 목록(sessionStorage) ─────────
+
+/** 못 읽은 줄은 붙인 글 그대로라, 주민번호나 전화가 든 줄은 적어 두지 않아요. */
+const openBad = bad => bad.filter(b => b.text.search(PRIVATE) < 0);
+
+/**
+ * 아직 못 읽고 기다리는 글(거래처 목록을 받기 전)에서 적어 둘 것. 글 그대로에는 손님 값이 있을 수 있어서, 읽어 낸 것만 남겨요. 찍은 번호나
+ * 상품 바코드 하나는 그대로예요. 남길 것이 없으면 null이에요. staff: 입고가는 값을 안 적고, 적혀 있었다는 것만 남겨요.
+ */
+export function keepable(text, staff) {
+  const hit = scan(text.trim());
+  if (hit) return hit.kind === 'skip' ? null : text.trim();
+  const read = readLong(text, {});
+  if (!read.rows.length && !read.tracking && read.bad.every(b => b.why === 'none')) return null;
+  const safe = r => Object.fromEntries(['name', 'note', 'supplier', 'place'].map(k => [k, plain(r[k], TEXT_MAX)]));
+  return { ...read, rows: read.rows.map(r => ({ ...r, ...safe(r), cost: staff && !blank(r.cost ?? null) ? 0 : r.cost })), bad: openBad(read.bad) };
+}
+
+/** waiting: 기다리는 글들 [글, how, 적어 둘 것]. 파일 이름에는 손님 이름이 들어 있을 수 있어서 안 적어요. */
+export const pack = (list, who, waiting = []) => JSON.stringify({
+  v: 1, who, waits: waiting.filter(w => w[2]).map(([, how, safe]) => [safe, how]),
+  list: { ...list, bad: openBad(list.bad), tips: list.tips.map(t => (t.file ? { ...t, file: '파일' } : t)) },
+});
+
+const okRow = r => Boolean(r) && ['apple', 'samsung'].includes(r.brand) && typeof r.number === 'string' && Array.isArray(r.doubt);
+
+/** 적어 둔 글에서 기다리던 것들을 꺼내요(pack의 waiting 모양). */
+export function waitsOf(text, who) {
+  if (!unpack(text, who)) return [];
+  const { waits } = JSON.parse(text);
+  const ok = w => Array.isArray(w) && (typeof w[0] === 'string' || (w[0] && Array.isArray(w[0].bad) && Array.isArray(w[0].rows) && w[0].rows.every(okRow)));
+  return (Array.isArray(waits) ? waits : []).filter(ok).map(([safe, how]) => [safe, how, safe]);
+}
+
+/** 아직 안 들어간 폰 수 {n, sent}. 기다리는 글의 것도 세요. sent: 그 가운데 보내고 답을 못 받은 것. */
+export function leftOf(list, waiting) {
+  const had = new Set(list.rows.map(keyOf));
+  const waits = waiting.flatMap(([, , safe]) => (typeof safe === 'string' ? [scan(safe)].filter(x => x && x.kind === 'unit') : safe ? safe.rows : []));
+  const count = sends => sends.reduce((n, s) => n + s.count, 0);
+  return { n: tally(list).send + count(list.sends) + uniq(waits.map(keyOf)).filter(k => !had.has(k)).length, sent: count(list.sends.filter(s => s.state !== 'new')) };
+}
+
+/** 적어 둔 글이 누구 것이고 몇 대인지 {who, n, sent}. 못 읽으면 null이에요. */
+export function keptOf(text) {
+  try {
+    const { who } = JSON.parse(text);
+    return { who, ...leftOf(unpack(text, who), waitsOf(text, who)) };
+  } catch {
+    return null;
+  }
+}
+
+/** 적어 둔 글 → 목록. 다른 사람 것 · 망가진 것이면 null. 보내던 묶음은 답을 못 받은 것으로 열어요. */
+export function unpack(text, who) {
+  let kept;
+  try {
+    kept = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const list = kept && kept.v === 1 && kept.who === who ? kept.list : null;
+  const arrays = ['rows', 'bad', 'tips', 'rebind', 'sends'];
+  if (!list || list.v !== 1 || arrays.some(k => !Array.isArray(list[k])) || !list.head || !list.picks) return null;
+  if (!list.rows.every(okRow)) return null;
+  for (const s of list.sends.filter(x => x.state === 'new')) releaseSend(list, s.batch_id);
+  list.sends = list.sends.map(s => ({ ...s, state: 'unsure' }));
+  for (const row of list.rows) {
+    if (!list.sends.some(s => s.batch_id === row.send)) row.send = null;
+    row.ask = 0;
+  }
+  const okScan = x => x && (x.kind === 'ean' ? typeof x.gtin === 'string' : x.kind === 'unit' && typeof x.number === 'string');
+  list.scans = Array.isArray(list.scans) && list.scans.every(okScan) ? list.scans : [];
+  list.fresh = Array.isArray(list.fresh) ? list.fresh : [];
+  return list;
+}
