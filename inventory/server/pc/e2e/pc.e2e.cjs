@@ -712,11 +712,11 @@ async function main() {
           await page.unroute(pattern, handler);
         };
       };
-      /** 칸을 눌러 있던 글을 모두 고른 뒤 쳐요(사람처럼 한 글자씩). */
+      /** 칸을 눌러 있던 글을 모두 고른 뒤 쳐요(사람처럼 한 글자씩). 긴 금액은 사람 손 빠르기로: 한꺼번에 치면 찍개로 찍은 번호로 봐요(PX-1). */
       const typeInto = async (id, text) => {
         await page.locator(`#${id}`).click();
         await page.keyboard.press('Control+A');
-        await page.keyboard.type(text);
+        await page.keyboard.type(text, { delay: text.length < 7 ? 0 : 120 });
       };
       /** 치던 칸이 커서를 그대로 갖고 있는지 본 뒤, 마저 치고 Tab으로 나가요. 그 답까지 기다려요. */
       const finish = async (id, rest, pathname, why) => {

@@ -6205,15 +6205,6 @@ async function main() {
       await page.getByText('찍은 수 3').waitFor();
       check((await stMsg()) === '1대를 넣었어요 · 이미 있던 1대는 건너뛰었어요', `두 번째로 붙인 뒤 글: ${await stMsg()}`);
       check((await count('inv_stocktake_begin_scan')) === 0, '붙였는데 찍는 중이라고 적어 뒀어요');
-      // 재고조사는 2,000대까지예요(찍어서 처리의 500대에 안 걸려요).
-      const many = Array.from({ length: 2005 }, (_, i) => String(3000001 + i * 2));
-      await copy(many.join('\n'));
-      await button('번호 붙여넣기').click();
-      await sheet.waitFor({ state: 'visible' });
-      await page.locator('#btn-paste-ok').click();
-      await page.getByText('찍은 수 2000').waitFor({ timeout: 5000 }).catch(() => {});
-      check((await stMsg()) === `1997대를 넣었어요 · 한 번에 2,000대까지라 8대는 못 넣었어요(${many[1996]} 다음 줄부터)`, `2,005대를 붙인 뒤 글: ${await stMsg()}`);
-      check((await overflow()).side <= 0, `재고조사 화면이 옆으로 넘쳐요: ${(await overflow()).side}px`);
       // 네 대가 넘어 접힌 묶음을 펴서 [빼기]해도 도로 접히지 않아요(APX4-4). 손으로 접은 묶음도 그대로예요.
       const add = async (text, n) => {
         await copy(text);
@@ -6236,6 +6227,15 @@ async function main() {
       await fold.locator('summary').click();
       await add('0000015', 7);
       check(!(await isOpen()), '접어 둔 묶음이 저절로 펴졌어요');
+      // 재고조사는 2,000대까지예요(찍어서 처리의 500대에 안 걸려요).
+      const many = Array.from({ length: 2005 }, (_, i) => String(3000001 + i * 2));
+      await copy(many.join('\n'));
+      await button('번호 붙여넣기').click();
+      await sheet.waitFor({ state: 'visible' });
+      await page.locator('#btn-paste-ok').click();
+      await page.getByText('찍은 수 2000').waitFor({ timeout: 5000 }).catch(() => {});
+      check((await stMsg()) === `1993대를 넣었어요 · 한 번에 2,000대까지라 12대는 못 넣었어요(${many[1992]} 다음 줄부터)`, `2,005대를 붙인 뒤 글: ${await stMsg()}`);
+      check((await overflow()).side <= 0, `재고조사 화면이 옆으로 넘쳐요: ${(await overflow()).side}px`);
       await clean(step);
     }
 
