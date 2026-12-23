@@ -770,7 +770,7 @@ fn another_model_than_the_number_barcode_says_is_asked() {
         &desk(&ts, vec![chosen(photo("1000004", GTIN), a17)]),
     ));
     assert_eq!(model_of(&ts, "1000004"), Some(a17));
-    assert_eq!(memory(&ts), [flips.clone()]);
+    assert_eq!(memory(&ts), std::slice::from_ref(&flips));
     // 아직 기억하지 않고 최근에 들어온 폰으로만 아는 상품 바코드도 같아요
     let recent = &[("samsung", "1000005", Some(flip))];
     seed::batch(&ts, "창동", "stock", recent, "2026-12-01");
@@ -1560,6 +1560,9 @@ impl Put {
     }
 }
 
+/// 사진에 보이는 바코드 하나: 원문 · 형식 · 감싼 네모(가로 · 세로) · 읽는 방향의 두 끝.
+type Shown = (String, &'static str, [[f64; 2]; 2], [(f64, f64); 2]);
+
 /// 아무렇게나 찍은 사진 한 장: 갤럭시는 앞뒤로 들쭉날쭉 쌓고 아이폰은 늘어놓거나 계단처럼 겹쳐 쌓고, 아무 쪽으로나 돌리고 위나 아래에서
 /// 비스듬히 보고, 아무 데나 자르고, 몇 개는 못 읽어요. 번호마다 제 상품 바코드는 `own`에 적어요.
 fn any_photo(d: &mut Dice, first: usize, own: &mut BTreeMap<String, String>) -> Vec<Value> {
@@ -1637,7 +1640,7 @@ fn any_photo(d: &mut Dice, first: usize, own: &mut BTreeMap<String, String>) -> 
     let miss = d.pick(&[0.0, 0.1, 0.25]);
     let (s, c) = d.roll(-180.0, 180.0).to_radians().sin_cos();
     let (wide, high, size) = (d.roll(0.94, 1.0), tilt.cos(), d.roll(0.2, 1.5));
-    let mut seen: Vec<(String, &str, [[f64; 2]; 2], [(f64, f64); 2])> = Vec::new();
+    let mut seen: Vec<Shown> = Vec::new();
     for (i, b) in boxes.iter().enumerate() {
         // 줄 바코드가 흐려서 네모 코드로만 읽히는 상자도 있어요
         let (blurred, from) = (!apple && d.one_in(6.0), seen.len());
