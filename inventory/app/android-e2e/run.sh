@@ -33,6 +33,9 @@ df -h "$ANDROID_AVD_HOME" | tail -n 1
 adb start-server >/dev/null 2>&1
 
 phone() { timeout 60 adb -s "$GP_SERIAL" shell "$@" 2>/dev/null | tr -d '\r'; }
+# 컴퓨터가 가진 만큼만(많아도 넷). 없는 것까지 달라고 하면 가상 폰이 느려져요.
+CORES="$(nproc)"
+[ "$CORES" -le 4 ] || CORES=4
 left() { echo $((GP_END - $(date +%s))); }
 
 stop_phone() {
@@ -81,7 +84,7 @@ start_phone() { # <뒤 카메라> <기록 이름>
     log="$GP_OUT/가상폰-$2-$gpu.log"
     echo "가상 폰 켜기: 안드로이드 $GP_API · 그리기 $gpu · 뒤 카메라 $1"
     emulator -avd gp -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -no-metrics -accel on -gpu "$gpu" \
-      -camera-back "$1" -camera-front emulated -timezone Asia/Seoul -memory 4096 -cores 4 -verbose > "$log" 2>&1 &
+      -camera-back "$1" -camera-front emulated -timezone Asia/Seoul -memory 4096 -cores "$CORES" -verbose > "$log" 2>&1 &
     EMU=$!
     if booted; then
       echo "가상 폰이 켜졌어요($((SECONDS - t0))초)"

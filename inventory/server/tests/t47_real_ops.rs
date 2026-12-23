@@ -262,13 +262,13 @@ fn update_now_needs_staged() {
         kv_set(
             tx,
             "ops_update",
-            &json!({"last_check_at": now, "last_result": "staged", "staged_version": "0.7.7"}),
+            &json!({"last_check_at": now, "last_result": "staged", "staged_version": "0.7.8"}),
             now,
         )
     })
     .expect("ops_update");
     assert_eq!(status_of(&ts)["can_update_now"], json!(false));
-    stage("0.7.7");
+    stage("0.7.8");
     assert_eq!(status_of(&ts)["can_update_now"], json!(true));
     assert_eq!(ts.state.core.update_now_since(), None);
     let r = admin.post("/pc/api/update-now", &json!({}));
@@ -290,7 +290,7 @@ fn update_now_needs_staged() {
     assert_eq!(r.status, 409);
     assert_eq!(r.code(), "bad_state");
     // 판 바꾸기를 이미 요청했으면 안 돼요.
-    stage("0.7.7");
+    stage("0.7.8");
     assert_eq!(status_of(&ts)["can_update_now"], json!(true));
     ts.state.core.set_switch_requested();
     assert_eq!(status_of(&ts)["can_update_now"], json!(false));

@@ -118,3 +118,4 @@ case "$MODE" in
   arm64) sign "$OUTPUTS/arm64/release/app-arm64-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION-64bit.apk" arm64-v8a ;;
   *) sign "$OUTPUTS/universal/release/app-universal-release-unsigned.apk" "$ROOT/dist/goodphone-scan-test-$VERSION.apk" arm64-v8a ;;
 esac
+echo "폰에 나눠 주기 전에: 깃허브 Actions의 [앱 안드로이드](가상 폰 시험)가 앱 $VERSION에서 초록색인지 꼭 보세요"

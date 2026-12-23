@@ -6,11 +6,11 @@ name: 앱 안드로이드
 on:
   push:
     branches: [ccr-880a1e86-rwmdpf]
+    # 앱의 판 번호를 올릴 때와 이 파일을 고칠 때만 저절로 돌아요. 비공개 저장소에서는 깃허브가 한 달에 2,000분까지만 그냥 주는데,
+    # 앱부터 만들어 네 판을 다 보면 한 번에 110분쯤 써요. 폰에 나눠 주는 앱은 꼭 판 번호를 올리니 빠뜨리지 않아요.
     paths:
-      - 'inventory/app/android-e2e/**'
       - '.github/workflows/app-android.yml'
-      - 'inventory/app/src-tauri/**'
-      - 'inventory/app/plugins/**'
+      - 'inventory/app/src-tauri/tauri.conf.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -71,7 +71,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.apps != 'true' || needs.plan.outputs.checked != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 비공개 저장소의 컴퓨터는 반만 해요(CPU 둘, 메모리 8GB)
+    timeout-minutes: 90
     outputs:
       apps: ${{ steps.keep.outcome == 'success' }}
     env:
@@ -171,7 +172,7 @@ jobs:
           name: android-kotlin
           path: inventory/app/plugins/boxscan/android/build/reports/tests/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
           overwrite: true
       - name: 검사와 시험을 통과했다고 적기
         run: mkdir -p gp-checked && date > gp-checked/ok
@@ -193,7 +194,7 @@ jobs:
     # 앱을 만들었으면 검사나 코틀린 시험이 떨어졌어도 가상 폰에서 봐요(한 번에 다 알게요).
     if: ${{ !cancelled() && (needs.plan.outputs.apps == 'true' || needs.build.outputs.apps == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -201,7 +202,7 @@ jobs:
         api: ['30', '34', '36', '37.0']
     steps:
       - name: 언제까지 끝낼지(그래야 기록을 올릴 시간이 남아요)
-        run: echo "GP_END=$(($(date +%s) + 30 * 60))" >> "$GITHUB_ENV"
+        run: echo "GP_END=$(($(date +%s) + 45 * 60))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -250,5 +251,5 @@ jobs:
           name: android-${{ matrix.api }}
           path: gp-out/
           if-no-files-found: ignore
-          retention-days: 14
+          retention-days: 3
           overwrite: true
