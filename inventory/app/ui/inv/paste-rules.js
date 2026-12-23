@@ -342,7 +342,7 @@ export function pastedPiece(was, text, type) {
   let a = 0; // 앞이 같은 만큼
   while (a < had.length && had[a] === got[a]) a++;
   let b = 0; // 뒤가 같은 만큼
-  while (a + b < had.length && had.at(-1 - b) === got.at(-1 - b)) b++;
+  while (a + b < had.length && had[had.length - 1 - b] === got[got.length - 1 - b]) b++;
   const grown = got.slice(a, Math.max(a, got.length - b));
   return grown.length > 1 ? grown : '';
 }
