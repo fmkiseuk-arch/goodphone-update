@@ -82,6 +82,12 @@ class FakeNode {
     this.children.unshift(kid);
   }
   removeChild(child) {
+    // 브라우저처럼 커서가 있던 칸을 떼면 커서는 body로 가고, 떼기 바로 앞에 focusout이 나요.
+    const at = globalThis.document.activeElement;
+    if (child.contains(at)) {
+      globalThis.document.activeElement = globalThis.document.body;
+      at.dispatchEvent({ type: 'focusout', bubbles: true });
+    }
     this.children = this.children.filter(c => c !== child);
     child.parent = null;
   }
@@ -151,7 +157,7 @@ async function withPage(route, work) {
   const calls = [];
   globalThis.document = {
     body,
-    activeElement: null,
+    activeElement: body,
     createElement: tag => new FakeNode(tag),
     createTextNode: text => new FakeNode('#text', text),
   };
@@ -326,6 +332,56 @@ test('cost_sends_the_model_and_tells_when_it_changed', async () => {
     assert.deepEqual(page.toasts(), ['1대에 넣었어요 · 건너뜀 1대 · 모델이 바뀐 1대는 넣지 않았어요. [원가 대기]를 다시 열어 주세요']);
     assert.equal(page.root.querySelector('h2').textContent, '원가 대기 1대');
   });
+});
+
+/** 모델이 다른 무리 n개(폰 한 대씩)의 원가 대기. */
+function costGroups(n) {
+  const [g] = costWait(1).groups;
+  const groups = Array.from({ length: n }, (_, i) => ({
+    ...g, batch_id: `b-${i}`, model: { ...MODEL_A, model_id: 70 + i, model_name: `SM-T00${i}N` },
+    units: [{ unit_id: 300 + i, brand: 'samsung', number: `T00003${i}`, carrier: 'SKT' }],
+  }));
+  return { total: n, groups };
+}
+
+test('cost_answer_leaves_the_cursor_where_someone_types', async () => {
+  // SEAMPC-2: [넣기]의 답이 늦게 오면 커서가 다음 무리로 튀어서, 다른 무리에 치던 250000이 '25000'과 '0'으로 갈라졌어요. 다른 무리의
+  // 칸이나 붙여넣기 칸에 치고 있으면 커서를 두고, 가만히 있었으면(Enter를 친 칸 · 누른 [넣기] · 아무 데도 없음) 다음 무리로 가요.
+  const boxes = page => page.root.querySelectorAll('input.money');
+  for (const [where, spot] of [
+    ['다른 무리의 칸', page => boxes(page)[2]],
+    ['붙여넣기 칸', page => page.root.querySelector('textarea')],
+    ['누른 칸', null],
+    ['누른 단추', page => page.root.querySelectorAll('button.primary')[0]],
+    ['아무 데도 없음', page => page.body],
+  ]) {
+    const late = heldAnswer();
+    await withPage(costRoute(3, (method, path) => {
+      if (path === '/cost-wait') return { status: 200, data: costGroups(3) };
+      return path === '/cost-wait/apply' ? late.wait : null;
+    }), async page => {
+      await renderCost(page.root, CTX);
+      const [first, second] = boxes(page);
+      first.focus();
+      page.type(first, '950000');
+      pressEnter(first);
+      await page.settle();
+      const box = spot && spot(page);
+      if (box) box.focus();
+      const typing = Boolean(box) && ['input', 'textarea'].includes(box.tag);
+      if (typing) page.type(box, '25000');
+      late.give({ status: 200, data: { updated: 1, skipped: [] } });
+      await page.settle();
+      assert.equal(page.root.querySelectorAll('section.cost-group').length, 2);
+      const at = globalThis.document.activeElement;
+      if (typing) {
+        assert.ok(at === box, `${where}: 치던 칸에서 커서를 빼앗았어요`);
+        assert.deepEqual([box.value, second.value], ['25000', ''], where);
+      } else {
+        assert.ok(at === second, `${where}: 다음 무리로 가지 않았어요`);
+      }
+    });
+  }
 });
 
 test('cost_paste_zero_asks_before_apply', async () => {
@@ -513,6 +569,66 @@ test('cost_paste_apply_failure_keeps_everything', async () => {
     assert.equal(put.disabled, false, '다시 누를 수 없어요');
     assert.deepEqual(page.root.querySelectorAll('input.money').map(x => x.value), ['', '870000']);
     assert.equal(page.calls.filter(c => c.method === 'GET').length, 1, '못 넣었는데 화면을 다시 그렸어요');
+  });
+});
+
+test('cost_leaving_asks_while_typed_values_are_not_in', async () => {
+  // SEAMPC-9: 여러 무리에 입고가를 적어 두거나 엑셀 글을 붙여 두고 메뉴를 잘못 누르면 묻지 않고 다 사라졌어요. 안 넣은 칸 수와 붙인 글을 화면
+  // 틀에 맡겨서 떠나기 전에 물어요. 빈 칸이나 이미 넣은 것은 세지 않아요.
+  for (const cut of [false, true]) {
+    let left = () => null;
+    let gets = 0;
+    const route = pasteRoute();
+    await withPage((method, path, sent) => {
+      if (method === 'GET' && (gets += 1) > 1 && cut) throw new Error('끊김');
+      return route(method, path, sent);
+    }, async page => {
+      await renderCost(page.root, { ...CTX, setLeave: fn => { left = fn; } });
+      assert.equal(left(), 0, '아무것도 안 적었는데 물어요');
+      page.type(page.root.querySelectorAll('input.money')[0], '  ');
+      page.type(page.root.querySelector('textarea'), ' \n');
+      assert.equal(left(), 0, '빈칸뿐인데 물어요');
+      page.type(page.root.querySelectorAll('input.money')[0], '950000');
+      assert.equal(left(), 1);
+      page.type(page.root.querySelectorAll('input.money')[1], '870000');
+      page.type(page.root.querySelector('textarea'), 'T000000\t950000');
+      assert.equal(left(), 3);
+      page.type(page.root.querySelectorAll('input.money')[0], '');
+      await pasteAndPut(page, null);
+      assert.equal(left(), 1, cut ? '넣은 글이 칸에 남았다고 또 물어요' : '넣은 뒤 남은 것은 둘째 무리의 값뿐이에요');
+      page.type(page.root.querySelector('textarea'), 'T000009\t950000');
+      assert.equal(left(), 2);
+      await page.click(page.button('넣기', page.root.querySelectorAll('section.cost-group')[1]));
+      await page.settle();
+      assert.equal(left(), 1, '넣은 무리를 아직 세고 있어요');
+    });
+  }
+});
+
+test('cost_leaving_asks_for_pasted_text_changed_while_it_goes_in', async () => {
+  // SEAMPC-9: [넣기]의 답을 기다리는 사이 붙인 글을 고치고 새 목록을 못 받으면 고친 글이 칸에 남아요. 넣은 글은 누른 때의 글이라, 고친 글은 물어요.
+  const late = heldAnswer();
+  const paste = applied => ({ status: 200, data: { applied, matched: [{ unit_id: 100, number: 'T000000', cost: 950000, release_price: 1000000 }], has_value: [], not_found: [], bad_lines: [] } });
+  let gets = 0;
+  let left = () => null;
+  await withPage(costRoute(1, (method, path, sent) => {
+    if (method === 'GET' && (gets += 1) > 1) throw new Error('끊김');
+    if (path !== '/cost-wait/paste') return null;
+    return sent.apply ? late.wait : paste(false);
+  }), async page => {
+    await renderCost(page.root, { ...CTX, setLeave: fn => { left = fn; } });
+    const text = page.root.querySelector('textarea');
+    page.type(text, 'T000000\t950000');
+    await page.click(page.button('미리 보기'));
+    page.click(page.button('넣기', page.root.querySelector('div.paste-result')));
+    await page.settle();
+    page.type(text, 'T000000\t950000\nT000009\t950000');
+    late.give(paste(true));
+    await page.settle();
+    assert.equal(text.value, 'T000000\t950000\nT000009\t950000');
+    assert.equal(left(), 1, '넣는 사이 고친 글인데 떠날 때 묻지 않아요');
+    page.type(text, 'T000000\t950000');
+    assert.equal(left(), 0, '넣은 글이 칸에 남았다고 또 물어요');
   });
 });
 
@@ -971,6 +1087,243 @@ test('batch_redraw_keeps_text_that_differs_only_by_blanks', async () => {
   }
 });
 
+test('batch_cut_save_goes_back_to_the_saved_value_and_sends_again', async () => {
+  // SEAMPC-1: 저장도 그 뒤 다시 읽기도 끊기면 친 값이 저장된 것처럼 남았어요. 같은 글을 다시 쳐도 브라우저는 바뀐 것이 없다고 보고 알리지
+  // 않아서 안 보냈고, [확인]이 출고가를 입고가로 넣었어요. 이제 마지막으로 아는 서버 값으로 돌아가서, 다시 치면 보내요.
+  const { renderBatch } = await import('../view-batch.js');
+  const lists = {
+    receive_methods: ['parcel', 'quick'], carriers: ['SKT', 'KT'], payment_methods: ['카드', '현금'],
+    places: [{ place_id: 1, name: '가상매장' }],
+  };
+  const suppliers = [{ supplier_id: 5, name: '가상대리점', active: true, cost_rule: null, default_carrier: null }];
+  let unit = {};
+  let head = {};
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A, unit)], head);
+  const live = liveBatch(now, (method, path, sent) => {
+    if (path === '/units/1') unit = { ...unit, ...sent };
+    else if (sent.supplier_id) head = { ...head, supplier: suppliers[0] };
+    else head = { ...head, ...sent, ...('payment' in sent ? { payment_own: true } : {}) };
+    return { status: 200, data: path === '/units/1' ? now().units[0] : now() };
+  });
+  let cut = false;
+  await withPage((method, path, sent) => {
+    if (cut) throw new TypeError('끊김');
+    if (path === '/lists') return { status: 200, data: lists };
+    if (path === '/suppliers') return { status: 200, data: { suppliers } };
+    return live(method, path, sent);
+  }, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const box = id => page.root.querySelector(`#${id}`);
+    const shown = id => (id === 'u1-defect' ? box(id).checked : box(id).value);
+    const pick = async (id, value) => {
+      if (id === 'u1-defect') box(id).checked = value;
+      else box(id).value = value;
+      box(id).dispatchEvent({ type: 'change' });
+      await page.settle();
+    };
+    for (const [id, value, path, body] of [
+      ['u1-cost', '250000', '/units/1', { cost: 250000 }],
+      ['u1-carrier', 'KT', '/units/1', { carrier: 'KT' }],
+      ['u1-defect', true, '/units/1', { defect: true }],
+      ['u1-note', '모서리 눌림', '/units/1', { note: '모서리 눌림' }],
+      ['b-supplier', '5', '/batches/b-1', { supplier_id: 5 }],
+      ['b-receive', 'quick', '/batches/b-1', { receive_method: 'quick' }],
+      ['b-tracking', 'T-7', '/batches/b-1', { tracking_no: 'T-7' }],
+      ['b-payment', '현금', '/batches/b-1', { payment: '현금' }],
+      ['b-note', '상자 두 개', '/batches/b-1', { note: '상자 두 개' }],
+    ]) {
+      const before = shown(id);
+      assert.notEqual(before, value);
+      cut = true;
+      await pick(id, value);
+      assert.equal(shown(id), before, `${id}: 저장이 안 됐는데 친 값이 저장된 것처럼 남았어요`);
+      assert.equal(page.toasts().pop(), '서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요');
+      cut = false;
+      const sends = page.sends().length;
+      await pick(id, value);
+      assert.deepEqual(page.sends().slice(sends), [{ method: 'PATCH', path, body }], `${id}: 다시 넣은 값을 보내지 않았어요`);
+      assert.equal(shown(id), value);
+    }
+  });
+});
+
+test('batch_cut_redraw_keeps_what_someone_types_in_another_box', async () => {
+  // SEAMPC-1: 끊겨서 앞 칸이 서버 값으로 돌아가도, 그사이 치던 다른 칸의 글 · 커서와 모델별 입고가에 적어 둔 값은 그대로예요. 맨 아랫줄에서
+  // Enter로 보낸 칸은 커서가 남아 있어도 서버 값으로 돌아가고, 이어서 치면 그 값 뒤에 붙지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A), pendingUnit(2, MODEL_B, { cost: 400000 })]);
+  let wait = null;
+  await withPage(async (method, path, sent) => {
+    if (wait) {
+      await wait;
+      throw new TypeError('끊김');
+    }
+    return liveBatch(now, () => ({ status: 200, data: {} }))(method, path, sent);
+  }, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    page.type(page.root.querySelector('#mc-0'), '950000');
+    const late = heldAnswer();
+    wait = late.wait;
+    const first = page.root.querySelector('#u1-cost');
+    page.type(first, '250000');
+    first.dispatchEvent({ type: 'change' });
+    const box = page.root.querySelector('#u2-cost');
+    box.focus();
+    page.type(box, '41');
+    late.give();
+    await page.settle();
+    assert.equal(page.root.querySelector('#u1-cost').value, '');
+    assert.equal(page.root.querySelector('#u2-cost'), box, '치던 칸을 화면에서 뗐어요');
+    assert.equal(globalThis.document.activeElement, box);
+    assert.deepEqual([box.value, box.picked], ['41', undefined], '치던 글이 바뀌었어요');
+    assert.equal(page.root.querySelector('#mc-0').value, '950000', '모델별 입고가에 적어 둔 값이 사라졌어요');
+    page.type(box, '410000');
+    box.dispatchEvent({ type: 'change' });
+    await page.settle();
+    assert.equal(page.root.querySelector('#u2-cost'), box);
+    assert.deepEqual([box.value, box.picked], ['400000', '400000'], '커서가 남은 칸이 서버 값으로 돌아가지 않았어요');
+  });
+});
+
+/** 브라우저처럼 쳐요: 그 칸을 고치기 전의 글(before)을 기억해 둬요. */
+function edit(page, box, text) {
+  box.before ??= box.value;
+  page.type(box, text);
+}
+
+/** 브라우저처럼 그 칸을 떠나 next로 가요: 커서가 먼저 빠지고, 고치기 전과 글이 다를 때만 change, 그 뒤 focusout이에요. */
+function leave(box, next) {
+  const { before } = box;
+  delete box.before;
+  globalThis.document.activeElement = globalThis.document.body;
+  if (before !== undefined && before !== box.value) box.dispatchEvent({ type: 'change', bubbles: true });
+  box.dispatchEvent({ type: 'focusout', bubbles: true });
+  next.focus();
+}
+
+/**
+ * 저장한 것을 기억하는 묶음을 띄우고 글 칸 넷(입고가 · 폰 비고 · 송장 · 묶음 비고)에서 하나씩 work를 해요. work가 받는 것: net(patch · read에 답을
+ * 넣으면 고치는 요청 · 묶음 읽기가 그 답이에요), box()(그 칸), other()(다른 칸), value(칠 글), hit(그 글이 보낼 [주소, 몸]), sends()(보낸 것들).
+ */
+async function withTextBoxes(work) {
+  const { renderBatch } = await import('../view-batch.js');
+  for (const [id, value, path, body] of [
+    ['u1-cost', '250000', '/units/1', { cost: 250000 }], ['u1-note', '모서리 눌림', '/units/1', { note: '모서리 눌림' }],
+    ['b-tracking', 'T-7', '/batches/b-1', { tracking_no: 'T-7' }], ['b-note', '상자 두 개', '/batches/b-1', { note: '상자 두 개' }],
+  ]) {
+    let unit = {};
+    let head = {};
+    const net = { patch: null, read: null };
+    const now = () => pendingBatch([pendingUnit(1, MODEL_A, unit), pendingUnit(2, MODEL_B, { cost: 400000 })], head);
+    const live = liveBatch(now, (method, at, sent) => {
+      if (at === '/units/1') unit = { ...unit, ...sent };
+      else head = { ...head, ...sent };
+      return { status: 200, data: at === '/units/1' ? now().units[0] : now() };
+    });
+    await withPage((method, at, sent) => {
+      if (method === 'PATCH' && net.patch) return net.patch();
+      if (method === 'GET' && at === '/batches/b-1' && net.read) return net.read();
+      return live(method, at, sent);
+    }, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      const find = name => () => page.root.querySelector(`#${name}`);
+      await work({ page, net, id, value, box: find(id), other: find('u2-cost'), sends: () => page.sends().map(c => [c.path, c.body]), hit: [path, body] });
+    });
+  }
+}
+
+const cutOff = () => { throw new TypeError('끊김'); };
+const tunnel = () => ({ status: 502, data: null });
+const refused = () => ({ status: 409, data: { error: { code: 'bad_state', message: '지금은 바꿀 수 없어요' } } });
+
+test('batch_unsaved_box_with_the_cursor_back_in_it_goes_back_too', async () => {
+  // SEAMPC-1: 답이 오기 전에 그 칸으로 돌아와 있으면(맞게 쳤나 ↑로 다시 봐요) 안 들어간 값이 저장된 것처럼 남았어요. 저장만 실패하고 다시 읽기는
+  // 될 때도 같아요. 이제 그 칸도 서버 값으로 돌아가고, 같은 글을 다시 치면 보내요.
+  for (const [fail, readFails] of [[cutOff, true], [tunnel, false], [refused, false]]) {
+    await withTextBoxes(async ({ page, net, id, value, box, other, sends, hit }) => {
+      const late = heldAnswer();
+      net.patch = () => late.wait.then(fail);
+      net.read = readFails ? cutOff : null;
+      const at = box();
+      at.focus();
+      edit(page, at, value);
+      leave(at, other());
+      leave(other(), at);
+      late.give();
+      await page.settle();
+      assert.equal(box(), at, `${id}: 커서가 있는 칸을 화면에서 뗐어요`);
+      assert.deepEqual([at.value, at.picked], ['', ''], `${id}: 커서가 돌아온 칸에 안 들어간 값이 저장된 것처럼 남았어요`);
+      net.patch = null;
+      net.read = null;
+      leave(at, other());
+      await page.settle();
+      assert.deepEqual(sends(), [hit], `${id}: 다시 치지 않았는데 보냈어요`);
+      leave(other(), box());
+      edit(page, box(), value);
+      leave(box(), other());
+      await page.settle();
+      assert.deepEqual(sends(), [hit, hit], `${id}: 다시 친 값을 보내지 않았어요`);
+      assert.equal(box().value, value);
+    });
+  }
+});
+
+test('batch_unsaved_value_typed_again_is_sent', async () => {
+  // SEAMPC-1: 알림을 보고 바로 그 칸으로 돌아와 같은 글을 다시 쳐요. 묶음을 다시 읽는 답은 치는 도중에(또는 다 친 뒤에) 와요. 브라우저는 고치기
+  // 전과 글이 같다고 change를 안 내지만, 칸을 떠나면 꼭 한 번 보내요. 다르게 고쳐 쳤을 때도 한 번이에요.
+  for (const [when, last] of [['치는 도중', value => value], ['다 친 뒤', value => value], ['치는 도중', value => `${value}0`]]) {
+    await withTextBoxes(async ({ page, net, id, value, box, other, sends, hit }) => {
+      const late = heldAnswer();
+      net.patch = tunnel;
+      net.read = () => late.wait.then(cutOff);
+      box().focus();
+      edit(page, box(), value);
+      leave(box(), other());
+      await page.settle();
+      assert.equal(page.toasts().length, 1, '저장이 안 된 것을 알려야 해요');
+      net.patch = null;
+      const at = box();
+      leave(other(), at);
+      edit(page, at, value.slice(0, 2));
+      if (when === '치는 도중') {
+        late.give();
+        await page.settle();
+        assert.deepEqual([box(), at.value], [at, value.slice(0, 2)], `${id}: 치던 글이 사라졌어요`);
+      }
+      edit(page, at, last(value));
+      leave(at, other());
+      late.give();
+      await page.settle();
+      const [path, body] = hit;
+      const [key] = Object.keys(body);
+      const want = { [key]: key === 'cost' ? Number(last(value)) : last(value) };
+      assert.deepEqual(sends(), [hit, [path, want]], `${id}: ${when} 다시 그린 뒤 다시 친 값을 한 번 보내지 않았어요`);
+      assert.equal(box().value, last(value));
+    });
+  }
+});
+
+test('batch_refused_box_that_went_away_is_not_sent_again', async () => {
+  // 답을 기다리는 사이 다른 PC가 묶음을 반려하면 치던 칸이 없어져요. 칸을 떼면서 거절된 값을 또 보내지 않아요(같은 알림이 두 번 떠요).
+  const { renderBatch } = await import('../view-batch.js');
+  const late = heldAnswer();
+  let state = 'pending';
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A, { state })], { state });
+  await withPage(liveBatch(now, () => late.wait.then(refused)), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const find = name => page.root.querySelector(name);
+    const box = find('#u1-cost');
+    box.focus();
+    edit(page, box, '250000');
+    leave(box, find('#u1-note'));
+    leave(find('#u1-note'), box);
+    state = 'rejected';
+    late.give();
+    await page.settle();
+    assert.deepEqual([find('#u1-cost'), page.sends().length, page.toasts()], [null, 1, ['지금은 바꿀 수 없어요']]);
+  });
+});
+
 test('batch_redraw_untouched_box_follows_the_server', async () => {
   // 커서만 두고 아직 안 친 칸은 커서를 둔 채 새 값 · 새 안내로 맞춰요(옛 값이 남으면 화면과 서버가 달라요).
   const { renderBatch } = await import('../view-batch.js');
@@ -1216,7 +1569,7 @@ test('confirm_next_button_waits_for_typing', async () => {
 });
 
 test('confirm_and_apply_can_be_pressed_again_after_a_cut', async () => {
-  // 요청도 그 뒤 다시 읽기도 끊기면 화면이 그대로 남아요. 다시 이어지면 [넣기](Enter도) · [확인]을 다시 누를 수 있어야 해요.
+  // 요청도 그 뒤 다시 읽기도 끊기면 마지막으로 아는 값으로 다시 그려요. 다시 이어지면 [넣기](Enter도) · [확인]을 다시 누를 수 있어야 해요.
   const { renderBatch } = await import('../view-batch.js');
   let cut = false;
   const base = liveBatch(() => pendingBatch([pendingUnit(1, MODEL_A)]), (method, path, sent) => ({
@@ -1230,10 +1583,9 @@ test('confirm_and_apply_can_be_pressed_again_after_a_cut', async () => {
   };
   await withPage(route, async page => {
     await renderBatch(page.root, BATCH_CTX);
-    const box = page.root.querySelector('#mc-0');
-    page.type(box, '950000');
+    page.type(page.root.querySelector('#mc-0'), '950000');
     for (const [name, press, done] of [
-      ['넣기', () => pressEnter(box), '1대에 넣었어요'],
+      ['넣기', () => pressEnter(page.root.querySelector('#mc-0')), '1대에 넣었어요'],
       ['확인', () => page.button('확인', page.root.querySelector('.batch-bar')).click(), '확인했어요. 재고 1대, 원가 대기 1대'],
     ]) {
       cut = true;
@@ -1276,6 +1628,80 @@ test('batch_confirm_asks_when_a_typed_model_cost_was_not_applied', async () => {
     page.type(page.root.querySelector('#mc-1'), '410000');
     assert.equal(await press('예'), null, '넣을 데가 없는 값까지 물어요');
     assert.equal(page.sends().length, 2);
+  });
+});
+
+test('batch_leaving_asks_while_a_typed_model_cost_is_not_in', async () => {
+  // SEAMPC-9: 모델별 입고가에 적고 [넣기]를 안 한 채 [목록으로]나 메뉴를 누르면 묻지 않고 사라졌어요. [확인]이 묻는 것과 같은 값만 세고,
+  // [확인]에서 그대로 두기로 한 값은 [다음 묶음]으로 갈 때 또 묻지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  let done = false;
+  const units = () => [
+    pendingUnit(1, MODEL_A, done ? { state: 'stock', confirmed: true } : {}),
+    pendingUnit(2, MODEL_B, { cost: 400000, ...(done ? { state: 'stock', confirmed: true } : {}) }),
+  ];
+  const now = () => (done ? { ...confirmedBatch([]), units: units(), unit_count: 2 } : pendingBatch(units()));
+  let left = () => null;
+  await withPage(liveBatch(now, (method, path) => {
+    if (path === '/cost-wait/apply') return { status: 200, data: { updated: 1, skipped: [] } };
+    done = true;
+    return { status: 200, data: { state: 'confirmed', stock_count: 2, sold_count: 0, cost_wait_count: 1 } };
+  }), async page => {
+    await renderBatch(page.root, { ...BATCH_CTX, setLeave: fn => { left = fn; } });
+    const type = (i, text) => page.type(page.root.querySelector(`#mc-${i}`), text);
+    assert.equal(left(), 0, '아무것도 안 적었는데 물어요');
+    type(1, '410000');
+    assert.equal(left(), 0, '넣을 데가 없는 값까지 물어요');
+    type(0, '  ');
+    assert.equal(left(), 0, '빈칸뿐인데 물어요');
+    type(0, '950000');
+    assert.equal(left(), 1);
+    const press = async answer => {
+      const wait = page.click(page.button('확인', page.root.querySelector('.batch-bar')));
+      await page.click(page.button(answer, page.dialog()));
+      await wait;
+      await page.settle();
+    };
+    await press('아니요');
+    assert.equal(left(), 1, '[확인]을 그만뒀는데 묻지 않아요');
+    await press('예');
+    assert.ok(done);
+    assert.equal(page.root.querySelector('#mc-0').value, '950000', '적은 값은 그대로 남아요');
+    assert.equal(left(), 0, '[확인]에서 물은 값을 다음 묶음으로 갈 때 또 물어요');
+    type(0, '960000');
+    assert.equal(left(), 1, '[확인] 뒤에 새로 적은 값인데 묻지 않아요');
+    await page.click(page.button('넣기', page.root.querySelector('#mc-0').parentNode));
+    await page.settle();
+    assert.equal(left(), 0, '넣은 값을 아직 세고 있어요');
+  });
+});
+
+test('batch_leaving_asks_again_for_costs_the_confirm_did_not_cover', async () => {
+  // SEAMPC-9: [확인]에서 그대로 두기로 한 값이라도 [확인]이 안 됐으면 떠날 때 물어요. [확인]의 답을 기다리는 사이 새로 적은 값도 물어요(물은 적이 없어요).
+  const { renderBatch } = await import('../view-batch.js');
+  const late = heldAnswer();
+  let confirm = () => { throw new Error('끊김'); };
+  let left = () => null;
+  await withPage(liveBatch(() => pendingBatch([pendingUnit(1, MODEL_A)]), () => confirm()), async page => {
+    await renderBatch(page.root, { ...BATCH_CTX, setLeave: fn => { left = fn; } });
+    const type = text => page.type(page.root.querySelector('#mc-0'), text);
+    const press = async () => {
+      page.click(page.button('확인', page.root.querySelector('.batch-bar')));
+      await page.click(page.button('예', page.dialog()));
+      await page.settle();
+    };
+    type('950000');
+    await press();
+    assert.equal(left(), 1, '[확인]이 안 됐는데 떠날 때 묻지 않아요');
+    confirm = () => late.wait;
+    await press();
+    type('960000');
+    late.give({ status: 200, data: { state: 'confirmed', stock_count: 1, sold_count: 0, cost_wait_count: 1 } });
+    await page.settle();
+    assert.equal(page.toasts().length, 2, '[확인]은 두 번째에 돼야 해요');
+    assert.equal(left(), 1, '[확인]의 답을 기다리는 사이 새로 적은 값을 묻지 않아요');
+    type('950000');
+    assert.equal(left(), 0, '[확인]에서 물은 값을 또 물어요');
   });
 });
 
@@ -1392,6 +1818,164 @@ async function refreshList(page) {
   await page.click(page.button('최근 2주'));
   await page.settle();
 }
+
+test('list_drawn_twice_at_once_stays_one_list', async () => {
+  // SEAMPC-4: [… 폰클에 넣었어요]가 도는 사이 조건을 바꾸면 다시 그리기가 둘 겹쳐서 조건 줄과 표가 두 벌씩 그려졌어요. 앞선 그리기의
+  // 답은 늦게 오든(목록 · 빈 목록 · 거절 · 끊김) 버리고, 마지막 것만 그려요.
+  const { renderList } = await import('../view-list.js');
+  const list = (...ids) => ({ status: 200, data: { batches: ids.map(id => listRow(id)) } });
+  for (const [what, early] of [
+    ['목록', list('a', 'b')],
+    ['빈 목록', list()],
+    ['거절', { status: 400, data: { error: { code: 'bad_request', message: '보낸 내용이 맞지 않아요' } } }],
+    ['끊김', { status: 500, data: null }],
+  ]) {
+    const mark = heldAnswer();
+    const lists = [];
+    let hold = false;
+    const route = listRoute(() => [listRow('a')], () => mark.wait);
+    await withPage((method, path, sent) => {
+      if (!hold || !path.startsWith('/batches?')) return route(method, path, sent);
+      lists.push(heldAnswer());
+      return lists[lists.length - 1].wait;
+    }, async page => {
+      await renderList(page.root, LIST_CTX);
+      await tickPkOnly(page, true);
+      await page.click(page.root.querySelector('#lf-pk-file'));
+      await page.settle();
+      const marking = page.click(page.root.querySelector('#lf-pk-done'));
+      hold = true;
+      await page.click(page.button('예', page.dialog()));
+      await page.settle();
+      await page.click(page.button('오늘')); // 표시하는 사이 조건을 바꿔요.
+      mark.give({ status: 200, data: {} });
+      await marking;
+      await page.settle();
+      assert.equal(lists.length, 2, '다시 그리기 둘이 겹쳐야 해요');
+      lists[1].give(list('c'));
+      await page.settle();
+      lists[0].give(early);
+      await page.settle();
+      assert.equal(lists.length, 2, `${what}: 버린 답 때문에 목록을 또 읽었어요`);
+      const count = sel => page.root.querySelectorAll(sel).length;
+      assert.deepEqual([count('div.list-filter'), count('table.list'), count('p.empty'), count('p.error')], [1, 1, 0, 0], `${what}: 화면이 겹쳐 그려졌어요`);
+      assert.deepEqual(page.root.querySelectorAll('a.row-link').map(a => a.attrs.href), ['#batch/c'], what);
+      assert.equal(page.button('오늘').attrs['aria-pressed'], 'true');
+      hold = false;
+      await tickPkOnly(page, false);
+      await refreshList(page);
+    });
+  }
+});
+
+// 30초 새로 보기는 화면 밖 새 칸에 목록을 그린 뒤 통째로 바꿔 끼워요(app.js route). 아래 두 시험의 new FakeNode('div')가 그 새 칸이에요.
+const hrefs = root => root.querySelectorAll('a.row-link').map(a => a.attrs.href);
+
+/** 목록(root)의 파일을 받고 [이 목록 모두 폰클에 넣었어요] → [예]를 눌러요. 표시가 다 끝나면 이행되는 약속을 done에 담아 줘요. */
+async function markAll(page, root) {
+  await page.click(root.querySelector('#lf-pk-file'));
+  await page.settle();
+  const done = page.click(root.querySelector('#lf-pk-done'));
+  await page.click(page.button('예', page.dialog()));
+  await page.settle();
+  return { done };
+}
+
+test('list_marking_redraws_the_list_on_the_screen', async () => {
+  // SEAMPC-4 다시 검토: 폰클 넣음은 묶음마다 하나씩 표시해요. 그 사이 새로 보기가 끝나면 마지막 다시 그리기가 떼어진 옛 칸에 그려져서, 이미 표시한
+  // 묶음이 '안 넣음'으로 남고 [이 목록 대량입고 파일]도 눌렸어요(다시 올리면 폰클에 두 번 들어가요). 새로 보기가 언제 끝나든 보이는 목록을 다시 읽어요.
+  const { renderList } = await import('../view-list.js');
+  for (const when of ['표시하는 사이', '표시가 끝난 뒤', '조건을 바꾸고 다른 메뉴에 다녀온 뒤']) {
+    let rows = [listRow('a'), listRow('b')];
+    const second = heldAnswer();
+    const route = listRoute(() => rows, async id => {
+      if (id === 'b') await second.wait;
+      rows = rows.filter(x => x.batch_id !== id);
+      return { status: 200, data: {} };
+    });
+    const late = heldAnswer();
+    let hold = false;
+    await withPage((method, path, sent) => {
+      const now = route(method, path, sent);
+      if (!hold || !path.startsWith('/batches?')) return now;
+      hold = false;
+      return late.wait.then(() => now); // 물은 때의 목록이 늦게 와요.
+    }, async page => {
+      await renderList(page.root, LIST_CTX);
+      await tickPkOnly(page, true);
+      const { done } = await markAll(page, page.root);
+      let shown = new FakeNode('div');
+      hold = when !== '표시하는 사이';
+      const refresh = renderList(shown, LIST_CTX);
+      await page.settle();
+      if (when === '조건을 바꾸고 다른 메뉴에 다녀온 뒤') { // 새로 보기의 칸은 버려지고, 돌아와서 연 목록이 보여요.
+        await page.click(page.button('오늘'));
+        await page.settle();
+        shown = new FakeNode('div');
+        await renderList(shown, LIST_CTX);
+        late.give();
+        await refresh;
+      }
+      assert.deepEqual(hrefs(shown), when === '표시가 끝난 뒤' ? [] : ['#batch/b'], when);
+      second.give();
+      await done;
+      await page.settle();
+      late.give();
+      await refresh;
+      await page.settle();
+      assert.deepEqual(hrefs(shown), [], `${when}: 이미 표시한 묶음이 보이는 목록에 남았어요`);
+      assert.equal(shown.querySelector('p.empty').textContent, '고른 조건에 맞는 묶음이 없어요', when);
+      assert.equal(shown.querySelectorAll('div.list-filter').length, 1, when);
+      await tickPkOnly(page, false);
+      await page.click(page.button('최근 2주'));
+      await page.settle();
+    });
+  }
+});
+
+test('list_refresh_that_read_before_a_filter_change_reads_again', async () => {
+  // SEAMPC-4 다시 검토: 새로 보기가 읽는 사이 조건을 바꾸면, 조건 줄은 새 조건인데 표 · 합계 · [이 목록 대량입고 파일]은 옛 조건이었어요(이미 넣은
+  // 묶음도 파일에 들어가요). 옛 답(거절도)은 버리고 새 조건으로 다시 읽어요.
+  const { renderList } = await import('../view-list.js');
+  for (const old of [
+    { status: 200, data: { batches: [listRow('a', { pk_done_at: 1 }), listRow('c')] } },
+    { status: 400, data: { error: { code: 'bad_request', message: '보낸 내용이 맞지 않아요' } } },
+  ]) {
+    const late = heldAnswer();
+    const last = heldAnswer();
+    let reads = 0;
+    let rows = [listRow('c')];
+    const route = listRoute(() => rows, id => {
+      rows = rows.filter(x => x.batch_id !== id);
+      return { status: 200, data: {} };
+    });
+    await withPage((method, path, sent) => {
+      const now = route(method, path, sent);
+      if (!path.startsWith('/batches?')) return now;
+      reads += 1;
+      if (reads === 2) return late.wait.then(() => old); // 새로 보기가 옛 조건으로 물은 것
+      return reads === 3 ? last.wait.then(() => now) : now; // 조건을 바꾼 옛 칸의 답은 맨 나중에 와요.
+    }, async page => {
+      await renderList(page.root, LIST_CTX);
+      const shown = new FakeNode('div');
+      const refresh = renderList(shown, LIST_CTX);
+      await tickPkOnly(page, true);
+      late.give();
+      await refresh;
+      assert.deepEqual([shown.querySelector('#lf-pk').checked, hrefs(shown)], [true, ['#batch/c']], '조건 줄과 표가 서로 달라요');
+      assert.deepEqual([shown.querySelectorAll('div.list-filter').length, shown.querySelectorAll('p.error').length], [1, 0]);
+      last.give();
+      await page.settle();
+      // 그 뒤에 폰클 넣음을 표시해도 옛 칸이 아니라 보이는 목록을 다시 읽어요.
+      const { done } = await markAll(page, shown);
+      await done;
+      await page.settle();
+      assert.deepEqual(page.sends().map(c => c.body), [{ batch_ids: ['c'] }, { done: true }]);
+      assert.deepEqual(hrefs(shown), [], '표시한 묶음이 보이는 목록에 남았어요');
+      await tickPkOnly(page, false);
+    });
+  }
+});
 
 test('pk_list_marks_only_what_was_in_the_downloaded_file', async () => {
   const { renderList } = await import('../view-list.js');

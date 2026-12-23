@@ -67,6 +67,9 @@ jobs:
       - name: 서식지 인쇄 논리 시험
         working-directory: inventory/server
         run: node --test pc/test/forms-kit.test.mjs pc/test/forms-vals.test.mjs pc/test/forms-draw.test.mjs pc/test/forms-print.test.mjs pc/test/view-forms.test.mjs
+      - name: 접수 목록 시험(가짜 화면)
+        working-directory: inventory/server
+        run: node --test pc/test/view-slips.test.mjs
       - name: 입고 화면 시험(가짜 화면)
         working-directory: inventory/server
         run: node --test pc/test/stock-views.test.mjs pc/test/admin-views.test.mjs

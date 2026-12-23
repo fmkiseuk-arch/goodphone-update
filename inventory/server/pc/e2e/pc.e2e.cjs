@@ -813,6 +813,14 @@ async function main() {
       const modelCosts = await page.locator('.model-costs input.money').evaluateAll(els => els.map(e => e.value));
       check(JSON.stringify(modelCosts) === JSON.stringify(['290000', '']),
         `고쳐 치던 모델별 입고가가 다음 모델 칸으로 넘어갔어요(${JSON.stringify(modelCosts)})`);
+      // 적고 아직 안 넣었으면 메뉴를 눌러도 먼저 물어요. '아니요'면 적은 값과 화면이 그대로예요(설치 전 점검 SEAMPC-9).
+      await page.getByRole('link', { name: '확인 대기', exact: true }).click();
+      const leave = page.locator('dialog[open]');
+      await leave.getByText('저장 안 한 줄 1개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor({ timeout: 5_000 });
+      await leave.getByRole('button', { name: '아니요', exact: true }).click();
+      await leave.waitFor({ state: 'detached' });
+      check((await page.locator('#mc-0').inputValue()) === '290000', "메뉴 물음에 '아니요' 뒤 적어 둔 모델별 입고가가 사라졌어요");
+      await page.locator('#mc-0').click();
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.activeElement.id === 'mc-1');
 
@@ -872,6 +880,73 @@ async function main() {
       await go();
       check((await bulkSel.inputValue()) === otherCarrier, `송장의 답이 오자 고른 통신사가 '${await bulkSel.inputValue()}'(으)로 돌아갔어요`);
       check(!(await bulkOnly.isChecked()), "송장의 답이 오자 끈 '모름만'이 다시 켜졌어요");
+
+      // ⑨ 저장하는 순간 줄이 끊겨 다시 읽기도 안 되면, 안 들어간 입고가는 저장된 값으로 돌아가고 다음 줄에 치던 글은 그대로예요. 줄이
+      // 이어진 뒤 같은 값을 다시 치면 보내요(설치 전 점검 SEAMPC-1: 저장된 것처럼 남고 다시 쳐도 안 보내서, [확인]이 출고가를 넣었어요).
+      patches.length = 0;
+      const kept = String(await costNow(id1));
+      let cutNow;
+      const cutGate = new Promise(resolve => { cutNow = resolve; });
+      const cut = async route => {
+        await cutGate;
+        await route.abort();
+      };
+      await page.route(`**${unitPath(id1)}`, cut);
+      await page.route(`**${batchPath}`, cut);
+      await typeInto(`u${id1}-cost`, '270000');
+      await page.keyboard.press('Enter');
+      await page.keyboard.type('280');
+      cutNow();
+      await page.waitForFunction(([id, value]) => document.getElementById(id).value === value, [`u${id1}-cost`, kept]);
+      await page.unroute(`**${batchPath}`, cut);
+      await page.unroute(`**${unitPath(id1)}`, cut);
+      await finish(`u${id2}-cost`, '000', unitPath(id2), '윗줄이 끊긴 뒤 입고가');
+      check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 280000 }]),
+        `윗줄이 끊긴 뒤 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      await typeInto(`u${id1}-cost`, '270000');
+      await finish(`u${id1}-cost`, '', unitPath(id1), '이어진 뒤 다시 친 입고가');
+      check((await costNow(id1)) === 270000, '이어진 뒤 다시 친 입고가가 서버에 들어가지 않았어요');
+
+      // ⑨-1 Enter로 보내고 ↑로 그 칸에 돌아와 있을 때 끊겨도 저장된 값으로 돌아가고, 같은 값을 다시 치면 보내요(설치 전 점검 SEAMPC-1 다시 검토:
+      // 커서가 있는 칸은 '치던 칸'으로 보고 안 들어간 값을 남겼어요).
+      let cutBack;
+      const cutBackGate = new Promise(resolve => { cutBack = resolve; });
+      const cutAgain = async route => {
+        await cutBackGate;
+        await route.abort();
+      };
+      await page.route(`**${unitPath(id1)}`, cutAgain);
+      await page.route(`**${batchPath}`, cutAgain);
+      await typeInto(`u${id1}-cost`, '290000');
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('ArrowUp');
+      check((await page.evaluate(() => document.activeElement.id)) === `u${id1}-cost`, '↑가 보낸 칸으로 돌아오지 않아요');
+      cutBack();
+      await page.waitForFunction(id => document.getElementById(id).value === '270000', `u${id1}-cost`);
+      await page.unroute(`**${batchPath}`, cutAgain);
+      await page.unroute(`**${unitPath(id1)}`, cutAgain);
+      await finish(`u${id1}-cost`, '290000', unitPath(id1), '돌아와 있던 칸에 다시 친 입고가');
+      check((await costNow(id1)) === 290000, '돌아와 있던 칸에 다시 친 입고가가 서버에 들어가지 않았어요');
+
+      // ⑨-2 저장만 실패해서(터널의 502) 그 칸에 같은 값을 다시 치는 도중에 묶음을 다시 그려도, 치던 글은 그대로고 다 치면 보내요. 브라우저는 고치기
+      // 전과 글이 같다고 알리지 않아서, 두 번째로 친 값이 말없이 안 들어갔어요.
+      patches.length = 0;
+      const badGateway = route => (route.request().method() === 'PATCH'
+        ? route.fulfill({ status: 502, contentType: 'text/html', body: '<p>502 Bad Gateway</p>' }) : route.continue());
+      await page.route(`**${unitPath(id1)}`, badGateway);
+      go = await hold('GET', batchPath);
+      const rereads = page.waitForRequest(r => r.method() === 'GET' && new URL(r.url()).pathname === batchPath);
+      await typeInto(`u${id1}-cost`, '300000');
+      await page.keyboard.press('Enter');
+      await rereads;
+      await page.unroute(`**${unitPath(id1)}`, badGateway);
+      await page.keyboard.press('ArrowUp');
+      await page.keyboard.type('300');
+      await go();
+      await finish(`u${id1}-cost`, '000', unitPath(id1), '저장이 안 된 뒤 다시 친 입고가');
+      check(JSON.stringify(sentTo(unitPath(id1))) === JSON.stringify([{ cost: 300000 }, { cost: 300000 }]),
+        `저장이 안 된 값을 다시 쳤는데 한 번 더 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id1)))})`);
+      check((await costNow(id1)) === 300000, '저장이 안 된 뒤 다시 친 입고가가 서버에 들어가지 않았어요');
 
       // 뒤 단계가 쓰는 값으로 되돌려요.
       page.off('request', onRequest);
@@ -1000,6 +1075,83 @@ async function main() {
       check(await custom.evaluate(e => e.classList.contains('on')), '새로 고침 뒤 직접 단추가 꺼졌어요');
       check((await long.page.locator('#lf-from').inputValue()) === '2026-12-04', '새로 고침 뒤 시작 날짜가 바뀌었어요');
     }
+    // 30초 새로 고침은 화면 밖에 그린 목록으로 통째로 바꿔요. 그 사이 [최근 확인]에서 한 일을 놓치지 않아요(설치 전 점검 SEAMPC-4 다시 검토):
+    // 읽는 사이 조건을 바꾸면 새 조건으로 다시 읽고, 폰클 넣음을 표시하는 사이 바뀌면 다 표시한 뒤 지금 보이는 목록을 다시 읽어요(이미 넣은 묶음이
+    // 대량입고 파일에 또 들어갈 수 있었어요). 목록 · 파일 · 넣음의 답은 지어낸 것이에요.
+    {
+      const lp = long.page;
+      const inPk = new Set(['b-3']);
+      const line = id => ({
+        batch_id: id, place: { place_id: 1, name: '가상매장' }, registered_by: '가상직원', mine: false, registered_at: 0, supplier: null,
+        supplier_name: null, receive_method: 'parcel', tracking_no: null, unit_count: 1, declared_count: null, count_reason: null, marks: {},
+        flags: [], confirmed: { by: '가상개통', at: 0 }, rejected: null, pk_done_at: inPk.has(id) ? 1 : null, pk_done_by: null,
+      });
+      let reads = 0;
+      let readGate = null; // 다음 읽기 하나만 붙잡아 둬요.
+      const onList = async route => {
+        reads += 1;
+        const todo = new URL(route.request().url()).searchParams.get('pk') === 'todo';
+        const batches = ['b-1', 'b-2', 'b-3'].map(line).filter(b => !todo || b.pk_done_at === null);
+        const gate = readGate;
+        readGate = null;
+        await gate;
+        await route.fulfill({ json: { batches, totals: { batch_count: batches.length, unit_count: batches.length, cost_sum: 0, cost_wait: 0 } } });
+      };
+      let markNow;
+      const markGate = new Promise(resolve => { markNow = resolve; });
+      const onMark = async route => {
+        const id = new URL(route.request().url()).pathname.split('/').at(-2);
+        if (id === 'b-2') await markGate;
+        inPk.add(id);
+        await route.fulfill({ json: {} });
+      };
+      const files = [];
+      const onFile = route => {
+        files.push(route.request().postDataJSON().batch_ids);
+        return route.fulfill({ contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', body: 'x' });
+      };
+      const listPath = /\/pc\/api\/batches\?state=confirmed/;
+      await lp.route(listPath, onList);
+      await lp.route('**/pc/api/batches/*/pk-done', onMark);
+      await lp.route('**/pc/api/pk-file', onFile);
+      // 새로 고침이 목록을 읽기 시작할 때까지 시계를 조금씩 보내요(한꺼번에 보내면 답을 기다리다 끊는 시계도 같이 지나가요).
+      const refresh = async () => {
+        const before = reads;
+        for (let i = 0; i < 80 && reads === before; i += 1) {
+          await lp.clock.runFor(1_000);
+          await lp.waitForTimeout(50);
+        }
+        check(reads > before, '30초 새로 고침이 최근 확인을 읽지 않았어요');
+      };
+      const rowsAre = n => lp.waitForFunction(want => document.querySelectorAll('table.list tbody tr').length === want, n);
+      await lp.locator('.list-filter').getByRole('button', { name: '최근 2주', exact: true }).click();
+      await rowsAre(3);
+      let readNow;
+      readGate = new Promise(resolve => { readNow = resolve; });
+      await refresh();
+      await lp.locator('#lf-pk').check();
+      await rowsAre(2);
+      await lp.evaluate(() => { document.querySelector('table.list').__gp_old = true; });
+      readNow();
+      await lp.waitForFunction(() => {
+        const t = document.querySelector('table.list');
+        return t !== null && t.__gp_old !== true;
+      });
+      check((await lp.locator('#lf-pk').isChecked()) && (await lp.locator('table.list tbody tr').count()) === 2,
+        '새로 고침이 읽는 사이 고른 조건과 표가 달라요');
+      await Promise.all([lp.waitForEvent('download'), lp.locator('#lf-pk-file').click()]);
+      check(JSON.stringify(files) === JSON.stringify([['b-1', 'b-2']]), `대량입고 파일에 이미 넣은 묶음이 들어갔어요(${JSON.stringify(files)})`);
+      await lp.locator('#lf-pk-done').click();
+      await lp.locator('dialog[open]').getByRole('button', { name: '예', exact: true }).click();
+      await refresh();
+      await rowsAre(1);
+      markNow();
+      await lp.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true }).waitFor();
+      check((await lp.locator('#lf-pk-file').count()) === 0, '폰클 넣음을 다 표시했는데 [이 목록 대량입고 파일]이 남았어요');
+      await lp.unroute('**/pc/api/pk-file', onFile);
+      await lp.unroute('**/pc/api/batches/*/pk-done', onMark);
+      await lp.unroute(listPath, onList);
+    }
     await closeChecked(long.context, long.page, '긴 목록');
 
     step = '9-1b. 새 모델로 이름 붙이기 + 출고가';
@@ -1046,10 +1198,34 @@ async function main() {
       const head = page.locator('.view-body h2').first();
       const before = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
       await head.evaluate(e => { e.__gp_old = true; });
+      // [넣기]의 답이 늦어도 그사이 치던 칸에서 커서를 빼앗지 않아요(설치 전 점검 SEAMPC-2: 나머지 글자가 다음 무리의 입고가로 갔어요).
+      let answerNow;
+      const slow = new Promise(resolve => { answerNow = resolve; });
+      const onSlow = async route => {
+        await slow;
+        await route.continue();
+      };
+      await page.route('**/pc/api/cost-wait/apply', onSlow);
       await group.locator('input.money').fill('1000');
       await group.getByRole('button', { name: '넣기', exact: true }).click();
+      await page.locator('#cost-paste').click();
+      await page.keyboard.type('T000');
+      answerNow();
       await page.getByText(`${n}대에 넣었어요`, { exact: true }).waitFor();
       await group.waitFor({ state: 'detached' });
+      await page.unroute('**/pc/api/cost-wait/apply', onSlow);
+      await page.keyboard.type('009');
+      check((await page.locator('#cost-paste').inputValue()) === 'T000009', '[넣기]의 답이 오자 치던 칸에서 커서가 빠졌어요');
+      // 붙여넣기 칸이나 입고가 칸에 안 넣은 글이 있으면 메뉴를 눌러도 먼저 물어요. '아니요'면 그대로예요(설치 전 점검 SEAMPC-9).
+      await page.locator('section.cost-group input.money').first().fill('870000');
+      await page.getByRole('link', { name: '모델 표', exact: true }).click();
+      const leave = page.locator('dialog[open]');
+      await leave.getByText('저장 안 한 줄 2개의 고친 값이 사라져요. 계속할까요?', { exact: true }).waitFor({ timeout: 5_000 });
+      await leave.getByRole('button', { name: '아니요', exact: true }).click();
+      await leave.waitFor({ state: 'detached' });
+      check((await page.locator('section.cost-group input.money').first().inputValue()) === '870000', "메뉴 물음에 '아니요' 뒤 적어 둔 입고가가 사라졌어요");
+      await page.locator('section.cost-group input.money').first().fill('');
+      await page.locator('#cost-paste').fill('');
       check(await head.evaluate(e => e.__gp_old === true), '원가 대기 화면을 다시 그렸어요');
       const after = Number(((await head.innerText()).match(/(\d+)대/) || [])[1]);
       check(after === before - n, `원가 대기 숫자가 ${before} → ${after}예요(${n}만큼 줄어야 해요)`);
@@ -4506,7 +4682,7 @@ async function main() {
     check((await adm.page.getByRole('button', { name: '다시 넣기' }).count()) === 0, '다시 넣은 뒤에도 [다시 넣기]가 있어요');
     check(!(await adm.page.locator('section.slips').textContent()).includes(handText), '장부에 다 들어갔는데 표 위에 손으로 적지 말라는 줄이 남았어요');
     await closeChecked(adm.context, adm.page, '접수 관리자');
-    step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming · long_name_wraps';
+    step = '12-6-0. 판매 ② 목록(실무자 점검 UX-6): list_reloads_itself · keeps_filter_on_reload · as_of_text · no_reload_under_detail · quiet_fail_keeps_table · resend_focus_kept · no_reload_while_resending · resend_answer_after_leaving · no_reload_while_selected · no_reload_while_pressed · no_reload_while_aiming · long_name_wraps';
     {
       // 시계를 손으로 돌려요: 목록은 30초마다 스스로 다시 읽어요. 새 접수는 목록 답에 지어낸 줄을 하나 얹어 흉내 내요.
       const au = await openPage(browser, errors, c => c.clock.install());
@@ -4632,6 +4808,30 @@ async function main() {
         return b !== null && !b.disabled;
       });
       check(upResends === 1, `[다시 넣기] 요청이 ${upResends}번 갔어요(한 번이어야 해요)`);
+      await up.unroute('**/pc/api/slips/*/resend');
+      // resend_answer_after_leaving(설치 전 점검 SEAMPC-3): 답을 기다리는 사이 다른 메뉴에 다녀와도, 답이 오면 지금 보는 목록을 다시 읽어서
+      // 단추가 살아나고 30초마다 읽기도 이어져요(전에는 단추가 꺼진 채 목록이 멈췄어요).
+      let upLate;
+      const upGate = new Promise(res => { upLate = res; });
+      await up.route('**/pc/api/slips/*/resend', async r => {
+        await upGate;
+        await r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ slip: { no: '가상접수-1', ledger: { state: 'wait' } } }) });
+      });
+      await upResend.focus();
+      await up.keyboard.press('Enter');
+      await up.getByRole('link', { name: '거래처', exact: true }).click();
+      await up.locator('table.suppliers').waitFor();
+      await up.getByRole('link', { name: '접수', exact: true }).click();
+      await upFake.waitFor();
+      check(await upResend.isDisabled(), '답을 기다리는 중인데 다녀온 목록의 [다시 넣기]가 눌려요');
+      upLate();
+      await up.waitForFunction(() => {
+        const b = document.querySelector('table.slips button.slip-resend');
+        return b !== null && !b.disabled;
+      }, undefined, { timeout: 10_000 });
+      await upMark();
+      await up.clock.runFor(31_000);
+      await upRedrawn();
       await up.unroute('**/pc/api/slips/*/resend');
       // no_reload_while_selected: 표의 글(일련번호 · 전화)을 골라 둔 채면 다시 읽지 않아요(고른 것이 풀리지 않게요).
       // 골라 둔 채 2분이 넘으면 다시 읽어요(목록이 멈춰 있지 않게요).
@@ -7539,8 +7739,33 @@ async function main() {
       check((await doneBtn.innerText()) === '이 목록 모두 폰클에 넣었어요', `다시 받은 뒤 단추 글이 달라요(${await doneBtn.innerText()})`);
       await doneBtn.click();
       await ask.getByText('1묶음 모두 폰클에 넣었다고 표시할까요?', { exact: true }).waitFor();
+      // 표시하는 사이 조건을 바꾸면 목록을 두 번 읽어요. 먼저 물은 답이 더 늦게 와도 조건 줄은 하나예요(설치 전 점검 SEAMPC-4: 두 벌씩 떴어요).
+      let markNow;
+      const markGate = new Promise(resolve => { markNow = resolve; });
+      const onMark = async route => {
+        await markGate;
+        await route.continue();
+      };
+      let firstNow;
+      const firstGate = new Promise(resolve => { firstNow = resolve; });
+      let reads = 0;
+      const onRead = async route => {
+        reads += 1;
+        if (reads === 1) await firstGate;
+        await route.continue();
+      };
+      const listPath = /\/pc\/api\/batches\?state=confirmed/;
+      await pp.route('**/pc/api/batches/*/pk-done', onMark);
+      await pp.route(listPath, onRead);
       await ask.getByRole('button', { name: '예' }).click();
+      await pp.locator('#lf-supplier').selectOption({ index: 1 });
+      markNow();
       await pp.getByText('고른 조건에 맞는 묶음이 없어요', { exact: true }).waitFor();
+      await Promise.all([pp.waitForResponse(listPath), firstNow()]);
+      await pp.waitForTimeout(300);
+      check((await pp.locator('.list-filter').count()) === 1, '표시하는 사이 조건을 바꾸자 조건 줄이 두 벌 떴어요');
+      await pp.unroute(listPath, onRead);
+      await pp.unroute('**/pc/api/batches/*/pk-done', onMark);
       check((await pp.locator('#app .error').count()) === 0, '대량입고 파일 뒤 오류 글이 보여요');
       // 들여온 폰을 한 대라도 썼으면 [되돌리기] 대신 까닭이 보여요(최종 점검 GUIDE2-4). 되돌린 파일은 다시 들여올 수 있어요.
       // 시험 서버의 시계는 멈춰 있어서 1초 보내요(같은 때에 들여온 둘은 어느 것이 맨 위인지 정해지지 않아요).

@@ -88,6 +88,13 @@ export async function renderBatch(root, ctx) {
   // 사람이 글을 친 칸들. 커서만 두고 아직 안 친 칸은 다시 그릴 때 서버 값으로 맞춰도 돼요(draw).
   const typed = new WeakSet();
   root.addEventListener('input', ev => typed.add(ev.target));
+  // 저장이 안 된 글 칸들. 그 칸에 같은 글을 다시 치면 브라우저는 바뀐 것이 없다고 봐서 알리지 않아요(change가 없어요). 그러면 칸을 떠날 때
+  // 대신 알려서 다시 보내요(설치 전 점검 SEAMPC-1).
+  const unsaved = new WeakSet();
+  root.addEventListener('change', ev => unsaved.delete(ev.target));
+  root.addEventListener('focusout', ev => {
+    if (unsaved.delete(ev.target)) ev.target.dispatchEvent(new Event('change', { bubbles: true }));
+  });
 
   /** 이 화면에서 지금 커서가 있는 글 칸, 없으면 null. */
   function focusBox() {
@@ -95,23 +102,31 @@ export async function renderBatch(root, ctx) {
     return el && el.tagName === 'INPUT' && el.type === 'text' && root.contains(el) ? el : null;
   }
 
-  /** 요청을 보낼 때 커서가 있던 글 칸과 그 글(Enter로 보내면 커서가 그 칸에 남아요), 없으면 null. draw의 sent예요. */
-  function sentBox() {
-    const el = focusBox();
+  /**
+   * 요청을 보낼 때의 글 칸과 그 글, 없으면 null. draw의 sent예요. 커서가 있는 칸이고(맨 아랫줄에서 Enter로 보내면 남아요), 칸을 떠나며
+   * 보냈으면 그 칸(from)이에요: 그때는 커서가 이미 빠져 있고, 답이 오기 전에 그 칸으로 돌아올 수 있어요.
+   */
+  function sentBox(from = null) {
+    const el = focusBox() ?? from;
     return el && { el, text: el.value };
   }
 
+  /**
+   * 묶음을 다시 읽어 그려요. 다시 읽기도 끊기면 마지막으로 아는 서버 값으로 그려요: 화면을 그대로 두면 안 들어간 값이 저장된 것처럼 남고,
+   * 같은 글을 다시 쳐도 브라우저가 바뀐 것이 없다고 봐서 보내지 않아요(설치 전 점검 SEAMPC-1).
+   */
   async function reload(sent) {
     try {
       draw(await api('GET', path), sent);
     } catch (e) {
       toast(e.message);
+      draw(view, sent);
     }
   }
 
-  /** 바꾸는 요청 하나: 성공하면 답(또는 다시 읽은 묶음)으로 그리고, 실패하면 글을 띄우고 다시 그려요. */
-  async function change(method, p, body, after) {
-    const sent = sentBox();
+  /** 바꾸는 요청 하나: 성공하면 답(또는 다시 읽은 묶음)으로 그리고, 실패하면 글을 띄우고 다시 그려요. from은 고친 글 칸이에요(있으면). */
+  async function change(method, p, body, after, from) {
+    const sent = sentBox(from);
     try {
       const r = await api(method, p, body);
       if (after) after(r);
@@ -119,13 +134,14 @@ export async function renderBatch(root, ctx) {
       else await reload(sent);
     } catch (e) {
       toast(e.message);
+      if (from) unsaved.add(from);
       await reload(sent);
     }
   }
 
-  const patchBatch = body => change('PATCH', path, body, r => {
+  const patchBatch = (body, from) => change('PATCH', path, body, r => {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
-  });
+  }, from);
   const admin = ctx.session.role === 'admin';
 
   /** 이 묶음 거래처의 줄(`/suppliers`), 없으면 null. 입고가 안내와 통신사 처음 값에 써요. */
@@ -146,6 +162,13 @@ export async function renderBatch(root, ctx) {
   let focusNext = false;
   // 모델별 입고가 상자에 적어 둔 값(모델 번호 → 글). 상자를 다시 그려도 남고, [넣기]가 되면 지워요(점검).
   const typedCosts = new Map();
+  /** 적고 [넣기]를 안 한 모델별 입고가의 무리들. 빈 폰이 없는 모델의 값은 넣을 데가 없어서 빼요. */
+  const leftCosts = () => modelGroups(view.units).filter(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
+  // 그 값이 있으면 메뉴로 떠나기 전에도 물어요. [확인]에서 그대로 두기로 한 값(agreed)은 다음 묶음으로 갈 때 또 묻지 않아요(설치 전 점검 SEAMPC-9).
+  let agreed = new Map();
+  if (ctx.setLeave) {
+    ctx.setLeave(() => leftCosts().filter(g => typedCosts.get(g.model.model_id) !== agreed.get(g.model.model_id)).length);
+  }
   // [통신사 한꺼번에]에서 고른 통신사(안 골랐으면 null)와 '모름만'을 끈 것. 다시 그려도 남고, 넣으면 처음 값으로 돌아가요(점검 LEFT-3).
   let bulkPick = null;
   let bulkAll = false;
@@ -193,13 +216,14 @@ export async function renderBatch(root, ctx) {
   }
 
   /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
-  async function patchUnit(u, body) {
-    const sent = sentBox();
+  async function patchUnit(u, body, from) {
+    const sent = sentBox(from);
     let r;
     try {
       r = await api('PATCH', `/units/${u.unit_id}`, body);
     } catch (e) {
       toast(e.message);
+      if (from) unsaved.add(from);
       await reload(sent);
       return;
     }
@@ -292,7 +316,7 @@ export async function renderBatch(root, ctx) {
     const tracking = h('input', {
       id: 'b-tracking', type: 'text', maxlength: 40, autocomplete: 'off', value: v.tracking_no ?? '', disabled: !editable,
     });
-    tracking.addEventListener('change', () => patchBatch({ tracking_no: tracking.value.trim() || null }));
+    tracking.addEventListener('change', () => patchBatch({ tracking_no: tracking.value.trim() || null }, tracking));
 
     const pay = (lists.payment_methods || []).map(m => [m, m]);
     if (v.payment_own && v.payment !== null && !pay.some(([m]) => m === v.payment)) pay.push([v.payment, v.payment]);
@@ -303,7 +327,7 @@ export async function renderBatch(root, ctx) {
     const note = h('input', {
       id: 'b-note', type: 'text', maxlength: 200, autocomplete: 'off', value: v.note ?? '', disabled: !editable,
     });
-    note.addEventListener('change', () => patchBatch({ note: note.value.trim() || null }));
+    note.addEventListener('change', () => patchBatch({ note: note.value.trim() || null }, note));
 
     let place;
     if (v.state === 'pending') {
@@ -416,7 +440,7 @@ export async function renderBatch(root, ctx) {
           cost.value = now.cost === null ? '' : String(now.cost);
           return;
         }
-        if (n !== now.cost) patchUnit(u, { cost: n });
+        if (n !== now.cost) patchUnit(u, { cost: n }, cost);
       });
       costCell = [cost, u.cost_auto ? h('div', { class: 'muted' }, '저절로') : null];
     } else {
@@ -429,7 +453,7 @@ export async function renderBatch(root, ctx) {
       const note = h('input', {
         id: `${idp}-note`, type: 'text', maxlength: 200, autocomplete: 'off', value: u.note ?? '',
       });
-      note.addEventListener('change', () => patchUnit(u, { note: note.value.trim() || null }));
+      note.addEventListener('change', () => patchUnit(u, { note: note.value.trim() || null }, note));
       noteCell = note;
     } else {
       noteCell = u.note ?? '';
@@ -517,18 +541,18 @@ export async function renderBatch(root, ctx) {
       on: {
         click: async () => {
           // 적고 [넣기]를 안 한 값은 [확인]이 쓰지 않아요. 모르고 확인하면 출고가가 들어가서 먼저 물어요(최종 점검 PCSTOCK-2).
-          const left = modelGroups(view.units).some(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
-          if (left && !(await askYes('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?'))) return;
+          if (leftCosts().length && !(await askYes('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?'))) return;
+          const asked = new Map(typedCosts);
           confirmBtn.disabled = true;
           try {
             const r = await api('POST', `${path}/confirm`, {});
+            agreed = asked;
             toast(confirmDoneText(r));
             focusNext = true;
           } catch (e) {
             toast(e.message);
           }
           await reload();
-          confirmBtn.disabled = false; // 다시 읽기도 끊기면 이 단추가 화면에 그대로 남아요.
           ctx.refreshTitle();
         },
       },
@@ -646,7 +670,6 @@ export async function renderBatch(root, ctx) {
               toast(e.message);
             }
             await reload(sent);
-            applyBtn.disabled = false; // 다시 읽기도 끊기면 이 단추가 화면에 그대로 남아요.
             const next = root.querySelector(`#mc-${i + 1}`);
             // 그사이 다른 칸을 치고 있거나 이 모델에 안 넣은 값(다시 친 값 · 못 넣은 값)이 있으면 커서를 빼앗지 않아요.
             const at = focusBox();
@@ -826,6 +849,7 @@ export async function renderBatch(root, ctx) {
       box.placeholder = same.placeholder;
       if (!typed.has(box) || (sent && sent.el === box && sent.text === box.value)) {
         typed.delete(box);
+        unsaved.delete(box);
         box.className = same.className;
         // 앞뒤 빈칸만 다르면(떼고 저장해요) 그대로 둬요: 골라 두면 이어 친 글이 저장된 앞 글을 지워요.
         if (box.value.trim() !== same.value.trim()) {
@@ -834,6 +858,7 @@ export async function renderBatch(root, ctx) {
         }
       }
     } else {
+      unsaved.delete(box); // 치던 칸이 없어졌으면(다른 PC가 반려했어요) 떼면서 거절된 값을 또 보내지 않아요.
       clear(root);
       root.append(...next.children);
     }

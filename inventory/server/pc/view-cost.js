@@ -65,8 +65,10 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
       const changed = costChanged(a);
       total = Math.max(0, total - g.units.length + changed);
       head.textContent = `원가 대기 ${total}대`;
-      if (next) next.querySelector('input.money').focus();
-      else head.after(h('p', { class: 'empty' }, total ? `모델이 바뀐 폰이 남아 있어요. ${again}` : '원가 대기 폰이 없어요'));
+      // 답을 기다리는 사이 다른 무리나 붙여넣기 칸에 치고 있으면 커서를 두어요: 옮기면 치던 입고가가 두 무리로 갈라져요(설치 전 점검
+      // SEAMPC-2). 이 무리의 칸 · 단추에 있던 커서는 위에서 무리를 빼며 body로 갔어요.
+      if (next && document.activeElement === document.body) next.querySelector('input.money').focus();
+      if (!next) head.after(h('p', { class: 'empty' }, total ? `모델이 바뀐 폰이 남아 있어요. ${again}` : '원가 대기 폰이 없어요'));
       ctx.refreshTitle();
     };
     input.addEventListener('keydown', ev => {
@@ -107,6 +109,11 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
   // 다시 미리 봐야 넣을 수 있어요(turn: 답을 기다리는 사이 칸이 바뀌었거나 다시 눌렀으면 그 답은 버려요). 넣은 뒤 남긴 답은
   // (applied, [넣기]가 없어요) 그 번호를 보며 마저 칠 수 있게 다시 미리 볼 때까지 둬요.
   const text = h('textarea', { id: 'cost-paste', rows: 8, placeholder: '일련번호 ⇥ 입고가' });
+  let pasted = null; // 이미 넣은 글. 새 목록을 못 받으면 칸에 그대로 남아 있어요.
+  // 적고 안 넣은 입고가 칸과 붙인 글이 있으면 메뉴로 떠나기 전에 물어요(설치 전 점검 SEAMPC-9).
+  if (ctx.setLeave) {
+    ctx.setLeave(() => [...boxes.values()].filter(b => b.value.trim()).length + (text.value.trim() && text.value !== pasted ? 1 : 0));
+  }
   const result = h('div', { class: 'paste-result' });
   let turn = 0;
   let applied = false;
@@ -140,6 +147,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
         on: {
           click: async ev => {
             const btn = ev.currentTarget;
+            const said = text.value; // 미리 본 글이에요: 칸을 고치면 이 단추가 없어져요.
             btn.disabled = true; // 두 번 눌러도 한 번만 보내요(다시 그리거나 못 넣을 때까지 꺼 둬요).
             const ask = pasteAskText(a.matched);
             if (ask && !(await askYes(ask))) {
@@ -155,6 +163,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
               return;
             }
             toast(`${done.matched.length}대에 넣었어요`);
+            pasted = said;
             try {
               await renderCost(root, ctx, { answer: done, boxes });
             } catch (e) {

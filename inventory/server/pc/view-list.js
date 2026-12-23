@@ -172,27 +172,54 @@ function totalText(t) {
   return t.cost_wait > 0 ? `${base} · 원가 대기 ${t.cost_wait}대` : base;
 }
 
-/** 목록 화면(VIEWS.pending·confirmed·rejected, ctx.tab으로 갈라요). */
-export async function renderList(root, ctx) {
+/**
+ * 30초 새로 보기는 화면 밖 새 칸에 목록을 그린 뒤 통째로 바꿔 끼워요(app.js route). 칸이 바뀌어도 앞 칸에서 한 일이 남게 셋을 적어 둬요:
+ * redraws는 다시 그리기를 부른 수(읽는 사이 늘었으면 그 답은 옛것이에요), hosts는 목록을 그린 칸의 수, shown은 지금 떠 있는
+ * [최근 확인] 목록의 칸 번호와 다시 그리기예요.
+ */
+let redraws = 0;
+let hosts = 0;
+let shown = { host: 0, redraw: () => {} };
+
+/**
+ * 목록 화면(VIEWS.pending·confirmed·rejected, ctx.tab으로 갈라요). turn은 이 칸에 그린 차례예요(redraw만 넘겨요): 다시 그리기가
+ * 겹치면 가장 나중 것만 그려요. 폰클 넣음을 표시하는 사이 거르기를 바꾸면 거르기 줄과 표가 두 벌씩 그려졌어요(설치 전 점검 SEAMPC-4).
+ */
+export async function renderList(root, ctx, turn = { n: 0, host: ++hosts }) {
+  const my = ++turn.n;
+  const began = redraws;
   const tab = ctx.tab;
   const now = Date.now();
   let r;
   let top = [];
   // 거르기를 바꾸거나 폰클 넣음을 표시한 뒤 다시 그려요. 못 받으면 고른 거르기를 그대로 두고 [다시 해 보기]를 내요.
   const redraw = () => {
+    redraws += 1;
     clear(root);
-    renderList(root, ctx).catch(e => root.append(filterBar(Date.now(), redraw), h('p', { class: 'error' }, e.message),
-      h('button', { type: 'button', on: { click: redraw } }, '다시 해 보기')));
+    const next = turn.n + 1;
+    renderList(root, ctx, turn).catch(e => {
+      if (next !== turn.n) return;
+      root.append(filterBar(Date.now(), redraw), h('p', { class: 'error' }, e.message),
+        h('button', { type: 'button', on: { click: redraw } }, '다시 해 보기'));
+    });
   };
   if (tab === 'confirmed') {
     let suppliers;
+    let refused = null;
     try {
       [r, suppliers] = await Promise.all([api('GET', `/batches?${confirmedQuery(now)}`), api('GET', '/suppliers')]);
     } catch (e) {
       if (e.status !== 400) throw e;
+      refused = e;
+    }
+    if (my !== turn.n) return;
+    // 읽는 사이 거르기를 바꿨거나 폰클 넣음을 다 표시했어요: 옛 답은 버리고 다시 읽어요.
+    if (began !== redraws) return renderList(root, ctx, turn);
+    if (turn.host > shown.host) shown = { host: turn.host, redraw };
+    if (refused) {
       // 서버가 날짜·거래처를 받지 않았어요: 거르기 줄은 두고 글을 보여요. 시작 날짜면 92일보다 오래된 거예요(손으로 친 날짜는
       // 칸의 min이 막지 않고, 이 PC의 시계가 틀릴 수 있어서 서버의 답으로 알려요).
-      const why = e.field === 'from' ? '최근 92일 안에서 골라 주세요' : e.message;
+      const why = refused.field === 'from' ? '최근 92일 안에서 골라 주세요' : refused.message;
       root.append(filterBar(now, redraw), h('p', { class: 'error' }, why));
       return;
     }
@@ -234,7 +261,7 @@ export async function renderList(root, ctx) {
       cells.map(c => h('td', {}, c)));
   });
   if (tab === 'confirmed' && r.totals) top.push(h('p', { class: 'list-total' }, totalText(r.totals)));
-  if (tab === 'confirmed' && CONF.pk) top.push(pkListRow(rows, redraw));
+  if (tab === 'confirmed' && CONF.pk) top.push(pkListRow(rows, () => shown.redraw()));
   root.append(...top,
     h('div', { class: 'scroll' }, h('table', { class: 'list' },
       h('thead', {}, h('tr', {}, head.map(t => h('th', {}, t)))),

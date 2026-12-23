@@ -60,9 +60,10 @@ function warnLines(s) {
 /** 로그아웃마다 커져요: 로그아웃 전에 연 상세가 늦게 와도 그리지 않아요. */
 let detailGen = 0;
 
-/** 로그아웃 때: 떠 있는 접수 상세 창을 닫아요(손님 값이 로그인 화면 위에 남지 않게). */
+/** 로그아웃 때: 떠 있는 접수 상세 창을 닫고(손님 값이 로그인 화면 위에 남지 않게), 보던 목록도 놓아요. */
 export function closeSlipDetails() {
   detailGen += 1;
+  reloadShown = () => {};
   for (const d of document.querySelectorAll('dialog.slip-detail')) {
     if (d.open) d.close();
     d.remove();
@@ -180,6 +181,10 @@ function reprintButton(s, gen, msg) {
 /** [다시 넣기]의 답을 기다리는 접수번호들. 그동안 목록을 새로 그려도([새로 보기] · 기간 · 매장) 그 줄의 단추는 꺼져 있어요. */
 const resending = new Set();
 
+/** 지금 떠 있는 [접수] 목록을 다시 읽는 일. [다시 넣기]의 답은 다른 메뉴에 다녀온 뒤에도 와요: 누른 때의 목록이 아니라 지금 보는 목록을
+ *  다시 읽어야 그 줄의 단추가 꺼진 채 남지 않아요(설치 전 점검 SEAMPC-3). */
+let reloadShown = () => {};
+
 /** [다시 넣기]의 답 글. 아직이면 관리자에게 표와 같은 까닭을 말하고, 못 넣었다고 단정하지 않아요: 서버는 6초까지만 기다렸다 답해서
  *  그 뒤에 들어갈 수 있어요(설치 전 점검 SRVSLIP-5). */
 function resentText(ledger) {
@@ -263,7 +268,7 @@ function autoReload(area, again) {
     if (autoReloadSkip({
       dialog: document.querySelector('dialog[open]') !== null,
       picking: Boolean(el && el.id === 'slips-store'),
-      busy: area.querySelector('button:disabled') !== null,
+      busy: resending.size > 0,
       selecting: selected && selTurns <= SELECT_HOLD_TURNS,
       pressing: area.matches(':active'),
       movedAgo: movedAt === null ? null : Date.now() - movedAt,
@@ -364,10 +369,11 @@ export async function renderSlips(root, ctx) {
     const more = slipsMoreText(r);
     const noHand = rows.some(s => s.ledger && s.ledger.state === 'stuck') ? h('p', { class: 'notice' }, NO_HAND_NOTE) : null;
     swapList(area, more ? h('p', { class: 'notice slips-more', role: 'status' }, more) : null, noHand, rows.length
-      ? slipTable(rows, admin ? { office: true, resend: true, reload: () => load() } : { office: true })
+      ? slipTable(rows, admin ? { office: true, resend: true, reload: () => reloadShown() } : { office: true })
       : h('p', { class: 'empty' }, `최근 ${shownDays}일에 접수가 없어요`));
     asOf.textContent = asOfText(Date.now());
   };
+  reloadShown = load;
   const drawDays = () => {
     clear(daysBox).append(...DAYS.map(([d, label]) => h('button', {
       type: 'button', class: d === days ? 'on' : null, 'aria-pressed': d === days ? 'true' : 'false',
