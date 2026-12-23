@@ -167,6 +167,8 @@ export function pickBox(opt) {
     clear(list).append(...got.map((m, i) => h('div', { id: `${id}-o${i}`, class: 'it-opt', role: 'option', 'aria-selected': 'false', on: { click: once(() => opt.onPick({ model: m }, false)) } }, modelLine(m))));
     list.hidden = !got.length;
     input.setAttribute('aria-expanded', String(got.length > 0));
+    // 목록의 끝 줄에서 열었으면 찾은 것이 목록 칸 밑에 있어요(밑에 비워 둘 만큼은 style.css의 scroll-margin-bottom)
+    if (got.length && document.activeElement === input) input.scrollIntoView({ block: 'nearest' });
     // 적은 글과 다 맞는 것이 하나일 때만 저절로 짚어요. 아니면 Enter 한 번에 엉뚱한 모델이 돼요
     mark(got.indexOf(exactModel(q, got)));
   }

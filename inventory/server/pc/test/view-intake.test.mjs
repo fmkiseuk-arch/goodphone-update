@@ -1880,9 +1880,25 @@ test('show: [골라 주세요]가 길어 목록이 아래 띠 밑으로 내려�
   });
 });
 
+test('show: 목록의 끝 줄에서 모델을 찾으면, 답이 온 뒤 찾은 것까지 보이게 굴러요. 그사이 큰 칸으로 갔으면 안 굴러요', async () => {
+  for (const away of [false, true]) {
+    const gate = hold();
+    await withPage(server({ 'GET /intake/models': async (body, path) => { await gate.wait; return finder(body, path); } }), async page => {
+      await page.paste('GPTEST0001\nGPTEST0002');
+      await page.click(page.rows()[1].tr.querySelector('.it-model'));
+      const input = page.$('.it-scroll').querySelector('.it-q');
+      if (away) page.$('#intake-text').focus();
+      gate.go();
+      await page.settle();
+      assert.ok(page.$('.it-scroll').querySelector('.it-opt'));
+      assert.equal(input.scrolled > 0, !away);
+    });
+  }
+});
+
 test('show: 모델 찾기 칸에 커서가 가면, 그 밑에 열리는 찾은 모델까지 아래 띠 위로 오게 굴러요', () => {
   const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
-  const px = (rule, key) => Number((new RegExp(`\\n${rule} \\{[^}]* ${key}: (\\d+)px`).exec(css) || [])[1]);
+  const px = (rule, key) => Number((new RegExp(`\\n${rule} \\{[^}]* ${key}: (?:min\\()?(\\d+)px`).exec(css) || [])[1]);
   assert.ok(px('\\.it-find \\.it-q', 'scroll-margin-bottom') >= px('\\.it-opts', 'max-height') + 61);
 });
 
