@@ -392,7 +392,8 @@ const SHIP_ODD = /(?:운?송장\s?(?:번호|NO\.?|넘버)?|(?:등기|택배|배�
 const NOT_SHIP = /^(?:0(?![\d-]*(?:\d-?){12})|\d{6}-\d{7}$|1[568]\d\d[ -]\d{4}$|20[2-4]\d[01]\d[0-3]\d$)/; // 전화 · 주민번호 · 대표 번호 · 날짜
 // 택배사 · 송장 말(m[1])이나 운송장 번호 모양. 이름 뒤에 다른 말이 붙으면(롯데카드 · 경동시장 · 대신증권) 택배사가 아니에요
 const SHIP_WORD = '택배|화물|소포|등기|우편|대한통운|통운|로지스틱스?|로지스|글로벌|익스프레스|특송|편의점|반값|알뜰|끼리|GLS|CLS|LOGISTICS|LOGIS|EXPRESS|운?송장|번호|넘버|NO\\.?', SHIP_END = '입니다|이에요|예요|이고요?|으로|[로편은는이가임요]';
-const SHIP = new RegExp(`((?<![가-힣A-Za-z]|\\d(?=[A-Za-z]))(?:CJ|씨제이|대한통운|한진|로젠|롯데|우체국|경동|대신|일양|합동|건영|천일|쿠팡|CU|씨유|GS(?:\\s?25)?|등기|소포|운?송장|[가-힣A-Za-z]{0,8}택배)(?:\\s?(?:${SHIP_WORD})){0,3}(?:${SHIP_END})?(?![가-힣A-Za-z]))`
+// '현금 대신 110-…'의 대신은 택배사가 아니라서, 앞에 다른 말이 있으면 대신택배 · 대신화물이라고 적은 것만요
+const SHIP = new RegExp(`((?<![가-힣A-Za-z]|\\d(?=[A-Za-z]))(?:CJ|씨제이|대한통운|한진|로젠|롯데|우체국|경동|대신(?=\\s?(?:택배|화물|정기화물|통운))|(?<![가-힣A-Za-z] {0,3})대신|일양|합동|건영|천일|쿠팡|CU|씨유|GS(?:\\s?25)?|등기|소포|운?송장|[가-힣A-Za-z]{0,8}택배)(?:\\s?(?:${SHIP_WORD})){0,3}(?:${SHIP_END})?(?![가-힣A-Za-z]))`
   + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|(?!1[568]\\d\\d \\d{4}(?! \\d{4}(?!\\d)))\\d{3,5} \\d{4} \\d{2,6}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
 // 택배사와 번호 사이에 있어도 되는 말(로젠택배로 오늘 보냈습니다 123-… · 한진 2박스 1234-…). 사람 이름 같은 다른 말이 끼면 무엇의 번호인지 몰라요
 const SHIP_TALK = new RegExp(`^(?:(?:총|모두|전체)?(?:\\d{0,3}|[한두세네])(?:박스|상자|건|개|대|BOX)?|(?:${SHIP_WORD}|발송|출고|출발|배송|접수|조회|완료|오늘|금일|방금|보냈|보냄|보냅|보내|보낸|부쳤|나갔|알려|안내|착불|선불|후불|신용)[가-힣]{0,5}|${SHIP_END})$`, 'i');
@@ -510,6 +511,34 @@ function shipIn(line, take) {
     from = end(hits[j]);
   }
   return out + line.slice(from);
+}
+
+// 은행 이름으로 시작하는 글(신한 김가상입니다 · 카카오뱅크). [이름, '은행', 그 뒤의 글]
+const BANK_HEAD = /^[^\p{L}\p{N}\t]{0,6}([가-힣A-Za-z]{2,12}?)(\s?(?:은행|뱅크|금고))?(?:입니다|이에요|예요|이요|으로|[로은는])?(?![가-힣A-Za-z\d])([^\t]*)$/u;
+const SURE_BANK = /^(?:신한|국민|KB국민|농협|NH농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|SC제일)$/i, MAYBE_BANK = /^(?:우리|하나|기업|제일|산업|카카오|KB|NH)$/i; // 뒤엣것은 다른 말이기도 해서 사람 이름이 이어질 때만이에요
+/** 글이 은행 이름으로 시작하면 그 이름, 아니면 ''. 제 계좌번호가 따로 적혔으면 위의 번호 것이 아니에요. */
+function bankAhead(text) {
+  const m = text.match(BANK_HEAD);
+  if (!m || /\d(?:[ -]?\d){7}/.test(m[3])) return '';
+  const man = m[3].match(/^[\s(:/,]{0,3}([가-힣]{3,4}?)(?:\s?(?:사장님|님|씨))?(?:입니다|이에요|예요|이요|임)?(?![가-힣])/);
+  return (m[2] ? bankOf(m[1] + m[2]) : SURE_BANK.test(m[1]) || (MAYBE_BANK.test(m[1]) && man && isGuest(man[1]))) ? m[1] : '';
+}
+/** 은행 이름이 바로 뒤나 위아래 줄에 적힌 긴 숫자는 돈 받을 계좌예요(로젠택배로 보냈습니다 ↵ 110-123-456789 ↵ 신한 김가상). 운송장으로 읽지 않게 지워요.
+ *  송장번호라고 적은 것과, 은행이 다른 줄에 있고 택배사 번호 모양(123-4567-8901)인 것은 그대로 둬요. */
+function hideAccounts(lines) {
+  const PAID = /신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|제일|우리|하나|기업|산업|카카오|KB|NH|은행|뱅크|금고|계좌|통장|입금|송금|이체|예금주/i;
+  const paid = lines.map((l) => (l.length < 200 && PAID.test(l) ? bankAhead(l) || (/계좌|통장|입금|송금|이체|예금주/.test(l) && !/\d(?:[ -]?\d){7}/.test(l) ? '입금' : '') : ''));
+  const near = (i, step) => paid[lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step] || '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const up = near(i, -1), down = near(i, 1), l = lines[i];
+    if ((!up && !down && !PAID.test(l)) || !/\d{4}/.test(l)) continue;
+    lines[i] = l.replace(SHIP, (m, who, dash, at) => {
+      const before = l.slice(0, at), after = l.slice(at + m.length);
+      if (who || !isParcel(m) || /운?송장\s?(?:번호|넘버|NO\.?)?(?:은|는)?[\s:.]*$/i.test(before)) return m;
+      const bank = (!/[\p{L}\p{N}]/u.test(after) && down) || (!/[\p{L}\p{N}]/u.test(before) && up), plain = /^\d{3,4}([ -])\d{4}\1\d{4}$/.test(m);
+      return bankAhead(after) || (bank && (!plain || /^(?:토스|토뱅)$/.test(bank))) ? GONE : m;
+    });
+  }
 }
 
 /** 번호만 적은 줄들의 바로 위나 아래가 택배사(나 '송장번호') 줄이면(로젠택배 ↵ 123-4567-8901 ↵ 123-4567-8902) 그 말을 번호 줄마다 붙여요. */
@@ -1310,6 +1339,7 @@ function readAll(text, opt, box) {
     return l;
   }));
   if (who !== null) for (const i of notices) lines[i] = GONE;
+  if (!box) hideAccounts(lines);
   shipLines(lines);
   const seq = [];
   const bad = [];
