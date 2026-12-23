@@ -5811,6 +5811,35 @@ fn renaming_tells_of_the_phones_that_had_the_same_name() {
     assert_eq!(named(auto[0], white), (ids(&auto[1..]), json!(pink)));
 }
 
+/// 이름을 바꾸고 답을 못 받아서(인터넷이 끊겼어요) 같은 요청을 다시 보내도, 글이 같은 폰이 더 있다고 알려 줘요: 안 그러면 나머지는 틀린 채로 [확인]돼요.
+#[test]
+fn a_rename_sent_again_still_tells_of_the_same_text() {
+    let ts = TestServer::start();
+    let (silver, blue) = pro(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let all = ["GPTEST0001", "GPTEST0002", "GPTEST0003"];
+    let named = |n: &str| with(line(n, "17프로 256"), "model_id", json!(silver));
+    ok(&put(&staff, &parcel(&ts, all.map(named).to_vec())));
+    let ids = all.map(|n| unit_id(&ts, n));
+    let send = |had: i64| {
+        let was = json!({"model_id": had, "state": "pending"});
+        let v = ok(&office.post(
+            &format!("/pc/api/units/{}/model", ids[0]),
+            &json!({"model_id": blue, "rebind": false, "was": was}),
+        ));
+        assert_eq!(v["applied_unit_ids"], json!([ids[0]]));
+        assert_eq!(all.map(|n| model_of(&ts, n)), [Some(blue), Some(silver), Some(silver)]);
+        (v["same_text_unit_ids"].clone(), v["same_text_model_id"].clone())
+    };
+    let rest = (json!(ids[1..]), json!(silver));
+    assert_eq!(send(silver), rest);
+    assert_eq!(send(silver), rest);
+    // 화면이 바뀐 이름을 벌써 봤으면 또 묻지 않아요
+    assert_eq!(send(blue), (json!([]), Value::Null));
+}
+
 /// 창을 연 사이 옆 사람이 이름을 붙였거나 확인했으면, 화면이 알던 것(`was`)과 달라서 바꾸기 전에 물어요.
 #[test]
 fn naming_asks_when_someone_else_was_first() {

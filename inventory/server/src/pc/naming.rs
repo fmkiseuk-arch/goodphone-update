@@ -161,6 +161,22 @@ impl Held {
         finder.by_box(conn, &self.brand, &self.barcodes(), self.read_name().as_deref())
     }
 
+    /// 옆 상자의 것으로 보이는 상품 바코드(`next`)도 앱이 제 라벨에서 읽은 이름도 그 모델이 아니라고 하는지.
+    fn denied(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+        next: &ModelHit,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        if next.model_id == model_id || finder.only_named_apart(conn, next.model_id, model_id)? {
+            return Ok(false);
+        }
+        let read = self.read_name();
+        let model = models::by_id(conn, model_id)?;
+        Ok(model.is_some_and(|m| names::other_read(&m, &self.barcodes(), read.as_deref())))
+    }
+
     /// 이름을 붙인 뒤에도 상품 바코드가 의심스러운지. 그 바코드가 말하는 모델이 제 라벨과 맞으면 의심을 풀어요. `reopened`한 폰이에요.
     fn doubt_left(&self, conn: &Connection, finder: &mut Finder) -> rusqlite::Result<bool> {
         let had = self.gtin_doubt || self.unsettled;
@@ -453,8 +469,8 @@ fn forget_key(
     Ok(())
 }
 
-/// 라벨 · 코드를 잊어요. 그 덕분에 제 상품 바코드(다른 모델의 것)를 안 따라가던 폰은 어느 묶음에 있든 그 바코드를 의심으로 남겨요: 그냥 두면 다음에 그
-/// 바코드로 이름을 붙일 때 말없이 따라가요.
+/// 열쇠들을 잊어요. 제 라벨 · 코드 덕분에 상품 바코드(다른 모델의 것)를 안 따라가던 폰은 어느 묶음에 있든 그 바코드를 의심으로 남겨요: 그냥 두면 다음에
+/// 그 바코드로 이름을 붙일 때 말없이 따라가요.
 fn forget_keys(
     tx: &Transaction,
     finder: &mut Finder,
@@ -496,7 +512,7 @@ fn forget_keys(
 /// 상품 바코드를 `from`에서 `model`로 옮긴 폰(`unit`)이에요. 그 바코드로 온 폰들에서 `from`으로 같이 배운 코드와 라벨도 바로잡고, 옮긴 것을 돌려줘요:
 /// 그것들이 상품 바코드를 이겨서(`Finder::by_keys`) 남겨 두면 뒤에 오는 같은 폰이 도로 `from`이 돼요. 이 폰에도 적힌 코드는 옮겨요(PC로 온 폰은 한 색뿐인
 /// 코드인지 몰라서 `unit_keys`에 없어요). 나머지는 잊기만 해요: 이 바코드가 옆 상자의 것이었던 폰의 제 라벨일 수도 있어요. 상자에 `model`과 다른 기종이
-/// 적힌 폰의 것이면 틀림없이 그래서 그대로 둬요.
+/// 적혔거나 앱이 그렇게 읽은 폰의 것이면 틀림없이 그래서 그대로 둬요.
 fn settle_gtin(
     tx: &Transaction,
     finder: &mut Finder,
@@ -521,8 +537,10 @@ fn settle_gtin(
     bind_keys(tx, &moved, model.model_id, true, actor, now)?;
     let mut wrong = Vec::new();
     for u in held(tx, "gtin = ?1 AND gtin_doubt = 0", [gtin])? {
-        let box_keys = u.barcodes();
-        if names::of_next_box(model, &u.brand, &box_keys) {
+        let (box_keys, read) = (u.barcodes(), u.read_name());
+        if names::of_next_box(model, &u.brand, &box_keys)
+            || names::other_read(model, &box_keys, read.as_deref())
+        {
             continue;
         }
         for (kind, key) in [("label_key", box_keys.label_key), ("code", box_keys.code)] {
@@ -842,8 +860,8 @@ pub(crate) fn key_differs(
         [batch_id],
     )?;
     let mut forgotten = conn.prepare(
-        "SELECT 1 FROM model_keys WHERE kind = ?1 AND key = ?2 AND model_id = ?3 AND deleted = 1
-             AND at >= (SELECT received_at FROM batches WHERE batch_id = ?4)",
+        "SELECT model_id FROM model_keys WHERE kind = ?1 AND key = ?2 AND deleted = 1
+             AND at >= (SELECT received_at FROM batches WHERE batch_id = ?3)",
     )?;
     let mut out = Vec::new();
     // 한 묶음에는 같은 바코드와 글이 많아요
@@ -854,21 +872,33 @@ pub(crate) fn key_differs(
         };
         let mut keys = u.unit_keys();
         keys.retain(|(kind, _)| kind != TEXT);
-        let same = (keys, u.brand.clone(), u.code.clone(), u.name_text.clone(), model_id);
+        let words = (u.name_text.clone(), u.app_model.clone());
+        let same = (keys, u.brand.clone(), u.code.clone(), words, u.only, model_id);
         let differs = match done.get(&same) {
             Some(differs) => *differs,
-            None => match finder.by_keys(conn, &u.brand, &u.barcodes())? {
-                // 제 라벨과 상품 바코드가 다른 모델이에요. 상자에 적힌 기종과 다른 상품 바코드는 옆 상자의 것이라, 그 모델은 이 폰 이야기가 아니에요
-                (_, Some(next)) if !names::of_next_box(&next, &u.brand, &u.barcodes()) => true,
-                (None, Some(next)) if next.matched_kind == "gtin" => false,
+            None => match u.by_box(conn, finder)? {
+                // 제 라벨과 상품 바코드가 다른 모델이에요. 상자에 적힌 기종(앱이 읽은 이름도요)과 다른 상품 바코드는 옆 상자의 것이라, 그 모델은 이 폰
+                // 이야기가 아니에요
+                (_, Some(next))
+                    if !names::of_next_box(&next, &u.brand, &u.barcodes())
+                        && !names::other_read(&next, &u.barcodes(), u.read_name().as_deref()) =>
+                {
+                    true
+                }
+                (None, Some(next)) if next.matched_kind == "gtin" => u.denied(conn, finder, &next, model_id)?,
                 // 바코드는 어느 폰의 어느 색인지만 말해요. 그 거래처의 다른 폰클 이름은 틀린 모델이 아니에요
                 (Some(hit), _) => {
                     hit.model_id != model_id && !finder.only_named_apart(conn, hit.model_id, model_id)?
                 }
+                // 사람이 이 폰만 따로 답한 이름이라 잊은 것은 안 봐요
+                (None, _) if u.only => false,
                 (None, _) => {
                     let mut lost = false;
                     for (kind, key) in &same.0 {
-                        lost |= forgotten.exists(params![kind, key, model_id, batch_id])?;
+                        let on = forgotten.query_row(params![kind, key, batch_id], |r| r.get(0));
+                        if let Some(on) = on.optional()? {
+                            lost |= on == model_id || finder.only_named_apart(conn, on, model_id)?;
+                        }
                     }
                     lost || source_gone(conn, finder, &u, model_id, batch_id)?
                 }
@@ -1193,6 +1223,7 @@ pub(crate) fn forget_taught(
         let keys = told(&u).into_iter();
         left.extend(keys.map(|key| (key, u.model_id)));
     }
+    let mut keys = Vec::new();
     for key in gone.iter().flat_map(told) {
         let sql = if key.0 == TEXT {
             "SELECT model_id, at FROM model_texts WHERE ?1 = 'text' AND key = ?2 AND deleted = 0"
@@ -1207,9 +1238,10 @@ pub(crate) fn forget_taught(
         };
         let key = (key, Some(model_id));
         if times.contains(&at) && !left.contains(&key) {
-            forget_key(tx, &key.0, actor, now)?;
+            keys.push(key.0);
         }
     }
+    forget_keys(tx, &mut Finder::new(now), &keys, actor, now)?;
     Ok(())
 }
 
@@ -1491,6 +1523,9 @@ fn name_in(
     };
     let me = held(tx, "unit_id = ?1", [unit_id])?.pop();
     let me = me.ok_or_else(|| ApiError::of(Code::NotFound))?.reopened();
+    // 답을 못 받아서 다시 보낸 요청이면 이 폰은 벌써 바뀌었어요. 바꾸기 전의 모델은 화면이 말해요
+    let before = said.was.as_ref().filter(|_| me.model_id == Some(model_id));
+    let before = before.and_then(|(had, _)| *had);
     // 창을 연 사이 옆 사람이 붙였거나 확인했어요. 이미 고른 그 모델이면 물을 것이 없어요
     let was = said.was.filter(|was| *was != (me.model_id, state.clone()));
     if let (Some(was), true) = (was, me.model_id != Some(model_id)) {
@@ -1588,7 +1623,7 @@ fn name_in(
         let group = if said.same {
             had == said.same_model
         } else {
-            alike
+            alike || before.is_some() && had == before
         };
         let asked = !follows
             && !only
@@ -1622,13 +1657,12 @@ fn name_in(
     for u in std::iter::once(&me).chain(&targets) {
         let (id, picked) = (u.unit_id, u.unit_id == unit_id);
         applied.push(id);
+        // 코드로 따라온 폰은 제 라벨을 방금 잊어서 의심으로 남았을 수도 있어요(`forget_keys`)
         let doubt = picked && apart || u.doubt_left(tx, &mut finder)?;
-        if doubt != (u.gtin_doubt || u.unsettled) {
-            tx.execute(
-                "UPDATE units SET gtin_doubt = ?2 WHERE unit_id = ?1",
-                params![id, doubt],
-            )?;
-        }
+        tx.execute(
+            "UPDATE units SET gtin_doubt = ?2 WHERE unit_id = ?1 AND gtin_doubt <> ?2",
+            params![id, doubt],
+        )?;
         let (before, place_id): (Option<i64>, i64) = tx.query_row(
             "SELECT model_id, place_id FROM units WHERE unit_id = ?1",
             [id],
@@ -1683,9 +1717,14 @@ pub(super) fn disputes(
         return Ok(true);
     };
     let keys = unit.barcodes();
-    let own = finder.by_keys(conn, &unit.brand, &keys)?.0;
+    let (own, next) = unit.by_box(conn, finder)?;
     let own = own.filter(|own| own.model_id != model.model_id);
-    Ok(names::of_next_box(model, &unit.brand, &keys)
+    let denied = match next {
+        Some(next) => unit.denied(conn, finder, &next, model.model_id)?,
+        None => false,
+    };
+    Ok(denied
+        || names::of_next_box(model, &unit.brand, &keys)
         || own.is_some_and(|own| !names::same_but_name(&own, model)))
 }
 
@@ -1999,8 +2038,9 @@ pub async fn forget_model_key(
         .write(move |tx| {
             let bound = bound_to(tx, &key.0, &key.1)?;
             let (before, _, _) = bound.ok_or_else(|| ApiError::of(Code::NotFound))?;
-            forget_key(tx, &key, &actor, now)?;
-            let forgot = keys_json(&[key]);
+            let key = [key];
+            forget_keys(tx, &mut Finder::new(now), &key, &actor, now)?;
+            let forgot = keys_json(&key);
             record(
                 tx,
                 MODEL_BOUND,
