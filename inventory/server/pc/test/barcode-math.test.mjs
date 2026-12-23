@@ -1023,6 +1023,15 @@ test('짝이 없는 큰 바코드가 많으면 다시 보는 그림을 다 더�
   assert.deepEqual([...new Set(again.slice(0, 7).map(a => a.what))], ['squares']);
 });
 
+test('짝이 없는 바코드의 둘레는 안 키우고 2도씩 돌린 것을 키우고 돌린 것보다 먼저 봐요', async () => {
+  // 안 키운 그림은 넓이가 4분의 1이라 빨라요. 흐린 사진에서 더 읽히는 것도 이쪽이에요.
+  const img = D.paper(2400, 1800);
+  const marks = labelOn(img, 1200, 900, 0);
+  const { asked } = await readWith(img, marks.filter(m => m.raw.length === 13));
+  const looks = asked.slice(asked.findLastIndex(a => a.what === 'squares') + 1).map(a => a.w);
+  assert.deepEqual(looks.map(w => Math.round(w / Math.min(...looks))), [2, 1, 1, 1, 2, 2, 3]);
+});
+
 test('덜 읽힌 라벨을 세워 보는 자리: 막대 줄이 가리키는 쪽을 가로로 보고, 막대 줄이 없으면 안 보고, 작은 라벨부터예요', () => {
   const strip = (cx, cy, deg) => ({ cx, cy, w: 400, h: 30, deg });
   const looks = (views, strips, k) => M.labelViews(views, strips, k).flatMap(({ first, more }) => [...first, ...more]);
