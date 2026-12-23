@@ -218,12 +218,16 @@ function serialCell(rows, keys) {
 
 /**
  * 여러 대의 값이라는 말(2대 합계 · 2EA 총액 · 3대분입니다 · 두 대 값 · 합계(2대))이면 그 대수, 아니면 0. 그냥 대수(2대 입고)와 한 대 값이라는 말(2대 가격 동일 · 2대 금액
- * 확인)은 아니에요.
+ * 확인), 유심 · 케이스의 값(유심 2개 가격)은 아니에요.
  */
-const SUMS = new RegExp(['(?<![\\d./-])([2-9]|[1-9]\\d|[두세네]) ?(?:대|개|EA) ?(?:(?:도|총)?합(?:계|산(?! ?[배발]송))?(?![가-힣])|(?:도|총)?합(?:계|산)(?=임|입|이|예)|합[친쳐]|총 ?금?액|(?:값|가격|금액)(?! ?(?:이|은|는|가|도)? ?(?:동일|같|맞|확인))|[분치](?=[^가-힣]|입니|이에|이라|임|예요|$)(?! ?(?:금액|가격)? ?(?:동일|같|중(?![가-힣])|배송|발송)))',
-  '(?:합계|총액|총금액) ?\\(? ?([2-9]|[1-9]\\d|[두세네]) ?(?:대|개|EA)(?![가-힣])'].join('|'), 'i');
+const MANY = '([2-9]|[1-9]\\d|[두세네]) ?(?:대|개|EA)', SAME = '(?! ?(?:금액|가격)? ?(?:이|은|는|가|도)? ?(?:동일|같|맞|확인))';
+const SUMS = new RegExp([`(?<![\\d./-])${MANY} ?(?:(?:도|총)?합(?:계|산(?! ?[배발]송))?(?![가-힣])${SAME}|(?:도|총)?합(?:계|산)(?=임|입|이|예)|합[친쳐]|총 ?금?액|(?:값|가격|금액)${SAME}|[분치](?=[^가-힣]|입니|이에|이라|임|예요|$)(?! ?(?:금액|가격)? ?(?:동일|같|중(?![가-힣])|배송|발송)))`,
+  `(?:합계 ?\\(|총 ?금?액 ?\\(?) ?${MANY}(?![가-힣])`].join('|'), 'i');
+/** 대수를 센 말인지 더한 값인지 모르는 말(합계 3대 · 2대 합계 확인). 넣고 말해요. */
+const COUNTED = new RegExp(`합계 ?${MANY}(?![가-힣])|(?<![\\d./-])${MANY} ?합계`, 'i');
+const phonesOf = said => said.replace(SIDE_COUNT, ' ');
 const sumOf = said => {
-  const [, one, two] = SUMS.exec(said) || [], n = one || two;
+  const [, one, two] = SUMS.exec(phonesOf(said)) || [], n = one || two;
   return n ? Number(n) || '두세네'.indexOf(n) + 2 : 0;
 };
 
@@ -244,7 +248,7 @@ function byHead(rows, head, unit) {
   const table = near.filter(({ cells }) => no < 0 || likeNo(cells[no] || '')
     || !cells.some((c, i) => !MONEY_HEADS.includes(keys[i]) && isSerial(c)));
   const twins = keys.flatMap((k, i) => (k === 'serial' ? [i] : []));
-  const numbered = ({ cells }) => (no < 0 ? cells.some(isSerial) : /\d/.test(cells[no] || ''));
+  const numbered = ({ cells }) => (no < 0 ? cells.some(isSerial) : /\d/.test(cells[no] || '') && !SUM_CELL.test(cells[no]));
   const why = oddIn(table, head, unit, no);
   return {
     table,
@@ -307,6 +311,7 @@ function oddIn(table, head, unit, no) {
       const told = costIn(c, won);
       if (told) return { why: told.why, row: true, ...(told.turned && { turned: oneNumber(cells[no] || '') || '' }) };
       if (sumOf(c)) return { why: eachOf(sumOf(c)), row: true };
+      if (COUNTED.test(phonesOf(c))) look = look || { where: COUNTS, said: brief(c) };
       const says = other[i] ? '' : noteSays(c, won);
       if (says === 'off' && !taxOut(c)) return { why: offWon(brief(c)), row: true };
       if (says && NOTE_HEAD.test(names[i])) look = { where: '비고에', said: brief(c) };
@@ -355,6 +360,7 @@ const OFF = /할인|정정|변경|수정|조정|차감|인[하상]|최종|정산
 const NOT_OFF = new RegExp(`${NAMED.replace('정산|', '')}|카드|약정|결합|제휴|고객|손님|유심|보험|선약|월할인|가족|복지|정산금|세액|소득|전(?:가격?|단가|금액)?$|일시?$|일자|날짜|사유|여부|번호|코드|쿠폰|색|모델|율$|%|[자처]$|매장|횟수|차수`);
 /** 폰 값이 아닌 것(유심비 할인 · 정책 · 버즈). */
 const SIDE = /유심|택배|퀵|배송|케이스|필름|보험|충전|카드|요금|약정|결합|제휴|적립|포인트|쿠폰|정책|기변|번이|버즈|워치|패드/;
+const SIDE_COUNT = new RegExp(`(?:${SIDE.source})[가-힣]* ?${MANY}`, 'gi');
 /** 말을 적는 칸의 이름. 이름 없는 칸도 비고예요. */
 const NOTE_HEAD = /^$|비고|메모|특이|참고|내용|기타|사유|설명|전달|상세|상태|확인|REMARK|NOTE|MEMO|COMMENT/;
 /** 이 폰의 다른 입고가가 아닌 줄 아는 돈 칸(입고가와 달라도 말하지 않아요): 매입가 · 정가 · 안 낸 돈 · 매출 · 이익 · 다른 때의 값 · 비율 · 번호 · 날짜. */
@@ -469,7 +475,7 @@ function bySaying(line, unit) {
   if (off) return { why: offWon(off[1]), odd: true, same: number };
   const looks = [...told.filter(x => x[0]).map(x => x[1]), ...said.filter(x => x.won && !costs.includes(x) && wonIn(x.won, x.unit) !== v).map(x => `${x.word} ${x.won}`)];
   return v < COST_LOW && v > 0 && !SAYS_WON.test(won) ? { why: tooSmall(v, '125만처럼 단위까지 적어 붙여 주세요') }
-    : { sent: `${number}\t${v}`, ...(looks.length && { look: { where: '입고가 곁에', said: looks[0] } }) };
+    : { sent: `${number}\t${v}`, ...(looks.length ? { look: { where: '입고가 곁에', said: looks[0] } } : COUNTED.test(phonesOf(more)) && { look: { where: COUNTS, said: '' } }) };
 }
 
 /**
@@ -713,12 +719,12 @@ function sumsNear(read, sums) {
   }));
   return near;
 }
-/** 합계 줄의 이름만 적은 칸(토탈 · 도합 · 보내실 금액). '합격품 · 모두 정상'은 폰의 줄이에요. */
-const SUM_CELL = /^(?:도?합|토탈|모두|전부|(?:보내|받)[가-힣]{0,2} ?(?:금액|돈))$/;
+/** 금액을 빼면 합계라는 말뿐인 칸(토탈 · 3대 합 · 보내실 금액 · 3대). '합격품 · 모두 정상'은 폰의 줄이에요. */
+const SUM_CELL = /^(?:(?:[2-9]|[1-9]\d|[두세네]) ?대 ?)?(?:도?합|토탈|모두|전부|보내[가-힣 ]*|받[가-힣]{0,2} ?(?:금액|돈)|(?<=대 ?)) ?[:=]?$/;
 /** 번호 없는 합계 줄에 적은 금액들. 카톡의 줄은 말이 끝이 없어서(보내 주세요 · 토탈 · 받을 금액) 낱말을 안 봐요. 이름을 아는 다른 돈(판매가 합계 · 출고가 칸)과 번호를 아직 안 적은 폰의 줄은 아니에요. */
 function totalsIn({ tab, said, cells }, head, unit) {
   const words = said.replace(new RegExp(WON, 'g'), ' ');
-  const total = /합계|총|소계|(?<![가-힣])계(?![가-힣])|TOTAL|SUM|입금|결제|청구|송금|공급대가|계산서|명세|대금|이체|지[급불]/i.test(words) || (tab && cells.some(c => SUM_CELL.test(c))), inCost = i => tab && head && head.tab && i === head.cost;
+  const total = /합계|총|소계|(?<![가-힣])계(?![가-힣])|TOTAL|SUM|입금|결제|청구|송금|공급대가|계산서|명세|대금|이체|지[급불]/i.test(words) || (tab && cells.some(c => SUM_CELL.test(c.replace(/\d[\d,.]*(?: ?[만천백원])+|\d{1,3}(?:,\d{3})+|\d{5,}/g, ' ').trim()))), inCost = i => tab && head && head.tab && i === head.cost;
   if (words.match(NAMED) || (tab && !total && (/[A-Za-z가-힣]/.test(words) || cells.some((c, i) => !inCost(i) && isSerial(c) && !/00$/.test(c)))) || (!tab && numbersIn(said).some(n => isSerial(n) && (!/00$/.test(n) || (!total && !/^[1-3]/.test(n)))))) return [];
   // 탭이 없는 줄은 통째로 봐요: '366만 3천원'은 한 금액이에요
   return (tab ? cells : [said.trim(), ...cells.filter(c => /^\d+$/.test(c))]).filter((c, i) => !(tab && head && head.tab && (head.cells[i] || '').match(NAMED)))
@@ -778,7 +784,7 @@ const KNOWN_WON = new RegExp(`(?:${NAMED}|${SIDE.source})[가-힣]*(?: ?(?:할�
 // ───────── 비고와 카톡 한 줄의 다른 금액 ─────────
 
 /** 우리말로 적은 금액(만원 할인 · 십오만원 · 오천원): 십 · 만 · 천 앞의 숫자들. '5 만원 · 이번만 할인'은 아니에요. */
-const TOLD_WON = /(?<![가-힣]|(?<!\/\d?)\d ?(?=[만천]))(?:(?:([일이삼사오육칠팔구])?(십))?([일이삼사오육칠팔구])?만(?:([일이삼사오육칠팔구])천)?|([일이삼사오육칠팔구])?천)(?= ?원(?![가금])|(?<=[일이삼사오육칠팔구십][만천]) ?(?:할인|공제|차감|감액|네고|인하|DC))/g;
+const TOLD_WON = /(?<![가-힣]|(?<!\/\d?)\d ?(?=[만천]))(?:(?:([일이삼사오육칠팔구])?(십))?([일이삼사오육칠팔구])?만(?:([일이삼사오육칠팔구])천)?|([일이삼사오육칠팔구])?천)(?= ?원(?![가금권])|(?<=[일이삼사오육칠팔구십][만천]) ?(?:할인|공제|차감|감액|네고|인하|DC))/g;
 const toldWon = (m, tens, ten, ones, more, only) => {
   const n = c => (c ? '일이삼사오육칠팔구'.indexOf(c) + 1 : 0);
   return m.includes('만') ? `${(ten ? (n(tens) || 1) * 10 : 0) + n(ones) || 1}만${more ? `${n(more)}천` : ''}` : `${n(only) || 1}천`;
@@ -799,11 +805,11 @@ const NOT_OURS = /(?:고객|손님)(?:에게|께|한테|용|님)? ?(?:추가 ?)?
 /** 벌써 깎였는지 모르는 할인: 앞으로의 일이거나 손님 이야기일 수 있거나, 조건을 적은 말(미개통시 5만 차감 · 2대 이상 5만 할인)이에요. */
 const IF = /(?:개통|반품|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
 const SOON = /예정|다음 ?[주달]|담주|내일|내[달년]|익월|(?:[월일]|\/\d{1,2}) ?부터|(?:고객|손님)(?! ?(?:반품|변심))/;
-/** 깎는 것 자체가 나중인 말(내일부터 5만 인하 · 다음달 할인 예정). 입금 · 발송 · 계산서가 내일이라는 말과 '115만으로 정정 예정'은 아니에요. */
-const LATER = /(?:[월일주달년]|\/\d{1,2}) ?부터|(?:할인|인하|인상|차감|올릴|내릴)[가-힣]{0,3} ?예정/;
+/** 깎는 것 자체가 나중인 말(내일부터 5만 인하 · 다음달 5만 할인 예정). 입금 · 발송 · 계산서가 내일이라는 말과, 언제인지 없는 '5만 차감 예정'은 아니에요. */
+const LATER = /(?:[월일주달년]|\/\d{1,2}) ?부터|(?:다음 ?[주달]|담주|내일|내[달년]|익월|\d ?[월일]|\/\d{1,2})(?![가-힣]).*(?:할인|인하|인상|차감|올릴|내릴)[가-힣]{0,3} ?예정/;
 /** 이미 깎은 금액이라는 말과, 깎았다는 것인지 깎으라는 것인지 모르는 말. */
-const DONE = /(?:(?:할인|인하|차감|공제|감액|네고) ?(?:된|한|받은|후|포함된?|들어간)|깎은|뺀) ?(?:금액|가격|단가|값|거)|(?:할인|차감|네고) ?포함(?! ?(?:안|전|X))|(?:적용|반영)(?:된|됨|되[어었]|돼|됐|가)|이미/i;
-const MAYBE_DONE = /반영|적용|완료|[됨됐]|되[어었]|(?:할인|인하|차감|공제|감액|네고)(?:가|함|했음|했어요|했습니다)(?![가-힣])|[\d만천원] ?(?:할인|인하|차감|공제|감액|네고) ?(?:금액|가격)(?![가-힣]* ?[:=]? ?\d)/;
+const DONE = /(?:(?:할인|인하|차감|공제|감액|네고) ?(?:된|한|받은|후|포함된?|들어간)|깎은) ?(?:금액|가격|단가|값|거)|(?:할인|차감|네고) ?포함(?! ?(?:안|전|X))|(?:적용|반영)(?:된|됨|되[어었]|돼|됐|가)|이미/i;
+const MAYBE_DONE = /반영|적용|완료|[됨됐]|되[어었]|뺀 ?(?:금액|가격|단가|값|거)|(?:할인|인하|차감|공제|감액|네고)(?:가|함|했음|했어요|했습니다)(?![가-힣])|[\d만천원] ?(?:할인|인하|차감|공제|감액|네고) ?(?:금액|가격)(?![가-힣]* ?[:=]? ?\d)/;
 const CUTS = '할인|인하|인상|차감|공제|감액|네고|에누리|(?<![A-Z])DC', FIXES = '정정|변경|수정|조정|최종|바꿔|바뀌|바뀜';
 /** 금액의 앞뒤에 붙은 말: 옛 금액(기존 120만 · 120만에서 · 120만은 오타) · 고치거나 깎은 금액(115만으로 정정 · 할인 후 115만 · 단가 115만 · 5만 할인) · 화살표. */
 const OLD_HEAD = /(?:기존|원래|본래|당초|정상 ?가|(?<![가-힣])정가|시트|명세서?|장부|지난[번주달]?|이전|종전|저번|전번|예전|(?<![가-힣\d)] ?)전|(?:할인|인하|인상|차감|네고|조정|정정|변경|수정|공제|DC) ?전)(?:의|에)?(?: ?(?:입고가|매입가|단가|가격|금액|가|값))?(?:은|는|이|가|엔)? ?[:=]? ?$|← ?$/i;
@@ -896,8 +902,9 @@ function mends({ tab, said, cells }, all = []) {
   const rest = knownOut(text, Infinity).split(PARTS).filter(part => !(NOT_OURS.test(part) && !wonsIn(part).some(v => v >= 700_000)) && !LATER.test(part)).join(' / '), wons = [...rest.matchAll(AMOUNT)].map(m => wonsIn(m[2])[0]).filter(Boolean);
   if (SUPPLY.test(text)) return told;
   if (!wons.length) return /(?<![\d.,A-Za-z-])(?!128|256|512)(?:[5-9]\d|\d{3})(?:으?로|에) ?(?:정정|변경|수정|할게|해|드[려릴]|맞춰)/.test(rest) ? told : null;
-  const says = (SUM_SAID.test(rest) ? CUT_SAID : AGAIN).test(rest) || /(?:^|[\s(:가-힣])[-△▲▼] ?\d|(?:→|[-=]>) ?\d/.test(rest)
-    || (!SUM_SAID.test(rest) && /[\d만천원] ?(?:(?:입니다|이에요|이예요|예요|이요|요|임)(?=[\s.!~^ㅎㅋ]|$)|(?:으로|에|만)? ?(?:부탁|주세요|주시|됩니다|돼요|가능|받겠)|에(?=\s|$))/.test(rest));
+  const sums = SUM_SAID.test(rest.replace(/(?<!\d)1 ?대/g, ' '));
+  const says = (sums ? CUT_SAID : AGAIN).test(rest) || /(?:^|[\s(:가-힣])[-△▲▼] ?\d|(?:→|[-=]>) ?\d/.test(rest)
+    || (!sums && /[\d만천원] ?(?:(?:입니다|이에요|이예요|예요|이요|요|임)(?=[\s.!~^ㅎㅋ]|$)|(?:으로|에|만)? ?(?:부탁|주세요|주시|됩니다|돼요|가능|받겠)|에(?=\s|$))/.test(rest));
   return bare || says ? { ...told, won: bare ? wons[0] : null, says: says && !WON_CELL.test(text), only: wons.length === 1 ? wons[0] : null } : null;
 }
 /** 이름을 아는 다른 돈(출고가 155만 · 케이스값 15,000원)을 뺀 나머지에 금액이 있는지. 단가 · 구매가 · 도매가는 입고가일 수도 있어서 넣지는 않아도 말해요. */
