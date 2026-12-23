@@ -118,6 +118,8 @@ function gone(guest, now) {
 // 시트의 두 칸을 한 칸으로 합치면 그 줄의 값이 다 옆 머리글로 밀려요: 탭을 넘어 합치는 것은 칸이 둘뿐인 줄(이름표 ⇥ 값)에서만이에요.
 
 const ID13 = '\\d{6}\\s?-?\\s?\\d{7}(?!\\d)';
+/** 생년월일 자리에 적은 열세 자리(여섯 자리 · 여덟 자리 생일은 아니에요). 앞의 낱말은 누구의 것인지 적은 말일 수 있어요. */
+const BIRTH_ID = new RegExp(`([^\\s:]{0,12}[^\\S\\n]{0,9})생년월일(?: ?[/(] ?성별\\)?)? ?:[^\\S\\n]{0,9}(?=(${ID13}))`, 'g');
 const NO = '(?:등 ?[록기] ?)?번 ?호';
 /** '법인(등록)번호'라고 적은 이름표. */
 const CORP = `법 ?인 ?${NO}`;
@@ -246,9 +248,19 @@ function isJob(job, guest, now) {
   return (own.name !== undefined || solo || now.kind === '미성년자') && !(bare(now.name) && agrees('name', splitCustomer(guest).values, now));
 }
 
+/** 생년월일 자리에 적은 주민번호에 이름표를 바로 달아요. 사람의 번호일 수 없는 것(법인번호)과 식구 · 직원의 것은 그대로예요. */
+function birthIds(plain, today) {
+  const label = ours => (all, who, id) => ((young(id, today) || grown(id, today)) && ours(splitCustomer(`${who}주민번호: ${id}`).values) ? `${who}주민번호: ` : all);
+  const mine = plain.replace(BIRTH_ID, label(v => v.rrn || v.agent)); // '이가온(모) 생년월일'은 이름 뒤에 적은 그 사람의 것이에요
+  // '법정대리인 생년월일'은 바꾸면 그 아래에 적은 부모의 전화가 손님의 전화가 되기도 해요. 그런 글은 그대로 둬요
+  const both = mine.replace(BIRTH_ID, label(v => v.agent_rrn));
+  const [was, is] = [mine, both].map(t => (mine === both ? {} : splitCustomer(t).values));
+  return was.phone === is.phone && was.agent_phone === is.agent_phone ? both : mine;
+}
+
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
-  let plain = joinIds(tidy(text), Number(now.today.slice(0, 4))).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
+  let plain = birthIds(joinIds(tidy(text), Number(now.today.slice(0, 4))), now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
   plain = tieCells(plain).replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
   // 쌍점이 없으면 splitCustomer가 두 글자 이름을 못 읽어서, 부모 · 대표의 전화가 손님의 전화가 돼요
