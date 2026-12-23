@@ -1182,6 +1182,9 @@ const SERIES = /^(?:키즈|폴더폰|스타일|퀀텀|점프|와이드|버디|�
 // 폰의 상태를 적은 말. 색이 아니라서 색을 안 적은 줄에서도 비고예요(뒤에 이어지는 말까지: 박스 없음 · 배터리 교체)
 const STATE = /^(?:(?:단순|박스)?개봉|전시|진열|리퍼|중고|가개통|급매|특가|행사|(?:사전)?예약|선약|공시|정산|벌크|데모|시연|[SABC]급|박스[가-힣]*|기스|찍힘|흠집|스크래치|파손|침수|하자|구성품[가-힣]*|배터리[가-힣]*|해외판|직수입|병행수입|정발)(?:폰|품|건|분|상품|제품)?$/i;
 
+// 깨졌다는 말이 든 낱말(액정파손 · 뒷판깨짐). 사람 이름 자리에 있어도 이름이 아니에요
+const HURT = /파손|깨[짐진졌]|찍[힘힌]|기스|흠집|스크래치|잔상|번인|고장|먹통|침수|불량|하자/;
+
 // 모델 · 색 줄에 흔히 덧붙이는 말. 처음 보는 색도 모델도 아니에요(화이트 한대 더 추가 · 이건 512)
 const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|급함|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
 
@@ -2251,24 +2254,40 @@ function isNick(name, level, sure, names, known) {
   if (level === 5) return !/\d{4}/.test(name) && ws.every((w) => w.k === 'known' || (w.k === 'name' && w.c === 'O'));
   if (!called || (headKey(last) && !/담당자$/.test(last))) return false;
   if (level === 2) return ws.every((w) => ['name', 'known', 'cut', 'carrier', 'skip'].includes(w.k) && !hasCap(w) && !(w.c === 'M' && /\d/.test(w.text)));
-  return !/\d{4}/.test(name) && ws.every((w) => (w.k === 'known' ? w.key === 'supplier' || sure : w.k === 'cut' || (w.k === 'name' && (w.c === 'O' || (w.c === 'W' && /^[가-힣]/.test(w.text))) && !STATE.test(w.text))));
+  return !/\d{4}/.test(name) && ws.every((w) => (w.k === 'known' ? w.key === 'supplier' || sure : w.k === 'cut' || (w.k === 'name' && (w.c === 'O' || (w.c === 'W' && /^[가-힣]/.test(w.text))) && !STATE.test(w.text) && !HURT.test(w.text))));
 }
 
 // 직함과, 거래처 이름 바로 뒤에 붙여 쓴 직함(가상통신김과장)
 const RANK = '과장|차장|부장|팀장|실장|본부장|지사장|소장|점장|대리|주임|사원|직원|이사|상무|전무|대표|사장|매니저', RANKED = new RegExp(`[가-힣]\\s?(?:${RANK})님?$`);
 const SENDER_END = `()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:${RANK}|담당자?|영업|본사)님?(?![가-힣]))`;
+/** 이름 칸이 거래처 · 매장 · 직함 · 사람 이름뿐인지(가상통신 김과장). 다른 말(액정파손)이 있거나 거래처와 매장을 같이 적었으면 시트의 칸이에요. */
+const NICKS = new RegExp(`^(?:[가-힣]{0,4}(?:${RANK}|담당자?|영업|본사)(?:\\d{0,2}[팀부])?)?님?$|^[A-Z]{2,}$`, 'i');
+function isNamed(s, known) {
+  if (RANKED.test(s)) return true;
+  if (known && new Set(known.all(s).map((x) => x.key)).size > 1) return false;
+  return bareFirm(known ? known.mark(s).replace(KNOWN_MARK, ' ') : s).split(/[^가-힣A-Za-z0-9]+/).every((w) => {
+    const v = w.replace(/님$/, ''), at = SURNAME.indexOf(v[0]);
+    // 성씨는 흔한 것만 봐요(선결제)
+    return NICKS.test(w) || STORE.test(w) || (/^[가-힣]{3}$/.test(v) && at >= 0 && at < 50 && !/[폰품급됨짐함음제금]$|기계$|박스$/.test(v) && !NOT_NAME.has(v) && !hueless(v));
+  });
+}
 /** 탭으로 나뉜 줄이 라인이 저장한 대화(15:12 | 이름 | 글)인지. 시각 칸이 있는 시트(15:12 | 액정파손 | S26 1234567)와 꼴이 같아서, 파일의 첫 줄이 있거나, 머리줄이 없고 세 칸짜리 줄의
- *  이름 칸에 거래처나 직함이 들었거나 글 칸이 숫자 없는 말일 때만요. 아니면 시트의 칸에 적힌 말이 말없이 빠져요. */
+ *  글 칸이 숫자 없는 말이거나, 이름 칸에 거래처나 직함이 들었고 모든 이름 칸이 거래처 · 직함 · 사람 이름뿐일 때만요. 아니면 시트의 칸에 적힌 말이 말없이 빠져요. */
 function isSaved(all, names, known) {
   if (!all.includes('\t')) return false;
   // 따옴표로 싼 글에 탭이 들었으면 시트의 칸이 아니라 대화로 보낸 시트예요
   if (SAVED_TOP.test(all) || [...all.matchAll(WRAPPED)].some((m) => m[2].includes('\t'))) return true;
-  let talk = false;
+  let talk = false, shop = false, odd = false;
   for (const l of all.split('\n')) {
     const m = l.includes('\t') && l.match(SAVED);
-    if (!m) { if (l.includes('\t') && headOf(l.split('\t'))) return false; } else if (!talk && !m[2].includes('\t')) talk = (RANKED.test(m[1]) || !!(known && known.all(m[1]).length) || (/\p{L}/u.test(m[2]) && !/\d/.test(m[2]))) && once(names, 'nick3', `false ${m[1]}`, () => isNick(m[1], 3, false, names, known));
+    if (!m) { if (l.includes('\t') && headOf(l.split('\t'))) return false; continue; }
+    if (talk || m[2].includes('\t')) continue;
+    const nick = () => once(names, 'nick3', `false ${m[1]}`, () => isNick(m[1], 3, false, names, known));
+    if (/\p{L}/u.test(m[2]) && !/\d/.test(m[2])) { talk = nick(); if (talk) continue; }
+    if (!once(names, 'named', m[1], () => isNamed(m[1], known))) odd = true;
+    else shop = shop || ((RANKED.test(m[1]) || !!(known && known.all(m[1]).length)) && nick());
   }
-  return talk;
+  return talk || (shop && !odd);
 }
 // 거래처라고 적은 말과 그 뒤의 말(거래처는 새업체입니다 · 매입처 새업체)
 const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입|도매)처|업체명)(?:명|이름)?(?:\s?(?:[:=→]|-+>?)\s?|[은는]? )([^\n\t,|]{1,60})/g;
