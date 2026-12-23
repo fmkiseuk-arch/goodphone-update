@@ -2,7 +2,7 @@
 // 돈이 틀리면 안 돼요: 입고가인지 모르거나 조금이라도 헷갈리는 금액은 넣지 않고 까닭을 말해요.
 import { COST_HIGH, COST_LOW, fmtWon } from './logic.js';
 import { isSerial, josa } from './paste-everywhere.js';
-import { numbersIn, oneNumber, tidy } from './paste-read.js';
+import { numbersIn, oneNumber, smallCost, tidy } from './paste-read.js';
 
 const WITH_HEAD = '머리줄(일련번호 · 입고가)까지 같이 복사해 붙여 주세요';
 const WHICH_WON = `입고가인지 출고가인지 알 수 없어서 넣지 않았어요. ${WITH_HEAD}`;
@@ -14,7 +14,7 @@ const NO_WON = '입고가가 없어요';
 const NOT_DIGITS = '입고가가 숫자가 아니에요';
 const TOO_MUCH = '입고가가 너무 커요';
 const NO_UNIT = '입고가 단위를 알 수 없어요. 원으로 고쳐 붙여 주세요';
-const MANY_WON = '금액이 여러 개라 넣지 않았어요. 입고가 하나만 남기고 붙여 주세요';
+export const MANY_WON = '금액이 여러 개라 넣지 않았어요. 입고가 하나만 남기고 붙여 주세요';
 export const LESS_WON = "'부가세 별도' 같은 말이 있어서 입고가인지 알 수 없어요. 입고가가 맞으면 그 말을 빼고 붙여 주세요";
 const tooSmall = (won, how) => `입고가로 보기에는 너무 작아요(${fmtWon(won)}). ${how}`;
 const aDate = cell => `날짜로 보여서 넣지 않았어요(${cell}). ${WITH_HEAD}`;
@@ -387,6 +387,12 @@ export function pasteInto(value, from, to, said) {
  * note는 빈 줄로 나눈 글 하나에 있는 것이에요: tab 시트의 글 · phones 머리줄이나 폰 번호 · less 부가세가 빠졌다는 말.
  */
 export function costPlan(text) {
+  const { text: sent, bad } = planOf(text);
+  return { text: sent, bad };
+}
+
+/** costPlan의 속: heads(Map: 줄 → 그 줄의 머리줄)도 줘요. */
+function planOf(text) {
   const lines = linesOf(text);
   const start = () => ({ head: null, unit: null, rows: [], note: {} });
   const parts = [start()];
@@ -412,6 +418,7 @@ export function costPlan(text) {
   const isLess = note => says.some(n => n === note || !n.phones || !(n.tab || note.tab));
   const sent = lines.map(() => '');
   const bad = [];
+  const heads = new Map(parts.flatMap(({ head, rows }) => (head ? rows.map(r => [r.line, head]) : [])));
   const done = (rows, got) => got.forEach((g, i) => {
     if (g.why) bad.push({ line: rows[i].line, why: g.why });
     else sent[rows[i].line - 1] = g.sent;
@@ -444,7 +451,17 @@ export function costPlan(text) {
       bad.push({ line: i + 1, why: `같은 번호에 입고가가 여러 개예요(${many.map(w => fmtWon(Number(w))).join(' · ')}). 하나만 남기고 붙여 주세요` });
     }
   }
-  return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line) };
+  return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line), heads };
+}
+
+/**
+ * 머리줄이 있는 시트에서 부가세 이야기 때문에 못 넣는 줄들 → [{line, why, head}]. head는 머리줄이 한 말이라 그 표가 다 그렇다는 뜻이에요: 부가세를 따로 적은
+ * 칸(VAT별도 · 부가세 포함 여부 X · 더 큰 VAT포함가)이 있으면 입고가 칸은 부가세를 뺀 금액이에요. 입고가라는 칸이 없는 표는 여기서 안 봐요.
+ */
+export function taxDoubts(text) {
+  const { bad, heads } = planOf(text);
+  return bad.filter(({ line }) => heads.has(line) && heads.get(line).cost !== undefined).map(({ line, why }) => ({ line, why, head: heads.get(line).why === why }))
+    .filter(({ why, head }) => why === LESS_WON || /^부가세 칸/.test(why) || (!head && /^입고가 칸/.test(why)));
 }
 
 const SAID_COST = new RegExp(`${COST.source}${WON}`); // '입고가 950,000원'
@@ -455,21 +472,55 @@ const hasWon = said => [...said.matchAll(new RegExp(`(?<![\\d.,A-Za-z가-힣-])$
 
 /**
  * [입고하기]에 붙인 글에서 금액을 꺼내요 → {costs: Map(번호 → 원), lost, maybe}. 돈이 틀리면 안 돼서 '입고가'라고 적고 번호와 한 줄에 있는 것만 넣어요.
- * lost: 입고가라고 적었는데 어느 폰의 것인지 모르거나 못 읽은 줄의 수, maybe: 번호 곁의 금액인데 무슨 돈인지 안 적은 줄의 수. 시트(탭이 든 줄)는 읽개가 칸으로 읽어요.
+ * lost: 입고가라고 적었는데 어느 폰의 것인지 모르는 줄의 수, no: 어느 폰의 것인지는 아는데 넣으면 안 되는 까닭들, maybe: 번호 곁의 금액인데 무슨 돈인지 안 적은 줄의 수. 시트(탭이 든 줄)는 읽개가 칸으로
+ * 읽고, 여기서는 그 금액을 넣어도 되는지만 말해요. table: Map(줄 → {said, won} 또는 {said, why}). why는 넣으면 안 되는 까닭이에요(부가세가 빠졌거나, 어느
+ * 칸이 입고가인지 몰라요). 번호를 몰라서 못 넣는 것은 까닭이 아니에요: 번호는 읽개가 더 잘 알아요.
  */
 export function costsSaid(text) {
-  const costs = new Map();
+  const costs = new Map(), table = new Map(), no = [];
   let lost = 0;
   let maybe = 0;
-  const rows = linesOf(text).filter(r => !r.tab && (SAID_COST.test(r.said) || hasWon(r.said)));
-  const sent = rows.some(r => SAID_COST.test(r.said)) ? costPlan(text).text.split('\n') : [];
-  for (const { line, said } of rows) {
-    if (SAID_COST.test(said)) {
+  const rows = linesOf(text).filter(r => r.tab || SAID_COST.test(r.said) || hasWon(r.said) || smallCost(r.said));
+  const plan = rows.some(r => r.tab || SAID_COST.test(r.said)) ? planOf(text) : null;
+  const [sent, whys] = plan ? [plan.text.split('\n'), new Map(plan.bad.map(b => [b.line, b.why]))] : [[], new Map()];
+  for (const { line, tab, said, cells } of rows) {
+    if (tab) {
+      const got = bySheet(said, cells, plan.heads.get(line), Number(sent[line - 1].split('\t')[1] || NaN), whys.get(line));
+      if (got) table.set(line, { ...got, said: said.replace(/[\s-]/g, '').toUpperCase() });
+    } else if (SAID_COST.test(said)) {
       const [number, won] = sent[line - 1].split('\t');
-      if (/^\d+$/.test(won || '')) costs.set(number, Number(won)); else lost += 1;
-    } else if (!SAID_OTHER.test(said) && numbersIn(said).some(isSerial)) maybe += 1;
+      const why = whys.get(line);
+      if (/^\d+$/.test(won || '')) costs.set(number, Number(won));
+      else if (why && !BY_NUMBER.test(why)) no.push(why);
+      else lost += 1;
+    } else if ((!SAID_OTHER.test(said) || smallCost(said)) && numbersIn(said).some(isSerial)) maybe += 1;
   }
-  return { costs, lost, maybe };
+  return { costs, lost, maybe, no, table };
+}
+
+/** 번호를 모르거나 헷갈린다는 까닭. 시트의 번호는 읽개가 더 잘 알아서, 그 줄의 금액은 읽개를 따라요. */
+const BY_NUMBER = /^(?:번호|일련번호|어느 칸이 번호)/;
+/** 입고가라는 말 뒤의 숫자가 금액이 아닌 것(원가 12월 확정 · 입고가 3대 같음 · 원가 256GB 기준 · 입고가 12/20). */
+const NOT_COST = /^\s?(?:[/%~]|-\s?\d|월|일(?![가-힣])|년|대(?![가-힣])|개|호|차|번|회|프로|[GT]B?(?![A-Za-z])|기가|테라)/i;
+
+/** 무슨 돈인지 말하지 않는 머리글(공급가 · 구매가 · 금액). 입고가일 수 있어서, 넣지는 않아도 말해요. */
+const ANY_COST = /^(?:(?:구매|공급|도매|납품)(?:가격?|단가|금액|원가|가?액)|가격|금액)$/;
+
+/** 시트의 줄 하나 → {won} · {why} · {open: 입고가인지 모르는 금액이 있어요}, 할 말이 없으면 null. won: costPlan이 넣은 금액(없으면 NaN), why: 안 넣은 까닭. */
+function bySheet(said, cells, head, won, why) {
+  // 비고 칸에 '입고가 117만'이라고 적은 것: 그 줄의 금액이 모두 같아야 넣어요
+  const word = SAID_COST.exec(said);
+  const told = word && !NOT_COST.test(said.slice(word.index + word[0].length)) ? bySaying(said, 1) : null;
+  if (told && told.sent) {
+    const v = Number(told.sent.split('\t')[1]);
+    return won && won !== v ? { why: MANY_WON } : { won: v };
+  }
+  if (told) return BY_NUMBER.test(told.why) ? null : { why: told.why };
+  const open = smallCost(said) || (head ? head.cost === undefined && cells.some((c, i) => ANY_COST.test(headName(head.cells[i] || '')) && readWon(c) >= COST_LOW)
+    : hasWon(said) && !SAID_OTHER.test(said)) ? { open: true } : null;
+  if (!head || head.cost === undefined) return open;
+  if (won) return won < COST_LOW ? { why: tooSmall(won, '125만처럼 단위까지 적어 붙여 주세요') } : won < COST_HIGH ? { won } : { why: TOO_MUCH };
+  return !why || BY_NUMBER.test(why) || !cells[head.cost] ? open : { why };
 }
 
 /** 못 찾은 번호(4~6자리 숫자) 앞에 시트가 지운 0을 채운 글. 채울 것이 없으면 받은 글 그대로예요. */

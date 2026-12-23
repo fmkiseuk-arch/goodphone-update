@@ -1370,7 +1370,8 @@ test('said_cost: 글에 입고가라고 적은 금액은 그 번호의 폰에 �
   assert.deepEqual(read(`UIP17PR-256 실버 입고가 95만\n${APPLE1}\n${APPLE2}`), { costs: [[APPLE1, null], [APPLE2, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
   assert.deepEqual(read(`모델: UIP17PR-256 실버\n일련번호: ${APPLE1}\n입고가: 950,000`).tips, [NONE(1)]);
   assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} ${APPLE2} 입고가 95만`), { costs: [[APPLE1, null], [APPLE2, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
-  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 입고가 95만에서 93만`), { costs: [[APPLE1, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 입고가 95만에서 93만`), { costs: [[APPLE1, null]], tips: ['입고가 1개는 안 넣었어요. 금액이 바뀐다는 말이 있어서 넣지 않았어요(95만에서). 입고가 하나만 남기고 붙여 주세요'], warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 원가 95 급함`), { costs: [[APPLE1, null]], tips: ['입고가 1개는 안 넣었어요. 입고가로 보기에는 너무 작아요(95원). 125만처럼 단위까지 적어 붙여 주세요'], warn: ['입고가는 안 넣은 것이 있어요'] });
   // 입고가라는 말이 없는 금액은 묻지 않고 넣지 않아요. 출고가 · 판매가라고 적었으면 말할 것도 없어요
   assert.deepEqual(read(`UIP17PR-256 실버\n${APPLE1} 950,000원`), { costs: [[APPLE1, null]], tips: [MAYBE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
   assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 95만\nUIP17PR-256 실버 ${APPLE2} 95만`).tips, [MAYBE(2)]);
@@ -1380,6 +1381,55 @@ test('said_cost: 글에 입고가라고 적은 금액은 그 번호의 폰에 �
   const sheet = `모델명\t일련번호\t출고가\t입고가\nUIP17PR-256 실버\t${APPLE1}\t1,155,000\t950,000`;
   assert.deepEqual(read(sheet), { costs: [[APPLE1, 950000]], tips: [], warn: [] });
   for (const text of [`UIP17PR-256 실버 ${APPLE1} 입고가 95만`, `UIP17PR-256 실버 입고가 95만\n${APPLE1}`]) assert.deepEqual(read(text, STAFF), { costs: [[APPLE1, null]], tips: [], warn: ['입고가는 개통실이 넣어요. 빼고 읽었어요'] }, text);
+});
+
+test('sheet_cost: 부가세가 빠졌거나 어느 칸이 입고가인지 모르는 시트의 금액은 넣지 않고 까닭을 말해요', () => {
+  const read = (text, env = ENV) => {
+    const list = L.newList();
+    const r = L.addRead(list, L.readLong(text, OPT), 'paste', env);
+    return { costs: list.rows.map(x => x.cost), tips: list.tips.map(t => t.text), warn: r.warn };
+  };
+  const LESS = "'부가세 별도' 같은 말이 있어서 입고가인지 알 수 없어요. 입고가가 맞으면 그 말을 빼고 붙여 주세요";
+  const TOLD = ['입고가는 안 넣은 것이 있어요'], none = (n, why) => ({ costs: Array(2).fill(null), tips: [`입고가 ${n}개는 안 넣었어요. ${why}`], warn: TOLD });
+  const [A, B] = [APPLE1, APPLE2], M = 'UIP17PR-256 실버';
+  const sheet = (heads, a, b, more = '') => `모델명\t일련번호\t${heads}\n${M}\t${A}\t${a}\n${M}\t${B}\t${b}${more}`;
+  // 머리줄 · 비고 · 표 위아래에 적은 '별도'
+  for (const heads of ['입고가(VAT별도)', '매입가(부가세 제외)', '입고가 (VAT 별도)', '단가(부가세별도)']) assert.deepEqual(read(sheet(heads, '1100000', '1,100,000')).costs, [null, null], heads);
+  assert.deepEqual(read(sheet('입고가\tVAT별도', '1100000\t', '1100000\t')), none(2, LESS));
+  assert.deepEqual(read(sheet('입고가', '1100000', '1100000', '\n부가세 별도')), none(2, LESS));
+  assert.deepEqual(read(`부가세 별도입니다\n\n${sheet('입고가', '1100000', '1100000')}`), none(2, LESS));
+  assert.deepEqual(read(sheet('입고가\t비고', '1100000\tVAT별도', '1210000\t급함')), { costs: [null, 1210000], tips: [`입고가 1개는 안 넣었어요. ${LESS}`], warn: TOLD });
+  // 부가세 칸의 X · 별도
+  assert.deepEqual(read(sheet('입고가\t부가세 포함 여부', '1100000\tX', '1210000\tO')).costs, [null, 1210000]);
+  assert.deepEqual(read(sheet('입고가\t부가세', '1100000\t별도', '1210000\t포함')).costs, [null, 1210000]);
+  // 어느 칸이 입고가인지 모르는 표
+  assert.deepEqual(read(sheet('입고가\tVAT포함가', '1100000\t1210000', '1100000\t1210000')), none(2, '입고가 칸이 여러 개라(입고가 · VAT포함가) 넣지 않았어요. 하나만 남기고 붙여 주세요'));
+  assert.deepEqual(read(sheet('매입가\t부가세\t합계', '1000000\t100000\t1100000', '1000000\t100000\t1100000')).costs, [null, null]);
+  // 쉼표로 나눈 표도 같아요
+  assert.deepEqual(read(`모델명,일련번호,입고가(VAT별도)\n${M},${A},1100000\n${M},${B},1100000`).costs, [null, null]);
+  // 부가세가 든 금액과 다른 금액의 '별도'는 전처럼 넣어요
+  for (const [heads, more] of [['입고가(VAT포함)', ''], ['입고가\t출고가(VAT별도)', '\t1550000'], ['입고가\t부가세', '\t포함'], ['입고가\t비고', '\t부가세 포함'], ['입고가\t비고', '\t유심 별도'], ['입고가\t매입가', '\t1050000']]) {
+    assert.deepEqual(read(sheet(heads, `1100000${more}`, `1210000${more}`)), { costs: [1100000, 1210000], tips: [], warn: [] }, `${heads}${more}`);
+  }
+  // 비고에 적은 입고가도 넣어요. 입고가 칸의 금액과 다르거나 얼마인지 모르면 안 넣고 까닭을 말해요
+  assert.deepEqual(read(sheet('비고', '입고가 1,170,000', '급함 원가 117만')), { costs: [1170000, 1170000], tips: [], warn: [] });
+  assert.deepEqual(read(sheet('입고가\t비고', '1100000\t입고가 1,100,000', '1210000\t원가 117만')), { costs: [1100000, null], tips: ['입고가 1개는 안 넣었어요. 금액이 여러 개라 넣지 않았어요. 입고가 하나만 남기고 붙여 주세요'], warn: TOLD });
+  const SMALL = won => `입고가 1개는 안 넣었어요. 입고가로 보기에는 너무 작아요(${won}원). 125만처럼 단위까지 적어 붙여 주세요`;
+  assert.deepEqual(read(sheet('비고', '원가 95 급함', '입고가 117')), { costs: [null, null], tips: [SMALL(95), SMALL(117)], warn: TOLD });
+  assert.deepEqual(read(sheet('입고가', '155', '1210000')), { costs: [null, 1210000], tips: [SMALL(155)], warn: TOLD });
+  for (const said of ['원가 12월 확정', '입고가 12/20 확인', '입고가 3대 같음', '원가 256GB 기준', '단가 10% 인하']) assert.deepEqual(read(sheet('비고', said, '')), { costs: [null, null], tips: [], warn: [] }, said);
+  // 단위를 적은 표는 그 단위로, 무슨 돈인지 안 적은 금액은 세어서 말해요
+  assert.deepEqual(read(sheet('입고가(만원)', '117', '121')).costs, [1170000, 1210000]);
+  const OPEN = n => ({ costs: [null, null], tips: [`번호 곁의 금액 ${n}개는 입고가인지 몰라서 안 넣었어요. 입고가면 [확인 대기]에서 적어 주세요`], warn: TOLD });
+  assert.deepEqual(read(sheet('공급가', '1170000', '1210000')), OPEN(2));
+  assert.deepEqual(read(`${M}\t${A}\t1,170,000\n${M}\t${B}\t`), OPEN(1));
+  assert.deepEqual(read(sheet('비고', '단가 95', '')), OPEN(1));
+  assert.deepEqual(read(sheet('출고가', '1,550,000', '1,550,000')), { costs: [null, null], tips: [], warn: [] });
+  // 까닭이 넷이 넘으면 셋만 말하고 나머지는 세요
+  const many = read(`모델명\t일련번호\t입고가\n${['151', '152', '153', '154', '155'].map((won, i) => `${M}\tGPTEST000${i + 1}\t${won}`).join('\n')}`);
+  assert.deepEqual(many.tips, [SMALL(151), SMALL(152), SMALL(153), '입고가 2개도 안 넣었어요. [확인 대기]에서 적어 주세요']);
+  // 직원에게는 금액 이야기를 하지 않아요
+  assert.deepEqual(read(sheet('입고가(VAT별도)', '1100000', '1100000'), STAFF), { costs: [null, null], tips: [], warn: ['입고가는 개통실이 넣어요. 빼고 읽었어요'] });
 });
 
 test('cost: 직원이 붙인 글의 입고가는 버리고, 개통실 것은 남겨요', () => {

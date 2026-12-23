@@ -623,6 +623,9 @@ const EACH_FEW = /^\s*(?:각\s)?(\d{1,3}|[한두세네])\s?(?:대|개|폰|건|EA
 const EACH_WORD = /^(?:(?:\d{1,3}|[한두세네각])?(?:대|개|폰|건|EA|기기|단말기?))?(?:당|마다)[은는이가]?$/i;
 // 비고 칸에 적은 원가. 직원 화면에 보이면 안 돼요
 const COST_NOTE = /(?:입고가|매입가|매입(?!\s?[:=]?\s?(?:(?:20)?\d\d[-./]\d{1,2}[-./]\d{1,2}(?!\d)|(?:0?[1-9]|1[0-2])[./](?:0?[1-9]|[12]\d|3[01])(?![\d.,]|\s?만)))|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d{1,4}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))?|\d[\d,.]{3,10}(?!\d|[A-Za-z\d]{6,11}(?![A-Za-z\d])))\s?원?/g;
+/** 줄여 적은 원가(원가 95 · 단가 117 · 원가 백십만). 얼마인지 몰라서 넣지는 않지만, 비고에 남으면 직원 화면에 보여요. 날짜 · 대수 · 비율 · 용량(12/20 · 3대 · 10% · 256GB)은 아니에요. */
+const SMALL_COST = new RegExp(String.raw`(?:입고가|매입가|매입(?!\s?[:=]?\s?(?:(?:20)?\d\d[-./]\d{1,2}[-./]\d{1,2}(?!\d)|(?:0?[1-9]|1[0-2])[./](?:0?[1-9]|[12]\d|3[01])(?![\d.,]|\s?만)))|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d{2,3}(?:\.\d{1,2})?(?!\d|[.,]\d|\s?(?:[/%~]|-\s?\d|월|일(?![가-힣])|년|대(?![가-힣])|개|호|차|번|회|프로|[GT]B?(?![A-Za-z])|기가|테라))(?:\s?원(?![가-힣]))?|[일이삼사오육칠팔구]?[십백천][일이삼사오육칠팔구십백천]{0,6}(?:\s?만)?(?:\s?원)?(?![가-힣]))`, 'g');
+export const smallCost = (text) => text.search(SMALL_COST) >= 0;
 // 지금 여기 없는 폰을 말하는 글(품절이에요 · 다음주 입고 예정). 값을 같이 적은 단가 줄은 아니에요
 const AWAY = /없(?:어|습|네|다|는|고)|품절|부족|예정|미입고|미도착|다음\s?(?:주|달|번)|내일|모레|언제|문의|주문\s?(?:할|하|드|해)|올랐|내렸|인상|인하|(?:가격|단가|시세|정산)(?!\s?:?\s?\d)|남았|때문|연락|늦/;
 // 입고할 폰이 아닐 수 있는 말. 저절로 빼지 않고 물어요
@@ -1396,16 +1399,27 @@ export function readStock(text, opt = {}) {
   return readAll(text, opt, null);
 }
 
+/** 모델명을 괄호와 빈칸에서 나눈 조각도 모델 말이에요. '256G)'처럼 용량인 조각은 빼요. */
+const namesOf = (opt) => new Set((opt.names || []).flatMap((n) => [n, String(n).split('(')[0], ...String(n).split(/[\s()]+/).filter((w) => w.length > 4)]).map(squeeze).filter((w) => w && !SIZE.test(w)));
+const startOf = (text) => tidy(text).slice(0, 1000000).replace(/[\uE000-\uF8FF]/g, ' ');
+/** 따옴표로 싼 칸의 줄바꿈을 `by`로 이은 글. */
+const joined = (all, by) => all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m, a, b) => a + b.trim().replace(/\s*\n\s*/g, by).replace(/""/g, '"'));
+
+/** 붙인 글을 시트로 바꾼 글(쉼표 · 세로줄로 나눈 표도 탭으로 나뉘어요). 줄 차례는 `rows[].line`과 같고, 표가 없으면 빈 글이에요. */
+export function tableText(text, opt = {}) {
+  const all = sheeted(startOf(text), namesOf(opt));
+  return all.includes('\t') ? joined(all, ' ') : '';
+}
+
 /** `readStock`의 속. `box`(번호 칸이 주는 빈 배열)가 있으면 금액 · 이미 나간 폰을 가리지 않고, 줄마다 번호(`unit`)와 못 읽은 글을 나온 차례로 담아요. */
 function readAll(text, opt, box) {
-  // 모델명을 괄호와 빈칸에서 나눈 조각도 모델 말이에요. '256G)'처럼 용량인 조각은 빼요
-  const names = new Set((opt.names || []).flatMap((n) => [n, String(n).split('(')[0], ...String(n).split(/[\s()]+/).filter((w) => w.length > 4)]).map(squeeze).filter((w) => w && !SIZE.test(w)));
+  const names = namesOf(opt);
   const known = knownIn({ supplier: opt.suppliers, place: opt.places });
-  let all = sheeted(tidy(text).slice(0, 1000000).replace(/[\uE000-\uF8FF]/g, ' '), names);
+  let all = sheeted(startOf(text), names);
   const saved = isSaved(all, names, known);
   if (all.includes('"')) all = all.replace(WRAPPED, (m, head, said) => { const h = headOfChat(`${head}.`, names, known, true, true, saved); return h && h.n ? head + said.replace(/""/g, '"') : m; });
   // 시트의 칸 안 줄바꿈: 따옴표로 싸인 칸이라 한 줄로 이어요
-  if (all.includes('\t')) all = all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m, a, b) => a + b.trim().replace(/\s*\n\s*/g, NEWLINE).replace(/""/g, '"'));
+  if (all.includes('\t')) all = joined(all, NEWLINE);
   // turns: 줄마다 몇 번째 사람 차례인지(카톡 대화에서 말한 사람이 바뀔 때마다 하나씩 늘어요), whos: 줄마다 보낸 사람(대화 제목은 undefined)
   const turns = [], whos = [], notices = [], rough = all.split('\n').map((l) => l.replace(AIM, ''));
   let who = null, turn = 0, from = null, last = rough.length - 1;
@@ -2146,6 +2160,7 @@ function readAll(text, opt, box) {
     }
   }
   const [first = null] = parcels, more = (n) => parcels.has(n) && n !== first;
+  for (const u of rows) if (u.note && smallCost(u.note)) u.note = u.note.replace(SMALL_COST, ' ').replace(/\s+/g, ' ').replace(/^[\s,/|·:]+|[\s,/|·:]+$/g, '');
   return { rows, bad: bad.filter((b) => b.why !== 'tracking' || more(b.text.replace(/\D/g, ''))).sort((x, y) => x.line - y.line), dup, cut, tracking: first, said: saidOf(saids, seq, ours) };
 }
 

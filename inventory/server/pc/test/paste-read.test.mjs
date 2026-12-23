@@ -3231,7 +3231,7 @@ test('C39 시각 뒤가 이름표로 끝나면 보낸 사람이 아니라 그 �
 
 test('C39 거래처가 삼백 곳이어도 카톡 대화 5,000줄을 금방 읽어요', () => {
   const opt = { suppliers: [...Array.from({ length: 300 }, (_, i) => `가상상사${i}호`), ...CHAT.suppliers], places: CHAT.places }, people = ['가상통신 김과장', '시험도매', '김가상 직원'];
-  for (const what of ['PC [이름] [오후 3:12] 글', '날짜, 이름 : 글', '이름, 날짜 : 글', '이름 오후 3:12 ↵ 글', '영어 날짜, 이름 : 글', '맥 날짜,"이름","글"', '라인 시각⇥이름⇥글']) grows(what, (n) => P.readStock(Array.from({ length: n }, (_, i) => HEADS[what](people[i % 3], i % 5 ? '네 알겠습니다' : `${N} ${1000001 + i}`)).join('\n'), opt), 1250, { most: 1000 });
+  for (const what of ['PC [이름] [오후 3:12] 글', '날짜, 이름 : 글', '이름, 날짜 : 글', '이름 오후 3:12 ↵ 글', '영어 날짜, 이름 : 글', '맥 날짜,"이름","글"', '라인 시각⇥이름⇥글']) grows(what, (n) => P.readStock(Array.from({ length: n }, (_, i) => HEADS[what](people[i % 3], i % 5 ? '네 알겠습니다' : `${N} ${1000001 + i}`)).join('\n'), opt), 1250, { most: 3000 }); // 깃허브의 윈도우는 1.3초 걸려요
 });
 
 each('C39 더 긴 이름이 먼저예요: 지점까지 등록된 거래처와, 거래처 이름으로 시작하는 우리 매장', [
@@ -3946,6 +3946,19 @@ test('splitCustomer: 폰 이름과 배터리 숫자는 주소가 아니에요', 
   for (const t of ['김가상 010-1234-5678 갤럭시 S26 배터리 98', '김가상 010-1234-5678 반납 갤럭시 S22 256 배터리 85', '갤럭시 폴드7 화면 3 김가상 010-1234-5678', '김가상 010-1234-5678 서울 가상구 배터리 98']) assert.equal(addr(t), undefined, t);
   assert.equal(addr('김가상 010-1234-5678 서울시 가상구 가상로 98'), '서울시 가상구 가상로 98');
   assert.equal(addr('김가상 010-1234-5678 가상시 시험면 가상리 98'), '가상시 시험면 가상리 98');
+});
+
+test('S52 비고에 줄여 적은 원가(원가 95 · 단가 117 · 원가 백십만)도 비고에 남기지 않아요: 직원 화면에 보여요', () => {
+  const note = (said) => [`17프로 256 실버 ${A1} ${said}`, `17프로 256 실버\t${A1}\t${said}`, `모델명\t일련번호\t비고\n17프로 256 실버\t${A1}\t${said}`].map((t) => P.readStock(t).rows.map((u) => [u.number, u.note]));
+  for (const said of ['원가 95 급함', '원가95 급함', '급함 원가 95', '입고가 117 급함', '입고가: 117 급함', '단가 95, 급함', '매입가 98.5 급함', '공급가 95 급함', '도매가 95원 급함', '매입 117 급함', '원가 백십만 급함', '원가 백십오만원 급함']) {
+    const [chat, cells, sheet] = note(said);
+    for (const got of [chat, sheet]) assert.deepEqual(got, [[A1, '급함']], said);
+    assert.ok(cells.length === 1 && /급함/.test(cells[0][1]) && !/\d|백/.test(cells[0][1]), `${said} → ${cells}`);
+  }
+  // 금액이 아닌 숫자(날짜 · 대수 · 비율 · 용량)는 그대로 둬요
+  for (const said of ['원가 12월 확정', '단가 10% 인하', '입고가 12/20 확인', '매입 12/20', '단가 3대 같음', '매입 천안점']) {
+    assert.deepEqual(P.readStock(`모델명\t일련번호\t비고\n17프로 256 실버\t${A1}\t${said}`).rows.map((u) => u.note), [said], said);
+  }
 });
 
 test('C18 위의 모든 글은 아는 모델명을 줘도 같은 답이에요', () => {

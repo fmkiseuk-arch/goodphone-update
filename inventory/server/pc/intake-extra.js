@@ -2,7 +2,7 @@
 // 처음 값, [다음 묶음], 폰클 넣음 글, 최근 확인의 날짜 단추, 원가 대기 합치기, 사유 단추.
 // 화면·저장소·지금 시각을 쓰지 않아요(지금 시각은 화면 파일이 넘겨요). 받은 값은 고치지 않아요.
 import { fmtWon, fmtKst, modelText, carrierText, appModelText, pasteAskText } from './logic.js';
-import { LESS_WON, taxOut } from './cost-paste.js';
+import { LESS_WON, taxDoubts, taxOut } from './cost-paste.js';
 import { LINE_MAX, moneyOf, oneNumber, tidy } from './paste-read.js';
 
 /** 사유 단추 글(누르면 사유 칸을 채우기만 해요). '확인'이라는 글은 쓰지 않아요. */
@@ -522,6 +522,13 @@ export function readCosts(text, units, at) {
   const differs = (r, c) => ![undefined, costOf(cell(r, cost)).won].includes(costOf(cell(r, c)).won);
   if (rows.some(r => ours(r, num) && more.some(c => differs(r, c)))) {
     return stop('금액이 든 칸이 여럿이라 어느 것이 입고가인지 알 수 없어요. 번호와 입고가 두 칸만 복사해 주세요');
+  }
+  // 따로 있는 부가세 칸의 말('별도' · 포함 여부의 X · 더 큰 VAT포함가)도 이 금액의 이야기예요
+  const doubts = named.length ? taxDoubts(text) : [];
+  const rowAt = line => rows.find(r => r.n === line);
+  if (doubts.length) {
+    if (doubts.some(d => d.why !== LESS_WON)) return stop(doubts.find(d => d.why !== LESS_WON).why);
+    return badLines(doubts.some(d => d.head) ? [[rows[head], LESS_WON]] : doubts.filter(d => rowAt(d.line)).map(d => [rowAt(d.line), LESS_WON]));
   }
   const [got, strange, gone, bad] = [new Map(), new Set(), new Set(), []];
   for (const r of rows.slice(head + 1)) {

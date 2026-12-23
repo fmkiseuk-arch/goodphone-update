@@ -1,7 +1,7 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
-import { costsSaid } from './cost-paste.js';
-import { LINE_MAX, carrierOf, pair, readStock, scan, tidy } from './paste-read.js';
+import { MANY_WON, costsSaid } from './cost-paste.js';
+import { LINE_MAX, carrierOf, pair, readStock, scan, tidy, tableText } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
 /** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
@@ -711,12 +711,33 @@ function linesOf(text) {
 /** 그 폰을 안 받을 수 있다는 말. 입고할 폰이 맞는지 묻는 까닭(ask)은 이 말 말고도 있어요(번호의 이름표를 몰라요 · 통신사가 둘이에요). */
 const CANCEL_SAID = /취소|정정|반품|반납|회수|교품|교환(?!권)|보류|제외|분실/;
 
-/** 번호 곁에 '입고가 95만'처럼 적은 금액을 그 폰의 입고가로 넣고, 안 넣은 것은 세어 둬요(unpriced: 어느 폰의 것인지 몰라요 · maybe: 입고가인지 몰라요). */
-function price(read, text) {
-  const { costs, lost, maybe } = costsSaid(text);
-  if (!costs.size && !lost && !maybe) return read;
-  const said = r => costs.get(r.number) ?? costs.get(r.number.replace(/^0+/, '')) ?? null;
-  return { ...read, unpriced: { lost, maybe }, rows: read.rows.map(r => (blank(r.cost ?? null) && said(r) !== null ? { ...r, cost: said(r) } : r)) };
+/**
+ * 번호 곁에 '입고가 95만'처럼 적은 금액을 그 폰의 입고가로 넣고, 안 넣은 것은 세어 둬요(unpriced: lost 어느 폰의 것인지 몰라요 · maybe 입고가인지 몰라요 ·
+ * no 넣으면 안 돼요: [까닭, 수]들). 시트의 입고가 칸에서 읽은 금액도 부가세가 빠졌거나 어느 칸이 입고가인지 모르면 빼요.
+ */
+function price(read, text, opt) {
+  const { costs, lost, maybe, no: whys, table } = costsSaid(tableText(text, opt) || text);
+  if (!costs.size && !lost && !maybe && !whys.length && !table.size) return read;
+  const bare = r => r.number.replace(/^0+/, '');
+  const said = r => costs.get(r.number) ?? costs.get(bare(r)) ?? null;
+  const no = new Map();
+  const add = why => no.set(why, (no.get(why) || 0) + 1);
+  whys.forEach(add);
+  let open = 0;
+  const rows = read.rows.map(r => {
+    const mine = x => x && x.said.includes(bare(r)), at = table.get(r.line);
+    const here = (mine(at) ? at : [...table.values()].find(mine)) || {}, had = r.cost ?? null;
+    if (blank(had)) {
+      const v = here.won ?? said(r);
+      if (here.why) add(here.why);
+      if (here.open) open += 1;
+      return v === null ? r : { ...r, cost: v };
+    }
+    const why = here.why || (here.won !== undefined && here.won !== had ? MANY_WON : null);
+    if (why) add(why);
+    return why ? { ...r, cost: null } : r;
+  });
+  return { ...read, unpriced: { lost, maybe: maybe + open, no: [...no] }, rows };
 }
 
 /** 비고에 있어도 그 폰의 취소 · 반품이 아닌 말: 딸린 것의 말(박스 분실 · 필름 교환)과 기한 · 없다는 말(교환 7일 이내 · 취소 없음 · 개통취소건 아님), 정정발행 · 미취소 · 일반품. */
@@ -739,7 +760,7 @@ function noted(note) {
  * 그 폰의 줄이나 비고에 있어요(안내나 다른 폰의 말일 수도 있어서 따로예요).
  */
 export function readLong(text, opt) {
-  const read = price(hear(readOn(text, opt), text, opt), text);
+  const read = price(hear(readOn(text, opt), text, opt), text, opt);
   if (!CANCEL_SAID.test(text)) return read;
   const lines = linesOf(text);
   const told = lines.filter(t => CANCEL_SAID.test(t)).map(squeeze).join('\n');
@@ -1028,11 +1049,14 @@ export function addRead(list, read, via, env) {
   const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: shipOf(r), hand: r.sender ? hand : null })), via, env);
   out.suppliers = uniq(names.map(name => supplierName(env, supplierIn(env, name))));
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
-  const { lost, maybe } = read.unpriced || { lost: 0, maybe: 0 };
+  const { lost, maybe, no } = { lost: 0, maybe: 0, no: [], ...read.unpriced };
   if (env.role === 'staff') {
-    if (out.added.length && (lost || read.rows.some(r => !blank(r.cost ?? null)))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
-  } else if (read.rows.length && (lost || maybe)) {
+    if (out.added.length && (lost || no.length || read.rows.some(r => !blank(r.cost ?? null)))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
+  } else if (read.rows.length && (lost || maybe || no.length)) {
     const WHERE = '[확인 대기]에서 적어 주세요';
+    for (const [why, n] of no.slice(0, 3)) tell(list, 'tips', { text: `입고가 ${n}개는 안 넣었어요. ${why}` });
+    const others = no.slice(3).reduce((sum, [, n]) => sum + n, 0);
+    if (others) tell(list, 'tips', { text: `입고가 ${others}개도 안 넣었어요. ${WHERE}` });
     if (lost) tell(list, 'tips', { text: `글에 적힌 입고가 ${lost}개는 어느 폰의 것인지 몰라서 안 넣었어요. ${WHERE}` });
     if (maybe) tell(list, 'tips', { text: `번호 곁의 금액 ${maybe}개는 입고가인지 몰라서 안 넣었어요. 입고가면 ${WHERE}` });
     warn.push('입고가는 안 넣은 것이 있어요');
