@@ -57,12 +57,13 @@ const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], un
  * last: 이 PC의 이 사람이 지난번에 쓴 거래처 · 통신사 · 받은 방법. shots: 읽는 사진들, kept: 서버가 아직 못 본 사진의 바코드.
  * saved: 저장소에 적어 둔 글(같은 글을 또 적지 않아요). undos: 되돌릴 수 있는 일들 {what, back}(뒤의 것부터 하나씩 되돌려요).
  * wish: 번호를 보는 중에 누른 [입고 완료] {made: 그때의 목록, seen: 그때 보이던 알림}(다 보면 이어서 넣어요).
+ * named: 손으로 적고 아직 [입고 완료]를 안 누른 거래처 이름(비슷한 거래처가 있으면 새로 만들기 전에 한 번 물어요).
  * readTo: 이 번호표(list.seq)보다 뒤에 온 줄이 있으면 결과를 접어요.
  */
 const blank = () => ({
   who: null, list: L.newList(), lists: null, listsErr: '', loading: false, asked: 0, waiting: [], draining: false, looking: false, told: false,
   more: null, other: false, say: { text: '', acts: [] }, sending: false, results: [], last: null,
-  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, readTo: 0,
+  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, readTo: 0,
 });
 let S = blank();
 /** 지울 때마다 커져서, 늦게 온 답이 다음 사람 화면에 들어가지 않아요. */
@@ -265,7 +266,7 @@ function build(root, ctx) {
     acts: h('span', { class: 'it-acts' }),
     lists: h('p', { class: 'notice bad it-lists' }),
     supplier: select({ id: 'intake-supplier' }, pickSupplier),
-    supplierName: text('intake-supplier-name', 60, v => { L.renameSupplier(S.list, v, env()); draw(); }),
+    supplierName: text('intake-supplier-name', 60, v => { S.named = v; L.renameSupplier(S.list, v, env()); draw(); }),
     carrier: select({ id: 'intake-carrier' }, v => choose(cur.carrier, 'carrier', v, carrierText(v))),
     method: select({ id: 'intake-method' }, v => { S.list.head.method = v; draw(); }),
     today: h('p', { class: 'it-today' }),
@@ -295,6 +296,8 @@ function build(root, ctx) {
   Object.assign(cur.file, { multiple: true, hidden: true });
   cur.file.setAttribute('accept', 'image/*');
   cur.supplierName.setAttribute('aria-label', '거래처 이름(목록에 없을 때)');
+  // 적는 동안 미룬 물음(supplierAsks)을 보여요. 단추를 누르는 중이면 그 일이 그려요: 물음이 끼어들어 단추가 밀리면 안 눌려요
+  cur.supplierName.addEventListener('blur', ev => { if (!ev.relatedTarget || ev.relatedTarget.tagName !== 'BUTTON') draw(); });
   cur.nameBox = h('div', { class: 'it-free' }, cur.supplierName);
   cur.reasonBox = h('div', { class: 'wide it-reason' },
     h('label', { for: 'intake-reason' }, '매장이 다른 사유'), cur.reason,
@@ -828,6 +831,19 @@ const TAKE_NEW = ['새 값으로 바꾸기', () => {
   cur.box.focus();
 }];
 
+/** 목록에 없는 거래처 이름 가운데 비슷한 거래처가 있는 것들의 물음: [{name, text, acts}]. */
+function supplierAsks() {
+  const { list } = S;
+  return L.likeSuppliers(list, env()).map(({ name, like }) => ({
+    name,
+    text: `거래처 '${name}'은(는) 목록에 없어요. 비슷한 거래처로 바꿀까요?`,
+    acts: [
+      ...like.map(s => [`${s.name}(으)로 바꾸기`, () => { doBack('거래처', () => L.takeSupplier(list, name, s.supplier_id), () => `거래처를 ${s.name}(으)로 바꿨어요`); cur.box.focus(); }]),
+      ['새 거래처로 넣기', () => { L.newSupplier(list, name); say(`'${name}'을(를) 새 거래처로 넣을게요`); changed(); cur.box.focus(); }],
+    ],
+  }));
+}
+
 /** 목록에서 저절로 나오는 물음과 알림 [{text, acts}]: 답하거나 풀릴 때까지 있어요. */
 function openAsks() {
   const { list } = S;
@@ -835,15 +851,7 @@ function openAsks() {
   const differ = L.changedText(list);
   if (differ) asks.push({ text: `${differ}. 앞의 값을 그대로 뒀어요`, acts: [TAKE_NEW, ['앞의 값 그대로', () => { doBack('그대로 둔 값', () => L.keepChanged(list), () => '앞의 값을 그대로 뒀어요'); cur.box.focus(); }]] });
   // 이름을 적는 중에는 안 물어요: 한 글자 칠 때마다 물음이 나왔다 없어져요
-  for (const { name, like } of document.activeElement === cur.supplierName ? [] : L.likeSuppliers(list, env())) {
-    asks.push({
-      text: `거래처 '${name}'은(는) 목록에 없어요. 비슷한 거래처로 바꿀까요?`,
-      acts: [
-        ...like.map(s => [`${s.name}(으)로 바꾸기`, () => { doBack('거래처', () => L.takeSupplier(list, name, s.supplier_id), () => `거래처를 ${s.name}(으)로 바꿨어요`); cur.box.focus(); }]),
-        ['새 거래처로 넣기', () => { L.newSupplier(list, name); say(`'${name}'을(를) 새 거래처로 넣을게요`); changed(); cur.box.focus(); }],
-      ],
-    });
-  }
+  if (document.activeElement !== cur.supplierName) asks.push(...supplierAsks());
   const lost = L.trackingLost(list, env());
   if (lost.length) asks.push({ text: `운송장 번호 ${lost.length}개가 칸(40자)에 안 들어가서 빠져요: ${lost.join(', ')}`, acts: [['비고에 적기', () => { doBack('비고', () => L.trackingToNote(list, env()), () => '비고에 적었어요'); cur.box.focus(); }]] });
   return asks;
@@ -1508,6 +1516,14 @@ function go() {
   if (lack) {
     say(lack.text);
     cellOf(lack.at).focus();
+    return;
+  }
+  const typo = supplierAsks().find(a => a.name === S.named);
+  S.named = null;
+  if (typo) {
+    cur.box.focus();
+    draw();
+    say(`아직 안 넣었어요. ${typo.text}`, ...typo.acts);
     return;
   }
   if (L.tally(S.list).wait) {

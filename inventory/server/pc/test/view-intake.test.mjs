@@ -905,6 +905,47 @@ test('paste: 글의 거래처가 목록의 것과 한 글자 다르면 말없이
   });
 });
 
+test('head: 직접 적은 거래처 이름이 목록의 것과 한 글자 다르면, 이름 칸에서 바로 [입고 완료]를 눌러도 새 거래처를 만들기 전에 한 번 물어요', async () => {
+  const ask = "거래처 '시험도메'은(는) 목록에 없어요. 비슷한 거래처로 바꿀까요?";
+  const typed = async (page, name) => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT`);
+    await page.choose(page.$('#intake-supplier'), 'new');
+    assert.equal(page.active(), page.$('#intake-supplier-name'));
+    page.keys(name, 150);
+    await page.settle();
+    assert.ok(page.$('#intake-bad').hidden, '적는 중에 물었어요');
+  };
+  const submit = [page => page.key('Enter', { ctrlKey: true }), page => page.click(page.go())];
+  for (const press of submit) {
+    await withPage(server({ see: byName }), async page => {
+      await typed(page, '시험도메');
+      await press(page);
+      await page.settle();
+      assert.equal(page.posts('/intake').length, 0, '묻지 않고 새 거래처를 만들었어요');
+      assert.equal(page.status(), `아직 안 넣었어요. ${ask}`);
+      assert.equal(page.active(), page.box());
+      await page.click(page.button('시험도매(으)로 바꾸기'));
+      await press(page);
+      await page.settle();
+      assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.supplier_name]), [[2, null]]);
+    });
+    // 두 번째 누르면 적은 대로 새 거래처예요. 비슷한 것이 없는 이름은 안 물어요
+    for (const [name, times] of [['시험도메', 2], ['처음거래처', 1]]) {
+      await withPage(server({ see: byName }), async page => {
+        await typed(page, name);
+        for (let i = 0; i < times; i += 1) { await press(page); await page.settle(); }
+        assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.supplier_name]), [[null, name]]);
+      });
+    }
+  }
+  // 이름 칸에서 나오기만 해도 물어요
+  await withPage(server({ see: byName }), async page => {
+    await typed(page, '시험도메');
+    page.box().focus();
+    assert.ok(page.text('#intake-bad').includes(ask), '칸에서 나왔는데 안 물었어요');
+  });
+});
+
 test('paste: 직원은 오늘 근무 매장이 글로 보이고, 글에 적힌 매장은 알려만 줘요', async () => {
   await withPage(server({ see: byName, lists: STAFF_LISTS }), async page => {
     assert.match(page.text('.it-place'), /가상1호점/);
