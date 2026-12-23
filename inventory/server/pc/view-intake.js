@@ -817,7 +817,7 @@ function openRow(id) {
   const pick = pickBox({
     candidates: m ? L.otherNames(S.list, row).map(x => x.model) : candidates, suggest, split, said: row.name, canMake: office(), onScan: text => take(text, 'scan'),
     // 모델이 있으면 같은 모델의 다른 색부터, 없으면 최근 모델부터 보여요
-    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null, about: () => (m && !row.seen.by_supplier ? null : teaching(row)),
+    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null, about: () => (m && !(row.seen && row.seen.by_supplier) ? null : teaching(row)),
     onPick: (choice, byKey) => pickedRow(id, choice, byKey), onClose: () => closeRow(id),
   });
   openUnder(id, pick.el);

@@ -2978,6 +2978,25 @@ test('scan: 찾기 칸에서 Enter를 누르고 다른 칸에서 찍는 도중�
   }
 });
 
+test('pin: 아직 찾아보는 중인 번호도, 고정으로 붙은 모델을 눌러 다른 색으로 바꿀 수 있어요', async () => {
+  const h1 = hold();
+  const read = async body => { await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r)) } }; };
+  await withPage(server({ 'POST /intake/read': read, 'GET /intake/models': finder }), async page => {
+    page.typeIn('17 프로 256 오렌지');
+    await page.settle();
+    page.scan(APPLE1);
+    assert.match(page.rows()[0].model, /오렌지/);
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    const silver = page.$('.it-pick').querySelectorAll('.it-opt').find(o => /실버/.test(o.textContent));
+    assert.ok(silver, page.text('.it-pick'));
+    await page.click(silver);
+    assert.match(page.rows()[0].model, /실버/);
+    h1.go();
+    await page.settle();
+    assert.match(page.rows()[0].model, /실버/, '늦게 온 답이 고른 모델을 되돌렸어요');
+  });
+});
+
 test('scan: 사람이 찾기 칸에 천천히 치던 글은 칸이 없어져도 큰 칸으로 안 옮겨요', async () => {
   const h1 = hold();
   const read = async body => { await h1.wait; return { status: 200, data: { rows: body.rows.map(r => seen(r, { verdict: 'blocked', message: '이미 재고에 있어요' })) } }; };
