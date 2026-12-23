@@ -69,6 +69,7 @@ export class FakeNode extends Target {
     super();
     Object.assign(this, { tag, text, kids: [], attrs: {}, parent: null, said: '', selectionStart: 0, selectionEnd: 0, disabled: false, hidden: false, open: false, checked: false, readOnly: false, selected: false, scrolled: 0 });
     const node = this;
+    this.style = {};
     this.classList = {
       contains: name => (node.attrs.class || '').split(/\s+/).includes(name),
       add: (...names) => names.forEach(n => node.classList.toggle(n, true)),
@@ -108,6 +109,8 @@ export class FakeNode extends Target {
     this.setSelectionRange(Math.min(from + text.length, this.said.length), Math.min(from + text.length, this.said.length));
   }
   setRangeText(text, from, to) { this.setSelectionRange(from, to); this.put(text); }
+  /** 자리는 재지 않아요: 모두 화면 안에 있는 것으로 봐요. */
+  getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }; }
   get tagName() { return this.tag.toUpperCase(); }
   get id() { return this.attrs.id ?? ''; }
   set id(v) { this.attrs.id = v; }
