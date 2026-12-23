@@ -551,6 +551,8 @@ export function trackingToNote(list, env) {
 
 // ───────── 긴 글 읽기 ─────────
 
+/** readStock이 읽은 폰 하나의 운송장들. */
+const shipsOf = r => (r.tracking ? r.tracking.split(', ') : []);
 /** 이어 읽을 때 앞의 것과 겹쳐 읽는 대수. */
 const BACK = 20;
 /** 시트의 칸 안 줄바꿈 자리. 그 칸은 읽개가 한 줄로 세요. */
@@ -558,11 +560,11 @@ const BREAK = '\u0001';
 
 /**
  * 앞에서 읽은 번호(from번째 줄 위의 것)를 뺀 글 둘: 번호만 빼서 모양을 지킨 것과, 첫 번호 위의 줄들에 from부터 바로 이은 것. 시트는 그 줄에 합친 칸의
- * 모델 · 거래처가 있을 수 있어 번호 칸만 비우고, 글은 잇단 번호의 첫 줄을 남겨요(다 빼면 모델 줄끼리 붙어서 달리 읽혀요).
+ * 모델 · 거래처가 있을 수 있어 번호 칸과 그 폰의 송장 칸만 비우고, 글은 잇단 번호의 첫 줄을 남겨요(다 빼면 모델 줄끼리 붙어서 달리 읽혀요).
  */
 function shorter(lines, rows, from) {
   const at = new Map();
-  for (const r of rows) if (r.line < from) at.set(r.line, [...(at.get(r.line) || []), r.number]);
+  for (const r of rows) if (r.line < from) at.set(r.line, [...(at.get(r.line) || []), r.number, ...shipsOf(r)]);
   const head = lines.slice(0, from - 1);
   const rest = lines.slice(from - 1);
   const empty = (line, numbers) => line.split('\t').map(c => (numbers.some(x => squeeze(c).includes(x)) ? '' : c)).join('\t');
@@ -762,7 +764,7 @@ function readOn(text, opt) {
     for (const some of shorter(lines, rows, Math.min(...back.map(r => r.line)))) {
       const more = readStock(some.join('\n').split(BREAK).join('\n'), opt);
       const now = new Map(more.rows.map(r => [keyOf(r), r]));
-      const joined = back.slice(-BACK / 2).map(keyOf).every(k => now.has(k) && same({ ...now.get(k), line: 0 }, { ...got.get(k), line: 0 }));
+      const joined = back.slice(-BACK / 2).map(keyOf).every(k => now.has(k) && same({ ...now.get(k), line: 0, tracking: '' }, { ...got.get(k), line: 0, tracking: '' }));
       if (joined && (!more.cut || more.rows.some(r => !got.has(keyOf(r))))) return [some, more];
     }
     return null;
@@ -1017,7 +1019,10 @@ export function addRead(list, read, via, env) {
   const parcels = [read.tracking, ...read.bad.filter(b => b.why === 'tracking').map(b => b.text.replace(/\D/g, ''))].filter(Boolean);
   if (parcels.length && read.rows.length) settleTracking(list);
   const trackings = read.rows.length ? null : parcels.reduce((_, t) => addTracking(list, t, env), null);
-  const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: parcels.join(', '), hand: r.sender ? hand : null })), via, env);
+  // 어느 폰의 것인지 아는 운송장(r.tracking)은 그 폰에만, 모르는 것은 모두에 적어요
+  const taken = new Set(read.rows.flatMap(shipsOf)), anyone = parcels.filter(t => !taken.has(t));
+  const shipOf = r => { const mine = new Set([...shipsOf(r), ...anyone]); return parcels.filter(t => mine.has(t)).join(', '); };
+  const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: shipOf(r), hand: r.sender ? hand : null })), via, env);
   out.suppliers = uniq(names.map(name => supplierName(env, supplierIn(env, name))));
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
   const { lost, maybe } = read.unpriced || { lost: 0, maybe: 0 };

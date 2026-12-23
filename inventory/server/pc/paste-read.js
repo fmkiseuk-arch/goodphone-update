@@ -1271,7 +1271,8 @@ const DOUBTS = ['zero', 'money', 'above', 'ask'];
  * 붙여 넣은 글 → `{rows, bad, dup, cut, tracking, said}`. dup: 겹친 번호 수, cut: 한도를 넘어 못 넣은 수, tracking: 처음 찾은 운송장 번호, said: 글에 적힌 모두 몇 대.
  * rows: `{line, brand, number, raw, format, code, gtin, name, carrier, defect, cost, supplier, place, note, doubt}`(나온 차례, 같은 번호는 한 번).
  *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요. 거래처를 카톡의 보낸 사람 이름에서 찾은 줄에는 `sender: true`가, 카톡 대화인데 보낸 사람으로 거래처를 못
- *   정한 줄에는 `stranger: true`가 더 있어요(지난번 거래처로 말없이 넣지 말고 물어 주세요).
+ *   정한 줄에는 `stranger: true`가 더 있어요(지난번 거래처로 말없이 넣지 말고 물어 주세요). 어느 폰의 운송장인지 알면 그 줄에 `tracking`이 더 있어요(여럿이면 ', '로 이어요).
+ *   글에는 있는데 어느 줄의 `tracking`에도 없는 운송장만 모두의 것으로 보세요.
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
  * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
@@ -1316,11 +1317,12 @@ function readAll(text, opt, box) {
   const saids = [];
   let skipSum = false, ours = null;
   const forms = []; // 줄마다 모델:이면 'M', 일련번호:면 'N'
-  const parcels = new Set();
+  const parcels = new Set(), ships = []; // ships: 적힌 줄마다의 운송장
   let taken = 0;
   const parcel = (no, text) => {
     const n = text.replace(/\D/g, ''), more = parcels.size && !parcels.has(n);
     parcels.add(n);
+    ships.push({ line: no, n });
     taken += 1;
     if (more) bad.push({ line: no, text: `운송장 ${n}`, why: 'tracking' });
   };
@@ -1493,7 +1495,9 @@ function readAll(text, opt, box) {
     for (let k = 0; k + n <= values.length; k += n) {
       const chunk = values.slice(k, k + n);
       if (wordOf(lines[chunk[at]].trim(), names).k !== 'unit') break;
+      const had = ships.length;
       rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship ? shipCell(lines[c]) : lines[c]).trim()) });
+      for (const x of ships.slice(had)) x.line = chunk[at] + 1; // 그 폰의 칸이에요
       end = chunk[n - 1];
     }
     return rows.length > 1 ? { rows, end } : null;
@@ -1984,14 +1988,23 @@ function readAll(text, opt, box) {
   const holes = [0];
   for (const l of lines) holes.push(holes[holes.length - 1] + (/[\p{L}\p{N}]/u.test(l) ? 0 : 1));
   for (const l of labels) if (l.value) l.value = unmark(l.value) || '-'; // 거래처: 010-…처럼 이름이 없으면 없다고 적은 것과 같아요
-  const { rows, dup, cut } = settle(seq, miss, labels, box, forms, (a, b) => holes[b - 1] > holes[a]);
+  const { rows, dup, cut, places } = settle(seq, miss, labels, box, forms, (a, b) => holes[b - 1] > holes[a]);
   for (const r of rows) {
     for (const k of ['supplier', 'place']) if (NOTHING.test(r[k])) r[k] = ''; // 거래처: 없음
     for (const k of ['name', 'note']) if (/[\uE000-\uF8FF]/.test(r[k])) r[k] = unmark(r[k]);
   }
-  if (!box && known) fromSenders(rows, lines, whos, labels, known, names, opt);
-  bad.sort((x, y) => x.line - y.line);
-  return { rows, bad, dup, cut, tracking: [...parcels][0] || null, said: saidOf(saids, seq, ours) };
+  const shopAt = !box && known ? fromSenders(rows, lines, whos, labels, known, names, opt) : () => '';
+  // 번호를 못 읽은 줄의 송장은 그 줄의 글에 도로 붙여요: 번호만 고쳐 다시 읽으면 그 폰의 것이 돼요
+  if (ships.length && rows.length) {
+    const unread = (b) => /^(?:length|none|out)$/.test(b.why) && !/^운송장 \d/.test(b.text);
+    for (const { line, n, free } of ownShips(places, ships, labels, whos, shopAt, new Set(bad.filter(unread).map((b) => b.line)))) {
+      const b = bad.find((x) => x.line === line && unread(x));
+      b.text += ` 송장 ${n}`;
+      if (free) parcels.delete(n);
+    }
+  }
+  const [first = null] = parcels, more = (n) => parcels.has(n) && n !== first;
+  return { rows, bad: bad.filter((b) => b.why !== 'tracking' || more(b.text.replace(/\D/g, ''))).sort((x, y) => x.line - y.line), dup, cut, tracking: first, said: saidOf(saids, seq, ours) };
 }
 
 // 금액이나 전화로 보고 지웠지만 폰의 번호일 수도 있는 것(공시 1234500 · IMEI 1234567, 모델 줄의 02 1234567)
@@ -2078,7 +2091,7 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
   const shops = new Map([[null, null], [undefined, undefined]]);
   for (const who of new Set(whos)) if (!shops.has(who)) shops.set(who, find ? shopOf(who) : '');
   const shopAt = (line) => shops.get(whos[line - 1]), lost = (r) => { if (!r.supplier && whos[r.line - 1]) r.stranger = true; };
-  if (!whos.includes(undefined) && !rows.some((r) => shopAt(r.line))) { rows.forEach(lost); return; }
+  if (!whos.includes(undefined) && !rows.some((r) => shopAt(r.line))) { rows.forEach(lost); return shopAt; }
   // 그 사람들이 말한 거래처들. how: 그 말이 이 폰들의 것이라는 말인지(3 이름표 · 2 그 말뿐 · 1 그럴 수도 · 0 지나가는 말)
   const said = new Map([null, '', ...shops.values()].map((shop) => [shop, new Set()])), how = new Map(), texts = new Map([...said.keys()].map((shop) => [shop, []]));
   const hear = (shop, v, n) => { said.get(shop).add(v); how.set(`${shop}|${v}`, Math.max(n, how.get(`${shop}|${v}`) || 0)); };
@@ -2111,6 +2124,48 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     }
     lost(r);
   }
+  return shopAt;
+}
+
+/** 어느 폰의 것인지 아는 운송장을 그 폰의 `tracking`에 적어요. 매장이나 거래처가 섞인 글에서 남의 운송장이 붙으면 안 돼요: 같은 줄 → 그 사람이 보낸 폰(안 보냈으면 그
+ *  사람의 거래처 폰) → 그 가운데 매장 · 거래처 이름표로 나뉜 덩이나, 폰과 송장을 번갈아 적은 차례. 누구 것인지 모르는 것은 안 적어요.
+ *  unread: 번호를 못 읽은 줄들. 그 줄의 송장은 송장이 안 적힌 폰이 한 곳의 것뿐일 때만(합친 칸) 그 폰들에 적고, 아니면 돌려줘요(`free`: 다른 폰의 것이 아니에요). */
+function ownShips(places, ships, labels, whos, shopAt, unread) {
+  const own = new Map(places.map(([, r]) => [r, new Set()])), rows = [...own.keys()], at = new Map(), who = (x) => whos[x.line - 1], byLine = (x, y) => x.line - y.line;
+  for (const [line, r] of places) { if (!at.has(line)) at.set(line, []); at.get(line).push(r); }
+  const give = (list, n) => { for (const r of list) own.get(r).add(n); };
+  const single = (list) => new Set(list.map((r) => `${squeeze(r.supplier)}|${squeeze(r.place)}`)).size === 1, lost = [];
+  for (const s of ships) give(at.get(s.line) || [], s.n);
+  const bare = rows.filter((r) => !own.get(r).size); // 제 줄에 송장이 없는 폰들
+  const rest = ships.filter((s) => {
+    if (at.has(s.line) || !unread.has(s.line)) return !at.has(s.line);
+    const open = bare.filter((r) => who(r) === who(s));
+    if (single(open)) give(open, s.n); else lost.push(s);
+    return false;
+  }).sort(byLine);
+  const marks = labels.filter((l) => l.key !== 'carrier').sort(byLine);
+  for (const p of new Set(rest.map(who))) {
+    const mine = rows.filter((r) => who(r) === p), said = rest.filter((s) => who(s) === p);
+    if (!mine.length) { for (const s of said) { const shop = squeeze(shopAt(s.line)); if (shop) give(rows.filter((r) => squeeze(r.supplier) === shop), s.n); } continue; }
+    if (single(mine)) { for (const s of said) give(mine, s.n); continue; }
+    // 폰과 송장이 나온 차례. 송장으로 시작해 폰으로 끝나면 바로 아래, 폰으로 시작해 송장으로 끝나면 바로 위의 폰들이 그 송장의 것이에요
+    const runs = [], run = new Map();
+    for (const x of [...mine, ...said].sort(byLine)) {
+      if (!runs.length || own.has(x) !== own.has(runs[runs.length - 1][0])) runs.push([]);
+      runs[runs.length - 1].push(x);
+      run.set(x, runs.length - 1);
+    }
+    const ends = [runs[0], runs[runs.length - 1]].map((x) => own.has(x[0])), step = ends[0] === ends[1] ? 0 : ends[0] ? -1 : 1;
+    let k = -1;
+    for (const s of said) {
+      while (marks[k + 1] && marks[k + 1].line <= s.line) k += 1;
+      const top = marks[k], next = marks[k + 1];
+      const block = top ? mine.filter((r) => r.line >= top.line && (!next || r.line < next.line) && squeeze(r[top.key]) === squeeze(top.value)) : [];
+      give(block.length ? block : step ? runs[run.get(s) + step] : mine, s.n);
+    }
+  }
+  for (const [r, set] of own) if (set.size) r.tracking = [...set].join(', ');
+  return lost.map((s) => ({ ...s, free: !rows.some((r) => own.get(r).has(s.n)) }));
 }
 
 /** 글에 적힌 모두 몇 대. 묶음마다 적었으면(SKT 총 2대 · KT 총 1대) 더하고, 같은 말을 위아래로 되풀이했으면 한 번만 세요. */
@@ -2413,7 +2468,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
     }
   }
 
-  const rows = [];
+  const rows = [], places = []; // places: 번호가 적힌 자리마다 [줄, 폰](겹친 번호는 앞의 것, 한도를 넘은 것도 있어요)
   const seen = new Map();
   let dup = 0, cut = 0;
   for (const x of seq) {
@@ -2423,6 +2478,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
     u.doubt = [...new Set(u.doubt)].sort((a, b) => DOUBTS.indexOf(a) - DOUBTS.indexOf(b));
     const key = `${u.brand}/${u.number}`;
     const had = seen.get(key);
+    places.push([x.line, had || u]);
     if (had) {
       dup += 1;
       // 뒤에 다시 적은 내용이 다르면 어느 쪽이 맞는지 물어요. 빈 칸은 채워요
@@ -2435,7 +2491,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
     seen.set(key, u);
     rows.push(u);
   }
-  return { rows, dup, cut };
+  return { rows, dup, cut, places };
 }
 
 // ───────── 바코드 찍개 ─────────

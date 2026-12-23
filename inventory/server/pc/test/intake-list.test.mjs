@@ -1387,6 +1387,43 @@ test('tracking: 글에서 찾은 운송장 번호는 그 글의 폰에 붙고, �
   assert.equal(L.batchesOf(list, ENV)[0].tracking, '9999');
 });
 
+test('tracking: 매장마다 · 거래처마다 운송장이 다른 글이면 묶음마다 제 것만 적어요. 어느 폰 것인지 모르는 것만 모두에 적어요', () => {
+  const env = { ...ENV, places: [1, 2, 3, 4].map(n => ({ place_id: n, name: `가상${n}호점` })) }, ship = n => `1111-2222-333${n}`, no = n => ship(n).replace(/-/g, '');
+  const sent = (text, by = 'place') => {
+    const list = L.newList();
+    if (by === 'place') L.setHead(list, 'supplier', { id: 1 }, env);
+    L.addRead(list, readStock(text, { suppliers: OPT.suppliers, places: env.places.map(p => p.name) }), 'paste', env);
+    return [L.batchesOf(list, env).map(b => [by === 'place' ? b.place : b.supplier.id, b.tracking]), L.trackingLost(list, env)];
+  };
+  const HEAD = '모델\t일련번호\t매장\t송장번호', phone = (n, more) => `S26 256 블랙\t123456${n}\t${more}`;
+  assert.deepEqual(sent([HEAD, ...[1, 2].map(n => phone(n, `가상${n}호점\t${ship(n)}`))].join('\n')), [[[1, no(1)], [2, no(2)]], []]);
+  // 매장이 넷이어도 넷째의 것이 칸(40자)을 넘쳐서 남의 것만 남지 않아요
+  assert.deepEqual(sent([HEAD, ...[1, 2, 3, 4].map(n => phone(n, `가상${n}호점\t${ship(n)}`))].join('\n')), [[1, 2, 3, 4].map(n => [n, no(n)]), []]);
+  // 거래처마다: 시트와 카톡
+  assert.deepEqual(sent([HEAD.replace('매장', '거래처'), phone(1, `가상거래처\t${ship(1)}`), phone(2, `시험 도매\t${ship(2)}`)].join('\n'), 'supplier'), [[[1, no(1)], [2, no(2)]], []]);
+  const talks = [['가상거래처', 1], ['시험 도매', 2]].map(([who, n]) => talk(`${who} 김가상`, `S26 256 블랙 123456${n}`, `로젠 ${ship(n)}`)).join('\n');
+  assert.deepEqual(sent(talks, 'supplier'), [[[1, no(1)], [2, no(2)]], []]);
+  // 우리 직원이 적은 것은 어느 폰 것인지 몰라서 모두에 적어요
+  assert.deepEqual(sent(`${talks}\n${talk('이가상', `한진 ${ship(3)}`)}`, 'supplier'), [[[1, `${no(1)}, ${no(3)}`], [2, `${no(2)}, ${no(3)}`]], []]);
+  // 송장이 안 적힌 매장에는 남의 것을 적지 않아요
+  assert.deepEqual(sent([HEAD, phone(1, `가상1호점\t${ship(1)}`), phone(2, '가상2호점\t')].join('\n')), [[[1, no(1)], [2, '']], []]);
+});
+
+test('tracking: 500대가 넘어 나눠 읽는 글도 폰마다 제 운송장만이에요', () => {
+  const ship = i => `1111-2222-${String(i).padStart(4, '0')}`, no = i => ship(i).replace(/-/g, ''), numbers = serials(620);
+  const place = i => `가상${1 + (Math.floor(i / 5) % 2)}호점`;
+  const styles = {
+    '줄마다 다른 시트': [['모델\t일련번호\t매장\t송장번호', ...numbers.map((x, i) => `UIP17PR-256 실버\t${x}\t${place(i)}\t${ship(i)}`)], i => no(i)],
+    '다섯 대마다 같은 시트': [['모델\t일련번호\t매장\t송장번호', ...numbers.map((x, i) => `UIP17PR-256 실버\t${x}\t${place(i)}\t${ship(Math.floor(i / 5))}`)], i => no(Math.floor(i / 5))],
+    '매장 덩이': [numbers.flatMap((x, i) => [...(i % 5 ? [] : [`매장: ${place(i)}`]), `UIP17PR-256 실버 ${x}`, ...(i % 5 === 4 ? [`로젠 ${ship(Math.floor(i / 5))}`] : [])]), i => no(Math.floor(i / 5))],
+  };
+  for (const [name, [lines, want]] of Object.entries(styles)) {
+    const list = L.newList();
+    L.addRead(list, L.readLong(lines.join('\n'), OPT), 'paste', ENV);
+    assert.deepEqual(list.rows.map((r, i) => [r.number, r.tracking === want(i) ? '' : r.tracking.slice(0, 40)]).filter(([, t], i) => t || i > 618), [[numbers[619], '']], name);
+  }
+});
+
 test('tracking: 칸(40자)에 다 안 들어가는 운송장은 말없이 빠지지 않고, 비고로 옮길 수 있어요', () => {
   const four = ['1112223334', '2112223334', '3112223334', '4112223334'];
   const list = L.newList();
