@@ -201,6 +201,11 @@ class Phone {
     return this.sh(`input text ${text}`);
   }
 
+  /** 커서가 있는 칸의 글을 뒤에서부터 지워요(남는 지우기는 빈 칸에서 아무 일도 안 해요). */
+  erase(count) {
+    return this.sh(`input keyevent KEYCODE_MOVE_END${' KEYCODE_DEL'.repeat(count)}`);
+  }
+
   /** 맨 앞의 화면(패키지/클래스). 넘어가는 중이면 빈 글이에요. */
   async top() {
     const out = await this.sh('dumpsys activity activities', { limit: 30_000 });

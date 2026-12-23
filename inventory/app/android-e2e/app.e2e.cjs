@@ -321,13 +321,37 @@ const into = (sel, name) => async () => {
   await until(`${name}에 커서`, () => web.page.eval((s) => document.activeElement === document.querySelector(s), sel), 10_000);
 };
 
+/** 글쇠를 보내고 칸에 그대로 들어갈 때까지 봐요(typed: 맞게 들어갔는지). 가상 폰이 바쁘면 키보드가 글쇠 하나에 2.5초 안에 답하지 못해요. 그러면
+ *  안드로이드가 그 글쇠를 앱에도 바로 주고 키보드도 뒤늦게 넣어서 글자가 겹쳐요('tester' → 'ttester'). 그때는 logcat에 KEY_LATE 줄이 남아요. adb가 보내는
+ *  글쇠만 이 길로 와요(손으로 누르는 자판은 아니에요). 그래서 그 줄이 있을 때만 지우고 다시 쳐요. 줄이 없는데 글이 다르면 앱 탓일 수 있으니 떨어져요. */
+const KEY_LATE = /Timeout waiting for IME to handle input event/;
+async function typeKeys(text, name, typed, limit = 15_000) {
+  for (let i = 1; ; i += 1) {
+    const mark = logcat.mark();
+    await phone.type(text);
+    try {
+      return await until(`${name}에 '${text}'`, typed, limit);
+    } catch (e) {
+      const late = logcat.since(mark, KEY_LATE).length;
+      if (!late || i === 3) throw e;
+      say(`  키보드가 글쇠에 늦게 답해서(${late}번) ${name}의 글자가 겹쳤어요. 지우고 다시 쳐요`);
+      await phone.erase(text.length + late + 2);
+    }
+  }
+}
+
+/** 화면 나무에서 그 칸이 있는지 보는 일(typeKeys의 typed로 써요). */
+const boxWith = (ok) => async () => (await phone.nodes()).some((n) => n.cls.endsWith('EditText') && ok(n));
+
 /** 칸을 눌러 키보드로 쳐요. 한글은 자판 대신 웹뷰에 바로 넣어요(adb는 한글을 못 쳐요). */
 async function typeWeb(sel, name, text, { korean = false, keep = false } = {}) {
   await openKeyboard(into(sel, name), name);
   await overKeyboard(sel, name);
-  if (korean) await web.page.insert(text);
-  else await phone.type(text);
-  await until(`${name}에 '${text}'`, async () => (await valueOf(sel)) === text, 15_000);
+  const typed = async () => (await valueOf(sel)) === text;
+  if (korean) {
+    await web.page.insert(text);
+    await until(`${name}에 '${text}'`, typed, 15_000);
+  } else await typeKeys(text, name, typed);
   if (!keep) await phone.hideKeyboard();
 }
 
@@ -436,8 +460,7 @@ async function byHand(number, shots = false) {
   await phone.tap(await phone.node('[직접 넣기]', saying('직접 넣기')));
   const isBox = (n) => n.cls.endsWith('EditText');
   await phone.tap(await phone.node('번호 칸', isBox));
-  await phone.type(number);
-  await phone.node(`번호 칸에 ${number}`, (n) => isBox(n) && n.text === number);
+  await typeKeys(number, '번호 칸', boxWith((n) => n.text === number));
   if (shots) await phone.shot('직접 넣기 창');
   const save = await phone.node('[저장]', saying('저장'));
   const { ime } = await phone.insets();
@@ -622,14 +645,12 @@ async function releaseStage() {
   }
   if (!await step('가2 이름 · 비밀번호를 치고 로그인하면 첫 화면이 보여요', async () => {
     await openKeyboard(async () => phone.tap(await phone.node('이름 칸', isBox)), '이름 칸');
-    await phone.type(TESTER.name);
-    await phone.node('이름 칸에 친 이름', (n) => isBox(n) && n.text === TESTER.name, 15_000);
+    await typeKeys(TESTER.name, '이름 칸', boxWith((n) => n.text === TESTER.name));
     await phone.hideKeyboard();
     await phone.tap(await phone.node('비밀번호 칸', (n) => isBox(n) && n.password));
     await until('키보드가 다시 올라옴', () => phone.keyboard(), 40_000); // 커서가 옮겨 간 뒤에 쳐요
-    await phone.type(TESTER.pin);
     // 비밀번호 칸의 글은 점으로만 보여요. 아예 안 보여 주는 판도 있어서 못 봐도 넘어가요(로그인이 되는지로 알 수 있어요)
-    await phone.node('비밀번호 칸에 네 글자', (n) => isBox(n) && n.password && [...n.text].length === TESTER.pin.length, 6_000).catch((e) => say(`  ${e.message}`));
+    await typeKeys(TESTER.pin, '비밀번호 칸', boxWith((n) => n.password && [...n.text].length === TESTER.pin.length), 6_000).catch((e) => say(`  ${e.message}`));
     await phone.hideKeyboard();
     await phone.tap(await phone.node('[로그인]', saying('로그인')));
     await homeUp();
