@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { prepareZXingModule, readBarcodes, purgeZXingModule, ZXING_WASM_SHA256 } from '../zxing-reader.js';
+import { prepareZXingModule, purgeZXingModule, ZXING_WASM_SHA256 } from '../zxing-reader.js';
 import * as M from '../barcode-math.js';
 import * as D from './draw-barcode.mjs';
 
@@ -13,10 +13,7 @@ const bytes = fs.readFileSync(WASM);
 const start = () => prepareZXingModule({ overrides: { wasmBinary: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) }, fireImmediately: true });
 
 /** Worker가 하는 것과 같은 길로 사진 한 장을 읽어요: { codes, unsure }. */
-const readAll = async img => {
-  await start();
-  return M.readLuma(img, async part => (await readBarcodes(M.engineImage(part), M.ENGINE)).map(M.fromEngine));
-};
+const readAll = async img => M.readLuma(img, M.engineOf(await start()));
 const readImage = async img => (await readAll(img)).codes;
 const values = list => list.map(c => c.raw).sort();
 
@@ -71,8 +68,8 @@ test('엔진은 아무 말 없이 불러도 옆 파일만 받아요(바깥으로
   };
   try {
     const img = photo(phoneLabel(), { w: 1300, h: 800 }).img;
-    const got = await readBarcodes(M.engineImage(img), M.ENGINE);
-    assert.ok(got.some(c => c.text === SERIAL));
+    const got = M.engineOf(await prepareZXingModule({ fireImmediately: true }))(img, 'bars');
+    assert.ok(got.some(c => c.raw === SERIAL));
   } finally {
     globalThis.fetch = before;
     purgeZXingModule();
@@ -127,6 +124,17 @@ test('네모 바코드의 방향도 그린 그대로이고, 거울처럼 뒤집�
     const mirrored = await readImage({ ...img, px: img.px.map((_, i) => img.px[i - (i % img.w) * 2 + img.w - 1]) });
     const [line, square] = ['CODE_128', 'DATA_MATRIX'].map(f => mirrored.find(c => c.format === f).axis).map(([x0, y0, x1, y1]) => Math.atan2(y1 - y0, x1 - x0));
     assert.ok(Math.abs(Math.cos(line - square)) < 0.07, `${deg}도를 뒤집은 것`);
+  }
+});
+
+test('막대와 네모를 따로 시켜도 네모 바코드가 안 빠져요: 큰 사진의 작은 네모 · 작은 사진의 더 작은 네모 · 검은 바탕의 흰 네모', async () => {
+  // 셋은 저마다 다른 그림에서만 읽혀요(통째로 · 2배로 · 반으로 줄여 색을 뒤집어서). 하나라도 네모를 안 시키면 빠져요.
+  const square = D.label(40, 40).matrix(MATRIX, D.dataMatrix(MATRIX), 12, 12);
+  const read = async (note, img) => assert.deepEqual(values(await readImage(img)), [MATRIX], note);
+  for (const deg of [0, 25, -70]) {
+    await read(`큰 사진 ${deg}도`, D.blur(photo(square, { unit: 2.5, deg }).img, 0.7));
+    await read(`작은 사진 ${deg}도`, photo(square, { unit: 1.4, w: 700, h: 520, deg }).img);
+    await read(`검은 바탕 ${deg}도`, photo(square, { unit: 5, deg, ink: 235, ground: 30 }).img);
   }
 });
 

@@ -4,13 +4,14 @@
 // 받는 것: { id, file }
 // 보내는 것: 처음에 { ready }(엔진을 못 받았으면 false), 사진마다 { id, codes, unsure }(unsure는 또렷하지 않아 뺀 막대 바코드의 수) ·
 //           { id, why }(못 여는 파일이거나 바코드가 너무 많음) · { id, broken: true }(읽다가 엔진이 망가졌어요. 새 Worker로 바꿔야 해요)
-import { prepareZXingModule, readBarcodes } from './zxing-reader.js';
-import { answerOf, ENGINE, engineImage, fromEngine, lumaInto, readLuma, toPhoto, whyNotOpen, workSize } from './barcode-math.js';
+import { prepareZXingModule } from './zxing-reader.js';
+import { answerOf, engineOf, lumaInto, readLuma, toPhoto, whyNotOpen, workSize } from './barcode-math.js';
 
 /** 한 번에 옮겨 그리는 줄 수. 큰 사진을 통째로 옮기면 메모리가 몇 배로 들어요. */
 const STRIP = 1024;
 
-const decode = async part => (await readBarcodes(engineImage(part), ENGINE)).map(fromEngine);
+/** 바코드 읽는 엔진. 못 받았으면 null이에요. */
+let decode = null;
 
 /** 푼 사진을 밝기 그림으로. 투명한 곳은 흰 종이로 봐요. */
 function lumaOf(bitmap) {
@@ -47,4 +48,5 @@ self.onmessage = async ({ data: { id, file } }) => {
   self.postMessage({ id, ...(await read(file).catch(() => ({ broken: true }))) });
 };
 
-self.postMessage({ ready: await prepareZXingModule({ fireImmediately: true }).then(() => true, () => false) });
+decode = await prepareZXingModule({ fireImmediately: true }).then(engineOf, () => null);
+self.postMessage({ ready: decode !== null });

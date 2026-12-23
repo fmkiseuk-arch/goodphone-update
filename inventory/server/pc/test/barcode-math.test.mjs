@@ -51,14 +51,51 @@ test('밝기는 엔진과 같은 무게로 셈해요', () => {
   assert.deepEqual([...out], [0, 255, 0, 76, 150, 0]);
 });
 
-test('밝기 그림을 엔진이 받는 그림으로 바꿨다가 다시 밝기로 바꾸면 그대로예요', () => {
+/** 엔진 흉내: 준 밝기와 시킨 것을 적고, 빌려 간 자리를 돌려줬는지 봐요. */
+function fakeEngine(answer) {
+  const engine = { HEAPU8: new Uint8Array(4096), asked: [], left: new Set(), room: 4096 };
+  engine._malloc = size => {
+    if (size > engine.room) return 0;
+    engine.left.add(64);
+    return 64;
+  };
+  engine._free = at => engine.left.delete(at);
+  engine.readBarcodesFromPixmap = (at, w, h, ask) => {
+    engine.asked.push({ px: engine.HEAPU8.slice(at, at + w * h), w, h, ask });
+    const list = answer();
+    engine.left.add('답');
+    return { size: () => list.length, get: i => list[i], delete: () => engine.left.delete('답') };
+  };
+  return engine;
+}
+
+test('엔진에는 밝기 그림을 그대로 주고, 빌려 쓴 메모리는 읽다가 망가져도 꼭 돌려줘요', () => {
+  const corner = (x, y) => ({ x, y });
+  const position = { topLeft: corner(1, 2), topRight: corner(9, 2), bottomRight: corner(9, 6), bottomLeft: corner(1, 6) };
   const img = { w: 16, h: 16, px: Uint8Array.from({ length: 256 }, (_, i) => i) };
-  const to = M.engineImage(img);
-  assert.deepEqual([to.width, to.height, to.data.length], [16, 16, 1024]);
-  assert.equal(to.data[3], 255);
-  const again = new Uint8Array(256);
-  M.lumaInto(to.data, again, 0);
-  assert.deepEqual(again, img.px);
+  const engine = fakeEngine(() => [{ text: 'SGPTEST0001', format: 'Code128', position }]);
+  assert.deepEqual(M.engineOf(engine)(img, 'bars'), [{ raw: 'SGPTEST0001', format: 'Code128', quad: [[1, 2], [9, 2], [9, 6], [1, 6]] }]);
+  assert.deepEqual([engine.asked[0].px, engine.asked[0].w, engine.asked[0].h, engine.asked[0].ask], [img.px, 16, 16, M.ENGINE.bars]);
+  assert.equal(engine.left.size, 0);
+  const broken = fakeEngine(() => {
+    throw new Error('엔진이 망가졌어요');
+  });
+  assert.throws(() => M.engineOf(broken)(img, 'squares'), /망가졌어요/);
+  assert.equal(broken.left.size, 0);
+  // 메모리가 모자라면 엉뚱한 자리에 쓰지 않고 그만둬요(그러면 Worker를 새로 띄워요).
+  const full = fakeEngine(() => []);
+  full.room = 10;
+  assert.throws(() => M.engineOf(full)(img, 'bars'), /메모리/);
+  assert.equal(full.asked.length, 0);
+});
+
+test('막대와 네모를 따로 시켜요: 둘을 더하면 폰 상자의 여섯 가지이고, 색을 뒤집어 보는 것은 네모만이에요', () => {
+  const kinds = name => M.ENGINE[name].formats.split(',').sort();
+  assert.deepEqual([kinds('bars'), kinds('level')], [['Code128', 'Code39Std', 'EAN13', 'UPCA'], ['Code128', 'Code39Std', 'EAN13', 'UPCA']]);
+  assert.deepEqual([kinds('squares'), kinds('inverted')], [['DataMatrix', 'QRCodeModel2'], ['DataMatrix', 'QRCodeModel2']]);
+  assert.deepEqual(Object.values(M.ENGINE).map(e => e.tryInvert), [false, false, false, true]);
+  // 한 줄만 읽혀도 값을 받고(맞는지는 우리가 봐요), 인쇄된 글자 그대로 받아요.
+  for (const e of Object.values(M.ENGINE)) assert.deepEqual([e.minLineCount, e.textMode, e.returnErrors, e.tryDownscale], [1, 0, false, false]);
 });
 
 test('보는 차례: 통째로, 짧은 변이 1,200보다 작으면 2배로, 긴 변이 3,000보다 크면 조각으로', () => {
@@ -144,6 +181,38 @@ test('떠내기: 그대로 떠내면 같은 픽셀이고, 돌리고 키워도 �
       near(y, 60, 0.7, `${deg}도 ${scale}배 세로`);
     }
   }
+});
+
+test('떠내기: 막대만 읽을 자리는 세로만 3분의 1로 줄여도 되돌린 자리가 맞고, 줄이는 세 줄은 평균을 내요', () => {
+  const dot = { w: 240, h: 200, px: new Uint8Array(240 * 200).fill(230) };
+  for (let y = 74; y < 86; y += 1) for (let x = 144; x < 156; x += 1) dot.px[y * 240 + x] = 0;
+  for (const deg of [0, 7, -31, 90, 180]) {
+    for (const scale of [1, 2, 3]) {
+      const { img: seen, back } = M.lift(dot, { cx: 120, cy: 100, w: 190, h: 159, deg, scale, tall: 1 / 3, rows: 3 });
+      assert.deepEqual([seen.w, seen.h], [190 * scale, 53]);
+      let [sx, sy, n] = [0, 0, 0];
+      // 줄어든 줄은 검은 곳과 흰 곳이 섞이기도 해서, 어두운 만큼 무게를 둔 가운데를 봐요.
+      seen.px.forEach((v, i) => {
+        [sx, sy, n] = [sx + (230 - v) * ((i % seen.w) + 0.5), sy + (230 - v) * (Math.floor(i / seen.w) + 0.5), n + 230 - v];
+      });
+      const [x, y] = back(sx / n, sy / n);
+      near(x, 150, 0.6, `${deg}도 ${scale}배 가로`);
+      near(y, 80, 0.6, `${deg}도 ${scale}배 세로`);
+    }
+  }
+  // 줄마다 밝기가 30 · 90 · 150인 사진은 어디서나 90이 돼요. 한 줄만 골라 보면 잡티가 그대로 남아요.
+  const rows = { w: 30, h: 30, px: Uint8Array.from({ length: 900 }, (_, i) => 30 + 60 * (Math.floor(i / 30) % 3)) };
+  assert.ok(M.lift(rows, { cx: 15, cy: 15, w: 30, h: 30, deg: 0, scale: 2, tall: 1 / 3, rows: 3 }).img.px.every(v => v === 90));
+});
+
+test('반으로 줄이기: 네 픽셀의 평균이에요. 홀수로 남는 끝 줄은 버리고, 한 픽셀짜리도 돼요', () => {
+  const halved = (w, ...px) => {
+    const out = M.halfOf({ w, h: px.length / w, px: Uint8Array.from(px) });
+    return [out.w, out.h, ...out.px];
+  };
+  assert.deepEqual(halved(4, 0, 10, 100, 100, 20, 30, 100, 101), [2, 1, 15, 100]);
+  assert.deepEqual(halved(5, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14), [2, 1, 3, 5]);
+  assert.deepEqual(halved(1, 9), [1, 1, 9]);
 });
 
 test('떠내기: 사진 밖은 가장자리 밝기로 채워요', () => {
@@ -336,6 +405,63 @@ test('세워 볼 자리: 비스듬한 줄무늬 천 위에서 찍어도 그 위�
   }
 });
 
+/** 두 방향의 차이(도). 거꾸로 선 것은 같은 것으로 봐요. */
+const apart = (p, q) => Math.abs(((((p - q) % 180) + 270) % 180) - 90);
+/** 바코드의 네 귀퉁이 → 가운데와 읽는 방향(도). */
+const lineOf = ([a, b, c, d]) => ({ x: (a[0] + b[0] + c[0] + d[0]) / 4, y: (a[1] + b[1] + c[1] + d[1]) / 4, deg: leanOf([a[0] + d[0], a[1] + d[1], b[0] + c[0], b[1] + c[1]]) });
+/** 그 점을 덮는 막대 줄들. */
+const barsOver = (found, { x, y }) => found.filter(f => {
+  const [c, s] = [Math.cos((f.deg * Math.PI) / 180), Math.sin((f.deg * Math.PI) / 180)];
+  return Math.abs((x - f.cx) * c + (y - f.cy) * s) < f.w / 2 && Math.abs((y - f.cy) * c - (x - f.cx) * s) < f.h / 2;
+});
+
+test('막대 줄 찾기: 비스듬히 찍혀 한 라벨 안에서도 바코드마다 기울기가 다르면, 저마다 제 자리와 제 기울기로 찾아요', () => {
+  const one = D.label(330, 150);
+  ['SQW3RT5YU8P', '490154203237518', 'SGPTEST0001'].forEach((v, i) => one.bars(v, D.code128(v), 16, 20 + i * 42, 11));
+  one.bars('8806097679431', D.ean13('8806097679431'), 215, 60, 32);
+  for (const [deg, tilt] of [[0, 0], [8, 0], [-14, 30], [3, 45], [95, 40]]) {
+    const img = D.paper(1500, 1500);
+    const lines = D.paste(img, one, { cx: 750, cy: 750, unit: 2.7, deg, tilt, far: 700, n: 3 }).map(m => ({ ...m, ...lineOf(m.quad) }));
+    const found = M.barsIn(M.evenLight(img));
+    for (const line of lines) {
+      const mine = barsOver(found, line);
+      assert.equal(mine.length, 1, `${deg}도 ${tilt}도`);
+      // 높은 상품 바코드는 조금 비스듬히 지나가도 읽혀요. 길고 얇은 번호 바코드는 바로 서야 해요.
+      assert.ok(apart(mine[0].deg, line.deg) < (line.raw.length === 13 ? 2.5 : 1), `${deg}도 ${tilt}도: ${mine[0].deg} ≈ ${line.deg}`);
+      const [a, b, c, d] = line.quad;
+      const long = Math.hypot(b[0] + c[0] - a[0] - d[0], b[1] + c[1] - a[1] - d[1]) / 2;
+      near(mine[0].w, long, 40, `${deg}도 ${tilt}도 길이`);
+      assert.ok(mine[0].clear > 0.8, `${mine[0].clear}`);
+    }
+    // 원근이 있으면 정말로 바코드마다 기울기가 달라요.
+    if (tilt) assert.ok(Math.max(...lines.map(l => apart(l.deg, lines[0].deg))) > 2);
+  }
+});
+
+test('막대 줄 찾기: 줄 사이가 좁아 바코드 셋이 한 덩어리로 이어져도, 막대와 직각인 쪽이 아니라 줄이 놓인 쪽을 따라 봐요', () => {
+  // 비스듬히 찍으면 막대는 곧게 서 있는데 줄은 8 ~ 10도 기울어요. 막대만 보고 세우면 한 줄도 끝까지 못 지나가요.
+  const one = D.label(330, 300);
+  ['SQW3RT5YU8P', 'SGPTEST0001', 'SGPTEST0002'].forEach((v, i) => one.bars(v, D.code128(v), 80, 12 + i * 15, 11));
+  const img = D.paper(1300, 1200);
+  const lines = D.paste(img, one, { cx: 650, cy: 600, unit: 2.7, tilt: 45, far: 700, n: 3 }).map(m => lineOf(m.quad));
+  assert.ok(lines.every(l => Math.abs(l.deg) > 7), `${lines.map(l => l.deg)}`);
+  const found = M.barsIn(M.evenLight(img));
+  for (const line of lines) assert.ok(barsOver(found, line).some(b => apart(b.deg, line.deg) < 1.5), `${line.deg} ≈ ${barsOver(found, line).map(b => b.deg)}`);
+});
+
+test('막대 줄 찾기: 위아래로 쌓은 두 상자의 같은 바코드는 두 줄이고, 빈 종이 · 잡티 · 아주 작은 그림에는 없어요', () => {
+  const img = D.paper(900, 700);
+  const one = D.label(115, 50).bars('8806097679431', D.ean13('8806097679431'), 10, 10, 30);
+  D.paste(img, one, { cx: 450, cy: 200, unit: 2.7, n: 3 });
+  D.paste(img, one, { cx: 450, cy: 420, unit: 2.7, n: 3 });
+  const found = M.barsIn(M.evenLight(img));
+  assert.equal(found.length, 2);
+  [200, 420].forEach((y, i) => near(found[i].cy, y, 6));
+  assert.deepEqual(M.barsIn(D.paper(800, 600)), []);
+  assert.deepEqual(M.barsIn(M.evenLight(D.noise(D.paper(800, 600), 40))), []);
+  assert.deepEqual(M.barsIn(D.paper(5, 5)), []);
+});
+
 test('엔진 이름을 core 이름으로 바꿔요', () => {
   const to = (name, text = 'ABC') => M.coreCode(text, name)?.format ?? null;
   assert.equal(to('Code128'), 'CODE_128');
@@ -421,6 +547,21 @@ test('기운 바코드의 방향은 세워서 읽은 것을 따라요(세우지 
     assert.equal(got.length, 1);
     near(leanOf(got[0].axis), 12, 0.5, '기울기');
   }
+});
+
+test('같은 바코드가 여러 번 읽히면 자리는 가장 넓은 것, 방향은 세워서 읽은 것(level)을 따라요', () => {
+  const wide = { ...read('8806097679431', 'EAN_13', quad(400, 495, 300, 112, 4)), level: 0 };
+  const up = { ...read('8806097679431', 'EAN_13', quad(407.5, 512.5, 285, 75, 12)), level: 3 };
+  for (const order of [[wide, up], [up, wide]]) {
+    const got = settled(order, 1100, 1100);
+    assert.equal(got.length, 1);
+    near(leanOf(got[0].axis), 12, 0.5, '기울기');
+    assert.deepEqual(got[0].bbox, settled([wide], 1100, 1100)[0].bbox);
+  }
+  // 쌓은 두 상자의 같은 상품 바코드를 덮는 자리로 읽힌 것이 있어도 둘은 둘이에요.
+  const both = { ...read('8806097679431', 'EAN_13', quad(400, 300, 285, 400)), level: 0 };
+  const two = [300, 625].map(y => ({ ...read('8806097679431', 'EAN_13', quad(400, y, 285, 75)), level: 3 }));
+  assert.deepEqual(settled([both, ...two], 1100, 1100).map(c => c.bbox), [[400, 300, 685, 375], [400, 625, 685, 700]]);
 });
 
 test('한 바코드의 위쪽과 아래쪽만 따로 읽힌 것도 하나예요(상품 바코드 수가 폰 수와 달라지지 않게)', () => {
@@ -708,6 +849,79 @@ test('한 줄로만 읽혀도 네모의 폭과 높이는 0이 아니에요(사�
   assert.deepEqual(at(quad(20, 200, 160, 0)), [20, 199, 180, 200]);
   assert.deepEqual(at(quad(50, 20, 160, 0, 90)), [129, 0, 130, 100]);
   assert.deepEqual(M.toPhoto(one(quad(20, 50, 160, 0)), { w: 300, h: 200 }, { w: 450, h: 300 })[0].bbox, [30, 74, 270, 75]);
+});
+
+/** 엔진 흉내를 넣고 사진 한 장을 읽어요. 통째로 처음 볼 때 first를 답하고 그 뒤로는 못 읽어요. asked는 엔진에 시킨 것들이에요. */
+const readWith = async (img, first) => {
+  const asked = [];
+  const got = await M.readLuma(img, ({ w, h }, what) => {
+    asked.push({ what, w, h });
+    return asked.length === 1 ? first.map(({ raw, quad: q }) => ({ raw, format: raw.length === 13 ? 'EAN13' : 'Code128', quad: q })) : [];
+  });
+  return { ...got, asked, times: what => asked.filter(a => a.what === what).length };
+};
+
+test('엔진이 위아래로 쌓은 두 상자의 같은 상품 바코드를 하나로 이어서 줘도 둘로 남겨요. 높은 바코드 하나는 그대로 하나예요', async () => {
+  const upc = '8806097679431';
+  const one = D.label(115, 50).bars(upc, D.ean13(upc), 10, 10, 30);
+  const img = D.paper(900, 700);
+  const [top, low] = [200, 420].map(cy => D.paste(img, one, { cx: 450, cy, unit: 2.7, n: 3 })[0]);
+  const joined = { raw: upc, quad: [top.quad[0], top.quad[1], low.quad[2], low.quad[3]] };
+  const { codes } = await readWith(img, [joined]);
+  assert.equal(codes.length, 2);
+  near(codes[0].bbox[1], top.box[1], 2);
+  near(codes[1].bbox[3], low.box[3], 2);
+  const tall = D.paper(900, 700);
+  const marks = D.paste(tall, D.label(115, 90).bars(upc, D.ean13(upc), 10, 10, 70), { cx: 450, cy: 350, unit: 2.7, n: 3 });
+  assert.equal((await readWith(tall, marks)).codes.length, 1);
+});
+
+test('다 읽힌 라벨은 다시 세워 보지 않고, 번호나 상품 바코드 하나라도 못 읽은 라벨만 더 봐요', async () => {
+  const img = D.paper(1500, 1300);
+  const marks = labelOn(img, 750, 650, 9);
+  const all = await readWith(img, marks);
+  assert.equal(all.codes.length, 4);
+  // 다 읽혔으면 막대 줄(네 개, 반으로 줄인 그림들에서도)만 한 번씩 봐요.
+  assert.ok(all.times('level') <= 12, `${all.times('level')}번`);
+  for (const missing of marks) {
+    const some = await readWith(img, marks.filter(m => m !== missing));
+    assert.equal(some.codes.length, 3);
+    assert.ok(some.times('level') > all.times('level'), `${missing.raw}을 못 읽었을 때 ${some.times('level')}번`);
+  }
+});
+
+test('덜 읽힌 라벨이 있으면 네모를 또렷하게 해서 한 번 더 찾고, 상품 바코드만 읽혔으면 그 둘레에서도 찾아요', async () => {
+  const img = D.paper(1500, 1300);
+  const marks = labelOn(img, 750, 650, 0);
+  const squares = async first => (await readWith(img, first)).asked.filter(a => a.what === 'squares').map(a => a.w === 1500);
+  assert.deepEqual(await squares(marks), [true], '다 읽힌 사진은 통째로 한 번뿐이에요');
+  assert.deepEqual(await squares([]), [true, true]);
+  assert.deepEqual(await squares(marks.filter(m => m.raw.length === 13)), [true, true, false]);
+});
+
+test('덜 읽힌 라벨을 세워 보는 자리: 막대 줄이 가리키는 쪽을 가로로 보고, 막대 줄이 없으면 안 보고, 작은 라벨부터 여러 크기로 봐요', () => {
+  const strip = (cx, cy, deg) => ({ cx, cy, w: 400, h: 30, deg });
+  // 종이의 가로줄 때문에 90도 돌아간 것으로 재진 라벨(300 × 900). 막대만 보는 엔진은 누운 막대를 못 읽어요.
+  const turned = { cx: 500, cy: 400, w: 300, h: 900, deg: 92, scale: 1 };
+  for (const look of M.labelViews([turned], [strip(480, 390, 1), strip(520, 420, 3)], 1)) {
+    assert.deepEqual([look.w, look.h], [900, 300]);
+    near(look.deg, 2, 2.01);
+  }
+  assert.ok(M.labelViews([turned], [strip(480, 390, 88)], 1).every(look => look.w === 300 && Math.abs(look.deg - 92) < 2.01));
+  assert.deepEqual(M.labelViews([turned], [strip(1500, 390, 1)], 1), []);
+  // 반으로 줄인 그림의 자리면 줄의 자리도 반으로 봐요.
+  assert.equal(M.labelViews([turned], [strip(1000, 800, 1)], 2)[0].w, 900);
+  // 시간에 끝이 있게, 큰 자리(여기서는 600만 픽셀)는 한 번만 봐요.
+  const [large, small] = [{ cx: 1500, cy: 1000, w: 3000, h: 2000, deg: 0 }, { cx: 1500, cy: 1000, w: 700, h: 500, deg: 0 }];
+  const looks = M.labelViews([large, small], [strip(1500, 1000, 0)], 1);
+  assert.ok(looks.filter(look => look.w === 700).length > 5);
+  assert.equal(looks.filter(look => look.w === 3000).length, 1);
+});
+
+test('네모는 그림마다 보지 않아요: 통째로 한 번, 작은 사진은 2배로 한 번 더, 검은 바탕의 흰 네모는 반으로 줄여서', async () => {
+  const squares = async (w, h) => (await readWith(D.paper(w, h), [])).asked.filter(a => a.what === 'squares' || a.what === 'inverted').map(a => [a.what, a.w, a.h]);
+  assert.deepEqual(await squares(1600, 1300), [['squares', 1600, 1300], ['inverted', 800, 650]]);
+  assert.deepEqual(await squares(700, 500), [['squares', 700, 500], ['squares', 1400, 1000], ['inverted', 350, 250]]);
 });
 
 test('못 여는 파일은 쉬운 말로 까닭을 알려요', () => {
