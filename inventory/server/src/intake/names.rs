@@ -476,6 +476,8 @@ enum Class {
 struct Piece {
     class: Class,
     text: String,
+    /// 앞 조각과 `_` · `-` 말고 다른 것(빈칸 · `/` …)으로 떨어져 있는지. 폰클 이름은 용량을 `_`로 붙여 적어요.
+    gap: bool,
 }
 
 fn class_of(c: char) -> Option<Class> {
@@ -548,14 +550,17 @@ fn unfold(text: String) -> String {
 fn pieces_of(text: &str) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut last = None;
+    let mut gap = false;
     for c in unfold(tidy(text)).chars().flat_map(char::to_uppercase) {
         let class = class_of(c);
+        gap |= class.is_none() && !matches!(c, '_' | '-');
         if let Some(class) = class {
             match out.last_mut() {
                 Some(p) if last == Some(class) && class != Class::Plus => p.text.push(c),
                 _ => out.push(Piece {
                     class,
                     text: c.to_string(),
+                    gap: std::mem::take(&mut gap),
                 }),
             }
         }
@@ -2348,6 +2353,13 @@ impl Table {
             .as_ref()
             .and_then(|at| self.by_code.get(&at.code))
             .map_or(&[], Vec::as_slice);
+        // 만든 곳의 코드만 적은 글(`SM-S942N 256`)은 폰클 이름을 적은 것이 아니에요. 용량을 붙여 적은 것(`SM-S942N_256G`)이 폰클 이름이에요
+        let whole_name = |at: &CodeAt| {
+            let next = said.pieces.get(at.to).filter(|p| !p.gap);
+            at.cap.is_some() || next.is_some_and(|p| capacity_text(&p.text).is_some())
+        };
+        let nameless = code.as_ref().is_some_and(|at| !whole_name(at))
+            && coded.iter().all(|i| self.rows[*i].four.is_some());
 
         // 갈래가 떨어져 있으면 저절로 고르지 않아요
         let clipped = said.clipped();
@@ -2400,6 +2412,7 @@ impl Table {
             .collect();
         let mut out = Reading {
             coded: coded.to_vec(),
+            nameless,
             ..Reading::default()
         };
         for (i, fit) in &fits {
@@ -2423,7 +2436,7 @@ impl Table {
         // 표가 A175를 `갤럭시 A17`이라고 불러도, 5G인 A176이 표에 같이 있으면 `A17`은 어느 폰인지 몰라요
         let guessed = |fit: &Fit| fit.guess && fit.rank > FULL;
         let either = coded.is_empty() && fits.iter().any(|(_, fit)| guessed(fit));
-        let twins = if coded.is_empty() && clipped.is_none() && !either {
+        let twins = if (coded.is_empty() || nameless) && clipped.is_none() && !either {
             self.twins(&sure, &fits)
         } else {
             Vec::new()
@@ -2576,7 +2589,7 @@ impl Table {
         if reading.twins.iter().any(|twin| twin.row == at) {
             return reading.twins.iter().map(|twin| twin.row).collect();
         }
-        if !reading.coded.is_empty() || reading.sure == [at] {
+        if !reading.coded.is_empty() && !reading.nameless || reading.sure == [at] {
             return Vec::new();
         }
         let words: Vec<String> = said.words.iter().map(plain).collect();
@@ -2638,6 +2651,10 @@ impl Table {
             return !reading.exact.contains(&model_id);
         }
         let row = self.row_of(model_id);
+        // 같은 폰의 다른 폰클 이름은 다른 모델을 말한 것이 아니에요
+        if reading.twins.iter().any(|twin| Some(twin.row) == row) {
+            return false;
+        }
         let elsewhere = |rows: &[usize]| !rows.is_empty() && row.is_none_or(|i| !rows.contains(&i));
         elsewhere(&reading.sure) || elsewhere(&reading.coded) || elsewhere(&reading.named)
     }
@@ -2672,6 +2689,8 @@ struct Reading {
     sure: Vec<usize>,
     /// 글에 적힌 코드의 줄.
     coded: Vec<usize>,
+    /// 그 코드가 만든 곳의 코드뿐이라 폰클 이름은 말하지 않는지.
+    nameless: bool,
     /// 글이 이름과 용량을 그대로 말하는 줄(펫네임이 없어 저절로는 못 고르는 줄도)과, 그 가운데 색까지 맞는 모델.
     named: Vec<usize>,
     exact: Vec<i64>,

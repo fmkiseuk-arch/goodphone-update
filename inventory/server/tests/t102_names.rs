@@ -2563,10 +2563,10 @@ fn a_name_with_only_a_tail_more_follows_the_supplier() {
         two.sort();
         assert_eq!(two, [old, new], "{unknown}");
     }
-    // 꼬리나 코드를 적은 글은 그대로예요
+    // 꼬리나 폰클 코드를 적은 글은 그대로예요
     assert_eq!(s26(1, "S26 울트라 NEW 256 블랙"), by(new, "name"));
     assert_eq!(s26(1, "SM-S948N_256G-NEW 블랙"), by(new, "name"));
-    assert_eq!(s26(2, "SM-S948N 256 블랙"), by(old, "name"));
+    assert_eq!(s26(2, "SM-S948N_256G 블랙"), by(old, "name"));
     // 꼬리를 펫네임이 말로도 적었으면(2026), 거래처로 모를 때는 지금처럼 꼬리 없는 이름이에요
     let i17 = |supplier: i64| what(&ask_from(&c, supplier, "apple", "아이폰 17 256 블랙"));
     assert_eq!(i17(1), by(plain, "supplier"));
@@ -2580,6 +2580,56 @@ fn a_name_with_only_a_tail_more_follows_the_supplier() {
     let blue = |supplier: i64| what(&ask_from(&c, supplier, "apple", "아이폰 17 256 블루"));
     assert_eq!(blue(2), (None, None));
     assert_eq!(blue(9), by("UIP17-256 미스트 블루", "name"));
+}
+
+/// 만든 곳의 코드(`SM-S948N` · 소매 코드)는 어느 폰인지까지만 말해요. 용량이나 꼬리를 붙여 적은 것만 폰클 이름을 적은 것이에요.
+#[test]
+fn a_makers_code_tells_the_phone_and_the_supplier_the_name() {
+    let c = twin_table();
+    let (old, new) = ("SM-S948N_256G 블랙", "SM-S948N_256G-NEW 블랙");
+    stocked(&c, 1, old, 2);
+    stocked(&c, 2, new, 2);
+    let ask = |supplier: i64, text: &str| ask_from(&c, supplier, "samsung", text);
+    for text in [
+        "SM-S948N 256 블랙",
+        "S948N 256G 블랙",
+        "SM-S948N 블랙 256GB",
+        "SM-S948N/256G/블랙",
+        "SM-S948NZKEKOO 256GB 블랙",
+        "갤럭시 S26 울트라 SM-S948N 256 블랙",
+    ] {
+        assert_eq!(what(&ask(1, text)), by(old, "supplier"), "{text:?}");
+        assert_eq!(what(&ask(2, text)), by(new, "supplier"), "{text:?}");
+        let f = ask(9, text);
+        assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{text:?}");
+        let mut two = cands(&f)[..2].to_vec();
+        two.sort();
+        assert_eq!(two, [old, new], "{text:?}");
+        assert!(!learns(&c, "samsung", text, old), "{text:?}");
+    }
+    for supplier in [1, 2, 9] {
+        for text in ["SM-S948N_256G 블랙", "S948N_256G 블랙", "SM-S948N256 블랙", "SM-S948N-256G 블랙"] {
+            assert_eq!(what(&ask(supplier, text)), by(old, "name"), "{supplier} {text:?}");
+        }
+        for text in ["SM-S948N_256G-NEW 블랙", "SM-S948N-NEW 256 블랙", "SM-S948N 256 블랙 NEW"] {
+            assert_eq!(what(&ask(supplier, text)), by(new, "name"), "{supplier} {text:?}");
+        }
+        // 이름이 하나뿐인 폰은 지금 그대로예요
+        assert_eq!(what(&ask(supplier, "SM-S942N 256 블랙")), by("SM-S942N_256G 블랙", "name"));
+    }
+    // 그 거래처의 이름에 그 색이 아직 없으면 그 이름의 새 색이에요
+    let new_colour = ask(2, "SM-S948N 256 민트").suggest.unwrap();
+    assert_eq!((new_colour.model_name.as_str(), new_colour.colour.as_str()), ("SM-S948N_256G-NEW", "민트"));
+    // 색을 안 적은 글의 색은 바코드가 말해요
+    bind(&c, GTIN, new);
+    for text in ["SM-S948N 256", "SM-S948N", "S26 울트라 256"] {
+        let ask = |supplier: i64| {
+            let ask = Ask { brand: "samsung", supplier: Some(supplier), ..with_gtin(GTIN, Some(text)) };
+            what(&look(&c, &ask))
+        };
+        assert_eq!([ask(1), ask(2)], [by(old, "supplier"), by(new, "supplier")], "{text:?}");
+        assert_eq!(ask(9), (None, None), "{text:?}");
+    }
 }
 
 /// 꼬리가 기종의 말(`-PRO` · `-LTE`)이면 같은 폰의 다른 이름이 아니에요.
@@ -2977,7 +3027,8 @@ fn a_text_that_cannot_tell_the_name_is_not_learned() {
         ("samsung", "S26U 256 블랙", "SM-S948N_256G 블랙", false),
         ("samsung", "S26U 256 블랙", "SM-S948N_256G-NEW 블랙", false),
         ("samsung", "S26U NEW 256 블랙", "SM-S948N_256G-NEW 블랙", true),
-        ("samsung", "SM-S948N 256 블랙", "SM-S948N_256G 블랙", true),
+        ("samsung", "SM-S948N_256G 블랙", "SM-S948N_256G 블랙", true),
+        ("samsung", "SM-S948N 256 블랙", "SM-S948N_256G 블랙", false),
         ("samsung", "S26U 512 블랙", "SM-S948N_512G 블랙", true),
         ("apple", "아이폰 17 256 블랙", "UIP17-256 블랙", false),
         ("apple", "아이폰 17 2026 256 블랙", "UIP17-256-NP 블랙", true),
