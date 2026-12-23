@@ -959,7 +959,7 @@ test('paste: 카톡 보낸 사람 이름에 (주)가 빠졌어도 그 거래처�
   await withPage(server({ see: byName, lists }), async page => {
     assert.equal(page.$('#intake-supplier').value, '5', '지난번 거래처가 안 보여요');
     await page.paste(TALKS.PC('이가상', `UIP17PR-256 실버 ${APPLE3} KT`));
-    assert.equal(page.status(), '1대를 읽었어요 · 보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 확인해 주세요');
+    assert.equal(page.status(), '1대를 읽었어요 · 보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 확인해 주세요 · 거래처는 지난번 것이에요: (주)가상통신');
     assert.match(page.text('#intake-bad'), /거래처를 못 찾았어요/);
     await page.choose(page.$('#intake-supplier'), '2');
     assert.ok(page.$('#intake-bad').hidden, '거래처를 골랐는데 알림이 남았어요');
@@ -967,11 +967,17 @@ test('paste: 카톡 보낸 사람 이름에 (주)가 빠졌어도 그 거래처�
 });
 
 test('paste: 우리 직원이 다른 거래처를 지나가며 말해도 보낸 사람의 거래처로 넣고, 이 폰들의 것이라는 말이면 노란 글로 물어요', async () => {
-  for (const [said, note] of [['시험도매 도착했어요', ''], ['시험도매 물건이에요', '입고할 폰이 맞나요? 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나 다른 번호일 수 있어요']]) {
+  const net = '이 거래처의 기본은 SKT예요';
+  for (const [said, note] of [['시험도매 도착했어요', net], ['시험도매 물건이에요', `원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요${net}`]]) {
     await withPage(server({ see: byName }), async page => {
       await page.paste(`${TALKS.PC('이가상', said)}\n${TALKS.PC('가상거래처 김과장', `UIP17PR-256 실버 ${APPLE1} KT`)}`);
       assert.deepEqual([page.$('#intake-supplier').value, page.rows().map(r => r.note)], ['1', [note]], said);
       await page.click(page.go());
+      // 노란 글로 묻는 폰은 [입고 완료]를 눌러도 한 번 더 물어요
+      if (note !== net) {
+        assert.equal(page.posts('/intake').length, 0, said);
+        await page.click(page.button('같이 넣기'));
+      }
       assert.deepEqual(page.posts('/intake').map(c => c.body.supplier_id), [1], said);
     });
   }
