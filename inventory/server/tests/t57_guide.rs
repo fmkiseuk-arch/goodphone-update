@@ -2901,8 +2901,12 @@ fn guides_teach_the_office_side_of_paste() {
     m.want("옆 상자의 바코드", line_in(office, "'번호 바코드는 SM-A175인데 같이 온 모델은 달라요 …'"), &["상자를 보고 SM-A175 모델을", "옆 상자의 상품 바코드"]);
     assert!(code_has("pc/naming.rs", "이 상품 바코드는 지금 {name} {colour}{} 기억돼 있어요") && pc_has("[['move', '바코드도 바꾸기'], ['leave', '이 폰만 이름 붙이기']]"));
     m.want("누구의 바코드", line_in(office, "'이 상품 바코드는 지금 ○○로 기억돼 있어요 …'"), &["잘 모르겠으면 **[이 폰만 이름 붙이기]**", "**[바코드도 바꾸기]**"]);
+    assert!(code_has("pc/naming.rs", "이 바코드로 온 {} {} 폰이 벌써 {came}대예요"));
+    m.want("같은 답을 되풀이", line_in(office, "'이 바코드로 온 ○○ 폰이 벌써 2대예요'"), &["잘못 기억된 것일 수", "상자 하나만 따로 찍은 폰도", "**[바코드도 바꾸기]**"]);
     assert!(code_has("pc/naming.rs", "{on} SM-{number}인데 SM-{picked} 모델을 골랐어요. 그래도 붙일까요?"));
     m.want("다른 기종", line_in(office, "SM-S942 모델을 골랐어요. 그래도 붙일까요?'"), &["**[아니요]**", "다시 골라요"]);
+    assert!(code_has("pc/naming.rs", "번호는 아이폰인데 갤럭시 모델을 골랐어요. 그래도 붙일까요?"));
+    m.want("다른 회사", line_in(office, "'번호는 아이폰인데 갤럭시 모델을 골랐어요 …'"), &["**[아니요]**", "똑같아요"]);
     assert!(pc_has("'바로 확인하면 돼요'") && pc_has("`글과 다른 모델이에요 · 붙인 글: ${said}`"));
     // [확인]이 출고가로 채울 입고가는 채울 것으로 안 세요(`cost_left`). 카톡의 금액은 빠졌을 수 있어서 그 값은 보고 눌러요.
     assert!(pc_has("'cost_left', 'sold_unconfirmed'"));

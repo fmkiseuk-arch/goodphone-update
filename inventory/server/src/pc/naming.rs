@@ -1768,16 +1768,17 @@ fn ask_galaxy(conn: &Connection, unit: &Held, model: &ModelHit) -> Result<(), Ap
         gtin: None,
         ..unit.barcodes()
     };
-    let what = match names::other_galaxy(model, &own) {
-        Some((on, [number, picked])) => format!("{on} SM-{number}인데 SM-{picked} 모델을"),
+    let message = match names::other_galaxy(model, &own) {
+        Some((on, [number, picked])) => {
+            format!("{on} SM-{number}인데 SM-{picked} 모델을 골랐어요. 그래도 붙일까요?")
+        }
         None if !names::other_kind(model, &unit.brand) => return Ok(()),
-        None if unit.brand == "apple" => "번호는 아이폰인데 갤럭시 모델을".to_string(),
-        None => "번호는 갤럭시인데 아이폰 모델을".to_string(),
+        None if unit.brand == "apple" => "번호는 아이폰인데 갤럭시 모델을 골랐어요. 그래도 붙일까요?".to_string(),
+        None => "번호는 갤럭시인데 아이폰 모델을 골랐어요. 그래도 붙일까요?".to_string(),
     };
     if models::find_by_keys(conn, &own)?.is_some_and(|m| m.model_id == model.model_id) {
         return Ok(());
     }
-    let message = format!("{what} 골랐어요. 그래도 붙일까요?");
     Err(ApiError::of(Code::CodeDiffers).msg(message))
 }
 
