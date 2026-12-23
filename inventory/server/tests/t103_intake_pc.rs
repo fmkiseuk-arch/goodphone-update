@@ -4032,6 +4032,34 @@ fn a_barcode_moved_to_the_same_phone_by_another_name_is_not_a_correction() {
     }
 }
 
+/// 아무도 모르던 옆 상자의 상품 바코드가 붙어 온 갤럭시예요. 나중에 그 바코드에 다른 기종의 이름이 붙어도, 번호 바코드의 기종대로
+/// 이름이 붙은 폰은 바코드와 다른 모델이 아니에요. 같은 바코드로 온 그 기종의 폰에 다른 이름이 붙어 있으면 알려요.
+#[test]
+fn a_barcode_of_the_next_box_named_later_does_not_fight_the_phone() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    seed::model(&ts, "SM-A175N_128G", "블랙", Some("128G"), None);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let unit = |number: &str, code: &str, name: &str| {
+        with(coded(galaxy(number, name), GTIN3), "code", json!(code))
+    };
+    let first = parcel(
+        &ts,
+        vec![
+            unit("1000001", "SMA175AA", "SM-A175N_128G 블랙"),
+            unit("1000002", "SMS942NB", "SM-S942N_256G 화이트"),
+        ],
+    );
+    ok(&put(&staff, &first));
+    assert_eq!(model_of(&ts, "1000002"), Some(white));
+    let second = parcel(&ts, vec![unit("1000003", "SMS942NB", "")]);
+    ok(&put(&staff, &second));
+    ok(&name_unit(&ts, &office, "1000003", black, false));
+    told_by_barcode(&ts, &office, &first, &["1000002"]);
+}
+
 /// 손댈 입고가는 [확인]이 채우지 못할 것뿐이에요: 거래처가 '출고가로'이고 출고가를 알면 [확인]이 넣어요. 그 수가 [확인] 뒤의
 /// 원가 대기와 같아요.
 #[test]

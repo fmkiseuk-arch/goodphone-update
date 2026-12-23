@@ -4914,15 +4914,20 @@ async function main() {
 
       const costBoxes = ob.locator('table.units input.money');
       const costs = () => costBoxes.evaluateAll(els => els.map(e => e.value).join('/'));
+      /** 표는 '6대에 넣었어요'보다 조금 늦게 다시 그려져서, 그 값이 보일 때까지 기다려요. */
+      const costsAre = async want => {
+        for (let i = 0; i < 60 && (await costs()) !== want; i++) await ob.waitForTimeout(100);
+        return (await costs()) === want;
+      };
       const note = ob.locator('.batch-bar .cost-note');
       const six = '900,000\r\n900,000\r\n910,000\r\n910,000\r\n1,200,000\r\n1,210,000\r\n';
       await costBoxes.first().click();
       await paste(ob, six);
       await note.filter({ hasText: /^6대에 넣었어요되돌리기$/ }).waitFor();
-      check((await costs()) === '900000/900000/910000/910000/1200000/1210000', `차례대로 붙인 입고가가 ${await costs()}예요`);
+      check(await costsAre('900000/900000/910000/910000/1200000/1210000'), `차례대로 붙인 입고가가 ${await costs()}예요`);
       await note.getByRole('button', { name: '되돌리기', exact: true }).click();
       await note.waitFor({ state: 'detached' });
-      check((await costs()) === '/////', `되돌린 입고가가 ${await costs()}예요`);
+      check(await costsAre('/////'), `되돌린 입고가가 ${await costs()}예요`);
       // 커서는 붙였던 칸으로 돌아와요. 그사이 옆 사람이 넣은 입고가(이 화면에는 아직 빈 칸)는 묻고 바꾸고, 되돌리면 그 값이에요.
       await focusOn(ob, `#u${ids['7700101']}-cost`);
       await others('PATCH', `/units/${ids['7700101']}`, { cost: 880000 });
@@ -4931,7 +4936,7 @@ async function main() {
       await note.filter({ hasText: /^6대에 넣었어요되돌리기$/ }).waitFor();
       await note.getByRole('button', { name: '되돌리기', exact: true }).click();
       await note.waitFor({ state: 'detached' });
-      check((await costs()) === '880000/////', `옆 사람이 넣은 입고가로 되돌리지 않았어요(${await costs()})`);
+      check(await costsAre('880000/////'), `옆 사람이 넣은 입고가로 되돌리지 않았어요(${await costs()})`);
       // 넣는 사이에 떠나려 하면 묻고, 떠나면 거기서 멈추고 몇 대까지 넣었는지 말해요.
       let holding;
       const held = new Promise(ok => { holding = ok; });
@@ -4947,12 +4952,12 @@ async function main() {
       await ob.unroute('**/pc/api/units/*');
       await listed.click();
       await costBoxes.first().waitFor();
-      check((await costs()) === '880000/900000////', `떠난 뒤의 입고가가 ${await costs()}예요`);
+      check(await costsAre('880000/900000////'), `떠난 뒤의 입고가가 ${await costs()}예요`);
       // 번호가 같이 있으면 차례가 달라도 번호로 맞춰요. 못 읽는 줄이 있으면 하나도 넣지 않아요.
       await costBoxes.first().click();
       await paste(ob, 'GPTEST0002\t1,210,000\n7700101\t미정\n');
       await ob.locator('dialog', { hasText: '입고가를 하나도 넣지 않았어요' }).getByRole('button', { name: '닫기', exact: true }).click();
-      check((await costs()) === '880000/900000////', `못 읽는 줄이 있는데 입고가를 ${await costs()}로 넣었어요`);
+      check(await costsAre('880000/900000////'), `못 읽는 줄이 있는데 입고가를 ${await costs()}로 넣었어요`);
       await costBoxes.first().click();
       await paste(ob, ['일련번호\t모델\t입고가', 'GPTEST0002\t아이폰\t1,210,000', 'GPTEST0001\t아이폰\t1,200,000', '7700104\tS26\t930,000', '7700103\tS26\t920,000',
         '7700102\tS26\t900,000', '7700101\tS26\t880,000', '7700999\tS26\t1', ''].join('\n'));

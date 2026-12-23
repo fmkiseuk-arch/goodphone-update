@@ -544,17 +544,19 @@ pub(crate) fn key_differs(
     )?;
     let mut out = Vec::new();
     // 한 묶음에는 같은 바코드가 많아요
-    let mut done: HashMap<(Vec<(String, String)>, i64), bool> = HashMap::new();
+    let mut done: HashMap<(Vec<(String, String)>, Option<String>, i64), bool> = HashMap::new();
     for u in units {
         let Some(model_id) = u.model_id else {
             continue;
         };
         let mut keys = u.unit_keys();
         keys.retain(|(kind, _)| kind != TEXT);
-        let same = (keys, model_id);
+        let same = (keys, u.code.clone(), model_id);
         let differs = match done.get(&same) {
             Some(differs) => *differs,
             None => match models::find_by_keys(conn, &u.barcodes())? {
+                // 번호 바코드의 기종과 다른 상품 바코드는 옆 상자의 것이라, 그 모델은 이 폰 이야기가 아니에요
+                Some(hit) if hit.matched_kind == "gtin" && names::of_next_box(&hit, &u.barcodes()) => false,
                 // 바코드는 어느 폰의 어느 색인지만 말해요. 그 거래처의 다른 폰클 이름은 틀린 모델이 아니에요
                 Some(hit) => {
                     hit.model_id != model_id && !finder.only_named_apart(conn, hit.model_id, model_id)?
