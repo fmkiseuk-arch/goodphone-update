@@ -925,6 +925,10 @@ test('splitPlan: 손님 글을 빈 칸에만 나눠 넣고, 그대로 둔 칸과
   const deal = split('김가상 010-1234-5678\n국민은행 123456-78-901234 김가상\n일련번호 1234567\n유심 eSIM');
   assert.deepEqual(putsOf(deal), { 'cust.name': '김가상', 'cust.phone': '01012345678', 'deal.bank': '국민은행', 'deal.account': '123456-78-901234', 'deal.holder': '김가상', 'deal.serial': '1234567', 'deal.usim': 'eSIM' });
   assert.equal(deal.text[0], '이름 · 전화 · 은행 · 계좌 · 예금주 · 일련번호 · 유심을 나눠 넣었어요');
+  // 칸보다 긴 값은 넣지 않고 못 넣은 글로 보여요(넣으면 [접수]를 서버가 안 받아요).
+  const long = split(`법인명: (주)${'가상상사유통'.repeat(8)}\n010-1234-5678`);
+  assert.deepEqual(putsOf(long), { 'cust.phone': '01012345678' });
+  assert.ok(long.text[1].startsWith('이 글은 못 넣었어요: 이름 (주)가상상사유통'), long.text[1]);
 });
 
 test('splitPlan: 화면에 없는 칸의 값은 말없이 버리지 않고, 주민번호가 미성년자면 구분을 바꿔 대리인까지 넣어요', () => {
@@ -1027,6 +1031,10 @@ test('planRows · doubtText: 창에 보일 줄은 번호 · 모델 글 · 글에
   // 모델이 없으면 상품 바코드라도, 그것도 없으면 모른다고 해요. 저절로 채운 통신사는 줄마다 쓰지 않아요.
   const bare = plan('8806097679431\n1234567', emptyDraft({ supplier_id: 4 }));
   assert.deepEqual(planRows(bare).map((r) => r.text), ['상품 바코드 8806097679431']);
+  // 글에 불량이라고 적힌 폰만 불량이에요.
+  const broken = plan('SM-S942N_256G 블랙\n1234567 (불량)\n7654321', emptyDraft({ supplier_id: 4 }));
+  assert.deepEqual(broken.phones.map((dp) => dp.defect), [true, false]);
+  assert.deepEqual(planRows(broken).map((r) => r.text), ['SM-S942N_256G 블랙 · 불량', 'SM-S942N_256G 블랙']);
   assert.deepEqual(planRows(plan('1234567')).map((r) => [r.text, r.warn]), [['모델 모름', '']]);
   assert.deepEqual([doubtText({ pasted: { doubts: ['money', 'ask'] } }), doubtText({ pasted: null }), doubtText({}), doubtText({ pasted: { doubts: ['처음 보는 것'] } })],
     ['금액일 수도 있어요. 번호가 맞나요? · 입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요', '', '', '']);

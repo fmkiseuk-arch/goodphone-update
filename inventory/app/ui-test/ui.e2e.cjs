@@ -2511,6 +2511,28 @@ async function main() {
       await clean(step);
     }
 
+    step = '5h3b. 1/3에서 사람이 고른 통신사는 방금 붙인 폰을 되돌려도 그대로예요(PA-2)';
+    {
+      // undo_keeps_carrier_picked_by_hand
+      await open('intake');
+      await visible('inv-home');
+      await page.evaluate(() => { window.__fakeState.clip = '1234567'; });
+      await button('입고').click();
+      await visible('inv-intake1');
+      await page.locator('#btn-paste1').click();
+      await visible('paste-sheet');
+      await page.locator('#btn-paste-ok').click();
+      await button('방금 붙인 1대 되돌리기').waitFor();
+      await page.locator('#in-carrier').selectOption('자급제');
+      await button('방금 붙인 1대 되돌리기').click();
+      await page.waitForFunction(() => document.querySelector('#intake1-msg').textContent === '방금 붙인 1대를 뺐어요');
+      const kept = async () => `${await page.locator('#in-carrier').inputValue()}/${await page.evaluate(() => { const d = window.__fakeState.draft; return `${d.carrier}/${d.carrier_by}/${d.phones.length}`; })}`;
+      check((await kept()) === '자급제/자급제/hand/0', `되돌리니 사람이 고른 통신사가 바뀌었어요: ${await kept()}`);
+      await page.locator('#in-supplier').selectOption('4');
+      check((await page.locator('#in-carrier').inputValue()) === '자급제', `되돌린 뒤 거래처를 고르니 통신사가 ${await page.locator('#in-carrier').inputValue()}예요`);
+      await clean(step);
+    }
+
     step = '5h4. 창에서 손으로 친 번호는 한 번 더 쳐요 · 확인할 줄로 가는 단추 · 고른 폰은 그대로 · 로그인이 끝나면 창이 닫혀요(PA-2)';
     {
       // typed_number_in_sheet_needs_retype · jump_to_line_to_check · picks_survive_paste · sheet_closes_when_signed_out
@@ -2602,6 +2624,161 @@ async function main() {
       await clean(step);
     }
 
+    step = '5h5. 붙여넣기의 안전장치: 저장이 안 되면 도로 빼기 · 다른 입고에 안 넣기 · 고치는 동안 [넣기] 막기 · 적던 칸 · 늦게 온 목록 · 되돌린 폰의 표시 · 확인할 폰이 맨 앞 · 불량(PA-2)';
+    {
+      // failed_save_takes_pasted_phones_back · paste_stays_in_its_intake · put_is_locked_while_editing · typed_step1_wins · late_lists_reread_the_text
+      // undone_phone_leaves_no_label_mark · phone_to_check_comes_first · defect_from_text
+      const sheet = page.locator('#paste-sheet');
+      const ok = page.locator('#btn-paste-ok');
+      const cards = page.locator('#intake-phones article.card');
+      const infos = () => page.locator('#paste-infos').innerText();
+      const saved = () => page.evaluate(() => { const d = window.__fakeState.draft; return JSON.stringify([d.phones.map((x) => x.phone.number).join(' '), d.supplier_id, d.carrier, d.tracking_no, d.declared_count]); });
+      const start = async () => {
+        await open('intake');
+        await visible('inv-home');
+        await page.evaluate(() => {
+          window.__fake.inv_check = () => {
+            const units = window.__fakeState.draft.phones.map(({ phone: p }) => ({ brand: 'samsung', number: p.number, verdict: 'new', model: null }));
+            return { units, counts: { new: units.length } };
+          };
+        });
+        await button('입고').click();
+        await visible('inv-intake1');
+        await page.waitForFunction(() => document.querySelectorAll('#in-supplier option').length === 3);
+      };
+      const openPaste = async (btn, text) => {
+        await page.evaluate((t) => { window.__fakeState.clip = t; }, text);
+        await page.locator(btn).click();
+        await sheet.waitFor({ state: 'visible' });
+      };
+      const checked = (n) => page.waitForFunction((m) => document.querySelector('#check-line').textContent === `새로 들어옴 ${m}대`, n);
+
+      // 폰에 저장하지 못했으면 붙인 폰도 같이 채운 칸도 없던 일이에요: 남아 있으면 다음에 저장할 때 말없이 들어가요.
+      await start();
+      await openPaste('#btn-paste1', '시험거래처에서 보냅니다\n1234567\n7654321\n송장 1234-5678-9012');
+      await page.evaluate(() => {
+        const real = window.__fake.inv_draft_save;
+        window.__fake.inv_draft_save = () => Promise.reject({ code: 'storage', message: '폰에 저장하지 못했어요', retry_after_s: null });
+        window.__roomAgain = () => { window.__fake.inv_draft_save = real; };
+      });
+      await ok.click();
+      await page.waitForFunction(() => document.querySelector('#paste-sheet').hidden && document.querySelector('#intake1-msg').textContent === '폰에 저장하지 못했어요');
+      check(await page.locator('#inv-intake1').isVisible() && await page.locator('#btn-to-2').isHidden() && await page.locator('#btn-paste-undo1').isHidden(), '저장이 안 됐는데 폰이 들어간 것처럼 보여요');
+      await page.evaluate(() => window.__roomAgain());
+      await page.locator('#in-note').fill('다시 적은 비고');
+      await page.locator('#in-note').blur();
+      await page.waitForFunction(() => window.__fakeState.draft.note === '다시 적은 비고');
+      check((await saved()) === '["",null,"unknown",null,null]', `저장이 안 된 붙이기가 다음 저장 때 들어갔어요: ${await saved()}`);
+      await clean(step);
+
+      // 클립보드를 읽는 사이에 그 입고를 버리고 새로 열었으면, 그 글은 새 입고에 안 들어가요.
+      await start();
+      await page.evaluate(() => {
+        const text = '1234567';
+        window.__fake['plugin:boxscan|read_clipboard'] = () => new Promise((done) => { window.__letClip = () => done({ text }); });
+      });
+      await page.locator('#btn-paste1').click();
+      const first = await page.evaluate(() => window.__fakeState.draft.batch_id);
+      await button('이 입고 버리기').click();
+      for (let i = 0; i < 2; i++) {
+        await visible('confirm-sheet');
+        await page.locator('#btn-confirm-ok').click();
+      }
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      check((await page.evaluate(() => window.__fakeState.draft.batch_id)) !== first, '버린 입고가 그대로예요');
+      await page.evaluate(() => window.__letClip());
+      await page.waitForTimeout(300);
+      if (await ok.isVisible()) await ok.click();
+      await page.locator('#in-note').fill('새 입고');
+      await page.locator('#in-note').blur();
+      await page.waitForFunction(() => window.__fakeState.draft.note === '새 입고');
+      check((await saved()) === '["",null,"unknown",null,null]', `버린 입고에 누른 붙여넣기가 새 입고에 들어갔어요: ${await saved()}`);
+      await clean(step);
+
+      // 커서가 아직 그 칸에 있어도 적던 것이 글보다 먼저예요. 글을 고치는 동안에는 [넣기]가 안 눌려요: 고치기 전의 번호가 들어가지 않게요.
+      await start();
+      await page.locator('#in-supplier').selectOption('4');
+      await page.locator('#in-tracking').pressSequentially('9999-0000');
+      await page.evaluate(() => { window.__fakeState.clip = '1234567\n송장 1234-5678-9012'; document.querySelector('#btn-paste1').click(); });
+      await sheet.waitFor({ state: 'visible' });
+      check((await page.locator('#paste-warns').innerText()).includes('송장 번호는 이미 적혀 있어서 그대로 뒀어요') && !(await infos()).includes('송장'), `적던 송장 칸: ${await page.locator('#paste-warns').innerText()} · ${await infos()}`);
+      await button('글 고치기').click();
+      const early = await page.evaluate(() => {
+        const box = document.querySelector('#in-paste');
+        box.value = '7654321';
+        box.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#btn-paste-ok').click();
+        return document.querySelector('#paste-sheet').hidden;
+      });
+      check(!early && (await saved()).startsWith('[""'), `글을 다시 읽기 전에 [넣기]가 눌렸어요: ${await saved()}`);
+      await page.waitForFunction(() => document.querySelector('#paste-rows').textContent.includes('7654321') && !document.querySelector('#btn-paste-ok').disabled);
+      await ok.click();
+      await visible('inv-intake2');
+      check((await saved()) === '["7654321",4,"SKT","9999-0000",1]', `고친 글로 넣은 뒤: ${await saved()}`);
+      await clean(step);
+
+      // 창을 먼저 열고 목록이 늦게 와도, 오면 글의 거래처를 맞춰 봐요.
+      await open('intake');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const real = window.__fake.inv_lists;
+        window.__fake.inv_lists = () => new Promise((done) => { window.__letLists = () => done(real()); });
+      });
+      await button('입고').click();
+      await visible('inv-intake1');
+      await openPaste('#btn-paste1', '시험거래처\n1234567');
+      check(!(await infos()).includes('거래처 시험거래처'), `목록이 오기 전의 창: ${await infos()}`);
+      await page.evaluate(() => window.__letLists());
+      await page.waitForFunction(() => document.querySelector('#paste-infos').innerText.includes('거래처 시험거래처'), null, { timeout: 3000 }).catch(() => {});
+      check((await infos()).includes('같이 넣어요: 거래처 시험거래처') && (await page.locator('#paste-warns').innerText()) === '', `목록이 온 뒤의 창: ${await infos()} · ${await page.locator('#paste-warns').innerText()}`);
+      await page.locator('#btn-paste-cancel').click();
+      await clean(step);
+
+      // 확인할 폰이 2/3의 맨 앞이고, 글에 불량이라고 적힌 폰은 불량이에요.
+      await start();
+      await page.locator('#in-supplier').selectOption('4');
+      await openPaste('#btn-paste1', 'SM-S942N_256G 블랙\n7654321\n1234567 (불량)\n234567');
+      await ok.click();
+      await checked(3);
+      check((await cards.first().textContent()).includes('0234567') && (await cards.first().locator('.doubt').textContent()) === '앞의 0이 빠진 것 같아 채웠어요', `맨 앞의 폰: ${(await cards.first().locator('.title').textContent())}`);
+      check((await page.locator('#intake-phones .defect').count()) === 1 && (await cards.filter({ hasText: '1234567' }).locator('.defect').count()) === 1, `불량 표시가 ${await page.locator('#intake-phones .defect').count()}개예요`);
+      await clean(step);
+
+      // 되돌린 폰의 [이 폰만 다른 모델이에요] 표시도 지워요: 남으면 다시 붙이거나 찍은 그 번호의 이름이 안 나와요.
+      await start();
+      await page.locator('#in-supplier').selectOption('4');
+      await page.locator('#in-declared').fill('1');
+      await page.evaluate(() => {
+        const live = window.__fake['plugin:boxscan|scan_live'];
+        window.__fake['plugin:boxscan|scan_live'] = async (a) => ({ ...(await live(a)), label_keys: { 8806097679431: { model: '갤럭시 S26', colour: '블랙', capacity: '256GB', sources: [] } } });
+        window.__fakeState.nextScan = [{ number: '0000005', gtin: '8806097679431' }];
+      });
+      await button('찍기').click();
+      await checked(1);
+      const pastedCard = cards.filter({ hasText: '1234567' });
+      const model = () => pastedCard.locator('.model').textContent();
+      const marks = () => page.evaluate(() => JSON.stringify(window.__fakeState.draft.label_marks));
+      await openPaste('#btn-paste2', '8806097679431\n1234567');
+      await ok.click();
+      await checked(2);
+      check((await model()) === '갤럭시 S26 · 블랙 · 256GB' || (await model()) === '갤럭시 S26 블랙 256GB', `같은 상품 바코드의 이름: ${await model()}`);
+      const named = await model();
+      await pastedCard.locator('button.fix').click();
+      await pastedCard.locator('button.only').click();
+      await page.waitForFunction(() => window.__fakeState.draft.label_marks.dropped.length === 1);
+      check((await model()) !== named && (await marks()) === '{"dropped":["1234567"],"rejected":[]}', `이 폰만 다른 모델이라고 한 뒤: ${await model()} · ${await marks()}`);
+      await button('방금 붙인 1대 되돌리기').click();
+      await checked(1);
+      check((await marks()) === '{"dropped":[],"rejected":[]}', `되돌린 폰의 표시가 남았어요: ${await marks()}`);
+      await openPaste('#btn-paste2', '8806097679431\n1234567');
+      await ok.click();
+      await checked(2);
+      check((await model()) === named, `다시 붙인 폰의 이름: ${await model()}`);
+      await clean(step);
+    }
+
     step = '5i. 통신사는 사람이 고른 것 → 거래처의 것 → 모델이 늘 쓰던 것 차례로 채우고, 다르면 노란 글로 알려요(PA-통신사)';
     {
       // usual_carrier_fills_and_warns: 서버가 주는 새 칸(거래처의 usual_carrier, 미리 검사의 usual_carrier)이에요. 막지는 않아요.
@@ -2636,6 +2813,14 @@ async function main() {
       await openWith(SUPPLIERS, {});
       await page.locator('#in-supplier').selectOption('6');
       check((await page.locator('#in-carrier').inputValue()) === 'LG U+' && await usual1().isHidden(), `거래처의 통신사: ${await page.locator('#in-carrier').inputValue()} · ${await usual1().textContent()}`);
+      // 나갔다 와도 거래처의 것으로 찬 칸이라, 거래처를 바꾸면 새 거래처의 것이에요.
+      await button('처음').click();
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      await page.locator('#in-supplier').selectOption('4');
+      check((await page.locator('#in-carrier').inputValue()) === 'SKT', `나갔다 와서 거래처를 바꾼 뒤의 통신사: ${await page.locator('#in-carrier').inputValue()}`);
+      await page.locator('#in-supplier').selectOption('6');
       await page.locator('#in-carrier').selectOption('KT');
       check((await usual1().textContent()) === '이 거래처는 지금까지 늘 LG U+였어요', `1/3의 노란 글: ${await usual1().textContent()}`);
       await shot('usual-carrier1');
@@ -2647,6 +2832,9 @@ async function main() {
       await button('입고').click();
       await visible('inv-intake1');
       check((await page.locator('#in-carrier').inputValue()) === 'KT' && await usual1().isVisible(), `다시 연 1/3의 통신사: ${await page.locator('#in-carrier').inputValue()}`);
+      await page.locator('#in-supplier').selectOption('6');
+      check((await page.locator('#in-carrier').inputValue()) === 'KT', `나갔다 와서 거래처를 바꾸니 사람이 고른 통신사가 ${await page.locator('#in-carrier').inputValue()}`);
+      await page.locator('#in-supplier').selectOption('4');
       await page.locator('#in-declared').fill('3');
       await button('찍기').click();
       await visible('inv-intake2');
@@ -2708,6 +2896,28 @@ async function main() {
       await checked();
       check((await saved()).join(' ') === 'SKT/hand LG U+/supplier 자급제/label' && await page.locator('#confirm-sheet').isHidden(), `거래처를 바꾼 뒤: ${(await saved()).join(' ')}`);
       check((await page.locator('#usual-line2').textContent()) === '이 거래처는 지금까지 늘 LG U+였어요' && (await cardText('1234567', '.usual')) === null, '거래처의 노란 글이 없거나 모델 것까지 겹쳐 보여요');
+      await clean(step);
+      // 3/3으로 간 뒤에 온 검사 답으로는 안 채워요: 거기서 본 통신사와 다르게 등록되지 않게요. 2/3으로 돌아오면 채워요.
+      await openWith(SUPPLIERS, { 1234567: 'LG U+', 7654321: 'KT', '0000005': 'SKT' });
+      await page.evaluate(() => {
+        const real = window.__fake.inv_check;
+        window.__fake.inv_check = () => new Promise((done) => { window.__letCheck = () => { window.__fake.inv_check = real; done(real()); }; });
+      });
+      await page.locator('#in-supplier').selectOption('5');
+      await page.locator('#in-declared').fill('3');
+      await button('찍기').click();
+      await visible('inv-intake2');
+      await page.waitForFunction(() => !!window.__letCheck);
+      await button('등록 단계로').click();
+      await visible('inv-intake3');
+      const summary = () => page.locator('#register-summary').innerText();
+      check((await summary()).includes('3대 · 모름 2 · 자급제 1'), `검사 답이 오기 전의 3/3: ${await summary()}`);
+      await page.evaluate(() => window.__letCheck());
+      await page.waitForTimeout(400);
+      check((await saved()).join(' ') === 'unknown/null unknown/null 자급제/label' && (await summary()).includes('3대 · 모름 2 · 자급제 1'), `3/3에서 통신사가 바뀌었어요: ${(await saved()).join(' ')} · ${await summary()}`);
+      await page.locator('#btn-back-2').click();
+      await visible('inv-intake2');
+      await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · LG U+ 1대 · KT 1대 · 자급제 1대');
       await clean(step);
       // 새 칸이 없는 옛 서버면 지금과 같아요: 모름 그대로고 노란 글도 없어요.
       await openWith([{ supplier_id: 5, name: '가상부가2', default_carrier: null }], {});
@@ -2807,6 +3017,12 @@ async function main() {
       await visible('inv-intake2');
       await checked(5);
       check((await page.locator('#carrier-line').textContent()) === '통신사별 · KT 2대 · 자급제 3대' && (await saved()) === kept, `다시 연 2/3: ${await page.locator('#carrier-line').textContent()} · ${await saved()}`);
+      // 폰을 안 고르고 2/3의 통신사 칸만 바꿔 뒀으면, 이번에 붙이는 폰이 그 통신사예요([더 찍기]와 같아요).
+      await page.locator('#in-carrier2').selectOption('LG U+');
+      await openPaste('#btn-paste2', '0000008');
+      check((await infos()).includes('같이 넣어요: 통신사 LG U+'), `2/3의 칸을 바꾼 뒤 창의 통신사: ${await infos()}`);
+      await put(6);
+      check((await saved()) === `${kept} 0000008/LG U+/hand`, `2/3의 칸을 바꾸고 붙인 뒤: ${await saved()}`);
       await clean(step);
 
       // 거래처를 모르면 글의 통신사로 채우고 말해요. 뒤에 거래처를 고르면 글에 적힌 폰만 묻고, [그대로 두기]면 그 폰은 다시 안 바꿔요.
@@ -2960,6 +3176,24 @@ async function main() {
         window.__fakeState.shared = t;
         window.dispatchEvent(new Event('focus')); // 화면을 나눠 쓰면 앱이 가려진 적이 없어서 이것만 와요
       }, text);
+
+      // 글은 한 번만 받을 수 있어서, 앱이 뒤에 있으면 가져오지 않아요. 앞으로 온 다음에 가져와 열어요.
+      await open('intake');
+      await visible('inv-home');
+      const takes = () => count('plugin:boxscan|take_shared_text');
+      const before = await takes();
+      await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }));
+      await arrive('1234567');
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.waitForTimeout(1200);
+      check((await takes()) === before && await sheet.isHidden(), `앱이 뒤에 있는데 받은 글을 ${(await takes()) - before}번 가져왔어요`);
+      await page.evaluate(() => {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await sheet.waitFor({ state: 'visible' });
+      await press('#btn-paste-cancel');
+      await clean(step);
 
       // 등록의 답을 기다리는 중이면, 답이 온 다음에 새 입고로 열려요(보낸 묶음에 섞이지 않아요). 결과 글은 그대로예요.
       await open('intake');
@@ -4738,6 +4972,25 @@ async function main() {
       check(await seen(selling.getByText('판매(개통) 1대 했어요')), '못 보낸 줄을 다시 눌러도 안 돼요');
       await clean(step);
 
+      // [번호 붙여넣기]로 복사한 글을 읽는 사이에 판매의 답이 왔으면, 글에 그 번호가 있어도 단추 달린 줄로 다시 뜨지 않아요.
+      await startAct(['0000001', '0000005']);
+      await gates(['inv_act', 'plugin:boxscan|read_clipboard']);
+      await page.evaluate(() => { window.__fakeState.clip = '0000001\n0000003'; });
+      await hold('inv_act');
+      await ask('0000001', '판매(개통)');
+      await yes();
+      await hold('plugin:boxscan|read_clipboard');
+      await button('번호 붙여넣기').click();
+      await letGo('inv_act');
+      await selling.getByText('판매(개통) 1대 했어요').waitFor();
+      await letGo('plugin:boxscan|read_clipboard');
+      await visible('paste-sheet');
+      await page.locator('#btn-paste-ok').click();
+      await rowOf('0000003').waitFor();
+      check((await stored()) === '0000005·0000003' && (await lastLook()) === '0000005·0000003', `판 폰을 다시 넣었어요: ${await stored()} · ${await lastLook()}`);
+      check((await selling.count()) === 1 && await selling.getByText('판매(개통) 1대 했어요').isVisible(), '붙이는 사이에 온 판매의 답이 안 남았어요');
+      await clean(step);
+
       // 받을 이동을 맞춰 보는 중: 받는 사이에 다른 줄을 빼도 받는 폰은 '찍음'이에요('안 찍힘'으로 다시 찾게 하지 않아요).
       await start('moves', ['0000001', '0000002', '0000005']);
       await button('받을 이동 1건').click();
@@ -6258,6 +6511,24 @@ async function main() {
       await page.getByText('찍은 수 2000').waitFor({ timeout: 5000 }).catch(() => {});
       check((await stMsg()) === `1993대를 넣었어요 · 한 번에 2,000대까지라 12대는 못 넣었어요(${many[1992]} 다음 줄부터)`, `2,005대를 붙인 뒤 글: ${await stMsg()}`);
       check((await overflow()).side <= 0, `재고조사 화면이 옆으로 넘쳐요: ${(await overflow()).side}px`);
+      await clean(step);
+      // 붙이면 앞의 '새로 n · 이미 찍음 m' 줄은 지워요: 그것은 바로 앞에 찍은 셈이에요.
+      await open('home');
+      await visible('inv-home');
+      await button('재고조사').click();
+      await visible('inv-stocktake');
+      await page.locator('#stocktake-place').selectOption('3');
+      await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000009' }]; });
+      await button('찍기').click();
+      const round = page.locator('#stocktake-round');
+      await round.waitFor({ state: 'visible' });
+      check((await round.textContent()) === '새로 1 · 이미 찍음 0', `찍은 셈: ${await round.textContent()}`);
+      await copy('1234567');
+      await button('번호 붙여넣기').click();
+      await sheet.waitFor({ state: 'visible' });
+      await page.locator('#btn-paste-ok').click();
+      await page.getByText('찍은 수 2').waitFor();
+      check(await round.isHidden(), `붙인 뒤에도 앞에 찍은 셈이 남았어요: ${await round.textContent()}`);
       await clean(step);
     }
 
@@ -7897,6 +8168,32 @@ async function main() {
       await slipGo.click();
       await page.locator('#slip-cust-name').waitFor();
       check((await custNow()) === EMPTY && (await box.count()) === 0, `새 상담 뒤에도 붙인 글이 남았어요: ${await custNow()}`);
+      // 손님 글에 일련번호도 있으면 그 칸에 넣고 재고를 물어요. 되돌리면 재고 알림도 지워요.
+      const WITH_SERIAL = '김가상 010-1234-5678\n일련번호 0000777';
+      await slipPaste('cust-name', WITH_SERIAL);
+      await slip.locator('.slip-serial-note', { hasText: '이 매장 재고예요' }).waitFor({ timeout: 3000 }).catch(() => {});
+      check((await val('deal-serial')) === '0000777' && (await note()).includes('이 매장 재고예요'), `손님 글의 일련번호: ${await val('deal-serial')} / ${await note()}`);
+      await undo.click();
+      check((await val('deal-serial')) === '' && (await note()) === '', `되돌린 뒤 일련번호 칸: ${await val('deal-serial')} / ${await note()}`);
+      // [일련번호는 개통실이 채워요] · 유심만이면 그 칸이 잠겨 있어요: 넣지 않고 못 넣었다고 말해요.
+      const later = slip.getByRole('button', { name: '일련번호는 개통실이 채워요' });
+      const usimOnly = page.locator('#slip-deal-usim_only');
+      for (const [why, on, off] of [
+        ['개통실이 채울 때', () => later.click(), () => later.click()],
+        ['유심만일 때', () => usimOnly.check(), () => usimOnly.uncheck()],
+      ]) {
+        await on();
+        await slipPaste('cust-name', WITH_SERIAL);
+        await box.waitFor({ timeout: 3000 }).catch(() => {});
+        check((await val('deal-serial')) === '' && (await boxText()) === '이름 · 전화를 나눠 넣었어요 | 이 글은 못 넣었어요: 일련번호 0000777', `${why}: ${await val('deal-serial')} / ${await boxText()}`);
+        await undo.click();
+        await off();
+      }
+      // 한글을 조합하는 중에 들어오는 글자는 붙인 글이 아니에요(같은 글자라도 조합 중이 아니면 붙인 글이에요).
+      const arrives = (isComposing) => page.locator('#slip-cust-name').evaluate((el, on) => el.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '김가상 010-1234-5678', bubbles: true, cancelable: true, isComposing: on })), isComposing);
+      check((await arrives(true)) && (await box.count()) === 0, '한글을 조합하는 중인데 붙인 글로 봤어요');
+      check(!(await arrives(false)) && (await box.count()) === 1, '자판이 한 번에 넣은 글을 붙인 글로 안 봤어요');
+      await undo.click();
       await nothingKept(step, ['김가상', '1234567', '12345678', '가상 메모예요']);
       await page.setViewportSize({ width: 390, height: 800 });
     }
