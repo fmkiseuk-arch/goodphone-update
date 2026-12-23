@@ -1245,6 +1245,8 @@ function flash(id) {
 
 /** quiet: 넣은 뒤에 새로 확인된 것(거래처의 평소 통신사 · 새 거래처)을 알려고 받아요. 못 받아도 앞에 받은 것으로 할 수 있어서 말하지 않아요. */
 async function loadLists({ quiet = false } = {}) {
+  // 처음 목록이 아직 오는 중이면 그것을 써요: 버리고 다시 받다가 못 받으면 목록도 [다시 받기]도 없어요
+  if (quiet && S.loading && !S.lists) return;
   const g = gen;
   // 앞에 부른 것의 늦은 답이나 실패가 새로 받은 목록을 덮지 않게, 마지막에 부른 것만 써요
   const n = S.asked += 1;

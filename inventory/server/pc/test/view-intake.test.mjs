@@ -5286,6 +5286,29 @@ test('lists: 겹쳐 받은 목록은 나중에 부른 것만 써요. 앞의 늦�
   }
 });
 
+test('lists: 처음 목록이 오는 중에 [다시 보내기]가 들어가도 그 목록을 써요. 다시 받다가 못 받아서 목록도 [다시 받기]도 없는 화면이 되지 않아요', async () => {
+  const st = stores();
+  await withPage(server({ see: byName, 'POST /intake': () => null }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+  }, { stores: st });
+  const h1 = hold();
+  let n = 0;
+  const lists = async () => { n += 1; if (n > 1) return null; await h1.wait; return { status: 200, data: LISTS }; };
+  await withPage(server({ see: byName, 'GET /intake/lists': lists }), async page => {
+    page.open();
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.status()], [1, '1대를 넣었어요']);
+    h1.go();
+    await page.settle();
+    await page.paste(TWO2);
+    assert.deepEqual([page.numbers(), page.status()], [['1234567'], '1대를 읽었어요']);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.units.length), [1, 1]);
+  }, { stores: st, view: await reloaded(), open: false });
+});
+
 test('keep: 목록을 받기 전에 붙이거나 찍은 것도 세고, 새로 고쳐도 이어 읽어요. 글 그대로는 안 적어 둬요', async () => {
   const st = stores();
   const view = await reloaded();
