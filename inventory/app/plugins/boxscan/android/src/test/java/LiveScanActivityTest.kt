@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.media.Image
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.TypedValue
 import android.view.View
@@ -49,7 +50,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.Semaphore
 
 /**
  * 찍는 화면의 흐름을 폰 없이 돌려 봐요(Robolectric): 화면이 뜨고, 읽힌 번호가 들어가고, 1초 쉬고, 고치고 지우고,
@@ -1097,11 +1098,9 @@ class LiveScanActivityTest {
     // 영상 한 장을 여러 스레드가 같이 읽어도, 영상은 모두 읽은 뒤에 딱 한 번만 닫혀요(엔진이 보는 중에 닫으면 앱이 꺼져요). 화면을 닫으면 돕는 스레드도 사라져요.
     @Test fun a_shared_frame_is_closed_once_after_everyone_is_done_and_no_thread_stays() {
         for (what in listOf("번호가 막대에서", "번호가 네모에서", "번호가 키운 막대에서 먼저", "아무것도 없음", "모두 실패")) {
-            val reading = AtomicInteger() // 지금 영상을 읽는 중인 스레드들
+            val gate = Semaphore(0)
             val parts = WorldParts(emptyList()) { part ->
-                reading.incrementAndGet()
-                if (!part.startsWith("조각") && part != "막대") Thread.sleep(120) // 네모 코드는 늦게 끝나요
-                reading.decrementAndGet()
+                if (!part.startsWith("조각") && part != "막대") gate.acquireUninterruptibly() // 네모 코드 둘은 시험이 놓아줄 때까지 읽는 중이에요
                 if (what == "모두 실패") throw IllegalStateException("가짜")
             }
             LiveScanActivity.engineFactory = { SplitEngine(parts, ScanCrew()) }
@@ -1116,8 +1115,11 @@ class LiveScanActivityTest {
             }
             repeat(2) {
                 val frame = TestFrame(rotation = 90)
-                controller.get().analyze(frame)
-                assertEquals("$what: 읽는 중에 닫았어요", 0, reading.get())
+                val worker = Thread { controller.get().analyze(frame) }.apply { start() }
+                while (worker.isAlive && worker.state != Thread.State.WAITING) Thread.sleep(1) // 제 몫을 다 하고 기다리거나, (틀렸으면) 닫고 끝나요
+                assertEquals("$what: 읽는 중에 닫았어요", 0, frame.closed.get())
+                gate.release(2)
+                worker.join(20_000)
                 assertEquals(what, 1, frame.closed.get())
             }
             idle()
@@ -1126,6 +1128,51 @@ class LiveScanActivityTest {
             controller.pause().stop().destroy()
             assertTrue("$what: 화면을 닫으면 돕는 스레드가 남지 않아요", crewGone())
         }
+    }
+
+    // 메모리가 2GB인 폰은 혼자 읽어요(같이 읽으면 큰 사진에서 그림을 서너 벌 들고 있어서 모자라요). 3GB 폰은 시스템이 2.8GB쯤으로 알려 줘요. 읽는 화면마다 열 때 봐요.
+    @Test fun a_phone_with_little_memory_reads_alone() {
+        val cores = ScanCrew.fits(Runtime.getRuntime().availableProcessors(), roomy = true)
+        for (screen in listOf(LiveScanActivity::class.java, PhotoScanActivity::class.java, PhotoImportActivity::class.java)) {
+            for ((gb, lowRam, together) in listOf(Triple(2.8, false, cores), Triple(1.9, false, false), Triple(7.4, false, cores), Triple(7.4, true, false))) {
+                phoneMemory(gb, lowRam)
+                val controller = Robolectric.buildActivity(screen).create()
+                assertEquals("${screen.simpleName} ${gb}GB $lowRam", together, ScanCrew.forPhone() != null)
+                controller.destroy()
+            }
+        }
+    }
+
+    // 창이 떠 있는 동안 읽은 것은 음영으로만 보여요. 네모 안을 키워 읽지 않고, 영상마다 읽은 만큼(길어도 0.3초) 쉬어서 폰이 덜 뜨거워져요.
+    @Test fun reading_takes_breaks_while_a_dialog_is_up() {
+        var cost = 200L
+        val parts = WorldParts(emptyList()) { if (it == "막대") ShadowSystemClock.advanceBy(Duration.ofMillis(cost)) }
+        LiveScanActivity.engineFactory = { SplitEngine(parts, null) }
+        val activity = launch()
+        fun spent(frame: ImageProxy = TestFrame(rotation = 90)): Long {
+            parts.asked.clear()
+            val t = SystemClock.elapsedRealtime()
+            activity.analyze(frame)
+            assertTrue("음영은 계속 보여요", "막대" in parts.asked)
+            return SystemClock.elapsedRealtime() - t
+        }
+        fun enlarged() = parts.asked.any { it.startsWith("조각") }
+        assertEquals(200, spent())
+        assertTrue(enlarged())
+        val pressed = object : ImageProxy by TestFrame(rotation = 90) {
+            override fun close() {
+                button(root(activity), "직접 넣기").performClick()
+            }
+        }
+        assertTrue("[직접 넣기]가 기다리는 다음 영상을 늦추지 않아요", spent(pressed) < 300) // 창을 띄우느라 가짜 시계가 조금 더 가요
+        assertEquals(400, spent())
+        assertFalse(enlarged())
+        cost = 1000
+        assertEquals(1300, spent())
+        ShadowDialog.getLatestDialog().dismiss()
+        idle()
+        assertEquals(1000, spent())
+        assertTrue(enlarged())
     }
 
     // 화면이 닫히는 순간 읽던 영상도 끝까지 읽고 닫아요.

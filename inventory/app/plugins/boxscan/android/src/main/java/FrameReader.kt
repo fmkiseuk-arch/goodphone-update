@@ -45,7 +45,7 @@ internal fun retouched(luma: Luma, upDown: Boolean): Sequence<Pair<String, Luma>
 internal class FrameReader(private val engine: ScanEngine, private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
     private var rest = RestRead.NONE
     private val told = HashSet<String>() // 이미 넘긴 번호
-    private val seenOnce = HashSet<String>() // 손본 그림에서 나온, 번호가 아닌 값들
+    private val seenOnce = HashMap<String, Long>() // 손본 그림에서 나온, 번호가 아닌 값들과 마지막으로 나온 때
     private var squareNumber = false // 앞 영상의 번호가 네모 코드에서만 나왔어요: 이번에도 그럴 테니 미리 키워 읽지 않아요
     private var restUntil = 0L // ②는 이때까지 쉬어요
     private var brokenUntil = 0L // ②가 실패하면 이때까지 해 보지 않아요
@@ -124,12 +124,13 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
     }
 
     /**
-     * 손본 그림에서 읽은 것 가운데 받을 것: 폰 번호는 바로, 상품 바코드 같은 나머지는 앞 영상의 손본 그림에서도 같은 값이 나왔을 때부터.
+     * 손본 그림에서 읽은 것 가운데 받을 것: 폰 번호는 바로, 상품 바코드 같은 나머지는 조금 전([AGAIN_MS]) 손본 그림에서도 같은 값이 나왔을 때부터.
      * 상품 바코드는 틀린 값을 걸러 주는 것이 검사 숫자 하나뿐이라 번진 그림에서 가끔 틀리게 나오는데, 그 값으로 모델이 정해져요.
      */
     private fun trusted(found: List<RawRead>): List<RawRead> {
-        val ok = found.filter { phoneNumberOf(it.raw, it.format) != null || it.raw in seenOnce }
-        seenOnce += found.map { it.raw } // 거른 다음에 적어요: 같은 모델의 박스 둘이 한 그림에 보이면 같은 값이 두 번 나와요
+        val t = clock()
+        val ok = found.filter { phoneNumberOf(it.raw, it.format) != null || t - (seenOnce[it.raw] ?: -AGAIN_MS) < AGAIN_MS }
+        for (r in found) seenOnce[r.raw] = t // 거른 다음에 적어요: 같은 모델의 박스 둘이 한 그림에 보이면 같은 값이 두 번 나와요
         return ok
     }
 
@@ -204,6 +205,9 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         /** 갤럭시 라벨의 상품 바코드는 한국 번호로 시작해요([ModelLink]와 같은 기준). */
         private const val GALAXY_PRODUCT = "880"
         private const val BROKEN_MS = 1000L
+
+        /** 손본 그림의 같은 값이 또 나왔다고 보는 사이. 느린 폰은 쉬어 가며 읽어서 손본 그림끼리 1초쯤 떨어져요. */
+        const val AGAIN_MS = 2000L
 
         /** ②를 끝까지 한 뒤 쉬는 가장 짧은 시간. 넘으면 걸린 시간만큼 쉬어요. */
         const val MIN_REST_MS = 60L

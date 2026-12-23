@@ -96,6 +96,9 @@ class LiveScanActivity : AppCompatActivity() {
         /** [직접 넣기]를 누른 뒤 이 시간 안에 온 영상만 그 번호의 사진으로 써요. */
         private const val MANUAL_GRAB_MS = 1500L
 
+        /** 창이 떠 있는 동안 영상 한 장을 읽고 가장 길게 쉬는 시간. */
+        private const val MAX_BREATH_MS = 300L
+
         /** 라벨 사진 저장이 이만큼 잇달아 실패하면(저장 공간 부족) 이번 찍기에서는 더 남기지 않아요. */
         private const val MAX_EVIDENCE_FAILS = 3
 
@@ -748,6 +751,7 @@ class LiveScanActivity : AppCompatActivity() {
 
     /** 카메라 프레임 하나(작업 스레드): 바코드를 읽어 화면 스레드로 넘겨요. */
     internal fun analyze(proxy: ImageProxy) {
+        val began = SystemClock.elapsedRealtime()
         val frames = frames
         try {
             val engine = engine ?: return
@@ -885,6 +889,8 @@ class LiveScanActivity : AppCompatActivity() {
         } finally {
             frames?.release() // 돕는 스레드가 이 영상을 다 읽은 뒤에 닫아요
             proxy.close()
+            // 창이 떠 있거나 마무리하는 동안 읽은 것은 음영으로만 보여요. 셋이 쉬지 않고 읽으면 폰만 뜨거워져서 걸린 만큼 쉬어요([직접 넣기]가 기다리는 영상은 바로 봐요)
+            if (paused && !grabManual) SystemClock.sleep(minOf(SystemClock.elapsedRealtime() - began, MAX_BREATH_MS))
         }
     }
 

@@ -248,12 +248,14 @@ class SplitEngine(private val parts: PartReader, private val crew: ScanCrew?) : 
         return joinReads(listOf(runCatching { bars(proxy, tMs) }) + rest.parts())
     }
 
+    // 사진은 다음 영상이 없어서 한 몫이라도 말없이 빠지면 안 돼요. 하나라도 실패하면(같이 읽느라 메모리가 모자람) 혼자 차례로 한 번 더 하고, 그래도 안 되면
+    // 부른 쪽에 알려요(메모리가 모자라면 사진을 줄여서 다시 하고, 아니면 '사진을 읽지 못했어요'가 떠요)
     override fun read(luma: Luma): List<RawRead> {
         val rest = rest(luma)
         val answers = listOf(runCatching { bars(luma) }) + rest.parts()
-        val short = answers.firstNotNullOfOrNull { it.exceptionOrNull() as? OutOfMemoryError } ?: return joinReads(answers)
-        // 큰 사진을 같이 읽느라 메모리가 모자랐으면 혼자 차례로 한 번 더 해요. 그래도 모자라면 부른 쪽이 사진을 줄여서 다시 해요
-        if (crew == null) throw short
+        val failed = answers.mapNotNull { it.exceptionOrNull() }
+        if (failed.isEmpty()) return joinReads(answers)
+        if (crew == null) throw failed.firstOrNull { it is OutOfMemoryError } ?: failed[0]
         return joinReads(listOf(Result.success(bars(luma)), Result.success(parts.squares(luma, both = true))))
     }
 

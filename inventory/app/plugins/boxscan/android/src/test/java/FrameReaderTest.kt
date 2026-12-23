@@ -120,6 +120,24 @@ class FrameReaderTest {
         }
     }
 
+    // 더 멀어서 네모 코드도 키워야 읽히는 갤럭시: 번호가 나오는 동안에는 쉬지 않아요(영상마다 음영이 보여요).
+    @Test fun a_number_from_an_enlarged_square_code_comes_in_every_frame() {
+        for (make in listOf(::crewed, ::alone)) {
+            val reader = make(WorldParts(listOf(galaxy(needs = 2)[1])))
+            repeat(3) { assertEquals(listOf(FakeLabel.DM), reader.frame().map { it.raw }) }
+        }
+    }
+
+    // 같은 바코드를 영상 전체에서도, 키운 그림에서도, 손본 그림에서도 읽지만 한 번만 넘겨요.
+    @Test fun a_barcode_read_from_several_pictures_is_passed_once() {
+        for (make in listOf(::crewed, ::alone)) {
+            val whole = make(WorldParts(listOf(iphone(needs = 2)[0], iphone()[1])))
+            repeat(2) { assertEquals(listOf(FakeLabel.IPHONE_A, FakeLabel.UPC_A).sorted(), whole.frame().map { it.raw }.sorted()) }
+            val crisp = make(WorldParts(listOf(Code(iphone()[0].read, needs = 2, faint = true), iphone(needs = 2)[1])))
+            repeat(2) { assertEquals(listOf(FakeLabel.IPHONE_A, FakeLabel.UPC_A).sorted(), crisp.frame().map { it.raw }.sorted()) }
+        }
+    }
+
     // 번호가 네모 코드에서 나오는 라벨은(멀리 있는 갤럭시) 예전처럼 키워 읽지 않아요. 그 줄 바코드는 [LineRescue]가 제자리만 다시 읽어요.
     @Test fun a_number_from_a_square_code_needs_no_enlarging() {
         val parts = WorldParts(listOf(galaxy(needs = 2)[0], galaxy()[1]))
@@ -196,6 +214,13 @@ class FrameReaderTest {
         assertEquals("한 번만 나온 다른 값", setOf(FakeLabel.IPHONE_A), reader.frame().raws())
         parts.world = faint + stray
         assertEquals("앞에서도 나온 값", setOf(FakeLabel.IPHONE_A, upc), reader.frame().raws())
+        // 한참 전에 한 번 나온 값은 잊어요(다른 박스를 비추다가 우연히 또 나온 틀린 값일 수 있어요)
+        val old = crewed(WorldParts(faint))
+        old.frame()
+        time += FrameReader.AGAIN_MS
+        assertEquals("오래된 값", setOf(FakeLabel.IPHONE_A), old.frame().raws())
+        time += FrameReader.AGAIN_MS - 1
+        assertEquals("방금 나온 값", setOf(FakeLabel.IPHONE_A, upc), old.frame().raws())
         // 같은 모델의 박스 둘이 한 그림에 보여서 같은 값이 두 번 나와도, 영상 하나에서 본 것이에요
         val twins = crewed(WorldParts(faint + Code(labelBar(upc, "UPC_A", 420f, 180f, len = 90f), needs = 2, faint = true)))
         assertEquals("한 영상에 두 번", listOf(FakeLabel.IPHONE_A), twins.frame().map { it.raw })

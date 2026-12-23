@@ -127,6 +127,27 @@ class ScanSplitTest {
         assertEquals(emptyList<RawRead>(), withoutClashes(listOf(right, labelBar(wrong, "CODE_128", 500f, 612f, len = 250f), labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 588f, len = 250f))))
     }
 
+    // 두 답에 같은 바코드가 있으면 한 번만 넣어요. 한 답 안의 것은 그대로예요(갤럭시 라벨에는 값이 같은 줄 바코드가 둘이에요).
+    @Test fun the_same_barcode_in_two_answers_is_kept_once() {
+        val upper = labelBar(FakeLabel.A17, "CODE_128", 200f, 100f)
+        val lower = labelBar(FakeLabel.A17, "CODE_128", 200f, 104f)
+        val far = labelBar(FakeLabel.A17, "CODE_128", 200f, 300f)
+        val again = labelBar(FakeLabel.A17, "CODE_128", 201f, 101f)
+        assertEquals(listOf(upper, lower, far), joinReads(listOf(Result.success(listOf(upper, lower)), Result.success(listOf(again, far)))))
+    }
+
+    // 몫을 다 합치면 예전에 한꺼번에 읽던 여섯 가지예요. 뒤집힌 색은 '둘 다'만 엔진에 시키고, 손본 그림은 네 줄이 같아야 받아요.
+    @Test fun the_parts_together_ask_the_engine_for_everything_it_used_to_read() {
+        val six = setOf("CODE_128", "CODE_39", "EAN_13", "UPC_A", "DATA_MATRIX", "QR_CODE")
+        assertEquals(six, (PartOptions.bars.formats + PartOptions.squares.formats).map(ScanJson::formatName).toSet())
+        assertEquals(PartOptions.bars.formats, PartOptions.sure.formats)
+        assertEquals(PartOptions.squares.formats, PartOptions.both.formats)
+        val all = listOf(PartOptions.bars, PartOptions.sure, PartOptions.squares, PartOptions.both)
+        assertEquals(listOf(false, false, false, true), all.map { it.tryInvert })
+        assertEquals(listOf(2, 4, 2, 2), all.map { it.minLineCount })
+        for (o in all) assertTrue("$o", o.tryHarder && o.tryRotate && o.tryDownscale && o.downscaleFactor == 3)
+    }
+
     // 셋이 정말 같은 때에 읽는지: 서로를 기다리게 해서, 차례로 읽으면 만나지 못해요.
     @Test fun the_three_parts_are_read_at_the_same_time() {
         val meet = CyclicBarrier(3)

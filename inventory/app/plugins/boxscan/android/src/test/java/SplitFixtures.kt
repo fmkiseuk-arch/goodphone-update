@@ -1,9 +1,13 @@
 package kr.goodphone.boxscan
 
+import android.app.ActivityManager
+import android.content.Context
 import android.graphics.Rect
 import android.media.Image
 import androidx.camera.core.ImageInfo
 import androidx.camera.core.ImageProxy
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import java.nio.ByteBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
@@ -111,4 +115,11 @@ internal fun crewGone(ms: Long = 3_000): Boolean {
         Thread.sleep(10)
     }
     return true
+}
+
+/** 시스템이 알려 주는 이 폰의 메모리를 정해요(로보렉트릭). 읽는 화면이 열릴 때 봐요. */
+internal fun phoneMemory(gb: Double, lowRam: Boolean = false) {
+    val manager = shadowOf(RuntimeEnvironment.getApplication().getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
+    manager.setMemoryInfo(ActivityManager.MemoryInfo().apply { totalMem = (gb * 1e9).toLong() })
+    manager.setIsLowRamDevice(lowRam)
 }

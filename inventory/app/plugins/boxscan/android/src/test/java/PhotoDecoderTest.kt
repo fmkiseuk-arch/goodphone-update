@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,12 +33,22 @@ class PhotoDecoderTest {
         PhotoDecoder.engineFactory = { ZxingEngine(ScanCrew.forPhone()) }
     }
 
-    /** 세로 줄무늬 사진 파일(라벨이 있는 것처럼). 줄이거나 키워도 줄무늬가 남게 굵은 줄이에요. */
-    private fun photo(w: Int, h: Int): File {
+    /** 세로 줄무늬 사진 파일(라벨이 있는 것처럼). 줄이거나 키워도 줄무늬가 남게 굵은 줄이에요. [sideways]면 누워서 찍힌 사진(EXIF 90도)이라 파일 속 줄도 누워 있어요. */
+    private fun photo(w: Int, h: Int, sideways: Boolean = false): File {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(230, 230, 230)) }
         val black = Paint().apply { color = Color.rgb(30, 30, 30) }
-        Canvas(bmp).run { for (x in 16 until w step 32) drawRect(x.toFloat(), 0f, x + 16f, h.toFloat(), black) }
-        return File.createTempFile("photo", ".png").apply { deleteOnExit() }.also { f -> f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+        Canvas(bmp).run {
+            for (at in 16 until (if (sideways) h else w) step 32) {
+                if (sideways) drawRect(0f, at.toFloat(), w.toFloat(), at + 16f, black) else drawRect(at.toFloat(), 0f, at + 16f, h.toFloat(), black)
+            }
+        }
+        val file = File.createTempFile("photo", ".png").apply { deleteOnExit() }
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        if (sideways) ExifInterface(file.absolutePath).run {
+            setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_ROTATE_90.toString())
+            saveAttributes()
+        }
+        return file
     }
 
     /** 가짜 엔진은 그림의 폭으로 몇 배인지 알아요: 사진은 2배, 키우면 4배, 반으로 줄이면 1배. */
@@ -80,6 +91,21 @@ class PhotoDecoderTest {
         assertTrue(crewGone())
     }
 
+    // 사진은 한 장뿐이에요: 나눠 읽던 한 몫이 실패하면 혼자 다시 읽고, 그래도 안 되면 못 읽었다고 알려요(그 몫의 번호가 말없이 빠지면 안 돼요).
+    @Test fun a_part_that_fails_never_goes_missing_quietly() {
+        val file = photo(640, 480)
+        for (part in listOf("조각 막대 2배", "조각 네모 2배", "조각 뒤집힌 네모 4배")) {
+            var left = 1
+            val (got, asked) = decode(file, spot, crew = true) { if (it == part && left-- > 0) throw IllegalStateException("가짜") }
+            assertEquals(part, label.map { it.read.raw }.toSet(), got.values())
+            assertTrue("$asked", asked.any { it.startsWith("조각 네모 둘 다") })
+        }
+        for (crew in listOf(true, false)) for (part in listOf("막대", "네모")) {
+            assertThrows(IllegalStateException::class.java) { decode(file, spot, crew) { if (part in it && "뒤집힌" !in it) throw IllegalStateException("가짜") } }
+        }
+        assertTrue(crewGone())
+    }
+
     // 카톡으로 줄어든 사진의 번진 막대: 키운 그림을 또렷하게 해서 폰 번호만 한 번 더 봐요(사진은 한 장으로 모델을 정해서, 번진 상품 바코드는 받지 않아요).
     // 그 읽기가 안 돼도 앞에서 읽은 것은 그대로예요.
     @Test fun faint_bars_in_a_small_photo_are_read_after_sharpening() {
@@ -96,6 +122,13 @@ class PhotoDecoderTest {
             val (kept, _) = decode(file, spot, crew) { if ("또렷한" in it) throw OutOfMemoryError() }
             assertEquals(seen, kept.values())
         }
+    }
+
+    // 누워서 찍힌 사진은 파일 속 막대도 누워 있어서, 위아래로 또렷하게 해야 번진 막대가 살아나요(옆으로 하면 그대로예요).
+    @Test fun faint_bars_in_a_sideways_photo_are_sharpened_across_the_bars() {
+        world = label + Code(labelBar(FakeLabel.IPHONE_B, "CODE_128", 200f, 200f, len = 100f), faint = true, needs = 4)
+        val file = photo(640, 480, sideways = true)
+        for (crew in listOf(true, false)) assertEquals(label.map { it.read.raw }.toSet() + FakeLabel.IPHONE_B, decode(file, spot, crew).first.values())
     }
 
     // 또렷하게 한 그림에서는 옆 박스처럼 아직 번호가 없는 자리의 것만 받아요: 이미 읽힌 막대가 다르게 나오면 틀린 값이고, 받으면 한 대가 두 대가 돼요.

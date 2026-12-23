@@ -39,12 +39,20 @@ interface ScanEngine {
  */
 class ZxingEngine(crew: ScanCrew? = null) : ScanEngine by SplitEngine(ZxingParts(), crew)
 
+/** 나눠 읽는 몫마다 엔진에 시키는 것. 엔진은 폰에서만 돌아서, 시험이 이것만이라도 볼 수 있게 읽개와 따로 둬요. */
+internal object PartOptions {
+    val bars = ScanJson.options(ScanJson.BARS)
+    val sure = ScanJson.options(ScanJson.BARS, minLines = ScanJson.SURE_LINES)
+    val squares = ScanJson.options(ScanJson.SQUARES)
+    val both = ScanJson.options(ScanJson.SQUARES, invert = true)
+}
+
 /** 진짜 읽기. 읽개는 시키는 것만 들고 있어서 여러 스레드가 같이 써도 돼요. */
 private class ZxingParts : PartReader {
-    private val barReader = ScanJson.reader(ScanJson.BARS)
-    private val sureReader = ScanJson.reader(ScanJson.BARS, minLines = ScanJson.SURE_LINES)
-    private val squareReader = ScanJson.reader(ScanJson.SQUARES)
-    private val bothReader = ScanJson.reader(ScanJson.SQUARES, invert = true)
+    private val barReader = BarcodeReader(PartOptions.bars)
+    private val sureReader = BarcodeReader(PartOptions.sure)
+    private val squareReader = BarcodeReader(PartOptions.squares)
+    private val bothReader = BarcodeReader(PartOptions.both)
     private val lumaBars = LumaReader(barReader)
     private val lumaSure = LumaReader(sureReader)
     private val lumaSquares = LumaReader(squareReader)

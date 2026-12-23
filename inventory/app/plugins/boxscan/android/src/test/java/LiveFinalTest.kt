@@ -145,9 +145,9 @@ class LiveFinalTest {
     }
 
     /** 영상 한 장을 넣고, 글씨 읽기가 맡겨졌으면 표에 들어갈 때까지 기다려요. */
-    private fun frame(activity: LiveScanActivity, reads: List<RawRead>) {
+    private fun frame(activity: LiveScanActivity, reads: List<RawRead>, picture: ImageProxy = WhiteFrame()) {
         engine.next = reads
-        activity.analyze(WhiteFrame())
+        activity.analyze(picture)
         waitUntil("글씨 읽기를 표에 넣음") { textIdle(activity) }
         idle()
     }
@@ -337,9 +337,11 @@ class LiveFinalTest {
             }
         }
         val activity = launch()
-        frame(activity, listOf(square("AYE1112223")))
+        // 막대처럼 세로로 선 줄무늬 영상: 막대를 가로질러(옆으로) 또렷하게 한 것만 그림이 달라져요
+        frame(activity, listOf(square("AYE1112223")), TestFrame(rotation = 90))
         val rescue = done(activity).getJSONObject("text").getJSONObject("rescue")
         assertEquals(1, plain.size)
+        assertFalse(plain[0].px.contentEquals(plain[0].sharpened(CRISP_REACH, upDown = false).px))
         assertEquals(1, rescue.getInt("tries"))
         assertEquals(1, rescue.getInt("found"))
     }

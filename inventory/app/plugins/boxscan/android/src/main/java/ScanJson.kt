@@ -55,16 +55,14 @@ object ScanJson {
      * [invert]는 검은 바탕 흰 코드인데, 엔진은 네모 코드만 그렇게 봐요. 흰 막대(갤럭시 S947N)는 밝기를 뒤집은 그림을 넘겨야 읽어요([SplitEngine]).
      * [minLines]는 막대를 가로지르며 읽은 줄 가운데 몇 줄이 같은 값이어야 받는지예요(엔진의 처음 값 2).
      */
-    fun reader(formats: Set<BarcodeReader.Format>, invert: Boolean = false, minLines: Int = 2): BarcodeReader = BarcodeReader(
-        BarcodeReader.Options(
-            formats = formats,
-            tryHarder = true,
-            tryRotate = true,
-            tryInvert = invert,
-            tryDownscale = true,
-            downscaleFactor = 3,
-            minLineCount = minLines,
-        ),
+    fun options(formats: Set<BarcodeReader.Format>, invert: Boolean = false, minLines: Int = 2) = BarcodeReader.Options(
+        formats = formats,
+        tryHarder = true,
+        tryRotate = true,
+        tryInvert = invert,
+        tryDownscale = true,
+        downscaleFactor = 3,
+        minLineCount = minLines,
     )
 
     /** 러스트 공용 규칙(goodphone-core)이 쓰는 형식 이름. */
