@@ -777,8 +777,6 @@ function partsOf(word, names) {
     .flatMap((w) => unglue(w, names)).filter((w) => /[\p{L}\p{N}\uE001-\uE009]/u.test(w));
 }
 
-// 세대와 떨어진 플러스(S26 + 256 · S26 (+) · 아이폰16 + 블랙). 뒤가 용량 · 색 · 통신사 · 번호거나 글의 끝일 때만이라, 더한 물건(S26 + 케이스)은 아니에요
-
 /** 줄(칸) 하나 → 낱말들(이름에도 번호에도 안 쓰는 것은 뺀 차례). 끊는 자리(쉼표 · 빗금 · 화살표)는 cut, 괄호 속 말은 `in`. */
 function wordsOf(line, names, known = null) {
   let s = ` ${line.slice(0, 40000).replace(/\s+/g, ' ')} `;
