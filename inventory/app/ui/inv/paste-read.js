@@ -464,7 +464,7 @@ const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\
 // 화살표. '>'만 적은 것은 아는 이름과 매장 사이나 번호 둘 사이에 있을 때만이고, '<시험점> 가상점'의 '>'는 닫는 꺾쇠예요. 세모(▶)와 양쪽 화살표(↔)는 번호 둘 사이에
 // 있을 때만이고, 번호마다 앞에 붙인 세모(▶번호 ▶번호)는 글머리예요
 const LINE_TO = '[-=~\u3161]>+|[\u2192\u21D2\u21E8\u2794\u279C-\u279E\u27A1\u27F6]', BOTH_TO = '[\u2194\u21C4\u21D4]', WEDGE = '[\u25B6\u25B7\u25BA]', NAMED = '\uE008\\d+p?[ft]?\uE008'; // NAMED: 아는 이름의 자리(knownIn의 mark). p는 매장이에요
-const TO = new RegExp(`\\s*(?:${LINE_TO}|(?<=\uE008\\s{0,2})(?:(?<!<\\s{0,2}${NAMED}\\s{0,2})|(?=>+\\s{0,2}${NAMED}\\s{0,2}>))>+(?=\\s{0,2}\uE008\\d+p)|(?<=[A-Z0-9]{7}\\s{0,2})(?:>+|${BOTH_TO}|${WEDGE})(?=\uFE0F?\\s{0,2}[A-Z0-9]{7}))\uFE0F?\\s*`, 'gi');
+const TO = new RegExp(`\\s*(?:${LINE_TO}|(?<=\uE008\\s{0,2})(?:(?<!<\\s{0,2}${NAMED}\\s{0,2})|(?=>+\\s{0,2}${NAMED}[^<>]{0,20}>))>+(?=\\s{0,2}\uE008\\d+p)|(?<=[A-Z0-9]{7}\\s{0,2})(?:>+|${BOTH_TO}|${WEDGE})(?=\uFE0F?\\s{0,2}[A-Z0-9]{7}))\uFE0F?\\s*`, 'gi');
 const WEDGES = new RegExp(`(?<![A-Z0-9]{7}\\s{0,2})${WEDGE}\uFE0F?\\s{0,2}[A-Z0-9]{7,14}\\s{0,2}${WEDGE}`, 'i'), WEDGE_ANY = new RegExp(`${WEDGE}\uFE0F?`, 'g');
 const KNOWN_MARK = new RegExp(NAMED, 'g');
 
@@ -758,6 +758,7 @@ function unnumber(lines) {
 const SENDER = /보내는|보낸|출발|발송|출고/; // 매장 이름 곁에 있으면 그 매장은 폰이 떠난 곳이에요
 const APART = /\d\s?[대개]|나눠|나누|각각|씩|보내|보냅|보낼|받는|갑니다|갈게|가요|도착|배송|입고|출고|물건|물량|으로/; // 매장 둘을 적은 줄이 폰을 나눠 보내는 말인지
 
+const LEFT = /에서|보내는|보낸|출발/; // 매장이 보낸 곳이라고 똑똑히 적은 말
 const AWAY_SHOP = /말고|제외|아니|빼|취소|없(?:어|습|네|다|는|고)/; // 이 말이 있는 줄의 매장 · 거래처는 폰의 것이 아니에요
 const NAME_NEXT = /^(?:출고|발송|입고|물건|물량)|^(?:건|분|도매|대리점|통신|본사|택배|퀵)$/; // 거래처 이름 뒤에 올 만한 말
 const NO_NAMES = new Set();
@@ -1815,9 +1816,11 @@ function readAll(text, opt, box) {
     // 이름표가 붙은 값은 모르는 말이어도 그 칸의 말이에요
     const age = key === 'M' && !words.some(aged) ? words.find((w) => isName(w) && w.c === 'D' && AGE.test(w.text)) : null; // 모델: 17
     if (key) words = words.map((w) => (w.k === 'name' && (w.c === 'O' || w.c === 'W' || w === age) ? { ...w, c: key } : w));
-    // 보낸 곳이라고 적었거나(시험점에서), 묻고 빼는 말이거나, 연락처면 아니에요. 화살표의 보낸 곳은 받는 매장이 따로 없을 때만이에요(시험점 → 거래처)
+    // 보낸 곳(시험점에서)이거나, 묻고 빼는 말이거나, 연락처면 아니에요. 화살표 앞의 매장은 받는 매장이 따로 없을 때만이에요(시험점 → 거래처). '시험점 출고'는 어느 쪽인지 몰라요
     if (known && !box && !line.includes(GONE) && !ASKING.test(line) && !AWAY_SHOP.test(line)) words.forEach((w, k) => {
-      if (w.key === 'place' && (w.way !== 'from' || (words[k + 1] && words[k + 1].arrow && !words.slice(k + 2).some((x) => x.key === 'place')))) talked.add(w.name);
+      if (w.key !== 'place') return;
+      const next = words[k + 1];
+      if (next && next.arrow ? !words.slice(k + 2).some((x) => x.key === 'place') : w.way !== 'from' || !LEFT.test(line)) talked.add(w.name);
     });
     const under = words.some((w) => w.c === 'W' && SPOT.test(w.text)) && below;
     const groups = groupsOf(words, watch).map((g) => finish({ ...g, sheet: !!box, under, titled: below && titled }));
