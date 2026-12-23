@@ -994,7 +994,7 @@
       else if (q.kind === '조퇴') line = when + ' <b>' + esc(q.what) + '</b> <span class="small">(조퇴. 승인하면 그날 예정 퇴근이 이 시각으로 바뀌어 조퇴로 안 잡혀요)</span>';
       else if (q.kind === '외출') line = when + ' <b>' + esc(q.what) + '</b> <span class="small">(승인하면 그날 기록 메모에 남아요. 근무 시간은 그대로예요)</span>';
       else if (q.kind === '퇴사') line = when + '<b>까지 일하고 퇴사</b>하고 싶대요 <span class="small">(신청 ' + esc(q.at) + '. 승인하면 퇴사 예정이 되고 다음 날 자동으로 퇴사 처리돼요. 퇴사 사유는 자진 퇴사로 적혀요)</span>';
-      else line = when + ' ' + esc(q.what) + ' 근무 → <b>' + esc(KN[q.kind] || q.kind) + '</b>로 쉬고 싶어요';
+      else line = when + ' ' + (grp && grp.some(function (x) { return x.what !== q.what; }) ? '' : esc(q.what) + ' 근무 → ') + '<b>' + esc(KN[q.kind] || q.kind) + '</b>로 쉬고 싶어요'; // 날마다 근무 시간이 다른 묶음은 시간을 빼요(알림도: reqLine_)
       if (grp && q.kind === '월차' && q.left != null && grp.length > q.left) {
         line += '<div class="small red">남은 월차 ' + esc(q.left) + '개인데 ' + grp.length + '일을 신청했어요. 모두 승인하면 잔여가 ' + esc(q.left - grp.length) + '이 돼요.</div>';
       }

@@ -2147,10 +2147,11 @@
       : '이 날 대신 근무할까요? 승인되면 근무표가 바뀌어요.';
     if (!confirm(ask)) return;
     t.disabled = true;
-    call(take ? 'takeSwap' : 'cancelRequest', S.me.name, pin, id, deviceId()).then(here(function (d) {
+    // 대타는 목록에서 본 매장·시간도 보내요(그사이 바뀌었으면 서버가 막아요)
+    call(take ? 'takeSwap' : 'cancelRequest', S.me.name, pin, id, deviceId(), sw ? (sw.store ? sw.store + ' ' : '') + sw.what : '').then(here(function (d) {
       renderReqs(d);
       reqMsg(take ? '대타를 수락했어요. 승인되면 근무표가 바뀌어요.' : '취소했어요.');
-    })).catch(here(function (err) { t.disabled = false; reqMsg(err.message, true); }));
+    })).catch(here(function (err) { t.disabled = false; reqMsg(err.message, true); if (/목록을 다시/.test(err.message)) loadReqs(); })); // 목록이 바뀐 때만 새로 받아요(비밀번호가 틀렸는데 또 보내면 틀린 횟수가 두 번 세져요)
   });
   $('pin').addEventListener('change', function () { if (S.homePartial && $('pin').value.trim()) loadHome(); else if (!REQ.data) loadReqs(); });
 

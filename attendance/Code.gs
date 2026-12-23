@@ -292,7 +292,7 @@ function todayFor_(p) {
   var now = nowKst_();
   var found = findLog_(sheet_(SHEETS.log), now.date, p.name);
   if (found) return todayOf_(found.vals);
-  var s = schedFor_(p, now.date);
+  var s = dayHours_(p, now.date).s; // 다른 매장에 지원 가는 날은 그 매장 시간
   return { date: now.date, sIn: s ? fmtTime_(s.start) : '', sOut: s ? fmtTime_(s.end) : '', tIn: '', tOut: '' };
 }
 
@@ -874,7 +874,7 @@ function aheadOk_(set, p, device) {
 
 /** 오늘 근무가 있고 아직 출근을 안 찍었는지 보고, 오늘 근무시간 {start, end}를 돌려줘요. tail: 이미 출근했을 때 덧붙일 말. */
 function aheadDay_(p, now, tail) {
-  var s = schedFor_(p, now.date);
+  var s = dayHours_(p, now.date).s;
   if (!s) throw new Error('오늘은 근무 예정이 없어요.');
   var f = findLog_(sheet_(SHEETS.log), now.date, p.name);
   var tin = f ? parseTime_(f.vals[C.tIn]) : null;
@@ -938,7 +938,7 @@ function preView_(set, p, now) {
   if (v) return { sent: /^\d{1,2}:\d{2}$/.test(v) ? v : '' };
   var f = findLog_(sheet_(SHEETS.log), now.date, p.name);
   if (f && parseTime_(f.vals[C.tIn]) != null) return { early: true };
-  var s = schedFor_(p, now.date);
+  var s = dayHours_(p, now.date).s;
   if (!s) return { none: true };
   return { from: fmtTime_(preFrom_(set, s)), start: fmtTime_(s.start) };
 }
@@ -1366,13 +1366,13 @@ function adminToday(cred) {
   var list = active.map(function (p) {
     var r = null;
     logs.forEach(function (x) { if (x.name === p.name) r = x; });
-    var s = schedFor_(p, now.date, ctx);
+    var s = dayHours_(p, now.date).s;
     var mark = dayMark_(p.name, now.date);
     var sIn = r ? r.sIn : (s ? fmtTime_(s.start) : '');
     var sOut = r ? r.sOut : (s ? fmtTime_(s.end) : '');
     var changed = null;
     ctx.changes.forEach(function (c) { if (parseDate_(c[0]) === now.date && String(c[1]).trim() === p.name) changed = String(c[2]); });
-    var offDay = OFF_RE.test(mark) || OFF_RE.test(String(p.week[now.dow] || '')) || (changed !== null && !parseSchedule_(changed));
+    var offDay = changed !== null ? !isWork_(changed) : OFF_RE.test(mark) || OFF_RE.test(String(p.week[now.dow] || ''));
     var status;
     if (r && r.tOut) status = '퇴근';
     else if (r && r.tIn) status = '근무중';
@@ -2522,10 +2522,10 @@ function makeRequest(req) {
           ? (kind === '대타' || kind === '반차' ? '지난 날짜는 고를 수 없어요.' : "지난 날짜는 휴무표에 '결근'으로 적힌 날만(14일 전까지) 바꿔 달라고 요청할 수 있어요.")
           : back ? KIND_NAME[kind] + '은(는) 14일 전부터 60일 뒤까지 고를 수 있어요.' : '오늘부터 60일 안의 날짜만 고를 수 있어요.');
       }
-      var s = days.length ? days[0].s : schedFor_(p, date, { absentOk: true });
+      var s = days.length ? days[0].s : schedFor_(p, date, { absentOk: true }), was = '';
       if (!s && kind === '대타' && date === now.date) {
         // [오늘 못 나가요]로 보낸 병가·월차가 먼저 승인돼 휴무표가 바뀌었어도, 그 요청에 적어 둔 근무 시간으로 대타를 구해요
-        all.forEach(function (q) { if (!s && q.name === p.name && q.date === date && OFF_TODAY.indexOf(q.kind) >= 0 && String(q.at || '').slice(0, 10) === date && reqLive_(q)) s = parseSchedule_(q.what); });
+        all.forEach(function (q) { if (!s && q.name === p.name && q.date === date && OFF_TODAY.indexOf(q.kind) >= 0 && String(q.at || '').slice(0, 10) === date && reqLive_(q)) { was = q.what; s = parseSchedule_(swapTime_(was)); } });
       }
       if (!s) throw new Error(mmdd_(date) + '은 원래 근무가 없는 날이에요.');
       if (kind !== '대타' && !reason) throw new Error('사유를 적어주세요.');
@@ -2547,8 +2547,8 @@ function makeRequest(req) {
             : '쓸 수 있는 대체휴무가 없어요. (남은 대체휴무 ' + fmtDays_(bal.left) + '일' + (bal.pending ? ', 이미 신청한 ' + bal.pending + '일' : '') + ')');
         }
       }
-      what = fmtSched_(s);
-      more = days.slice(1).map(function (d) { return { date: d.date, what: fmtSched_(d.s) }; });
+      what = swapWhat_({ name: p.name, date: date, what: was || fmtSched_(s) }); // 지원 가기로 한 날이면 그 매장 이름과 시간('가산 12:00-21:00')
+      more = days.slice(1).map(function (d) { return { date: d.date, what: swapWhat_({ name: p.name, date: d.date, what: fmtSched_(d.s) }) }; });
     }
 
     // 점장이 있으면 점장에게(직원이 '관리자에게 바로'를 고르면 관리자에게)
@@ -2591,7 +2591,7 @@ function makeRequest(req) {
       '\n동료가 수락하면 다시 알려드려요.', true);
   } else {
     var sentTo = toApprover_(set, r, p, p.name + ' · ' + KIND_NAME[r.kind] + ' 요청' + (r.days > 1 ? ' (' + r.days + '일)' : ''),
-      when + (r.days > 1 ? ' ~ ' + whenOf_(r.lastDate) + ' · 근무하는 날 ' + r.days + '일' : '') + ' ' + reqLine_(r) + '\n사유: ' + r.reason);
+      when + (r.days > 1 ? ' ~ ' + whenOf_(r.lastDate) + ' · 근무하는 날 ' + r.days + '일' : '') + ' ' + reqLine_(r, more) + '\n사유: ' + r.reason);
     var toMgr = sentTo === true;
   }
   var res = reqsFor_(p.name);
@@ -2603,8 +2603,8 @@ function makeRequest(req) {
   return res;
 }
 
-/** 직원 화면: 동료의 대타 요청에 '제가 할게요'. */
-function takeSwap(name, pin, id, device) {
+/** 직원 화면: 동료의 대타 요청에 '제가 할게요'. seen = 화면 목록에 보인 매장·시간('왕십리 10:00-20:00'). 예전 화면은 안 보내요. */
+function takeSwap(name, pin, id, device, seen) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   var set, p, r;
@@ -2619,6 +2619,10 @@ function takeSwap(name, pin, id, device) {
     if (daysBetween_(nowKst_().date, r.date) < 0) throw new Error('지난 날짜예요.');
     var endT = lastDay_(p.name);
     if (endT && r.date > endT) throw new Error('마지막 근무일(' + endT + ') 뒤 날짜라서 대타를 할 수 없어요.');
+    // 목록에 보인 매장·시간으로 받아요. 자기 매장이어도 매장 이름까지 적어 둬요: 승인 전에 요청한 사람이 지원을 가거나 지점을 옮겨도 받은 그대로예요(swapWhat_)
+    var v0 = swapView_(reqView_(r), p.name);
+    r.what = (v0.store ? v0.store + ' ' : '') + v0.what;
+    if (seen && seen !== r.what) throw new Error('그사이 매장이나 시간이 바뀌었어요. 목록을 다시 확인해 주세요.');
     r.state = '수락';
     r.taker = p.name;
     r.done = nowKst_().date + ' ' + nowKst_().time + ' 수락'; // 점장이 하루 넘게 안 보면 사장님께 올리는 건 이때부터 세요
@@ -2632,7 +2636,7 @@ function takeSwap(name, pin, id, device) {
   var when = whenOf_(r.date);
   toApprover_(set, r, asker, '대타 수락 · ' + (r.route === '점장' ? '확인해주세요' : '승인해주세요'),
     when + ' ' + r.name + ' ' + r.what + ' → ' + p.name + ' 님이 대신 근무' +
-    (mine ? '\n※ ' + (swapAway_(asker, p) ? takerNote_(asker, p, mine) + '.' : p.name + ' 님은 그날 원래 ' + fmtSched_(mine) + ' 근무라서, 승인하면 두 시간을 합쳐요.') : ''));
+    (mine ? '\n※ ' + (swapAway_(r, p) ? takerNote_(r, p, mine) + '.' : p.name + ' 님은 그날 원래 ' + fmtSched_(mine) + ' 근무라서, 승인하면 두 시간을 합쳐요.') : ''));
   notifyStaff_(set, asker, '대타를 구했어요', when + ' ' + r.what + ' → ' + p.name + ' 님이 해주기로 했어요. 승인되면 근무표가 바뀌어요.');
   return reqsFor_(p.name);
 }
@@ -2850,7 +2854,7 @@ function adminRequestMany(cred, ids, ok, light) {
     var r0 = done[0];
     r0.days = done.map(function (x) { return x.date; });
     r0.absent = done.some(function (x) { return x.absent; });
-    tellResult_(set, r0);
+    tellResult_(set, r0, done);
   }
   done = done.length;
   if (light) return { many: { done: done, fail: fail } }; // 빠르게: [오늘] 전체는 화면이 뒤에서 다시 받아요
@@ -2889,7 +2893,7 @@ function mgrForward(cred, id, note) {
     var p = findStaff_(r.name) || { name: r.name, store: '' };
     var when = done.length > 1 ? whenOf_(r.date) + ' ~ ' + whenOf_(last.date) + ' (' + done.length + '일)' : whenOf_(r.date);
     toApprover_(a.set, r, p, r.name + ' · ' + KIND_NAME[r.kind] + ' 요청 (점장 확인)',
-      when + ' ' + reqLine_(r) + (r.reason ? '\n사유: ' + r.reason : '') + '\n점장 ' + a.name + ': ' + (note || '확인했어요'));
+      when + ' ' + reqLine_(r, done) + (r.reason ? '\n사유: ' + r.reason : '') + '\n점장 ' + a.name + ': ' + (note || '확인했어요'));
   }
   return adminToday(cred);
 }
@@ -2924,7 +2928,7 @@ function mgrReturn(cred, id, reason) {
     var r0 = done[0];
     r0.days = done.map(function (x) { return x.date; });
     r0.absent = done.some(function (x) { return x.absent; });
-    tellResult_(a.set, r0); // 여러 날 묶음이어도 한 통
+    tellResult_(a.set, r0, done); // 여러 날 묶음이어도 한 통
   }
   return adminToday(cred);
 }
@@ -2966,14 +2970,14 @@ function toApprover_(set, r, p, title, body, infoOnly) {
   return notify_(set, where + title, body + (infoOnly ? '' : '\n사장님 화면에서 승인해주세요.'));
 }
 
-/** 승인·거절·돌려보냄 결과를 직원(대타면 대신 일할 사람도)에게 알려요. 텔레그램을 켠 사람만. */
-function tellResult_(set, r) {
+/** 승인·거절·돌려보냄 결과를 직원(대타면 대신 일할 사람도)에게 알려요. 텔레그램을 켠 사람만. all = 여러 날 묶음의 요청들(r = 첫날) */
+function tellResult_(set, r, all) {
   var msg = { '승인': '승인됐어요', '거절': '거절됐어요', '돌려보냄': '점장이 돌려보냈어요' }[r.state];
   if (!msg) return;
   var when = r.days && r.days.length > 1 ? whenOf_(r.days[0]) + ' ~ ' + whenOf_(r.days[r.days.length - 1]) + ' (' + r.days.length + '일)' : whenOf_(r.date);
   var why = r.state === '돌려보냄' ? '\n이유: ' + String(r.mgr).replace(/^.*?·\s*/, '') + '\n고쳐서 다시 보낼 수 있어요.' : '';
   if (r.absent) why += "\n그날은 출퇴근 기록이 없어서 휴무표에 '결근?'으로 적혔어요. 일했다면 [기록 정정]을, 못 나왔다면 [무급]·[월차] 요청을 보내주세요.";
-  notifyStaff_(set, findStaff_(r.name), KIND_NAME[r.kind] + ' 요청' + (r.state === '돌려보냄' ? '을 ' : '이 ') + msg, when + ' ' + reqLine_(r) + why);
+  notifyStaff_(set, findStaff_(r.name), KIND_NAME[r.kind] + ' 요청' + (r.state === '돌려보냄' ? '을 ' : '이 ') + msg, when + ' ' + reqLine_(r, all) + why);
   if (r.kind === '퇴사' && r.state === '승인') quitTold_(set, r); // 퇴사 신청 승인: 그 지점 점장에게도(퇴사 예정·퇴사)
   if (r.kind === '대타' && r.taker && r.state !== '돌려보냄') {
     notifyStaff_(set, findStaff_(r.taker), '대타가 ' + msg, when + ' ' + r.name + ' 님 대신 ' + r.what +
@@ -3029,7 +3033,7 @@ function dayMemo_(date, name, text) {
 function dayMemoKey_(name, date) { return 'dm:' + date + ':memo:' + name; }
 
 /** '10:00-20:00 근무 → 휴무', '퇴근 21:00', '10:00-20:00 → 박준호 님이 대신 근무' */
-function reqLine_(r) {
+function reqLine_(r, all) {
   if (r.kind === '조퇴' || r.kind === '외출') return r.what;
   if (r.kind === '정정') return r.what;
   if (r.kind === '대타') return r.what + (r.taker ? ' → ' + r.taker + ' 님이 대신 근무' : ' 대타');
@@ -3037,7 +3041,8 @@ function reqLine_(r) {
   if (r.kind === '외근') return '외근·교육 (그날은 매장 밖에서 근무, 위치 확인 없이 찍기)';
   if (r.kind === '바꾸기') return '쉬고, 대신 ' + whenOf_(moveFrom_(r) || r.date) + ' ' + String(r.what).replace(/^\S+ 출근 /, '') + ' 출근';
   if (r.kind === '퇴사') return '마지막 근무일로 퇴사';
-  return r.what + ' 근무 → ' + KIND_NAME[r.kind];
+  // 여러 날 묶음(all)인데 날마다 근무 시간이 다르면(지원 가는 날이 섞임) 시간은 빼요: 첫날 시간이 모든 날 시간처럼 보이지 않게
+  return ((all || []).some(function (x) { return x.what !== r.what; }) ? '' : r.what + ' 근무 → ') + KIND_NAME[r.kind];
 }
 
 function whenOf_(date) { return mmdd_(date) + '(' + DOW[dowOf_(date)] + ')'; }
@@ -3384,7 +3389,7 @@ function checkMissingRun_(e) {
   var missing = [], tried = [];
   var forMgr = []; // 점장 알림: 점장마다 자기 매장 사람만(mgrLate_)
   staff_().filter(function (p) { return p.active && (live || (p.tg && set.tgToken)) && employedOn_(p.name, now.date); }).forEach(function (p) {
-    var s = schedFor_(p, now.date, ctx);
+    var s = dayHours_(p, now.date).s; // 다른 매장에 지원 가는 날은 그 매장 시간(출근을 찍을 때와 같게)
     if (!s) return;
     var mine = null;
     logs.forEach(function (r) { if (r.name === p.name) mine = r; });
@@ -3398,7 +3403,8 @@ function checkMissingRun_(e) {
       }
     }
     if (logs.some(function (r) { return r.name === p.name && r.tIn; })) return;
-    if (hol && !opened[p.store]) return;
+    var at = (workAt_(p, now.date, ctx) || {}).at || p.store; // 그날 일하는 매장(다른 매장 대타·지원이면 그 매장)
+    if (hol && !opened[at]) return;
     // 사장님이 오늘 칸을 '결근'으로 정했어요: 출근 전·미출근 알림(본인·점장·사장님)을 안 보내요
     if (ABSENT_RE.test(dayMark_(p.name, now.date))) return;
     // 오늘 쉬겠다는 요청(병가·월차 등, 기다리는 중·승인)을 보낸 사람: 출근 전·미출근 알림을 안 보내요
@@ -3411,7 +3417,7 @@ function checkMissingRun_(e) {
     if (!bt && p.tg && set.tgToken && set.remind > 0 && now.min >= preFrom_(set, s) && now.min < s.start) {
       var pre = 'pre:' + now.date + ':' + p.name;
       // 보냈을 때만 '보냄'으로 적어요. 텔레그램이 막혀 못 갔으면 다음 10분 실행에 다시 해요(출근 시간 전까지)
-      if (!sent[pre] && notifyStaff_(set, p, '곧 출근이에요', '오늘 ' + fmtTime_(s.start) + ' 출근' + (p.store ? ' (' + p.store + ')' : '') + '. 도착하면 출근을 찍어주세요.')) {
+      if (!sent[pre] && notifyStaff_(set, p, '곧 출근이에요', '오늘 ' + fmtTime_(s.start) + ' 출근' + (at ? ' (' + at + ')' : '') + '. 도착하면 출근을 찍어주세요.')) {
         props.setProperty(pre, now.time); // 보낸 시각(직원 화면 텔레그램 칸에 보여요)
         sent[pre] = now.time;
       }
@@ -3424,7 +3430,6 @@ function checkMissingRun_(e) {
     var dueM = sent[mk] ? alertDue_(sent[mk], now) : !sent[key]; // 점장 표시 없이 직원 몫만 있으면 이 버전 전에 보낸 것
     var dueS = alertDue_(sent[key], now); // 보냈으면 끝. 아무 데도 못 갔으면 10분마다 1시간까지 다시 해요
     if (!dueS && !dueM) return;
-    var at = (workAt_(p, now.date, ctx) || {}).at || p.store; // 그날 일하는 매장(다른 매장 대타·지원이면 그 매장)
     var hint = bt ? ' · ' + bt.time + ' 매장에서 눌렀는데 ' + (TRY_WHY[bt.why] || '출근') + '에 막힘' : '';
     if (dueM) { alertTry_(props, sent, mk, now); forMgr.push({ p: p, at: at, start: s.start, hint: hint, key: mk }); }
     if (!dueS) return;
@@ -3557,7 +3562,7 @@ function dailyClose_(set, date, opts) {
         if (!dry && !props.getProperty(kk) && notifyStaff_(set, p, '출퇴근 기록이 없어요', whenOf_(date) + "은 휴무표에 '" + word0 + "'(으)로 적힌 날인데 출근·퇴근이 안 찍혔어요.\n일했다면 출퇴근 앱에서 [기록 정정]을 " + mmdd_(addDays_(date, 14)) + '까지 보내주세요. 못 나왔다면 사장님께 말해 주세요.', { silent: true })) {
           props.setProperty(kk, '1');
         }
-        res.kept.push(tag + ' (' + word0 + ', 예정 ' + fmtTime_(s.start) + ')');
+        res.kept.push(tag + ' (' + word0 + ', 예정 ' + fmtTime_((dayHours_(p, date).s || s).start) + ')'); // 지원 매장이면 그 매장 시간
       } else {
         if (!dry) {
           setMark_(date, p.name, function (old) { return old || '결근?'; });
@@ -5165,6 +5170,7 @@ function adminMoveUndo(pin, name) {
     hrWrite_(h.row, { store: m[2], moves: parts.slice(0, -1).join(' · ') });
     var now = nowKst_();
     [now.ym, nextYm_(now.ym)].forEach(function (ym) { moveMonthRow_(ym, p.name, m[2], ''); });
+    moveHours_(p.name, m[3], m[2], m[1]);
     note = last + ' 이동을 취소했어요. 다시 ' + m[2] + ' 소속이에요.' + (storeOf_(m[2]).managers.indexOf(p.name) < 0 ? '' : '');
   } finally {
     lock.releaseLock();
@@ -6283,7 +6289,33 @@ function hrMoved_(name, from, to, date, light) {
     var now = nowKst_();
     [now.ym, nextYm_(now.ym)].forEach(function (ym) { moveMonthRow_(ym, name, to, text); });
   }
+  moveHours_(name, from, to, date, light);
   return from ? dropManager_(name, from) : []; // 옮기기 전 매장의 점장이었으면 점장 칸에서 빼요
+}
+
+/**
+ * 지점을 옮기거나(from→to) 되돌렸을 때: [근무변경]에서 앱이 채운 시간 줄(휴무 바꾸기·휴무 취소로 나오는 날)을 '출근'으로 바꿔요. 그러면 다른 근무일과 같은 시간이에요(schedFor_).
+ * 그 줄이 매장 시간보다 먼저라서, 그대로 두면 새 지점에 제때 가도 지각이에요. 옮긴 날(date)부터이고, 고친 건 메모 뒤에 남겨요.
+ * 앱이 채운 시간인지는 옮기기 전 매장 시간이거나 그 휴무 바꾸기 요청에 적힌 시간인지로 봐요(그 줄을 되살린 줄도). 사장님이 고친 시간은 그대로 둬요.
+ * 따로 정한 시간·대타·조퇴 승인 줄(hoursSet_), 따로 정한 시간을 옮겨 온 날, 그날 새 지점이 아닌 곳에서 이미 출근한 줄, 마감한 달도 그대로 둬요. [출퇴근기록]은 안 고쳐요.
+ */
+function moveHours_(name, from, to, date, light) {
+  var st = storeOf_(from), was = st && st.open != null ? fmtSched_({ start: st.open, end: st.close }) : '', auto = {};
+  if (!light) forget_('change'); // 줄 번호로 고치니까 지금 줄을 다시 읽어요(light: 시트에 여러 명을 붙여넣을 때는 한 번만 읽어요)
+  var rows = changes_(), work = rows.filter(function (c) { return isWork_(c[2]); });
+  rows.forEach(function (c, i) {
+    var d = parseDate_(c[0]), t = String(c[2]).trim();
+    if (!d || d < date || String(c[1]).trim() !== name || !parseSchedule_(t) || hoursSet_(name, d, rows.slice(0, i + 1)) || isClosed_(d)) return;
+    var id = /\((R[^)]+)\)/.exec(c[3]), r = id && findReq_(id[1]);
+    if (t !== was && t !== auto[d] && !(r && r.what === d + ' 출근 ' + t)) return; // 사장님이 고친 시간
+    if (r && hoursSet_(name, r.date, work)) return; // 대신 쉬는 날에 따로 정한 시간을 옮겨 왔어요
+    auto[d] = t;
+    var f = findLog_(sheet_(SHEETS.log), d, name);
+    if (f && f.vals[C.tIn] && f.vals[C.place] !== to) return;
+    c[2] = '출근'; // 읽어 둔 줄(changes_)도 같이 고쳐요
+    c[3] += ' · 지점 이동으로 ' + t + '→출근';
+    sheet_(SHEETS.change).getRange(i + 2, 3, 1, 2).setValues([[c[2], c[3]]]);
+  });
 }
 
 /** 휴무표 한 달 탭에서 그 직원 줄을 새 지점 묶음 마지막 줄 아래로 옮기고, 매장 칸에 메모를 남겨요. */
@@ -10492,21 +10524,27 @@ function person_(name, list) {
  * 그날 근무시간 {start, end|null}, 쉬는 날이면 null. 정하는 순서:
  *  1) [근무변경]에 그날 줄이 있으면 그것  2) 휴무표 그날 칸에 휴무·월차·반차 등이 있으면 쉼
  *  3) [직원]의 그 요일 칸(사무실처럼 사람마다 다를 때)  4) [매장]의 기본 출근·퇴근 시간
+ * [근무변경]에 시간 대신 '출근'이라고 적힌 날은 근무하는 날이고, 시간은 다른 근무일처럼 그때그때 3)·4)로 정해요.
+ * 쉬는 요일이면 3)은 대신 쉬는 날의 요일 칸을 봐요('휴무 바꾸기: 11/24(화) 대신 출근'이면 화요일 칸).
  */
 function schedFor_(p, date, ctx) {
   if (Array.isArray(ctx)) ctx = { changes: ctx };
   ctx = ctx || {};
   var changes = ctx.changes || changes_();
-  var txt = null;
+  var txt = null, swap = '';
   changes.forEach(function (r) {
-    if (parseDate_(r[0]) === date && String(r[1]).trim() === p.name) txt = r[2];
+    if (parseDate_(r[0]) !== date || String(r[1]).trim() !== p.name) return;
+    txt = r[2];
+    swap = (/^휴무 바꾸기: .*?\((.)\)/.exec(r[3]) || [])[1] || swap; // 대신 쉬는 날의 요일
   });
-  if (txt !== null) return parseSchedule_(txt);
-  if (ctx.past ? awayThen_(p.name, date) : awayOn_(p.name, date)) return null; // 휴직 기간(ctx.past: 이미 끝난 휴직의 날도. 뒤늦게 하는 밤 마감이 써요)
-  var mk = dayMark_(p.name, date);
+  var go = isGo_(txt);
+  if (txt !== null && !go) return parseSchedule_(txt);
+  if (!go && (ctx.past ? awayThen_(p.name, date) : awayOn_(p.name, date))) return null; // 휴직 기간(ctx.past: 이미 끝난 휴직의 날도. 뒤늦게 하는 밤 마감이 써요)
+  var mk = go ? '' : dayMark_(p.name, date);
   // ctx.absentOk: '무단'·'결근'으로 적힌 날은 쉬는 날이 아니라 '근무인데 안 나온 날'로 봐요(그날을 무급·월차로 바꿔 달라는 요청을 받을 때)
   if (offMark_(mk, p.name, date) && !(ctx.absentOk && ABSENT_RE.test(mk))) return null;
-  var w = String((p.week && p.week[dowOf_(date)]) || '').trim();
+  var wk = p.week || {}, w = String(wk[dowOf_(date)] || '').trim();
+  if (go) w = [w, wk[DOW.indexOf(swap)]].filter(parseSchedule_)[0];
   if (w) return parseSchedule_(w);
   var st = null;
   (ctx.stores || stores_()).forEach(function (x) { if (x.name === p.store) st = x; });
@@ -10542,15 +10580,16 @@ function dayHours_(p, date, v) {
 
 /**
  * 그날 근무 시간을 [근무변경]에 따로 정해 뒀는지(마지막 줄). 그러면 다른 매장에 지원 간 날도 그 시간이에요.
- * '휴무 바꾸기' 승인이 적은 줄은 쉬는 날을 근무일로 만들려고 앱이 채운 시간이라 빼요(보통 근무일처럼 지원 간 매장 시간으로 세게).
+ * '휴무 바꾸기' 승인이 적은 줄은 쉬는 날을 근무일로 만들려고 앱이 채운 시간이라 빼요(보통 근무일처럼 지원 간 매장 시간으로 세게). '출근'도 시간을 정한 게 아니에요.
  * 휴무 취소 승인과 [근무표] 지우기·결근이 적은 줄은 그날 근무 시간을 되살린 거라 그 앞의 근무 시간 줄을 따라가요(없으면 앱이 채운 시간).
+ * rows = [근무변경] 줄을 앞에서부터 여기까지만 볼 때(비우면 모두).
  */
-function hoursSet_(name, date) {
+function hoursSet_(name, date, rows) {
   var last = false, own = false; // own = 그때까지 마지막 근무 시간 줄이 따로 정한 시간인지
-  changes_().forEach(function (c) {
+  (rows || changes_()).forEach(function (c) {
     if (parseDate_(c[0]) !== date || String(c[1]).trim() !== name) return;
     var memo = String(c[3] || '');
-    if (/^휴무 바꾸기: /.test(memo)) own = false;
+    if (/^휴무 바꾸기: /.test(memo) || isGo_(c[2])) own = false;
     else if (!parseSchedule_(c[2])) { last = true; return; } // 쉬는 말
     else if (!/^(휴무 취소 승인: |사장님이 근무표에서 (칸을 지움|결근으로 바꿈))/.test(memo)) own = true;
     last = own;
@@ -10607,7 +10646,18 @@ function setOff_(date, name, word, memo) {
   setMark_(date, name, function () { return word; });
   var last = null;
   changes_().forEach(function (c) { if (parseDate_(c[0]) === date && String(c[1]).trim() === name) last = String(c[2]); });
-  if (last !== null && parseSchedule_(last)) addChange_(date, name, word, memo);
+  if (last !== null && isWork_(last)) addChange_(date, name, word, memo);
+}
+
+/** [근무변경]의 근무시간 칸이 근무하는 날인지: 시간('10:00-20:00')이거나 '출근'(시간은 평소대로: schedFor_). */
+function isWork_(t) { return isGo_(t) || !!parseSchedule_(t); }
+function isGo_(t) { return String(t).trim() === '출근'; }
+
+/** [근무변경]에서 그날 마지막으로 근무라고 적힌 말(시간이나 '출근'). 없으면 ''. 쉬는 날로 바꿨던 날을 되살릴 때 써요. */
+function lastWork_(date, name) {
+  var t = '';
+  changes_().forEach(function (c) { if (parseDate_(c[0]) === date && String(c[1]).trim() === name && isWork_(c[2])) t = String(c[2]).trim(); });
+  return t;
 }
 
 /** 휴무 바꾸기 요청의 '원래 쉬는 날'(그날 출근해요). 다른 요청이면 ''. */
@@ -11505,6 +11555,7 @@ function putReq_(sh, row, r) {
 
 function reqView_(r, withReason) {
   var p = findStaff_(r.name);
+  if (r.kind === '대타' && (r.state === '대기' || r.state === '수락')) r.what = swapWhat_(r); // 지금 일하기로 한 매장·시간(카드의 다른 글도 같게)
   return {
     id: r.id, name: r.name, kind: r.kind, date: r.date, dow: DOW[dowOf_(r.date)], what: r.what,
     reason: withReason ? r.reason : '', state: r.state, taker: r.taker, at: r.at,
@@ -11585,7 +11636,7 @@ function openReqsForAdmin_(today, a) {
       var b = null;
       people.forEach(function (x) { if (x.name === r.taker) b = x; });
       var s = b ? schedFor_(b, r.date) : null;
-      if (s) v.note = swapAway_(findStaff_(r.name), b) ? takerNote_(findStaff_(r.name), b, s) : r.taker + ' 님은 그날 원래 ' + fmtTime_(s.start) + '-' + fmtTime_(s.end) + ' 근무라서 두 시간을 합쳐요';
+      if (s) v.note = swapAway_(r, b) ? takerNote_(r, b, s) : r.taker + ' 님은 그날 원래 ' + fmtTime_(s.start) + '-' + fmtTime_(s.end) + ' 근무라서 두 시간을 합쳐요';
       var tk = dayMark_(r.taker, r.date);
       if (fullOff_(tk) && tk !== '휴무') v.note = r.taker + ' 님은 그날 휴무표에 "' + tk + '"(으)로 쉬는 날이라 승인할 수 없어요. 거절해 주세요';
       var endB = lastDay_(r.taker);
@@ -11649,8 +11700,7 @@ function applyReq_(set, r) {
 
   if (r.kind === '바꾸기') {
     // 휴무 바꾸기: 대신 쉴 날(r.date)은 '휴무', 원래 쉬는 날(from)은 출근하는 날로(휴무 표시를 지우고, 그래도 쉬는 날이면 [근무변경]에 시간을 적어요)
-    var from = moveFrom_(r), hours = parseSchedule_(String(r.what).replace(/^\S+ 출근 /, ''));
-    var pm = find(r.name);
+    var from = moveFrom_(r), pm = find(r.name);
     if (!from || !pm) throw new Error('요청 내용이 이상해요: ' + r.what);
     needOpen_(from);
     var today0 = nowKst_().date, logSh = sheet_(SHEETS.log);
@@ -11677,10 +11727,9 @@ function applyReq_(set, r) {
     setOff_(r.date, r.name, word, '휴무 바꾸기 승인 (' + r.id + ')');
     setMark_(from, r.name, function (old) { return old.replace(/^(휴무\??|쉼)(?=\s|$)/, ''); }); // '휴무 가산'(그날 다른 매장에서 일했어요)이면 매장 이름은 남겨요
     if (!schedFor_(pm, from)) {
-      // 원래 쉬는 날 근무 시간은 지금 기준(그사이 지점을 옮겼을 수 있어요): 대신 쉴 날의 지금 근무 시간 → 요청 때 시간 → 매장 시간
-      var st0 = storeOf_(pm.store);
-      var hrs = nowB || hours || (st0 && st0.open != null ? { start: st0.open, end: st0.close } : null);
-      addChange_(from, r.name, hrs ? fmtSched_(hrs) : '출근', '휴무 바꾸기: ' + whenOf_(r.date) + ' 대신 출근 (' + r.id + ')');
+      // 원래 쉬는 날 근무 시간은 대신 쉴 날의 지금 근무 시간이에요(그사이 지점을 옮겼을 수 있어요). 요청에도 그 시간을 적어 둬요: 앱이 채운 시간인지 moveHours_가 이걸로 알아요
+      r.what = from + ' 출근 ' + fmtSched_(nowB);
+      addChange_(from, r.name, fmtSched_(nowB), '휴무 바꾸기: ' + whenOf_(r.date) + ' 대신 출근 (' + r.id + ')');
     }
     // 원래 쉬는 날에 먼저 나와서 밤 마감이 '쉬는 날 출근'으로 대체휴무를 쌓았으면 되돌려요(하루를 두 번 받지 않게)
     dropCredit_(set, from, r.name, '휴무 바꾸기 승인으로 적립 취소 (' + r.id + ')');
@@ -11734,13 +11783,9 @@ function applyReq_(set, r) {
     if (was === '대체' && subDay_(r.date, r.name, '사용') > 0) addSub_(r.date, r.name, '사용', -1, '대체휴무 취소 승인 (' + r.id + ')');
     var pc = find(r.name);
     if (pc && !schedFor_(pc, r.date)) {
-      // 원래 쉬는 요일(또는 [근무변경]에 쉬는 날로 적힌 날)이었어요: 그날 근무하는 날이 되게 [근무변경]에 시간을 적어요.
-      // 그날 [근무변경]에 따로 정한 근무 시간이 있었으면 그 시간, 없으면 매장 시간
-      var prevSched = null;
-      changes_().forEach(function (c) { if (parseDate_(c[0]) === r.date && String(c[1]).trim() === r.name && parseSchedule_(String(c[2]))) prevSched = String(c[2]).trim(); });
-      var stc = storeOf_(pc.store);
-      var back = prevSched || (stc && stc.open != null ? fmtSched_({ start: stc.open, end: stc.close }) : '');
-      if (back) addChange_(r.date, r.name, back, '휴무 취소 승인: 그날 근무 (' + r.id + ')');
+      // 원래 쉬는 요일(또는 [근무변경]에 쉬는 날로 적힌 날)이었어요: 그날 근무하는 날이 되게 [근무변경]에 한 줄 적어요.
+      // 그날 [근무변경]에 근무 시간이 있었으면 그 시간, 없으면 '출근'(시간은 평소대로)
+      addChange_(r.date, r.name, lastWork_(r.date, r.name) || '출근', '휴무 취소 승인: 그날 근무 (' + r.id + ')');
     }
     if (was !== '반차') dropCredit_(set, r.date, r.name, '휴무 취소 승인으로 적립 취소 (' + r.id + ')'); // 반차 날은 마감이 안 쌓아요
     resyncLog_(set, r.date, r.name);
@@ -11767,7 +11812,8 @@ function applyReq_(set, r) {
   }
 
   // 대타: 요청한 사람은 휴무, 대타는 그 시간을 맡아요(원래 근무가 있으면 두 시간을 합쳐요).
-  var a = parseSchedule_(r.what);
+  r.what = swapWhat_(r);
+  var a = parseSchedule_(swapTime_(r.what));
   var b = find(r.taker);
   if (!a || !b) throw new Error('대타 정보가 이상해요. 시트 [요청] 탭을 확인해주세요.');
   var endB = lastDay_(b.name);
@@ -11779,7 +11825,7 @@ function applyReq_(set, r) {
   if (came) throw new Error(r.name + ' 님이 ' + whenOf_(r.date) + ' ' + came + '에 이미 출근했어요. 이 대타는 거절해 주세요.');
   // 다른 매장 동료가 대타: 그 매장에서 요청한 시간만 일하고 자기 매장 근무는 빠져요(두 매장 시간을 합치지 않아요).
   // 휴무표에 '대타 왕십리'처럼 매장 이름을 붙여서 지원 근무·매장 인원 셈에 들어가요
-  var away = swapAway_(findStaff_(r.name), b), own = away ? schedFor_(b, r.date) : null;
+  var away = swapAway_(r, b), own = away ? schedFor_(b, r.date) : null;
   var sb = away ? null : schedFor_(b, r.date);
   var start = sb ? Math.min(sb.start, a.start) : a.start;
   var end = sb && sb.end != null && a.end != null ? Math.max(sb.end, a.end) : (a.end != null ? a.end : sb ? sb.end : null);
@@ -12582,7 +12628,7 @@ function syncLateMark_(date, name, v) {
   // 지원 근무: 출근을 소속 매장이 아닌 다른 매장에서 찍었으면 그 매장 이름을 칸에 적어요(누가 어디로 몇 번 갔는지 세는 근거)
   var place = String(v[C.place] || '').trim(), home = String(v[C.store] || '').trim();
   var sup = tIn && place && home && place !== home ? place : '';
-  var names = storeNames_();
+  var names = storeNames_(), p = findStaff_(name);
   var placeName = names[place] || place;
   setMark_(date, name, function (old) {
     // 칸에 적힌 말에서 앱이 관리하는 조각(시간, 이번에 찍은 매장 이름)을 떼고 나머지(대타, 휴무, 사장님이 적은 지원 매장 등)는 그대로 둬요
@@ -12594,6 +12640,8 @@ function syncLateMark_(date, name, v) {
     var rest = txt.split(/\s+/).filter(function (w) {
       return w && !/^\d{1,2}:\d{2}$/.test(w) && !(placeName && names[w]) && !(w === '결근?' && tIn);
     });
+    // 요일로 쉬는 날(빈칸)이면 '쉼 가산'이에요. 매장 이름만 적으면 사장님이 근무하는 날로 미리 적어 둔 '가산'과 같아져서, 밤 마감이 대체휴무를 안 쌓아요
+    if (sup && !old && p && offDayKnown_(p, date)) rest.push('쉼');
     var out = rest.slice();
     if (sup && supportOf_(rest.join(' '), names) !== (names[sup] || sup)) out.push(sup);
     if (late > 0 && tIn) {
@@ -12761,10 +12809,9 @@ function adminSetMark(cred, ym, name, day, value, seen, why) {
       } else {
         setMark_(date, name, function () { return value; });
         if (p && !schedFor_(p, date)) {
-          var hours = null; // 그날 [근무변경]에 따로 정해 둔 근무 시간(마지막 것)
-          changes_().forEach(function (c) { if (parseDate_(c[0]) === date && String(c[1]).trim() === name && parseSchedule_(String(c[2]))) hours = parseSchedule_(String(c[2])); });
-          hours = hours || schedFor_(p, date, { changes: [] }); // 요일로 쉬는 날·휴직이면 null(근무로 안 바꿔요)
-          if (hours) addChange_(date, name, fmtSched_(hours), '사장님이 근무표에서 ' + (value ? markRo_(value) + ' 바꿈' : '칸을 지움'));
+          // 그날 [근무변경]에 근무 시간이 있었으면 그 시간, 없으면 '출근'(시간은 평소대로). 요일로 쉬는 날·휴직이면 근무로 안 바꿔요
+          var hours = lastWork_(date, name) || (schedFor_(p, date, { changes: [] }) ? '출근' : '');
+          if (hours) addChange_(date, name, hours, '사장님이 근무표에서 ' + (value ? markRo_(value) + ' 바꿈' : '칸을 지움'));
         }
       }
       var gave = wasOff ? dropCredit_(set, date, name, '사장님이 근무표에서 근무하는 날로 바꿈') : 0;
@@ -12964,7 +13011,7 @@ function workAt0_(p, date, ctx, home) {
   if (schedFor_(p, date, ctx)) return { at: home, why: '' };
   var chg = null;
   (ctx.changes || changes_()).forEach(function (c) { if (parseDate_(c[0]) === date && String(c[1]).trim() === p.name) chg = String(c[2] == null ? '' : c[2]).trim(); });
-  if (chg !== null) return { at: '', why: clean_(chg, 10) || '쉼' }; // [근무변경]에 쉬는 날로 적힘
+  if (chg !== null) return isGo_(chg) ? { at: home, why: '' } : { at: '', why: clean_(chg, 10) || '쉼' }; // [근무변경]에 쉬는 날로 적힘('출근'이면 시간을 아직 안 정한 근무일)
   var w = String((p.week && p.week[dowOf_(date)]) || '').trim();
   return { at: '', why: w && OFF_RE.test(w) ? clean_(w, 10) : '쉬는 날', plain: true }; // 요일 칸이 쉬는 날이거나 근무 시간이 없어요
 }
@@ -13038,7 +13085,7 @@ function thinOnCard_(r, a, crews) {
   var off = OFF_KINDS.indexOf(r.kind) >= 0 || r.kind === '바꾸기' || r.kind === '외근';
   if ((!off && !(r.kind === '대타' && r.taker)) || !r.date || r.date < nowKst_().date) return null;
   var p = findStaff_(off ? r.name : r.taker);
-  if (!p || !p.active || (!off && !swapAway_(findStaff_(r.name), p))) return null; // 같은 매장 대타는 인원이 그대로예요
+  if (!p || !p.active || (!off && !swapAway_(r, p))) return null; // 같은 매장 대타는 인원이 그대로예요
   var ctx = { changes: changes_(), stores: stores_() };
   var crew = (crews && crews[r.date]) || crewOn_(r.date, ctx), me = null;
   if (crews) crews[r.date] = crew;
@@ -13060,14 +13107,32 @@ function thinOnCard_(r, a, crews) {
   };
 }
 
-/** 대타를 다른 매장 동료가 맡으면 요청한 사람의 매장 이름(그 매장에서 일해요), 같은 매장이면 ''. */
-function swapAway_(asker, taker) {
-  return asker && taker && asker.store && taker.store && asker.store !== taker.store ? asker.store : '';
+/**
+ * 대타로 일할 시간 글(요청 내용): 요청한 사람의 그날 근무 시간 '10:00-20:00'. 다른 매장에서 일하기로 한 날(지원, 예약한 지점 이동)이면
+ * '가산 12:00-21:00'처럼 그 매장 이름과 그 매장 시간이에요(따로 정한 시간이 있으면 그 시간: dayHours_).
+ * 이미 쉬는 날로 바뀐 날([오늘 못 나가요] 병가가 먼저 승인됨)과 동료가 받은 뒤에는 적힌 그대로예요(받을 때 자기 매장이어도 매장 이름까지 적어요: takeSwap).
+ * 예전 코드로 받은 것(지원 날인데 매장 이름이 없음)만 지금 기준으로 고쳐요.
+ */
+function swapWhat_(r) {
+  var p = findStaff_(r.name), w = workAt_(p, r.date, {}), v = [], own = w && w.at === p.store;
+  if (!w || !w.at || (r.state === '수락' && (own || swapTime_(r.what) !== r.what))) return r.what;
+  v[C.place] = w.at;
+  var s = own ? schedFor_(p, r.date) : dayHours_(p, r.date, v).s;
+  return s ? (own ? '' : w.at + ' ') + fmtSched_(s) : r.what;
+}
+
+/** 대타로 일할 시간 글에서 시간만: '가산 12:00-21:00' → '12:00-21:00' */
+function swapTime_(what) { return (/\S+-\S*$/.exec(what) || [what])[0]; }
+
+/** 대타를 맡은 사람에게 다른 매장 일이면 그 매장 이름(요청 내용 앞에 적힌 매장, 없으면 요청한 사람의 매장. 그 매장에서 일해요), 자기 매장이면 ''. */
+function swapAway_(r, taker) {
+  var p = findStaff_(r.name), at = supportOf_(r.what, storeNames_()) || (p && p.store);
+  return at && taker && taker.store && at !== taker.store ? at : '';
 }
 
 /** 다른 매장 동료가 맡은 대타인데 그날 자기 매장 근무가 있을 때 승인하는 사람에게 보여줄 말. */
-function takerNote_(asker, b, s) {
-  return b.name + ' 님은 그날 원래 ' + b.store + ' ' + fmtSched_(s) + ' 근무예요. 승인하면 ' + b.store + ' 근무는 빠지고 ' + swapAway_(asker, b) + '에서 일해요';
+function takerNote_(r, b, s) {
+  return b.name + ' 님은 그날 원래 ' + b.store + ' ' + fmtSched_(s) + ' 근무예요. 승인하면 ' + b.store + ' 근무는 빠지고 ' + swapAway_(r, b) + '에서 일해요';
 }
 
 /**
@@ -13075,7 +13140,8 @@ function takerNote_(asker, b, s) {
  * 화면이 [제가 할게요]를 누를 때 '그날 가산 근무가 있어요. 대타를 하면 가산 근무가 빠져요'를 한 번 더 물어봐요.
  */
 function swapView_(v, viewer) {
-  var me = findStaff_(viewer);
+  var me = findStaff_(viewer), at = supportOf_(v.what, storeNames_());
+  if (at) { v.store = at; v.what = swapTime_(v.what); } // 요청한 사람이 지원 가기로 한 날: 일할 매장은 앞의 매장 이름으로 보여요
   if (!me || !me.store || !v.store) return v;
   var w = workAt_(me, v.date, {});
   var home = (w && w.home) || me.store; // 그날의 내 지점(지점 이동을 예약해 뒀으면 그날부터 새 지점)
@@ -13097,7 +13163,8 @@ function swapNobody_(set, now) {
   readReqs_().forEach(function (r) {
     if (r.kind !== '대타' || r.state !== '대기' || r.taker) return;
     if (r.date !== now.date && !(r.date === tomorrow && now.min >= 18 * 60)) return;
-    var s = parseSchedule_(r.what);
+    r.what = swapWhat_(r);
+    var s = parseSchedule_(swapTime_(r.what));
     if (r.date === now.date && s && now.min >= s.start) return;
     var at = Date.parse(String(r.at || '').replace(' ', 'T') + ':00+09:00');
     if (at && Date.now() - at < 3600e3) return; // 방금 올린 요청: 동료들이 볼 시간을 줘요
@@ -13111,7 +13178,7 @@ function swapNobody_(set, now) {
     var p = findStaff_(r.name) || { name: r.name, store: '' };
     var day = (r.date === now.date ? '오늘' : '내일') + '(' + mmdd_(r.date) + ')';
     var line = day + ' ' + r.name + ' 대타를 아직 아무도 안 받았어요';
-    var where = (p.store ? p.store + ' ' : '') + r.what + ' 근무예요.';
+    var where = (p.store && swapTime_(r.what) === r.what ? p.store + ' ' : '') + r.what + ' 근무예요.';
     lines.push(line + '\n  ' + where);
     var asked = offAsked_(r.name, r.date); // [오늘 못 나가요]처럼 그날 쉬겠다는 요청도 보냈으면 '원래대로 출근' 안내는 빼요
     notifyStaff_(set, p, '대타를 아직 못 구했어요', day + ' ' + r.what + ' 대타를 아직 아무도 안 받았어요.\n' +

@@ -436,8 +436,8 @@ test('맡기로 한 사람이 빠진 대타: 요청한 사람과 확인하는 �
   const quiet = sentTo(g, 9002).length;
   g.setKst('2026-11-25 21:00');
   assert.ok(Array.isArray(plain(g.gs.cancelRequest('김민우', PIN.김민우, id)).mine), '화면에 돌려주는 값은 그대로');
-  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
-  assert.match(sentTo(g, 9005).at(-1), /\[왕십리\] 대타가 취소됐어요\n정하나 · 11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요/);
+  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 왕십리 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+  assert.match(sentTo(g, 9005).at(-1), /\[왕십리\] 대타가 취소됐어요\n정하나 · 11\/26\(목\) 왕십리 10:00-20:00 · 김민우 님이 못 하게 됐어요/);
   assert.doesNotMatch(sentTo(g, 9005).at(-1), /올리기/, '할 일이 없는 소식이에요');
   assert.equal(sentTo(g, 9002).length, quiet, '취소한 본인에게는 안 보내요');
   assert.equal(nobody(g, 9004).length, 1);
@@ -474,7 +474,7 @@ test('요청한 사람이 받은 사람 있는 대타를 취소하면 받은 사
   const own = sentTo(g, 9004).length;
   g.gs.cancelRequest('정하나', PIN.정하나, b);
   assert.equal(gone().length, 1);
-  assert.match(gone()[0], /대타가 취소됐어요\n11\/27\(금\) 10:00-20:00 · 정하나 님이 대타 요청을 취소했어요\. 근무는 없던 일이 됐어요\./);
+  assert.match(gone()[0], /대타가 취소됐어요\n11\/27\(금\) 왕십리 10:00-20:00 · 정하나 님이 대타 요청을 취소했어요\. 근무는 없던 일이 됐어요\./);
   assert.equal(sentTo(g, 9004).length, own, '취소한 본인에게는 안 보내요');
 });
 
@@ -487,7 +487,7 @@ test('점장이 맡았던 대타를 취소하면 승인할 사장님께 알려�
   g.gs.cancelRequest('박점장', PIN.박점장, id);
   const gone = (c) => sentTo(g, c).filter((x) => /대타가 취소됐어요/.test(x));
   assert.deepEqual([555, 9004, 9005].map((c) => gone(c).length), [1, 1, 0]);
-  assert.match(gone(555)[0], /\[왕십리\] 대타가 취소됐어요[\s\S]*\n정하나 · 11\/26\(목\) 10:00-20:00 · 박점장 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+  assert.match(gone(555)[0], /\[왕십리\] 대타가 취소됐어요[\s\S]*\n정하나 · 11\/26\(목\) 왕십리 10:00-20:00 · 박점장 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
 });
 
 test('대타를 맡기로 한 사람이 그 전에 퇴사하면: 다시 구하는 중이 됐다고 요청한 사람에게 알리고, 못 구한 알림이 다시 가요', () => {
@@ -501,7 +501,7 @@ test('대타를 맡기로 한 사람이 그 전에 퇴사하면: 다시 구하�
   g.gs.takeSwap('김민우', PIN.김민우, id);
   g.setKst('2026-11-25 19:00');
   g.gs.adminRetire(ADMIN, '김민우', '2026-11-24', '자진 퇴사');
-  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
+  assert.match(sentTo(g, 9004).at(-1), /대타가 취소됐어요\n11\/26\(목\) 왕십리 10:00-20:00 · 김민우 님이 못 하게 됐어요\. 다시 구하는 중이에요\./);
   g.setKst('2026-11-25 19:10');
   g.gs.checkMissing();
   g.gs.checkMissing();

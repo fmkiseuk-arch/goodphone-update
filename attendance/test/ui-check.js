@@ -669,6 +669,27 @@ const LATE_HR = {
   assert.equal(await pj.page.inputValue('#fDateFix'), '2026-11-17');
   assert.equal(await pj.page.isChecked('input[name=ftype][value=out]'), true);
   await pj.page.click('[data-kind=fix]'); // 양식 닫기
+  // 목록을 연 뒤에 사장님이 이지은을 그날 왕십리로 지원 보냈어요: 본 것(가산 12:00-21:00)과 다르니 안 받아지고, 목록이 저절로 새로 와요
+  const swapText = (re) => pj.page.waitForFunction((x) => new RegExp(x).test(document.getElementById('swaps').textContent), re);
+  await swapText('^동료가 대타를 구해요가산 11/20\\(금\\) 12:00-21:00');
+  // 비밀번호를 잘못 고친 채 누르면 한 번만 틀린 걸로 세요(목록을 새로 받느라 같은 비밀번호를 또 보내지 않아요)
+  const wrongPins = () => { const sh = g.sheet('의심기록'), at = []; for (let r = 2; r <= sh.getLastRow(); r++) { const x = sh.rowDisplay(r); if (x[1] === '박준호' && x[2] === '비밀번호 틀림') at.push(r); } return at; };
+  const wrongs0 = wrongPins().length;
+  await pj.page.fill('#pin', '000999');
+  await pj.page.locator('[data-take]').click();
+  await pj.page.getByText('비밀번호가 틀렸어요').first().waitFor();
+  await pj.page.waitForTimeout(600); // 또 보냈다면 그 답까지 올 시간
+  assert.equal(wrongPins().length - wrongs0, 1, '한 번 누르면 비밀번호 틀림도 한 번');
+  g.sheet('의심기록').deleteRow(wrongPins().pop()); // 뒤 장면의 [의심기록]은 그대로
+  await pj.page.fill('#pin', '432198');
+  g.gs.setMark_('2026-11-20', '이지은', () => '왕십리');
+  await pj.page.locator('[data-take]').click();
+  await pj.page.getByText('그사이 매장이나 시간이 바뀌었어요. 목록을 다시 확인해 주세요.').waitFor();
+  await swapText('^동료가 대타를 구해요왕십리 11/20\\(금\\) 10:00-20:00');
+  assert.equal(g.gs.readReqsNow_().filter((r) => r.kind === '대타')[0].state, '대기', '아직 아무도 안 받았어요');
+  g.gs.setMark_('2026-11-20', '이지은', () => '');
+  await pj.page.locator('[data-take]').click();
+  await swapText('^동료가 대타를 구해요가산 11/20\\(금\\) 12:00-21:00');
   await pj.page.locator('[data-take]').click();
   await pj.page.getByText('대타를 수락했어요').waitFor();
   assert.match(await pj.page.textContent('#myReqs'), /내가 대타 · 승인 대기/);
@@ -863,7 +884,7 @@ const LATE_HR = {
   await a.page.locator('#reqCard:not([hidden])').waitFor();
   const reqText = await a.page.textContent('#reqs');
   assert.match(reqText, /김민우.*11\/17\(화\) 퇴근 20:05로 고쳐주세요.*지금 기록 20:00.*사유: 마감하다 늦게 찍음/);
-  assert.match(reqText, /이지은.*11\/20\(금\) 12:00-21:00 → 박준호 님이 대신 근무/);
+  assert.match(reqText, /이지은.*11\/20\(금\) 가산 12:00-21:00 → 박준호 님이 대신 근무/); // 동료가 받은 매장·시간 그대로
   assert.match(reqText, /점장 박준호 확인 퇴근 20:05 맞아요/, '점장이 올린 요청과 한마디');
   await a.page.locator('#reqCard').screenshot({ path: path.join(OUT, '10-사장님-요청.png') });
   await a.page.locator('[data-rq-ok]').first().click();
@@ -1170,6 +1191,15 @@ const LATE_HR = {
   assert.match(await pjCard.locator('a', { hasText: '증빙 보기' }).getAttribute('href'), /^https:\/\/drive\.google\.com\/file\/d\//);
   await pjCard.screenshot({ path: path.join(OUT, '48-사장님-증빙카드.png') });
   g.gs.cancelRequest('박준호', '432198', pjReq.id);
+  // 여러 날 휴가에 지원 가는 날이 섞였어요: 날마다 시간이 달라서 카드에는 시간을 빼요(첫날 시간이 모든 날 시간처럼 보이지 않게)
+  g.gs.setMark_('2026-11-26', '박준호', () => '가산');
+  g.gs.makeRequest({ name: '박준호', pin: '432198', kind: 'off', offType: '휴가', date: '2026-11-26', dateTo: '2026-11-27', reason: '가족 여행', to: 'admin', device: PHONE['박준호'] });
+  await a.page.click('#refresh');
+  const trip = a.page.locator('#reqs .rq', { hasText: '가족 여행' });
+  await trip.waitFor();
+  assert.match(await trip.textContent(), /11\/26\(목\) ~ 11\/27\(금\) 2일 휴가로 쉬고 싶어요/);
+  for (const q of g.gs.readReqsNow_().filter((x) => x.reason === '가족 여행')) g.gs.cancelRequest('박준호', '432198', q.id);
+  g.gs.setMark_('2026-11-26', '박준호', () => '');
   await a.page.click('[data-tab=off]');
   // 휴무표 만들기: 원하는 달을 바로
   await a.page.fill('#mkYm', '2027-01');
