@@ -1063,7 +1063,7 @@ test('old_webview_notice: 웹뷰가 앱의 글을 못 읽으면 5초 뒤 안내�
   assert.equal(now.note.hidden, true, '켜진 앱에는 안내가 안 떠요');
 
   const html = readFileSync(join(UI, 'index.html'), 'utf8');
-  assert.ok(html.includes('<p id="old-webview" class="notice" hidden>이 폰의 화면 부품이 오래돼서 앱을 못 켜요. Play 스토어에서 "Android System WebView"와 "Chrome"을 업데이트한 다음 다시 켜 주세요.</p>'));
+  assert.ok(html.includes('<p id="old-webview" class="notice" hidden>이 폰의 화면 부품이 오래돼서 앱을 못 켜요. Play 스토어에서 "Android System WebView"와 "Chrome"을 업데이트한 다음, 최근 앱 목록에서 이 앱을 밀어서 끄고 다시 켜 주세요.</p>'));
   const order = [...html.matchAll(/<script [^>]*src="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(order, ['old-webview.js', 'app.js', 'inv/main.js'], '안내가 먼저예요');
   // 켜졌다는 표시는 모듈의 맨 앞(들여오기 다음)이에요. 폰 켜기 · 서버를 기다린 뒤에 하면 느린 폰에서 안내가 떠요.
