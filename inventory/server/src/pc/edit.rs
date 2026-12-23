@@ -204,10 +204,7 @@ fn apply_batch_patch(
     };
 
     let moved = match new_supplier {
-        Some(id) => {
-            let suppliers = (cur.supplier_id, id);
-            follow_supplier(tx, batch_id, suppliers, SUPPLIER_REASON, &actor, now)?
-        }
+        Some(id) => follow_supplier(tx, batch_id, id, SUPPLIER_REASON, &actor, now)?,
         None => 0,
     };
     // ① 거래처 ② 결제 ③ 결제 기록 ④ 나머지 칸.

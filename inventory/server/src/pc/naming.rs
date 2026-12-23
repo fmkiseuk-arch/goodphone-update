@@ -710,13 +710,13 @@ pub(crate) fn remember_confirmed(
     learn(tx, &mut finder, &batch, &picks, came, actor, now)
 }
 
-/// 묶음의 거래처를 `was`에서 `new`로 바꾸기 바로 전이에요. 폰클 이름은 거래처마다 달라서(붙여넣기 입고 설계 3-2), 아직 [확인]하지 않은 폰
-/// 가운데 거래처로 이름을 정한 것은 새 거래처의 이름으로 바꾸고, 새 거래처로 모르면 비워서 물어요. 사람이 고르거나 붙인 이름은 그대로예요. 바꾼
-/// 대수를 돌려줘요.
+/// 묶음의 거래처를 `new`로 바꾸기 바로 전이에요. 폰클 이름은 거래처마다 달라서(붙여넣기 입고 설계 3-2), 아직 [확인]하지 않은 폰 가운데
+/// 저절로 이름을 정한 것은 새 거래처의 이름으로 바꾸고, 새 거래처로 모르면 비워서 물어요. 사람이 고르거나 붙인 이름은 그대로예요. 바꾼 대수를
+/// 돌려줘요.
 pub(super) fn follow_supplier(
     tx: &Transaction,
     batch_id: &str,
-    (was, new): (Option<i64>, i64),
+    new: i64,
     reason: &str,
     actor: &Actor,
     now: i64,
@@ -730,34 +730,27 @@ pub(super) fn follow_supplier(
     let mut finder = Finder::new(now).apart_from(batch_id);
     let mut moved = 0;
     for u in units {
-        let mut told = |supplier: Option<i64>| {
-            let ask = Ask {
-                brand: &u.brand,
-                keys: u.barcodes(),
-                name: u.name_text.as_deref(),
-                supplier,
-                carrier: None,
-            };
-            finder.resolve(tx, &ask)
+        if u.model_id.is_some() && names::named_by(tx, u.unit_id)? == names::BY_HAND {
+            continue;
+        }
+        let ask = Ask {
+            brand: &u.brand,
+            keys: u.barcodes(),
+            name: u.name_text.as_deref(),
+            supplier: Some(new),
+            carrier: None,
         };
-        let (old, found) = (told(was)?, told(Some(new))?);
-        let old_id = old.model.map(|m| m.model_id);
+        let found = finder.resolve(tx, &ask)?;
         let after = found.model.map(|m| m.model_id);
-        // 앞의 같은 글(`recent`)은 제 묶음의 폰일 수도 있어서, 사람이 고른 이름일 수 있어요
-        let auto = u.model_id.is_none() || old_id == u.model_id && old.how != Some("recent");
-        if !auto || !found.by_supplier || after == u.model_id {
+        if !found.by_supplier || after == u.model_id {
             continue;
         }
-        let (place_id, named): (i64, bool) = tx.query_row(
-            "SELECT place_id, EXISTS(SELECT 1 FROM events e WHERE e.unit_id = u.unit_id
-                                     AND e.kind = ?2 AND e.reason IS NOT ?3)
-             FROM units u WHERE unit_id = ?1",
-            params![u.unit_id, MODEL_BOUND, reason],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+        let place_id: i64 = tx.query_row(
+            "SELECT place_id FROM units WHERE unit_id = ?1",
+            [u.unit_id],
+            |r| r.get(0),
         )?;
-        if named {
-            continue;
-        }
+        let how = found.how.unwrap_or("supplier");
         tx.execute(
             "UPDATE units SET model_id = ?2 WHERE unit_id = ?1",
             params![u.unit_id, after],
@@ -770,7 +763,13 @@ pub(super) fn follow_supplier(
             Some(u.unit_id),
             Some(place_id),
             Some(reason),
-            &json!({ "before": u.model_id, "after": after, "keys": [], (SAME_AS): u.unit_id }),
+            &json!({
+                "before": u.model_id,
+                "after": after,
+                "keys": [],
+                (SAME_AS): u.unit_id,
+                "name_how": how,
+            }),
             now,
         )?;
         moved += 1;

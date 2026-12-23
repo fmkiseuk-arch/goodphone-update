@@ -3839,6 +3839,20 @@ fn remembered(conn: &Connection, text: &str) -> rusqlite::Result<Option<(ModelHi
     }
 }
 
+/// 기록의 `name_how`가 이것이면 사람이 고른 모델이에요.
+pub const BY_HAND: &str = "hand";
+
+/// 그 폰의 모델을 마지막으로 어떻게 정했나: `Found::how`이거나 `hand`(사람이 골랐거나, 적기 전의 기록이라 몰라요).
+pub fn named_by(conn: &Connection, unit_id: i64) -> rusqlite::Result<String> {
+    let mut st = conn.prepare_cached(
+        "SELECT json_extract(data, '$.name_how') FROM events
+         WHERE unit_id = ?1 AND kind IN ('batch_registered', 'stock_imported', 'model_bound')
+         ORDER BY event_id DESC LIMIT 1",
+    )?;
+    let how: Option<Option<String>> = st.query_row([unit_id], |r| r.get(0)).optional()?;
+    Ok(how.flatten().unwrap_or_else(|| BY_HAND.to_string()))
+}
+
 /// 90일 안에 들어온 폰 한 대.
 struct Came {
     model_id: i64,

@@ -1765,6 +1765,8 @@ function unitBody(list, row, env, { carrier, by }) {
     brand: row.brand, number: row.number, via: row.via, raw: row.raw, format: row.format, gtin: row.gtin, gtin_doubt: row.gtin_doubt || Boolean(m && m.forgot && m.forgot.kind === 'gtin'),
     code: row.code, code_one_colour: row.code_one_colour, name: row.name || null,
     model_id: m && m.model ? m.model.model_id : null, picked: Boolean(m && m.from === 'group' && m.bind && !oddPick(list, row)), new_model: fresh,
+    // 저절로 붙은 폰클 이름은 [확인] 전에 거래처를 바로잡으면 따라가고, 사람이 고른 것은 그대로예요
+    ...(m && m.from !== 'auto' ? { by_hand: true } : {}),
     carrier, ...(['model', 'guess'].includes(by) ? { carrier_guess: true } : {}), defect: row.defect, note: row.note || null, ...(env.role === 'staff' ? {} : { cost: row.cost }),
   };
 }

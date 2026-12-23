@@ -487,7 +487,12 @@ fn write_rows(
         }
         // 짐작한 통신사를 적어 둬요: 확인 화면은 지금 통신사가 이것 그대로일 때만 짐작이라고 말해요(`usual::LOOK_SQL`).
         let guess = u.carrier.as_ref().filter(|c| u.carrier_guess && *c != "unknown");
-        let guess = guess.map(|carrier| json!({ "carrier_guess": carrier }));
+        // 모델을 어떻게 정했는지도 적어 둬요(`names::named_by`): 거래처를 바로잡으면 저절로 정한 폰클 이름만 새 거래처를 따라가요
+        let how = j.model.as_ref().map(|m| m.matched_kind);
+        let mut told = serde_json::Map::new();
+        told.extend(guess.map(|carrier| ("carrier_guess".to_string(), json!(carrier))));
+        told.extend(how.map(|how| ("name_how".to_string(), json!(how))));
+        let told = (!told.is_empty()).then_some(serde_json::Value::Object(told));
         events::append(
             tx,
             &NewEvent {
@@ -498,7 +503,7 @@ fn write_rows(
                 actor: &actor,
                 place_id: Some(n.place_id),
                 reason: None,
-                data: guess.as_ref(),
+                data: told.as_ref(),
                 obs_key: None,
             },
         )?;

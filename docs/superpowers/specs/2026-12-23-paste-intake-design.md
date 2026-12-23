@@ -159,8 +159,10 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
     색의 다른 이름에 붙어 있으면 그대로 두고, 그런 폰의 이름을 고칠 때도 바코드의 주인을 바꿀지 묻지 않아요. 색을 별명으로 적은 글은 사람이
     [다음부터도]라고 가르칠 수 있어요: 글은 어느 폰의 어느 색인지만 말하고 이름은 그대로 거래처가 정해요.
   - 줄(3-4) · [입고 완료](3-7) · [이름 붙이기] 창의 후보(4-6) · 앱의 등록(3-9)이 모두 같은 셈이에요.
-  - [확인] 전에 묶음의 거래처를 바꾸면(`PATCH /batches/{id}`) 거래처로 정한 이름도 새 거래처로 다시 정하고, 새 거래처로 모르면 비워서 물어요. 사람이
+  - [확인] 전에 묶음의 거래처를 바꾸면(`PATCH /batches/{id}`) 저절로 정한 이름도 새 거래처로 다시 정하고, 새 거래처로 모르면 비워서 물어요. 사람이
     고르거나 붙인 이름과 이미 [확인]한 폰은 그대로예요. 답의 `names_moved`가 바뀐 대수예요.
+  - 이름을 어떻게 정했는지는 폰마다의 `batch_registered` 기록에 적어요(`data.name_how`: `hand` 사람이 고름 · 아니면 `how`). 다시 셈해서
+    짐작하면, 그사이 다른 폰이 들어왔을 때 저절로 붙은 이름을 사람이 고른 것으로 봐요. 거래처를 따라 바뀐 이름은 `model_bound`에 적어요.
 - 모델 표 이름으로 맞추기:
   - 폰클 이름은 `UIP17PR-256 (아이폰 17 프로 256G)`, `SM-S942N_256G` 같은 모양이에요. 괄호 앞 코드만 와도, 괄호 안 한글만
     와도, 이름 전체가 와도, 펫네임 + 용량이 와도 맞아야 해요.
@@ -331,7 +333,7 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 { "batch_id":"<uuid v4>", "supplier_id":1, "supplier_name":null, "receive_method":"parcel",
   "tracking_no":null, "note":null, "place_id":null, "place_reason":null, "rebind":["gtin:8806…"],
   "units":[{ "brand","number","via","raw","format","gtin","gtin_doubt","code","code_one_colour","name",
-             "model_id", "picked", "new_model", "carrier","carrier_guess","defect","note","cost" }] }
+             "model_id", "picked", "by_hand", "new_model", "carrier","carrier_guess","defect","note","cost" }] }
 ```
 
 - 모르는 칸은 무시하고, 글 길이 · 번호 · 통신사 · 거래처 규칙은 지금 등록(`body.rs` · `register.rs`)과 같아요. `via`는 네 값 가운데
@@ -344,6 +346,8 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 - 모델: `model_id`(살아 있는 모델) → 없으면 3-2로 찾은 것. `new_model`(`{model_name, colour, pet_name, capacity, kind}`)은
   개통실 · 관리자만 돼요(직원이 보내면 400). 같은 새 모델은 한 번만 만들어요(`find_or_create_model`). 모델명은 있는데 적어 준 용량이
   다르면 400이에요(`units[i].new_model`, 글은 "이미 있는 모델명이에요: … 모델명에 용량을 같이 적어 주세요").
+- `by_hand`: 저절로 찾은 모델이 아니라 사람이 고른 모델이면 참이에요(직원도 보내요. 이 번호만 고른 것 · 고정한 모델도요). 거래처를 바로잡을 때
+  이 이름은 그대로 둬요(3-2). `picked`가 참이면 이것도 참이에요.
 - 기억하기: 개통실 · 관리자가 고른 줄(`picked`: 참)은 그 폰의 열쇠와 글을 그 모델에 붙여요. 이미 다른 모델에 붙은 것은 `rebind`에
   그 `group`이 있을 때만 바꿔요. 직원이 고른 줄은 그 폰의 모델만 정하고, 붙이는 것은 개통실의 [확인] 때예요(3-8).
 - 저절로 기억하는 글은 세대 · 용량 · 색을 다 말하고 그 말이 고른 모델과 같은 것만이에요. 이름 · 색이 다른 글은 `rebind`에 있을 때만

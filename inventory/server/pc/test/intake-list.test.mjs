@@ -2651,6 +2651,30 @@ test('usual: 사람이 고른 모델은 거래처를 바꿔도 그대로이고, 
   assert.deepEqual(sent, [[2, [], [[7, true], [7, true], [17, false], [17, false]]]]);
 });
 
+test('usual: 사람이 고른 모델이면 그렇다고 같이 보내요. 저절로 붙은 이름만 [확인] 전에 거래처를 바로잡을 때 따라가요', () => {
+  for (const env of [ENV, { ...ENV, role: 'staff' }]) {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    const other = '아이폰 17 프로 256 새벽빛';
+    paste(list, `${CALLED} ${APPLE1}\n${CALLED} ${APPLE2}\n${other} ${APPLE3}\n1234567`);
+    L.setPin(list, { model: S26 });
+    shoot(list, '7654321');
+    look(list, r => (r.name === other ? { by_supplier: true, group: `text:${other}`, candidates: [SILVER, AIP] } : usual(r)));
+    L.pickRow(list, row(list, APPLE2).id, { model: SILVER }, 'row');
+    L.pickGroup(list, L.openGroups(list).find(g => g.label === other).key, { model: AIP });
+    const [{ body }] = L.startSends(list, env, uuid);
+    assert.deepEqual(body.units.map(u => [u.number, u.model_id, u.by_hand]), [[APPLE1, 7, undefined], [APPLE2, 7, true], [APPLE3, 17, true], ['1234567', null, undefined], ['7654321', S26.model_id, true]], env.role);
+  }
+  // 잊은 뒤에 두기만 한 것도 사람이 그대로 두자고 한 것이에요
+  const b = L.newList();
+  L.setHead(b, 'supplier', { id: 1 }, ENV);
+  paste(b, `${CALLED} ${APPLE1}`);
+  look(b, () => ({ model: SILVER, how: 'supplier', by_supplier: true, told_by: 'text' }));
+  L.forgot(b, L.forgettable(b, b.rows[0]));
+  look(b, () => ({ by_supplier: true }));
+  assert.deepEqual(L.startSends(b, ENV, uuid)[0].body.units.map(u => [u.model_id, u.by_hand]), [[7, true]]);
+});
+
 test('usual: 상품 바코드를 보고 고른 모델도 거래처만 바뀐 것이면 그대로예요. 바코드가 바뀌면 안 따라가요', () => {
   const list = L.newList();
   paste(list, `${CALLED} ${APPLE1} ${EAN}`);

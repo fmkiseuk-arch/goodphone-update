@@ -708,6 +708,8 @@ struct Line {
     new_model: Option<Map<String, Value>>,
     /// 개통실 · 관리자가 고른 줄인지(그 폰의 바코드와 글을 고른 모델에 붙여요).
     picked: bool,
+    /// 저절로 찾은 모델이 아니라 사람이 고른 모델인지.
+    by_hand: bool,
     cost: Option<i64>,
 }
 
@@ -821,12 +823,14 @@ fn line_of(place: &str, row: &Value, u: &mut UnitIn, office: bool) -> Result<Lin
         None => None,
     };
     let picked = body::flag(given("picked").filter(|_| office), &at("picked"))?;
+    let by_hand = picked || body::flag(given("by_hand"), &at("by_hand"))?;
     let cost = given("cost").filter(|_| office);
     let cost = cost.map(|v| input::money(v, &at("cost"))).transpose()?;
     Ok(Line {
         model_id,
         new_model,
         picked,
+        by_hand,
         cost,
     })
 }
@@ -899,12 +903,7 @@ fn put_in(
     let mut autos = Vec::with_capacity(order.lines.len());
     let mut models_in = Vec::with_capacity(order.lines.len());
     for (i, (u, line)) in b.units.iter().zip(&order.lines).enumerate() {
-        let chosen = line.model_id.is_some() || line.new_model.is_some();
-        let found = if chosen && !line.picked {
-            Found::default()
-        } else {
-            finder.resolve(tx, &ask_of(u, b.supplier_id))?
-        };
+        let found = finder.resolve(tx, &ask_of(u, b.supplier_id))?;
         // 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을 골랐다고 그 바코드가 고른 모델의 것은 아니에요
         let blanked = found
             .candidates
@@ -912,7 +911,15 @@ fn put_in(
             .filter(|_| found.code_warn.is_some());
         autos.push(found.model.as_ref().or(blanked).map(|m| m.model_id));
         models_in.push(match (line.model_id, &line.new_model) {
-            (Some(id), _) => Some(models::by_id(tx, id)?.ok_or_else(|| at(i, "model_id"))?),
+            (Some(id), _) => {
+                let mut hit = models::by_id(tx, id)?.ok_or_else(|| at(i, "model_id"))?;
+                if line.by_hand {
+                    hit.matched_kind = names::BY_HAND;
+                } else if let Some(auto) = found.model.filter(|auto| auto.model_id == id) {
+                    hit.matched_kind = auto.matched_kind;
+                }
+                Some(hit)
+            }
             (None, Some(_)) => None,
             (None, None) => found.model,
         });

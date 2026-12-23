@@ -2904,6 +2904,11 @@ fn chosen(unit: Value, model_id: i64) -> Value {
     )
 }
 
+/// 이 번호만 사람이 골랐어요(기억하지는 않아요). 직원도 이렇게 보내요.
+fn by_hand(unit: Value, model_id: i64) -> Value {
+    with(with(unit, "model_id", json!(model_id)), "by_hand", json!(true))
+}
+
 /// 한 줄을 물어본 답.
 fn ask(h: &Http, unit: &Value) -> Value {
     read(h, vec![unit.clone()]).remove(0)
@@ -4046,8 +4051,8 @@ fn phones_of_a_corrected_barcode_stay_told_after_it_is_forgotten() {
     }
 }
 
-/// 앞 묶음에서 바코드를 같은 폰의 다른 폰클 이름으로 바꾼 것은 고친 것이 아니에요. 그 뒤에 바코드를 잊어도 먼저 와 있던 폰에는 알릴
-/// 것이 없어요. 색까지 바꿨으면 잊은 뒤에도 알려요.
+/// 앞 묶음에서 폰을 같은 폰의 다른 폰클 이름으로 바꾼 것은 바코드를 고친 것이 아니에요. 먼저 와 있던 묶음에는 알릴 것이 없어요. 색까지
+/// 바꿨으면 바코드도 옮겨져서 알려요. 바코드를 잊으면 그 모델로 온 폰은 둘 다 알려요.
 #[test]
 fn a_barcode_moved_to_the_same_phone_by_another_name_is_not_a_correction() {
     let ts = TestServer::start();
@@ -4066,15 +4071,18 @@ fn a_barcode_moved_to_the_same_phone_by_another_name_is_not_a_correction() {
         ok(&put(&staff, &parcel(&ts, vec![boxed(&a, gtin)])));
         ok(&name_unit(&ts, &office, &a, uip, false));
         later();
-        let second = parcel(&ts, vec![boxed(&b, gtin)]);
+        // 폰클 이름만 다른 짝이 있는 폰이라, 처음 온 거래처의 것은 [확인] 전까지 사람이 골라요
+        let second = parcel(&ts, vec![chosen(boxed(&b, gtin), uip)]);
         ok(&put(&staff, &second));
         assert_eq!(model_of(&ts, &b), Some(uip));
         later();
         ok(&name_unit(&ts, &office, &a, to, true));
         later();
+        let fixed: &[&str] = if to == blue { &[b.as_str()] } else { &[] };
+        told_by_barcode(&ts, &office, &second, fixed);
+        // 이름만 바꾼 바코드는 처음 가르친 모델에 그대로 붙어 있어요. 그래서 잊으면 그 모델로 온 폰을 봐 달라고 해요
         ok(&forget(&office, "gtin", gtin));
-        let want: &[&str] = if to == blue { &[b.as_str()] } else { &[] };
-        told_by_barcode(&ts, &office, &second, want);
+        told_by_barcode(&ts, &office, &second, &[b.as_str()]);
     }
 }
 
@@ -5649,7 +5657,7 @@ fn names_follow_the_supplier_corrected_before_confirm() {
     }
 
     // 거래처를 모르던 묶음은 거래처를 정하면 이름도 붙어요. 넣을 때 사람이 고른 이름은 그대로예요
-    let hand = with(line("GPTEST0005", CALLED), "model_id", json!(aip));
+    let hand = by_hand(line("GPTEST0005", CALLED), aip);
     let typed = with(desk(&ts, vec![line("GPTEST0004", CALLED), hand]), "supplier_name", json!("가상거래처4"));
     let b = from(typed, Value::Null);
     ok(&put(&office, &b));
@@ -5685,6 +5693,60 @@ fn the_same_phone_by_another_name_does_not_fight_its_barcode() {
     let view = office.get(&format!("/pc/api/batches/{id}")).json();
     assert_eq!(view["key_differs"], json!([unit_id(&ts, "GPTEST0002")]));
     assert_eq!(marks(&office, &b["batch_id"])["key_differs"], 1);
+}
+
+/// 거래처를 바로잡을 때 그대로 두는 이름은 사람이 고른 것뿐이에요. 화면이 저절로 붙인 이름이면, 앞의 같은 글로 붙었든(`recent`) 그사이 앞 거래처의
+/// 이름이 섞였든 새 거래처를 따라가요. 사람이 고른 이름은 앞 거래처의 평소 이름과 같아도 그대로예요.
+#[test]
+fn only_a_name_a_person_picked_stays_when_the_supplier_is_corrected() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let turn = |b: &Value, supplier: i64| {
+        let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
+        let r = office.patch(&path, &json!({"supplier_id": supplier}));
+        assert_eq!(r.status, 200);
+        r.json()["names_moved"].as_i64()
+    };
+    let name = |number: &str| model_of(&ts, number);
+    // 화면은 저절로 찾은 모델도 번호로 보내요
+    let auto = |number: &str, supplier: i64, how: &str| {
+        let row = from(row(number, CALLED), supplier);
+        let v = read(&staff, vec![row]).remove(0);
+        assert_eq!(v["how"], how, "{v}");
+        with(line(number, CALLED), "model_id", v["model"]["model_id"].clone())
+    };
+
+    // 처음 온 거래처의 첫 묶음은 직원이 고르고, 둘째 묶음은 앞의 같은 글로 저절로 붙어요
+    let first = from(parcel(&ts, vec![by_hand(line("GPTEST0001", CALLED), aip)]), new);
+    ok(&put(&staff, &first));
+    let second = from(parcel(&ts, vec![auto("GPTEST0002", new, "recent")]), new);
+    ok(&put(&staff, &second));
+    assert_eq!([turn(&first, two), turn(&second, two)], [Some(0), Some(1)]);
+    assert_eq!([name("GPTEST0001"), name("GPTEST0002")], [Some(aip), Some(uip)]);
+    // 거래처를 따라 바뀐 이름은 여전히 저절로 정한 것이에요
+    assert_eq!(turn(&second, new), Some(1));
+    assert_eq!(name("GPTEST0002"), None);
+
+    // 거래처의 이름으로 붙은 뒤에 그 거래처의 이름이 섞였어요
+    let third = from(parcel(&ts, vec![auto("GPTEST0003", old, "supplier")]), old);
+    ok(&put(&staff, &third));
+    stocked(&ts, old, "GPTEST9005", uip);
+    assert_eq!(turn(&third, two), Some(1));
+    assert_eq!(name("GPTEST0003"), Some(uip));
+
+    // 거래처의 평소 이름과 같은 것을 사람이 골랐어요
+    for (i, unit) in [chosen(line("GPTEST0004", CALLED), uip), by_hand(line("GPTEST0005", CALLED), uip)].into_iter().enumerate() {
+        let b = from(desk(&ts, vec![unit]), two);
+        ok(&put(&office, &b));
+        for supplier in [old, new] {
+            assert_eq!(turn(&b, supplier), Some(0), "{i}");
+            assert_eq!(name(&format!("GPTEST000{}", i + 4)), Some(uip), "{i}");
+        }
+    }
 }
 
 /// 표에 없는 말로 온 폰도, 앞에 같은 글로 온 폰의 모델이 [이름 붙이기] 창에 보여요. 그 모델이 글의 색과 같든 다르든요.
