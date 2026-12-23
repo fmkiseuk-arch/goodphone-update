@@ -2280,6 +2280,54 @@ fn the_names_in_the_app_never_doubt_their_own_model() {
     }
 }
 
+/// 아이폰은 라벨에 적힌 이름(`iPhone 17 Pro Max`)을 그대로 읽어요. 폰클의 이름은 `UIP17PM-256` · `AIP17PM-256` · `IP17PM_256G` · `IPPM18_256G`처럼
+/// 여러 꼴이라, 같은 폰을 다르다고 하면 맞는 상품 바코드로도 이름이 안 붙어요.
+#[test]
+fn the_names_on_iphone_labels_never_doubt_their_own_model() {
+    let phones: [(&str, &[&str]); 21] = [
+        ("13", &["AIP13-128", "IP13"]),
+        ("14", &["IP14"]),
+        ("14 Pro", &["AIP14P", "IPP14"]),
+        ("14 Pro Max", &["IPPM14"]),
+        ("15", &["AIP15-128", "IP15", "IPHONE 15"]),
+        ("15 Plus", &["AIP15PS-128", "IP15PL"]),
+        ("15 Pro", &["AIP15P-128", "IP15P"]),
+        ("15 Pro Max", &["AIP15PM-256", "IP15PM"]),
+        ("16", &["AIP16-128", "IP16_128", "UIP16-128", "UIP16W", "IPHONE 16_256G"]),
+        ("16e", &["AIP16E-128", "IP16E_128", "UIP16E-128", "UIP16EW", "IPHONE 16E_128G"]),
+        ("16 Plus", &["AIP16PS-128", "IP16PL_128", "UIP16PLW"]),
+        ("16 Pro", &["AIP16P-128", "IP16P_128", "UIP16PR-128", "UIP16PRW"]),
+        ("16 Pro Max", &["AIP16PM-256", "IP16PM_256", "UIP16PM-256", "UIP16PMW"]),
+        ("17", &["AIP17-256", "IP17_256G", "UIP17-256", "UIP17W", "IPHONE 17_256G"]),
+        ("17e", &["AIP17E-256", "IP17E_256G", "UIP17E-256", "UIP17E"]),
+        ("17 Pro", &["AIP17P-256", "IP17P_256G", "UIP17PR-256", "UIP17PRW"]),
+        ("17 Pro Max", &["AIP17PM-256", "IP17PM_256G", "UIP17PM-256", "UIP17PMW"]),
+        ("18 Pro", &["AIP18P-256", "IP18P_256G", "IPP18_256G", "UIP18PR-256", "UIP18PRW"]),
+        ("18 Pro Max", &["AIP18PM-256", "IP18PM_256G", "IPPM18_256G", "UIP18PM-256", "UIP18PMW"]),
+        ("Air", &["IPHONE AIR_256G"]),
+        ("Duo", &["IP DUO", "IP-DUO", "IPHONE DUO", "UIPDW"]),
+    ];
+    let of = |name: &str| ModelHit {
+        model_id: 1,
+        matched_kind: "gtin",
+        model_name: name.to_string(),
+        pet_name: None,
+        colour: "블랙".to_string(),
+        capacity: None,
+    };
+    let keys = no_keys();
+    let mut wrong = Vec::new();
+    for (label, names) in phones {
+        let read = format!("아이폰 {label}");
+        let doubted = names.iter().filter(|name| other_read(&of(name), &keys, Some(&read)));
+        wrong.extend(doubted.map(|name| format!("{read} ↔ {name}")));
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    for (read, name) in [("아이폰 17", "UIP17PR-256"), ("아이폰 17 Pro", "AIP17PM-256"), ("아이폰 16", "IP16E_128")] {
+        assert!(other_read(&of(name), &keys, Some(read)), "{read} ↔ {name}");
+    }
+}
+
 /// 기억하지 않은 상품 바코드라도, 90일 안에 그 바코드로 들어온 폰들이 모두 번호와 다른 회사나 기종이면 옆 상자의 것이에요. 모르는 바코드는 의심하지
 /// 않아요.
 #[test]
