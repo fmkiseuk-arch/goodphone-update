@@ -2570,6 +2570,332 @@ fn guides_have_the_left_out_notes() {
     m.done();
 }
 
+// ── 붙여넣기 · 찍개 · 사진으로 입고(DOC3B) ──
+
+/// 2단계 안내의 'PC에서 입고하기' 절.
+fn pc_intake(two: &str) -> &str {
+    section(two, "\n## PC에서 입고하기 (붙여넣기 · 찍개 · 사진)")
+}
+
+/// 그 절의 작은 마디(`### `). 없으면 빈 글이에요.
+fn part_of<'a>(section: &'a str, head: &str) -> &'a str {
+    let Some(at) = section.find(&format!("\n### {head}")) else {
+        return "";
+    };
+    let rest = &section[at + 5..];
+    &rest[..rest.find("\n### ").unwrap_or(rest.len())]
+}
+
+/// PASTEGUIDE: 붙여넣기로 입고. '열기 → 붙이기 → 보기 → [입고 완료]' 네 마디가 절의 맨 위에 차례대로 있고, 설치 안내 5절의 맨 끝 줄이
+/// 그 절로 보내요(사장님께 '쓰는 법은 5절 끝에 있어요'라고 약속했어요).
+#[test]
+fn guides_teach_paste_intake() {
+    let two = read(STAGE2_GUIDE);
+    let part = pc_intake(&two);
+    let mut m = Missing::default();
+    let at = |what: &str| two.find(what).unwrap_or_else(|| panic!("{what}"));
+    m.hold("자리", at("\n## 5. ") < at("\n## PC에서 입고하기") && at("\n## PC에서 입고하기") < at("\n## 6. "), "5절과 6절 사이");
+    m.want("맨 위 길", line_in(&two, "입고는 1단계와 똑같아요"), &["'PC에서 입고하기'"]);
+
+    // 네 마디: 메뉴는 직원 · 개통실 · 관리자 모두에게 보여요(세 역할의 메뉴에 있는지는 pc/test/logic.test.mjs가 봐요).
+    assert!(pc_has("{ id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }"));
+    let steps: Vec<&str> = part.lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).collect();
+    m.hold("네 마디", steps.len() == 4, &format!("번호 줄이 {}개예요", steps.len()));
+    m.hold("맨 위", part.find("\n1. ") < part.find("\n- "), "네 마디가 다른 줄보다 먼저예요");
+    m.want("맨 위", part.lines().nth(2).unwrap_or(""), &["복사해서 붙이고", "[입고 완료]", "끝"]);
+    let step = |n: usize| steps.get(n - 1).copied().unwrap_or("");
+    m.want("1 열기", step(1), &["**[입고하기]**", "직원은 화면 맨 위", "개통실·관리자는 왼쪽 메뉴 '입고' 묶음"]);
+    m.want("2 붙이기", step(2), &["카톡", "시트", "엑셀", "폰클", "**Ctrl+V**", "커서는 이미 큰 칸에", "줄을 맞추지 않아도 돼요"]);
+    m.want("3 보기", step(3), &["빨간 글", "노란 글"]);
+    assert!(pc_has("`입고 완료 (${sum.send}대)`") && pc_has("ok ? `${ok}대를 넣었어요`"));
+    assert!(pc_has("if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {"));
+    m.want("4 넣기", step(4), &["**[입고 완료]**", "**Ctrl+Enter**", "'n대를 넣었어요'", "[확인 대기]", "[확인]하면 재고"]);
+
+    // 머리줄이 있어야 입고가를 읽어요: 머리줄 없는 금액은 무슨 돈인지 몰라요.
+    m.want("머리줄", line_in(part, "**머리줄"), &["일련번호", "입고가", "같이** 복사해요", "머리줄이 없으면 입고가는 읽지 않아요"]);
+    assert!(pc_has("return { at: 'supplier', text: '거래처를 골라 주세요' };"));
+    m.want("빠진 칸", line_in(part, "'거래처를 골라 주세요'"), &["거래처 · 통신사 · 매장", "한 번 고르면"]);
+    assert!(pc_has("`묶음 ${parts.length}개로 들어가요: "));
+    m.want("섞인 글", line_in(part, "'묶음 2개로 들어가요: …'"), &["거래처와 매장마다"]);
+    assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("한 번에 ${L.LIST_MAX}대까지예요"));
+    m.want("이어 붙이기", line_in(part, "한 번에 1000대까지"), &["목록에 쌓여요", "같은 번호는 한 번만"]);
+    assert!(pc_has("button('매장이 달라요'") && pc_has("입고가는 개통실이 넣어요. 빼고 읽었어요"));
+    m.want("직원", line_in(part, "- **직원**은"), &["오늘 출근을 찍은 매장", "**[매장이 달라요]**", "사유", "입고가는 빼고 읽어요"]);
+
+    // 설치 안내 5절의 맨 끝 줄.
+    let install = read(GUIDE);
+    let last = section(&install, "\n## 5. ").trim_end().lines().last().unwrap_or("");
+    m.want("설치 안내 5절 끝", last, &["쓰는 법", "[2단계 안내](2단계-안내.md)", "'PC에서 입고하기'", "[재고 앱 안내](1단계-앱-안내.md) 3절"]);
+    m.done();
+}
+
+/// PASTEGUIDE · 노트에서-빠진-것: 찍개. 커서가 어디 있든 되고, 보통(키보드) 모드 · Enter로 맞추고, 상자마다 번호 → 상품 바코드 차례예요.
+#[test]
+fn guides_teach_the_scanner() {
+    let two = read(STAGE2_GUIDE);
+    let scan = part_of(pc_intake(&two), "찍개");
+    let mut m = Missing::default();
+    // ALT 모드는 글쇠마다 Alt를 같이 눌러서, 글 칸 밖에서는 찍은 글자로 안 봐요. 끝 글쇠가 없으면 화면이 말해요.
+    assert!(pc_has("!ev.ctrlKey && !ev.altKey && !ev.metaKey"));
+    assert!(pc_has("찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요"));
+    m.want("찍개 맞추기", line_in(scan, "'ALT 모드'"), &["**보통(키보드) 모드**", "**Enter**", "글 칸 밖에서 찍은 것을 못 알아봐요", "'찍개가 끝에 Enter를 안 보내요 …'"]);
+    m.want("잇기", scan, &["USB나 블루투스 찍개", "한글 자판이어도 읽어요"]);
+    // [입고하기]: 큰 칸 밖에서 누른 글자는 큰 칸으로 가요. 창이 떠 있으면 안 들어요.
+    assert!(pc_has("if (!onScreen() || dialogOpen()) return;") && pc_has("넣었어요 · 모두 ${S.list.rows.length}대"));
+    m.want("커서", line_in(scan, "커서가 어디 있든"), &["[입고하기]", "'○○ 넣었어요 · 모두 n대'", "창이 떠 있으면 닫고"]);
+    m.want("차례", line_in(scan, "**번호(S/N) → 상품 바코드**"), &["첫 상자부터 빠뜨리지 말고", "상자마다"]);
+    assert!(pc_has("앞의 짝을 몰라요. 상자마다 어느 것을 먼저 찍었어요?"));
+    assert!(pc_has("settle('번호를 먼저 찍어요', true, unit), settle('상품 바코드를 먼저 찍어요', false, ean)"));
+    m.want(
+        "짝",
+        line_in(scan, "상자마다 어느 것을 먼저 찍었어요?'"),
+        &["**[번호를 먼저 찍어요]**", "**[상품 바코드를 먼저 찍어요]**"],
+    );
+    assert!(pc_has("'aria-label': '모델 고정'") && pc_has("뒤에 찍거나 붙이는 번호 가운데 모델이 없는 것에 붙어요"));
+    m.want("모델 고정", line_in(scan, "**[모델 고정]**"), &["같은 모델이 여러 대", "번호만", "**✕**"]);
+    assert!(pc_has("say('IMEI는 넣지 않아요')"));
+    m.want("IMEI", line_in(scan, "'IMEI는 넣지 않아요'"), &["일련번호(S/N) 바코드"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 상자 사진. 여러 상자 · 여러 장도 되고, 못 읽은 사진은 까닭이 나오고, 사진은 서버로 안 올라가요.
+#[test]
+fn guides_teach_box_photos() {
+    let two = read(STAGE2_GUIDE);
+    let photo = part_of(pc_intake(&two), "상자 사진");
+    let mut m = Missing::default();
+    assert!(pc_has("button('사진으로 입고'") && pc_has("Object.assign(cur.file, { multiple: true, hidden: true });"));
+    m.want("고르기", line_in(photo, "**[사진으로 입고]**"), &["끌어다 놓거나", "Ctrl+V", "여러 장도"]);
+    m.want("찍는 법", line_in(photo, "여섯 개까지"), &["한 장에", "정면에서", "흔들리지 않게", "사진 끝에 잘리지 않게"]);
+    m.want("모델까지", line_in(photo, "번호 바코드와 상품 바코드"), &["같이 나와야"]);
+    m.want("카톡 사진", line_in(photo, "카톡으로 받은 사진은"), &["한두 개씩"]);
+    let none = "바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요";
+    assert!(pc_has(none));
+    assert!(pc_has("`사진 ${none}장에서는 폰 번호를 못 읽었어요`"));
+    let missed = line_in(photo, &format!("'{none}'"));
+    m.want("못 읽은 사진", missed, &["상자 수와 같은지", "'사진 n장에서는 폰 번호를 못 읽었어요'", "다시 찍거나", "번호를 큰 칸에"]);
+    assert!(pc_has("아이폰 사진 파일(HEIC)은 이 브라우저가 못 열어요. 카톡으로 받은 사진이나 화면을 캡처한 사진을 넣어 주세요"));
+    assert!(pc_has("L.addTip(S.list, '사진 파일이 아니에요', name)") && pc_has("L.addTip(S.list, f.why, f.name)") && pc_has("`사진 파일만 넣을 수 있어요: ${"));
+    m.want("못 여는 파일", line_in(photo, "HEIC"), &["PDF", "동영상", "파일 이름과 까닭이 화면에", "화면을 캡처한 사진"]);
+    m.want("아이폰", line_in(photo, "아이폰 상자"), &["모델을 물을 수 있어요"]);
+    // 서버에는 바코드의 글과 자리만 보내요(그림은 이 브라우저의 Worker가 읽어요).
+    assert!(pc_has("new Worker(new URL('./barcode-worker.js', import.meta.url), { type: 'module' })"));
+    m.want("사진은 안 올라가요", line_in(photo, "**사진은 서버로 올라가지 않아요.**"), &["이 PC에서 바코드만 읽어요"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 저절로 채워지는 칸마다 무엇을 보고 채웠는지와 화면에서 보는 곳, 모델은 한 번만 고른다는 것.
+#[test]
+fn guides_say_what_fills_itself() {
+    let two = read(STAGE2_GUIDE);
+    let auto = part_of(pc_intake(&two), "저절로");
+    let mut m = Missing::default();
+    for (what, words) in [
+        ("모델 · 색", &["폰클 이름(`UIP17PR-256 실버`)", "부르는 이름", "상품 바코드", "전에 골라 준 글", "'골라 주세요'"][..]),
+        ("거래처", &["글에 적힌 거래처", "지난번에 넣은 거래처"]),
+        ("통신사", &["글에 적힌 것", "기본 통신사", "'통신사도 ○○(으)로 바뀌었어요'"]),
+        ("매장", &["오늘 출근한 매장", "글에 적힌 매장"]),
+        ("운송장 번호", &["송장번호", "**[더 적기]**"]),
+        ("입고가", &["개통실·관리자만", "'알림' 칸"]),
+    ] {
+        m.want(what, auto.lines().find(|l| l.starts_with(&format!("| {what}"))).unwrap_or(""), words);
+    }
+    assert!(pc_has("`통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`") && pc_has("button('더 적기'") && pc_has("field('운송장 번호'"));
+
+    // 모델은 한 번만: 개통실 · 관리자가 고르면 바로, 직원이 고른 것은 개통실이 [확인]할 때 기억해요. 안 골라도 들어가요.
+    assert!(pc_has("한 번 고르면 같은 글 · 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요."));
+    assert!(pc_has("안 골라도 돼요. 개통실이 확인할 때 정해요."));
+    m.want("한 번만", line_in(auto, "**모델은 한 번만 골라요.**"), &["'골라 주세요'", "다음부터 저절로 붙어요", "직원이 고른 것은 개통실이 [확인]할 때 기억해요"]);
+    m.want("안 골라도", line_in(auto, "**안 골라도 넣을 수 있어요.**"), &["개통실이 [확인]할 때"]);
+    assert!(pc_has("`다음부터도 이 모델로 할까요?${") && pc_has("'이번만'") && pc_has("'다음부터도'"));
+    m.want("물음", line_in(auto, "'다음부터도 이 모델로 할까요?'"), &["**[이번만]**", "**[다음부터도]**"]);
+    assert!(pc_has("'새 모델 만들기'"));
+    m.want("새 모델", line_in(auto, "**[새 모델 만들기]**"), &["개통실·관리자가"]);
+    // 펫네임을 적어 둔 갤럭시는 부르는 이름만 적은 글도 처음부터 맞아요(t102가 봐요).
+    assert!(pc_has("pet_name: '펫네임'"));
+    m.want("펫네임", line_in(auto, "펫네임 칸에"), &["[모델 표]", "`갤럭시 S26 256G`", "`S26 256 블랙`", "처음부터 저절로"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 빨간 글 · 노란 글의 뜻과 할 일. 글은 화면과 서버의 글 그대로예요.
+#[test]
+fn guides_explain_red_and_yellow_notes() {
+    let two = read(STAGE2_GUIDE);
+    let notes = part_of(pc_intake(&two), "빨간 글 · 노란 글");
+    let row = |what: &str| notes.lines().find(|l| l.starts_with('|') && l.contains(what)).unwrap_or("");
+    let mut m = Missing::default();
+    m.want("빨간 글", line_in(notes, "**빨간 글**"), &["빼고 들어가요", "그대로 [입고 완료]를 눌러도 돼요"]);
+    m.want("노란 글", line_in(notes, "**노란 글**"), &["맞으면 그대로 둬요"]);
+
+    // 서버가 주는 까닭(judge.rs)과 화면의 글(intake-list.js DOUBT_TEXT · notesOf).
+    let judge = |w: &str| code_has("intake/judge.rs", w);
+    assert!(judge("\"{} {}에 이미 있어요({} 입고)\"") && judge("이동 중이에요({}에서)") && judge("{} 고객분출이에요") && judge("\"번호 규칙에 안 맞아요\""));
+    assert!(judge("\"예전에 나감: {} {}\"") && judge("\"{} 반려: {}\""));
+    for (what, words) in [
+        ("창동 재고에 이미 있어요(12/4 입고)", &["확인 대기에 이미 있어요", "그 번호만 빠져요", "**[찍어서 처리]**"][..]),
+        ("다산으로 이동 중이에요(창동에서)", &["창동 고객분출이에요", "**[찍어서 처리]**"]),
+        ("번호 규칙에 안 맞아요", &["**[빼기]**", "다시"]),
+        ("예전에 나감: 12/4 판매", &["12/4 반려: …", "다시 들어온 폰이 맞으면 그대로"]),
+    ] {
+        m.want(what, row(what), words);
+    }
+    for (what, words) in [
+        ("앞의 0이 빠진 것 같아 채웠어요", &["엑셀", "같은지"][..]),
+        ("금액일 수도 있어요. 번호가 맞나요?", &["**[빼기]**"]),
+        ("위 줄 모델로 봤어요", &["모델 이름을 눌러"]),
+        ("직접 친 번호예요. 한 번 더 봐 주세요", &["같은지"]),
+        ("입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요", &["**[빼기]**"]),
+        ("어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요", &["상자를 보고"]),
+    ] {
+        assert!(pc_has(&format!("'{what}'")), "{what}");
+        m.want(what, row(what), words);
+    }
+    assert!(pc_has("`번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`") && pc_has("['갤럭시', '갤럭시예요']"));
+    m.want("종류", row("번호는 아이폰인데 모델은 갤럭시예요"), &["모델 이름을 눌러"]);
+    assert!(pc_has("앞의 값을 그대로 뒀어요") && pc_has("const TAKE_NEW = ['새 값으로 바꾸기'") && pc_has("`새로 붙인 글: ${"));
+    m.want("다른 값", row("새로 붙인 글: …"), &["**[새 값으로 바꾸기]**", "그대로"]);
+    assert!(pc_has("`못 읽은 줄 ${bad.length}개`") && pc_has("button('고치기'") && pc_has("button('지우기'"));
+    m.want("못 읽은 줄", row("못 읽은 줄 n개"), &["**[고치기]**", "**[지우기]**", "Enter"]);
+    assert!(pc_has("답을 못 받았어요. 들어갔을 수도 있어서 같은 것을 다시 보내야 해요(두 번 들어가지 않아요)") && pc_has("`다시 보내기 (${count(unsure)}대)`"));
+    m.want("답을 못 받음", row("답을 못 받았어요"), &["**[다시 보내기]**", "두 번 들어가지 않아요"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 잘못 붙였을 때. [되돌리기] · [빼기] · [비우기]와, 목록이 어디까지 남는지(메뉴 이동 · 새로 고침은 남고, 창 닫기 · 로그아웃은 지워져요).
+#[test]
+fn guides_say_how_to_undo_paste() {
+    let two = read(STAGE2_GUIDE);
+    let undo = part_of(pc_intake(&two), "잘못 붙였을 때");
+    let mut m = Missing::default();
+    assert!(pc_has("[['되돌리기', undoOne]]") && pc_has("ev.code === 'KeyZ'"));
+    m.want("되돌리기", line_in(undo, "**[되돌리기]**"), &["**Ctrl+Z**", "큰 칸이 비어 있을 때"]);
+    assert!(pc_has("sayBack(`비웠어요$"));
+    m.want("빼기", line_in(undo, "**[빼기]**"), &["**[비우기]**", "되돌리기"]);
+    assert!(pc_has("const tab = () => sessionStorage;") && pc_has("로그아웃하면 지워져요. 로그아웃할까요?") && pc_has("|| intakeLeft(frame.session))) return;"));
+    m.want("남는 목록", line_in(undo, "다른 메뉴에 다녀와도"), &["F5", "**창을 닫거나 로그아웃하면 지워져요**", "먼저 물어요"]);
+    m.want("넣은 뒤", line_in(undo, "이미 넣은 것"), &["개통실", "[확인 대기]", "[빼기]", "[반려]"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 개통실이 [확인 대기]에서 이어 하는 일. 붙인 글 · 채워진 이름 붙이기 창 · 입고가 칸에 시트 붙이기.
+#[test]
+fn guides_teach_the_office_side_of_paste() {
+    let two = read(STAGE2_GUIDE);
+    let office = part_of(pc_intake(&two), "개통실");
+    let mut m = Missing::default();
+    assert!(pc_has("`붙인 글: ${said}`") && pc_has("`다음 이름 붙이기 (${") && pc_has("맞는 모델이 있으면 색을 눌러 주세요. 바로 붙어요"));
+    assert!(pc_has("h('h3', {}, '새로 만들기')") && pc_has("'만들고 붙이기'"));
+    let name = line_in(office, "'붙인 글: …'");
+    m.want("이름", name, &["**[다음 이름 붙이기]**", "색을 누르면 바로 붙어요", "'새로 만들기'", "채워져 있어요", "**[만들고 붙이기]**", "같은 글의 폰"]);
+    assert!(pc_has("'바로 확인하면 돼요'") && pc_has("`글과 다른 모델이에요 · 붙인 글: ${said}`"));
+    m.want("바로 확인", line_in(office, "'바로 확인하면 돼요'"), &["**[확인]**"]);
+    m.want("글과 다름", line_in(office, "'글과 다른 모델이에요 · 붙인 글: …'"), &["**[이름 붙이기]**"]);
+    assert!(pc_has("대에 넣었어요`"));
+    m.want(
+        "입고가 붙이기",
+        line_in(office, "입고가 칸 하나를 누르고"),
+        &["일련번호와 입고가", "번호마다", "금액만 복사했으면", "아래로 차례대로", "'n대에 넣었어요'", "**[되돌리기]**"],
+    );
+    assert!(pc_has("내가 등록한 묶음은 다른 사람이 확인해요"));
+    m.want("내 묶음", line_in(office, "자기가 넣은 묶음을"), &["[확인]하지 못해요", "다른 개통실 사람이나 관리자"]);
+    // 6절의 같은 규칙: 앱으로 등록한 것만이 아니에요.
+    let six = section(&two, "\n## 6. ");
+    m.want("6절 내 묶음", line_in(six, "'내가 등록한 묶음은 다른 사람이 확인해요'"), &["앱이나 PC [입고하기]로 등록한 묶음"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 다른 화면에서 붙이거나 찍으면 어디로 가는지, 번호 찾기 · 원가 대기 · 접수에 붙이는 법.
+#[test]
+fn guides_teach_paste_anywhere() {
+    let two = read(STAGE2_GUIDE);
+    let any = part_of(pc_intake(&two), "다른 화면에서");
+    let mut m = Missing::default();
+    assert!(pc_has("를 [번호 찾기]에서 찾았어요`") && pc_has("붙인 글을 [입고하기]로 가져왔어요`") && pc_has("[입고 완료]를 눌러야 들어가요`"));
+    m.want(
+        "어디로",
+        line_in(any, "서버에 다 있는 번호면"),
+        &["**[번호 찾기]**", "없는 번호가 하나라도 있으면 **[입고하기]**", "직원은 늘 [입고하기]", "**[입고 완료]**를 눌러야 들어가요"],
+    );
+    assert!(pc_has("return `창을 닫은 뒤 ${"));
+    m.want("안 바뀔 때", line_in(any, "'창을 닫은 뒤 붙여 주세요'"), &["창이 떠 있거나", "상담 · 접수를 적는 중", "저장 안 한 것"]);
+    assert!(pc_has("const MANY_MAX = 500;") && pc_has("}, '표 복사')"));
+    m.want("번호 찾기", line_in(any, "- **[번호 찾기]**:"), &["여러 줄을", "바로 찾아", "표로", "한꺼번에", "500대까지", "**[표 복사]**"]);
+    assert!(pc_has("머리줄(일련번호 · 입고가)까지 복사해 주세요"));
+    m.want("원가 대기", line_in(any, "- **[원가 대기]**:"), &["일련번호와 입고가", "미리", "**[넣기]**"]);
+    m.want("접수", line_in(any, "- **접수**:"), &["손님", "나눠 들어가요", "[판매 ② 안내](판매2-안내.md) 2절"]);
+    // 6절의 [원가 대기] 줄: 빠진 0은 이제 저절로 채워 찾아요.
+    assert!(pc_has("· 앞의 0을 채워 찾았어요"));
+    m.want("빠진 0", line_in(section(&two, "\n## 6. "), "'못 찾음 · 앞의 0이 빠졌을 수 있어요'"), &["'맞음 · 앞의 0을 채워 찾았어요'"]);
+    m.done();
+}
+
+/// PASTEGUIDE: 앱 안내 3절의 [붙여넣기]와 카톡 [공유], 2단계 안내의 [번호 붙여넣기](찍어서 처리 · 재고조사).
+#[test]
+fn app_guide_teaches_paste() {
+    const UI: &str = "inventory/app/ui";
+    let app = read(APP_GUIDE);
+    let intake = section(&app, "\n## 3. ");
+    let from = intake.find("**붙여넣기로 입고").expect("붙여넣기로 입고 마디");
+    let to = intake.find("**입고 1/3").expect("1/3");
+    assert!(from < to, "붙여넣기 마디는 입고 1/3 앞이에요");
+    let paste = &intake[from..to];
+    let html = format!("{UI}/index.html");
+    let mut m = Missing::default();
+    assert!(repo_has(&html, "<button id=\"btn-paste1\" class=\"big\">붙여넣기</button>") && repo_has(&html, "<button id=\"btn-paste-ok\" class=\"primary\">넣기</button>"));
+    m.want("붙여넣기", line_in(paste, "**[붙여넣기]**"), &["복사하고", "1/3 맨 위", "**[넣기]**", "2/3"]);
+    let share = "굳폰 재고: 붙여넣기로 입고";
+    assert!(repo_has("inventory/app/plugins/boxscan/android/src/main/AndroidManifest.xml", &format!("android:label=\"{share}\"")));
+    assert!(repo_has(&format!("{UI}/inv/share-in.js"), "받은 글은 30분이 지나서 지웠어요"));
+    m.want("공유", line_in(paste, "**[공유]**"), &["카톡", &format!("**[{share}]**"), "로그인한 뒤", "30분"]);
+    assert!(repo_has(&format!("{UI}/inv/paste-rules.js"), "head = '같이 넣어요'"));
+    m.want("같이 넣는 것", line_in(paste, "'같이 넣어요: …'"), &["거래처", "통신사", "송장 번호", "바로 2/3으로", "1/3"]);
+    assert!(repo_has(&format!("{UI}/inv/paste.js"), "`확인할 줄 ${doubts}개 보기`") && repo_has(&html, "class=\"link\">글 고치기</button>"));
+    m.want("볼 줄", line_in(paste, "**[확인할 줄 n개 보기]**"), &["노란 글", "**[글 고치기]**", "**[취소]**"]);
+    assert!(repo_has(&format!("{UI}/inv/intake.js"), "`방금 붙인 ${n}대 되돌리기`"));
+    m.want("되돌리기", line_in(paste, "**[방금 붙인 n대 되돌리기]**"), &["껐다 켠 뒤", "**[이 폰 빼기]**"]);
+    m.want("손으로 친 번호", line_in(paste, "손으로 친 번호"), &["라벨 사진이 없어도", "한 번 더"]);
+    m.want("입고가", line_in(paste, "입고가는"), &["개통실이 PC에서", "**[매장이 달라요]**"]);
+    m.want("한 번에", line_in(paste, "500대"), &["누를 때만"]);
+
+    // 박스를 안 찍은 번호: 처리 화면은 찍은 것처럼, 재고조사는 '손입력'으로 세요.
+    let two = read(STAGE2_GUIDE);
+    assert!(repo_has(&html, "<button id=\"btn-act-paste\" class=\"link\">번호 붙여넣기</button>") && repo_has(&html, "<button id=\"btn-stocktake-paste\">번호 붙여넣기</button>"));
+    m.want("찍어서 처리", line_in(section(&two, "\n## 2. "), "**[번호 붙여넣기]**"), &["카톡", "찍은 것처럼"]);
+    m.want("재고조사", line_in(section(&two, "\n## 4. "), "**[번호 붙여넣기]**"), &["'손입력'"]);
+    m.want("앱 번호 찾기", line_in(section(&app, "\n## 5. "), "글을 그대로 붙여도"), &["번호만"]);
+    m.done();
+}
+
+/// 노트에서-빠진-것 · PASTEGUIDE: 직원 메뉴에 [입고하기]가 생겼고, PC 접수의 일련번호는 찍거나 붙여도 되고, 손님 정보는 한꺼번에 붙여요.
+#[test]
+fn sales_guides_follow_paste_intake() {
+    let sales1 = read(SALES1);
+    let sales2 = read(SALES2);
+    let mut m = Missing::default();
+    assert!(pc_has("{ id: 'consult', label: '상담' }, { id: 'intake', label: '입고하기' }, { id: 'myslips', label: '내 접수' }"));
+    let tabs = line_in(section(&sales1, "\n## 2. "), "4. 직원 화면에는");
+    m.want("직원 메뉴", tabs, &["**[상담]**", "**[입고하기]**", "**[내 접수]**", "(2단계-안내.md)", "입고는 출근을 찍어야"]);
+    for (name, path) in [("설치", GUIDE), ("앱", APP_GUIDE), ("2단계", STAGE2_GUIDE), ("판매1", SALES1), ("판매2", SALES2), ("판매3", SALES3), ("판매4", SALES4)] {
+        m.hold("직원 메뉴", !read(path).contains("탭만 있어요"), &format!("{name} 안내에 '탭만 있어요'가 없어요"));
+    }
+
+    // 접수: 손님 글을 통째로 붙이면 나눠 넣어요. 폰 앱과 PC가 같은 말이에요.
+    let two = section(&sales2, "\n## 2. ");
+    let whole = line_in(two, "통째로 붙이면");
+    assert!(pc_has("}넣었어요`") && pc_has("이미 적혀 있어서 그대로 뒀어요") && pc_has("이 글은 못 넣었어요: "));
+    let app = "inventory/app/ui/inv/slip-paste.js";
+    assert!(repo_has(app, "나눠 ") && repo_has(app, "이미 적혀 있어서 그대로 뒀어요") && repo_has(app, "이 글은 못 넣었어요: "));
+    m.want(
+        "손님 글",
+        whole,
+        &["이름 · 전화 · 주민번호 · 주소", "폰 앱 · PC 같아요", "**[되돌리기]**", "이미 적은 칸은 그대로", "'이 글은 못 넣었어요: …'", "특이사항 · 판매 메모"],
+    );
+    assert!(pc_has("한 대만 붙여 주세요`") && repo_has(app, "팔 폰의 번호 하나만 붙여 주세요"));
+    m.want("앱 일련번호", line_in(two, "일련번호 칸에 그대로 붙여도"), &["번호만", "두 대"]);
+    m.want("PC 일련번호", line_in(two, "매장 카운터 PC에 직원으로 로그인하면"), &["찍개로 찍거나", "붙이거나", "손으로 적어요(갤럭시 7자리 숫자, 아이폰 10자리)"]);
+    m.done();
+}
+
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,
 /// 터미널 말·진짜 주소·긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
 #[test]
