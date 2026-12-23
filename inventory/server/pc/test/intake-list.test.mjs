@@ -3619,6 +3619,12 @@ test("doubted: 'S26 + 자급제'처럼 S26+인지 몰라서 묻는 폰에는 취
   assert.deepEqual([row(late, '1234567').name, texts(late, '1234567').includes(PLUS), ask(late)], ['S26', true, ['1234567']]);
   L.undo(late, token);
   assert.deepEqual([row(late, '1234567').name, texts(late, '1234567').includes(PLUS), ask(late)], ['', false, []]);
+  // 답한 폰에 '+' 칸의 모델만 나중에 붙여도 다시 묻지 않아요
+  const told = L.newList();
+  long(told, '박스번호 1234567');
+  L.answered(told, L.takeDoubted(told).ids);
+  long(told, '+\tS26 256 블랙\t1234567');
+  assert.deepEqual([row(told, '1234567').name, ask(told)], ['S26 256 블랙', []]);
   // 글머리 표시일 때가 많은 '+' 칸은 노란 글만이고 넣기 전에 안 물어요
   const dot = start('+\tS26 256 블랙\t1234567');
   assert.deepEqual([texts(dot, '1234567'), ask(dot)], [PLUS, []]);

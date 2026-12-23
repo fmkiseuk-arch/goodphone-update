@@ -969,7 +969,7 @@ function fill(list, row, u, via, env) {
     if (row[key] || !more[key]) continue;
     for (const k of [key, ...side]) row[k] = more[k];
     if (key === 'name' && more.doubt.includes('above')) row.doubt.push('above');
-    if (key === 'name' && more.asks) Object.assign(row, { asks: row.doubt.includes('ask') ? uniq([...more.asks, 'ask']) : more.asks, doubt: uniq([...row.doubt, ...more.doubt.filter(d => d === 'ask')]), queried: false });
+    if (key === 'name' && more.asks) Object.assign(row, { asks: row.doubt.includes('ask') ? uniq([...more.asks, 'ask']) : more.asks, doubt: uniq([...row.doubt, ...more.doubt.filter(d => d === 'ask')]), queried: row.queried && !more.doubt.includes('ask') });
     any = again = true;
   }
   if (!row.note && more.note) { row.note = more.note; any = true; }

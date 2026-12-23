@@ -402,6 +402,11 @@ const TRACKING = /(?:운송장|송장|택배)\s?(?:번호\s?(?:은|는)?\s?(?:[�
 const SHIP_FOR = /((?:운?송장|택배)\s?번호\s?(?:은|는)?\s?)(?:[가-힣A-Za-z]{2,8}\s){1,2}(?=\d[\d -]{6,}\d)/g;
 // 송장번호라고 적었는데 위의 모양이 아닌 것(12345678 · 1234-5678-9012-3456 · 12-3456-7890). 가운데가 두 자리면(3333-01-… · 2026-12-23) 계좌나 날짜예요
 const SHIP_ODD = /(?:운?송장\s?(?:번호|NO\.?|넘버)?|(?:등기|택배|배송)\s?(?:번호|NO\.?|넘버))(?:은|는)?[\s:.]{0,6}(\d{2,6}(?:-\d{3,5}){0,4}-\d{1,12}|\d{4}(?: \d{4}){1,4}|\d{8,24})(?![\dA-Za-z]|-\d|\s?[원만])/gi;
+// '송장번호'라고 적은 값이 운송장 모양이 아닌 것(국제 우편 EB123456789KR · 8901 · 1234/5678/9012). 뒤에서 다른 것의 번호로 빠져서(OTHER_NO), 여기서 못 읽었다고 말해요
+const SHIP_ELSE = (() => {
+  const no = '(?:번호|넘버|코드|NO\\.?)', is = '\\s?(?:은|는|이|가)?\\s?[:=.]?\\s?', odd = '(?<![A-Za-z])[A-Z]{2} ?\\d{3} ?\\d{3} ?\\d{3} ?[A-Z]{2}|\\d{2,6}(?:[/_.]\\d{2,6}){2,}|\\d(?: \\d){8,}';
+  return new RegExp(`(?:(?:운?송장|등기|택배|배송)\\s?${no}(?:\\s?(?:뒷|뒤|끝)\\s?\\d?\\s?자리)?${is}(${odd}|(?=[A-Z0-9-]*\\d{4})[A-Z0-9][A-Z0-9-]{3,})|운?송장${is}(${odd}))(?![\\dA-Za-z])`, 'gi');
+})();
 const NOT_SHIP = /^(?:0(?![\d-]*(?:\d-?){12})|\d{6}-\d{7}$|1[568]\d\d[ -]\d{4}$|20[2-4]\d[01]\d[0-3]\d$)/; // 전화 · 주민번호 · 대표 번호 · 날짜
 // 택배사 · 송장 말(m[1])이나 운송장 번호 모양. 이름 뒤에 다른 말이 붙으면(롯데카드 · 경동시장 · 대신증권) 택배사가 아니에요
 const SHIP_WORD = '택배|화물|소포|등기|우편|대한통운|통운|로지스틱스?|로지스|글로벌|익스프레스|특송|편의점|반값|알뜰|끼리|GLS|CLS|LOGISTICS|LOGIS|EXPRESS|운?송장|번호|넘버|NO\\.?', SHIP_END = '입니다|이에요|예요|이고요?|으로|[로편은는이가임요]';
@@ -1198,8 +1203,8 @@ const SERIES = /^(?:키즈|폴더폰|스타일|퀀텀|점프|와이드|버디|�
 // 폰의 상태를 적은 말. 색이 아니라서 색을 안 적은 줄에서도 비고예요(뒤에 이어지는 말까지: 박스 없음 · 배터리 교체)
 const STATE = /^(?:(?:단순|박스)?개봉|전시|진열|리퍼|중고|가개통|급매|특가|행사|(?:사전)?예약|선약|공시|정산|벌크|데모|시연|[SABC]급|박스[가-힣]*|기스|찍힘|흠집|스크래치|파손|침수|하자|구성품[가-힣]*|배터리[가-힣]*|해외판|직수입|병행수입|정발)(?:폰|품|건|분|상품|제품)?$/i;
 
-// 깨졌다는 말이 든 낱말(액정파손 · 뒷판깨짐). 사람 이름 자리에 있어도 이름이 아니에요
-const HURT = /파손|깨[짐진졌]|찍[힘힌]|기스|흠집|스크래치|잔상|번인|고장|먹통|침수|불량|하자/;
+// 깨졌다는 말이 든 낱말(액정파손 · 뒷판깨짐). 사람 이름 자리에 있어도 이름이 아니에요. 고장○은 이름일 수 있어요
+const HURT = /파손|깨[짐진졌]|찍[힘힌]|기스|흠집|스크래치|잔상|번인|먹통|침수|불량|(?:고장|하자)(?:[폰품난남있]|$)/;
 
 // 모델 · 색 줄에 흔히 덧붙이는 말. 처음 보는 색도 모델도 아니에요(화이트 한대 더 추가 · 이건 512)
 const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|급함|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
@@ -1541,6 +1546,10 @@ function readAll(text, opt, box) {
         const digits = n.replace(/\D/g, '');
         if (digits.length < 8 || NOT_SHIP.test(n)) return all;
         if (isParcel(n)) parcel(no, n); else { taken += 1; bad.push({ line: no, text: `운송장 ${digits}`, why: 'length' }); }
+        return hole(all);
+      }).replace(SHIP_ELSE, (all, a, b) => {
+        if (NOT_SHIP.test(a || b) || !/\d{4}|\d(?:\D?\d){8}/.test(DATES.reduce((t, r) => t.replace(r, ' '), a || b))) return all;
+        oddShip(no, 'ship');
         return hole(all);
       }).replace(SHIP_TAIL, () => { oddShip(no, 'ship'); return GONE; });
       if (shipLeft(out) && said()) oddShip(no, 'ship');
@@ -2367,8 +2376,8 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     if (shop && v === squeeze(shop)) r.supplier = shop;
     // 아무도 말로 적지 않은 거래처는 그 폰의 칸(칸마다 한 줄씩 붙은 표)에 적힌 것이에요
     else if (shop && (v ? at(shop) < 2 && at(null) < 2 && at('') < 3 && [...said.values()].some((x) => x.has(v)) : !mine.some((s) => [...s].some((x) => x !== squeeze(shop))))) {
-      const ask = (v ? at(shop) >= 0 || at(null) >= 0 || at('') > 0 : [...vague].some((x) => x !== squeeze(shop))) && !r.doubt.includes('ask');
-      Object.assign(r, { supplier: shop, sender: true, doubt: ask ? [...r.doubt, 'ask'] : r.doubt });
+      const ask = v ? at(shop) >= 0 || at(null) >= 0 || at('') > 0 : [...vague].some((x) => x !== squeeze(shop));
+      Object.assign(r, { supplier: shop, sender: true }, ask && { doubt: [...new Set([...r.doubt, 'ask'])] }, ask && r.asks && { asks: ['plus', 'ask'] });
     }
     lost(r);
   }
