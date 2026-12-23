@@ -46,7 +46,7 @@ const KNOWN = { text: '글', gtin: '바코드' };
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
 const NO_LISTS = '목록을 못 받았어요';
-const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', full: `한 번에 ${L.LIST_MAX}대까지예요` };
+const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요', full: `한 번에 ${L.LIST_MAX}대까지예요` };
 const NO_CODE = '바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요';
 const NO_ENV = { suppliers: [], carriers: [], receive_methods: [], places: [], work: null, default_place_id: null, names: [] };
 
@@ -1025,7 +1025,7 @@ function drawBad() {
         asks.map((a, i) => h('li', {}, h('span', {}, a.text), a.acts.flatMap(([text, run], k) => [' ', button(text, { class: 'link', 'data-act': `pair${i}${k}` }, run)]))),
         tips.map((t, i) => h('li', {}, h('span', {}, t.file ? `${t.file}: ${t.text}` : t.text), ' ', drop(t.id, i, '알림'))),
         bad.map((b, i) => h('li', {}, h('span', { class: 'it-line' }, b.text), h('b', {}, BAD_TEXT[b.why] || BAD_TEXT.none), ' ',
-          button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
+          b.why !== 'rrn' && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
             L.dropBad(S.list, b.id);
             cur.box.value = cur.box.value.trim() ? `${cur.box.value}\n${b.text}` : b.text;
             changed();
@@ -1313,7 +1313,7 @@ function putTracking(text, gtin = null) {
     if (gtin) L.dropEan(S.list, gtin);
     return L.addTracking(S.list, text, env());
   });
-  sayTracking(text, out, token);
+  sayTracking([text], out, token);
   changed();
 }
 
@@ -1321,16 +1321,17 @@ function putTracking(text, gtin = null) {
 const asTracking = (label, digits, gtin = null) => [label, () => { putTracking(digits, gtin); cur.box.focus(); }];
 
 /**
- * 운송장 번호를 더한 뒤의 말(L.addTracking이 준 것으로). 거래처나 매장이 섞였으면 어느 묶음에 넣었는지 말하고 옮길 수 있어요. 앞의 것이 지난 택배의
- * 것이면 이것만 남길 수 있어요.
+ * 운송장 번호(texts, 한 글에 여럿일 수 있어요)를 더한 뒤의 말(L.addTracking이 준 것으로). 거래처나 매장이 섞였으면 어느 묶음에 넣었는지 말하고 옮길 수 있어요. 앞의 것이 지난 택배의
+ * 것이면 이번 것만 남길 수 있어요.
  */
-function sayTracking(text, { n, at, others }, token) {
+function sayTracking(texts, { n, at, others }, token) {
+  const now = texts.length;
   const name = naming([...(at ? [at] : []), ...others]);
   const act = (label, run, said) => [label, () => { doBack('운송장 번호', run, () => said); cur.box.focus(); }];
-  const said = `운송장 번호를 ${at ? `${name(at)} 것으로 ` : ''}${n > 1 ? `더 넣었어요 · 모두 ${n}개` : '넣었어요'}`;
+  const said = `운송장 번호${n <= now && now > 1 ? ` ${now}개` : ''}를 ${at ? `${name(at)} 것으로 ` : ''}${n > now ? `더 넣었어요 · 모두 ${n}개` : '넣었어요'}`;
   sayBack(token ? said : '이미 있는 운송장 번호예요', '운송장 번호', token,
-    ...others.slice(-3).map(g => act(`${name(g)} 것으로`, () => L.moveTracking(S.list, text, g.key, env()), `운송장 번호를 ${name(g)} 것으로 옮겼어요`)),
-    ...(n > 1 ? [act('이 번호만 남기기', () => L.onlyTracking(S.list, text), '운송장 번호를 하나만 남겼어요')] : []));
+    ...others.slice(-3).map(g => act(`${name(g)} 것으로`, () => texts.forEach(t => L.moveTracking(S.list, t, g.key, env())), `운송장 번호를 ${name(g)} 것으로 옮겼어요`)),
+    ...(n > now ? [act(now > 1 ? '이 번호들만 남기기' : '이 번호만 남기기', () => L.onlyTracking(S.list, ...texts), now > 1 ? `운송장 번호를 이번 것 ${now}개만 남겼어요` : '운송장 번호를 하나만 남겼어요')] : []));
 }
 
 const RESCAN = '바꾸려면 그 줄을 빼고 다시 찍어 주세요';
@@ -1422,7 +1423,7 @@ function readLines(text, how, lines) {
   const [ahead, leave] = followedRows(r.followed, e);
   if (ahead) bits.push(ahead);
   noteTurn(was);
-  if (!bits.length && read.tracking) sayTracking(read.tracking, r.trackings, token);
+  if (!bits.length && read.tracking) sayTracking(r.parcels, r.trackings, token);
   else sayBack(bits.join(' · ') || '붙인 글에 폰 번호가 없어요', { paste: '붙인 글', typed: '친 글', scan: '찍은 글' }[how], token, ...leave, ...(r.differ.length ? [TAKE_NEW] : []));
   changed();
   const at = r.added[0] ?? r.filled[0] ?? r.same[0];

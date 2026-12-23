@@ -23,6 +23,7 @@ export function tidy(s) {
     .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\v\f]/g, ' ')
     .replace(/ {9,}/g, '        ') // 빈칸이 수만 개 이어지면 아래 규칙들이 그 제곱만큼 느려져요
     .replace(/[\u2010-\u2015\u2212\uFE63]/g, '-')
+    .replace(/[\u207A\u2795\uFE62]\uFE0F?/g, '+')
     .normalize('NFC');
 }
 
@@ -160,7 +161,7 @@ const HUE_CAP = new RegExp(`^(?:((?:${HUES})+|${TINT})(${CAP}(?:GB|G)?)|(${CAP}(
 const SIZE = /^(?:\d{1,4}(?:GB?|기가)?|[12](?:TB?|테라))$/i;
 const CAPACITY = /^(?:(?:32|64|128|256|512|1024)(?:GB?|기가)?|[12](?:TB?|테라))$/i;
 const MODELS = '아이폰|아이패드|애플워치|애플|에어팟|갤럭시|갤탭|갤|삼성|폴드|플립|폴더폰|울트라|플러스|프로맥스|프로|프맥|맥스|에어|미니|엣지|노트|버즈|워치|패드|탭|퀀텀|점프|와이드|버디|스타일|레드미|홍미|샤오미|포코|모토로라|모토|픽셀|낫싱|키즈폰|키즈|[폴플](?=\\d)|(?<=\\d)(?:울|플|맥|프)';
-const MODEL_EN = /^(?:(?:128|256|512)-)?(?:[A-Z]{0,2}IP(?:HONE|AD)?[-_]?\d.*|SM[-_]?[A-Z]\d.*|[SAZFMXG]\d{2,3}(?:(?:ULTRA|PLUS|EDGE|FE|U|P|N[A-Z]{0,8})?(?:[-_].*)?|\+(?:-.*)?)|IPHONE|IPAD|APPLE|GALAXY|SAMSUNG|PRO|PROMAX|MAX|PLUS|ULTRA|MINI|AIR|EDGE|Z?FOLD\d?|Z?FLIP\d?|NOTE\d{0,2}|BUDS\d?|WATCH\d?|REDMI|XIAOMI|PIXEL\d*|MOTO|(?:SE\d?|FE)(?:-(?:128|256|512))?|1\d(?:[PE](?:-(?:128|256|512))?|-(?:E|PL|PLUS|PR|PRO|PM|PRM|PRO-?MAX|MAX|MINI|AIR)(?:-.*)?)|(?:1[1-9]|2[5-9])-?(?:128|256|512))$/i;
+const MODEL_EN = /^(?:(?:128|256|512)-)?(?:[A-Z]{0,2}IP(?:HONE|AD)?[-_]?\d.*|SM[-_]?[A-Z]\d.*|[SAZFMXG]\d{2,3}(?:(?:ULTRA|PLUS|EDGE|FE|U|P|N[A-Z]{0,8})?(?:[-_].*)?|\+(?:-.*)?)|IPHONE|IPAD|APPLE|GALAXY|SAMSUNG|PRO|PROMAX|MAX|PLUS|ULTRA|MINI|AIR|EDGE|Z?FOLD\d?|Z?FLIP\d?|NOTE\d{0,2}|BUDS\d?|WATCH\d?|REDMI|XIAOMI|PIXEL\d*|MOTO|(?:SE\d?|FE)(?:-(?:128|256|512))?|1\d(?:[PE](?:-(?:128|256|512))?|-(?:E|PL|PLUS|PR|PRO|PM|PRM|PRO-?MAX|MAX|MINI|AIR)(?:-.*)?)|(?:1[1-9]|2[5-9])-?(?:128|256|512)|(?:1[3-9]|2[3-9])\+)$/i;
 const BIT = new RegExp(`(${COLOURS})|(${MODELS})|(\\d{1,4}(?:기가|테라)|[A-Za-z0-9+]+)|([-_./]+)`, 'y');
 // 끝에 붙은 말투: 실버입니다 · 블랙색 · 256만
 const ENDING = /^(?:색상?)?(?:입니다|이에요|예요|이요|이고요?|임|요|은|는|이|가|을|를|도|만|이?랑|하고|와|과|으?로)?$/;
@@ -334,8 +335,8 @@ function unglue(w, names) {
   if (HAS_JAMO.test(calmOf(w))) return [w];
   const runs = [...w.matchAll(/[A-Za-z0-9]+/g)];
   const isUnit = (p) => /^(?:[A-Za-z0-9]{10}|\d{7})$/.test(p) && wordOf(p, names).k === 'unit';
-  // 곁에 붙은 것이 말 · 모델 · 용량 · 차례 숫자 · 다른 번호일 때만 떼요. 계좌 · 전화의 한 토막은 그대로 둬요
-  const free = (y, gap) => !y || HANGUL.test(gap) || /[A-Za-z]/.test(y[0]) || /^(?:[1-9]\d?|32|64|128|256|512|1024)$/.test(y[0]) || isUnit(y[0]);
+  // 곁에 붙은 것이 말 · 모델 · 용량 · 차례 숫자 · 요즘 날짜 · 다른 번호일 때만 떼요. 계좌 · 전화의 한 토막은 그대로 둬요
+  const free = (y, gap) => !y || HANGUL.test(gap) || /[A-Za-z]/.test(y[0]) || /^(?:[1-9]\d?|32|64|128|256|512|1024)$/.test(y[0]) || SHORT_DATE.test(y[0]) || isUnit(y[0]);
   const out = [];
   let from = 0;
   runs.forEach((x, i) => {
@@ -353,18 +354,43 @@ function unglue(w, names) {
 // ───────── 줄 하나 ─────────
 
 const AIM = /^\][A-Za-z]\d(?=.)/; // 찍개가 앞에 붙이는 바코드 종류(]C1 · ]d1). 사람은 줄을 ]로 시작하지 않아요
-const CHAT_HEAD = [
-  /^\[([^\n]{1,60}?)\]\s?\[(?:오전|오후|AM|PM)?\s?\d{1,2}:\d{2}(?:\s?(?:AM|PM))?\]\s?/i,
-  /^\d{4}\s?[년.]\s?\d{1,2}\s?[월.]\s?\d{1,2}\s?[일.]?\s?(?:오전|오후)?\s?\d{1,2}:\d{2}\s?,\s?([^:\n]{1,60})\s:\s?/,
-  /^([^\t\n]{1,60}?)\s(?:오전|오후)\s?\d{1,2}:\d{2}$/, // 폰에서 복사하면 이름과 시각만 한 줄이에요
-  /^([^\t\n]{1,60}?),\s\[\d[\d.\-/ ]{5,12}\s(?:오전|오후)?\s?\d{1,2}:\d{2}\]\s?/, // 텔레그램에서 복사한 글
-];
+// 대화를 복사한 글의 머리(보낸 사람 · 날짜 · 시각). 카톡 PC · 폰 · 텔레그램마다, 판마다 차례와 기호가 달라요
+const CLOCK = '(?:(?:오전|오후|AM|PM)\\s?)?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[AP]M)?';
+const CHAT_DAY = '(?:(?:20)?\\d{2}\\s?[년.\\-/]\\s?\\d{1,2}\\s?[월.\\-/]\\s?\\d{1,2}|\\d{1,2}[./-]\\d{1,2}[./-]20\\d{2})\\s?[일.]?\\s?(?:\\(?[월화수목금토일](?:요일)?\\)?)?,?\\s?';
+// 앞의 숫자가 클수록 머리가 아닌 글일 수 있어서 이름 자리를 더 따져요(isNick). 4부터는 이름과 시각만 한 줄이라, 다른 모양의 머리가 있는 대화에서는 안
+// 봐요(도착 예정 오후 3:12)
+const CHAT_HEADS = [
+  [0, `\\[([^\\n]{1,60}?)\\]\\s?\\[(?:${CHAT_DAY})?${CLOCK}\\]`], // [이름] [오후 3:12] 글
+  [1, `(?=\\d{4}\\s?[년.])${CHAT_DAY}${CLOCK}\\s?,\\s?([^:\\n]{1,60}?)\\s:`], // 2026. 12. 23. 오후 3:12, 이름 : 글
+  [1, `([^\\t\\n]{1,60}?),\\s\\[(?:${CHAT_DAY}|\\d[\\d.\\-/ ]{5,12}\\s)${CLOCK}\\](?:\\s?:(?=\\s|$))?`], // 이름, [2026. 12. 23. 오후 3:12] ↵ 글
+  [2, `(?:\\[${CHAT_DAY}${CLOCK}\\]|${CHAT_DAY}${CLOCK}\\s?,)\\s?([^:\\t\\n]{1,60}?)(?:\\s:|:(?=\\s|$))`], // [2026. 12. 23. 오후 3:12] 이름: 글
+  [2, `([^:\\t\\n]{1,60}?)\\s?,\\s?${CHAT_DAY}${CLOCK}\\s?:(?=\\s|$)`], // 이름, 2026. 12. 23. 오후 3:12 : 글
+  [3, `(?:\\[${CLOCK}\\]|${CLOCK}\\s?,)\\s?([^:\\t\\n]{1,60}?)(?:\\s:|:(?=\\s|$))`], // [오후 3:12] 이름 : 글
+  [3, `([^:\\t\\n]{1,60}?)(?:\\s?,\\s?|\\s)\\[(?:${CHAT_DAY})?${CLOCK}\\](?:\\s?:(?=\\s|$))?`], // 이름 [오후 3:12] 글
+  [4, `([^:\\t\\n]{1,60}?)\\s?,\\s?${CHAT_DAY}${CLOCK}$`], // 이름, 2026. 12. 23. 오후 3:12 ↵ 글
+  [5, '([^\\t\\n]{1,60}?)\\s(?:오전|오후)\\s?\\d{1,2}:\\d{2}$'], // 이름 오후 3:12 ↵ 글(폰에서 복사하면 이래요)
+].map(([level, r]) => [level, new RegExp(`^${r}\\s?`, 'i')]);
+// 손님 글에서는 틀림없는 머리만 떼요: 그 밖의 모양은 손님 칸의 이름표([오후 3:12] 연락처: …)일 수 있어요
+const CUST_HEADS = CHAT_HEADS.filter(([level]) => level < 2 || level > 4).map(([, r]) => r);
+// 카톡이 끼워 넣는 알림과 대화 제목. 누가 한 말이 아니에요
+const CHAT_NOTICE = /[^\s]님(?:이|을|께서) (?:.{1,120}님을 )?(?:들어왔|나갔|초대했|내보냈)습니다/, CHAT_TITLE = /님과 카카오톡 대화\s*$/;
 const OUR_HEAD = /^굳폰 재고 (\d+)대(?:\s?\(|$)/;
 const SAID = /(?:^|[\s([])(?:총|합계|이상|전체|모두|입고)\s?(\d{1,3})\s?대/;
 const OUR_SUM = '모델별 대수';
 const OUR_MARK = /\((?:직접 넣음|고침(?:, 읽힌 번호 [^)]{0,40})?|고쳐 넣음[^)]{0,60})\)/g;
 // 사이에 낀 말은 택배 회사이거나 '번호'라고 적었을 때만이에요(택배 김가상 010…의 전화는 운송장이 아니에요)
-const TRACKING = /(?:운송장|송장|택배)\s?(?:번호\s?(?:은|는)?\s?(?:[가-힣A-Za-z]{2,8}\s)?|(?:은|는)?\s?(?:(?:CJ|대한통운|한진|롯데|로젠|우체국|경동|대신|일양|쿠팡|천일|합동|건영|CU|GS)[가-힣A-Za-z\d]{0,6}\s)?)[:.]?\s?(?!01[016789]\d{7,8}(?!\d))(\d{4}[\s-]?\d{4}[\s-]?\d{2,4}(?!\d)|\d{9,14}(?!\d))/;
+const TRACKING = /(?:운송장|송장|택배)\s?(?:번호\s?(?:은|는)?\s?(?:[가-힣A-Za-z]{2,8}\s){0,2}|(?:은|는)?\s?(?:(?:CJ|대한통운|한진|롯데|로젠|우체국|경동|대신|일양|쿠팡|천일|합동|건영|CU|GS)[가-힣A-Za-z\d]{0,6}\s)?)[:.]?\s?(?!01[016789]\d{7,8}(?!\d))(\d{4}[\s-]?\d{4}[\s-]?\d{2,4}(?!\d)|(?:(?!0)\d{3}|\d{5})[\s-]\d{4}[\s-]\d{4}(?!\d)|\d{9,14}(?!\d))/g;
+// 택배사 · 송장 말(m[1])이나 운송장 번호 모양. 이름 뒤에 다른 말이 붙으면(롯데카드 · 경동시장 · 대신증권) 택배사가 아니에요
+const SHIP_WORD = '택배|화물|소포|등기|우편|대한통운|통운|로지스틱스?|로지스|글로벌|익스프레스|특송|편의점|반값|알뜰|끼리|GLS|CLS|LOGISTICS|LOGIS|EXPRESS|운?송장|번호|넘버|NO\\.?', SHIP_END = '입니다|이에요|예요|이고요?|으로|[로편은는이가임요]';
+const SHIP = new RegExp(`((?<![가-힣A-Za-z]|\\d(?=[A-Za-z]))(?:CJ|씨제이|대한통운|한진|로젠|롯데|우체국|경동|대신|일양|합동|건영|천일|쿠팡|CU|씨유|GS(?:\\s?25)?|등기|소포|운?송장|[가-힣A-Za-z]{0,8}택배)(?:\\s?(?:${SHIP_WORD})){0,3}(?:${SHIP_END})?(?![가-힣A-Za-z]))`
+  + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|\\d{3,5} \\d{4} \\d{4}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
+// 택배사와 번호 사이에 있어도 되는 말(로젠택배로 오늘 보냈습니다 123-… · 한진 2박스 1234-…). 사람 이름 같은 다른 말이 끼면 무엇의 번호인지 몰라요
+const SHIP_TALK = new RegExp(`^(?:(?:총|모두|전체)?\\d{0,3}(?:박스|상자|건|개|대|BOX)?|(?:${SHIP_WORD}|발송|출고|출발|배송|접수|조회|완료|오늘|금일|방금|보냈|보냄|보냅|보내|보낸|부쳤|나갔|알려|안내|착불|선불|후불|신용)[가-힣]{0,5}|${SHIP_END})$`, 'i');
+const isTalk = (text) => text.split(/[^\p{L}\p{N}]+/u).every((w) => SHIP_TALK.test(w));
+// 바로 앞의 말이 이러면 다른 것의 번호예요(주문번호 12345678901234 / 로젠 …)
+const SHIP_NOT = /(?:번호|계좌|통장|전화|문의|연락처|팩스|FAX|TEL|주문|고객센터)(?:은|는)?[^\p{L}\p{N}]*$/iu;
+const POST = /^우체국(?:으로|[은는이가])?$/, PASSBOOK = /계좌|예금|통장|입금|송금|이체|은행|뱅크/;
+const SHIP_HEAD = /^(?:(?:택배|배송)?(?:운?송장|등기|택배|배송)(?:번호|NO|넘버)|(?:택배|배송)?운?송장)$/, isShip = (cell) => SHIP_HEAD.test(squeeze(cell.replace(/\([^)]{0,30}\)/g, ''))); // 시트의 송장번호 칸
 
 // 줄에서 먼저 지우는 것(이름에도 번호에도 들어가면 안 되는 것)
 const PHONE = [/(?<![\dA-Za-z])(?:\+?82[-. ]?|0)(?:1[016789]|2|[3-6][1-5]|50\d?|70)[-. ]\d{3,4}[-. ]\d{4}(?!\d)/g, /(?<![\dA-Za-z])0(?:1[016789]\d{7,8}|2\d{7,8}|[3-7]\d{8,9})(?![\dA-Za-z])/g,
@@ -382,21 +408,26 @@ const SHORT_DATE = /^2[4-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
 const WON = '원(?:(?:입니다|이에요|예요|이요|이고|인데|이며|으로|정|씩|대|짜리|임|요|에|은|는|이|을|도|만)(?:이?요|임|은|는|이|에)?)?(?![가-힣])';
 const MONEY = new RegExp(`(?<![\\dA-Za-z,.])(?:[₩\\\\]\\s?\\d{4,9}|[₩\\\\]?\\s?(?!(?:128|256|512)\\s?만(?!\\s?\\d{0,4}\\s?원))(?:\\d{1,3}(?:,\\d{3})+(?:\\.\\d{1,2})?\\s?(?:${WON})?|\\d{4,9}\\s?${WON}|\\d{1,4}(?:\\.\\d{1,4})?\\s?만\\s?(?:\\d\\s?천\\s?(?:\\d{1,3}\\s?)?|\\d{1,4}\\s?)?(?:${WON})?))(?![\\dA-Za-z,])`, 'g');
 
-// 주민번호 모양의 날짜 여섯 자리 + 일곱 자리. 태어난 해와 뒷자리 첫 숫자가 맞지 않으면(261222 1234567) 날짜와 번호예요
+// 주민번호 모양의 날짜 여섯 자리 + 일곱 자리. 태어난 해와 뒷자리 첫 숫자가 맞지 않으면(261222 1234567) 날짜와 번호예요. 줄표로 바로 이은 것은
+// 요즘 날짜여도 아이의 주민번호일 수 있어서 번호로 안 읽어요
 const RRN_LIKE = /(?<!\d)((\d{2})(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))([^\S\t]?-[^\S\t]?|[^\S\t]?)([1-8])\d{6}(?!\d)/g; // 탭(시트의 칸)은 안 넘어요
 const BIRTH = /^\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
 const isRrn = (all, day, yy, gap, sex) => {
   if (/^8806/.test(all) && eanOf(all)) return false; // 삼성 상품 바코드
-  if (/-/.test(gap) && !SHORT_DATE.test(day)) return true;
+  if (gap === '-' || (/-/.test(gap) && !SHORT_DATE.test(day))) return true;
   return '3478'.includes(sex) ? Number(yy) < 30 && !(gap && SHORT_DATE.test(day)) : Number(yy) > 29;
 };
+/** 주민번호일 수도, 폰이 들어온 날에 줄표로 이은 번호일 수도 있는 것(261223-1234567)이 든 글인지. 옛 날짜(900101-1…)나 태어난 해와 뒷자리가 맞는 몇 해 전
+ * 날짜(231223-4…)는 틀림없는 주민번호예요. */
+const isVague = (line) => [...line.matchAll(RRN_LIKE)].some(([all, day, yy, gap, sex]) => /-/.test(gap) && isRrn(all, day, yy, gap, sex) && (SHORT_DATE.test(day) || (yy[0] === '2' && !'3478'.includes(sex))));
 const LINKS = /(?:https?:\/\/|www\.)\S+|(?<!\S)\S{1,120}\.(?:jpe?g|png|gif|heic|webp|pdf|xlsx?|csv|docx?|pptx?|hwpx?|zip|mp4|mov|txt)(?![A-Za-z])/gi;
+const MAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){0,5}\.[A-Za-z]{2,}/g;
 // 지운 자리 · 끊는 자리 표시(글에 쓰이지 않는 글자)
-const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009';
+const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009', PLUS = '\uE00B';
 
-/** 손님 값(주민번호 · 계좌 · 전화)과 링크 · 파일 이름을 맨 먼저 지워요. 그 속의 일곱 자리가 번호가 되거나, 비고 · 못 읽은 줄에 남으면 안 돼요. */
+/** 손님 값(주민번호 · 계좌 · 전화 · 메일)과 링크 · 파일 이름을 맨 먼저 지워요. 그 속의 일곱 자리가 번호가 되거나, 비고 · 못 읽은 줄에 남으면 안 돼요. */
 function hide(line) {
-  let s = line.replace(LINKS, LINK)
+  let s = line.replace(LINKS, LINK).replace(MAIL, GONE)
     // 주민번호 곁에 적힌 손님 이름도 같이요
     .replace(/(?<![가-힣])([가-힣]{2,4})?( {0,3})((?:주민(?:등록)?\s?(?:번호)?\s?:?\s?)?)((?<!\d)\d{6}[^\S\t]?-?[^\S\t]?[1-8]\d{6}(?!\d))/g, (m, name, gap, label, no) => {
       const gone = no.replace(RRN_LIKE, (all, day, yy, mid, sex) => (isRrn(all, day, yy, mid, sex) ? '' : all));
@@ -405,9 +436,67 @@ function hide(line) {
     .replace(RRN_LIKE, (all, day, yy, mid, sex) => (isRrn(all, day, yy, mid, sex) ? GONE : all));
   for (const r of PHONE) s = s.replace(r, GONE);
   s = s.replace(/(?<![\dA-Za-z])8982(?:[ -]?\d){14,16}(?![ -]?\d)/g, GONE); // 유심 일련번호
-  // 숫자 덩이 셋 넘게 줄표로 이은 것(3333-01-…)과 은행 말 뒤의 긴 숫자는 계좌예요. 용량이 낀 것(17-256-…)은 아니고요
-  return s.replace(/(?<![\dA-Za-z-])(?!(?:\d+-)?(?:128|256|512|1024)-)(?!20\d\d-)\d{2,6}(?:-\d{2,8}){2,4}(?![\dA-Za-z])/g, GONE)
+  // 숫자 덩이 셋 넘게 줄표로 이은 것(3333-01-…)과 은행 말 뒤의 긴 숫자는 계좌예요. 용량이 낀 것(17-256-…)과 날짜에 이은 번호(26-12-23-1234567)는 아니고요
+  return s.replace(/(?<![\dA-Za-z-])(?!(?:\d+-)?(?:128|256|512|1024)-)(?!20\d\d-|(?:2[4-9]-)?(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{7}(?![\d-]))\d{2,6}(?:-\d{2,8}){2,4}(?![\dA-Za-z])/g, GONE)
     .replace(/((?:은행|뱅크|금고|카뱅|토뱅|케뱅|계좌\s?(?:번호)?)\s?:?\s?)(?!\d{7}(?!\d))\d[\d -]{8,22}\d(?!\d)/g, `$1${GONE}`);
+}
+
+/** 운송장 번호일 수 있는 글인지. 전화 · 주민번호 · 삼성과 애플 상자의 상품 바코드는 아니에요. */
+function isParcel(text) {
+  const n = text.replace(/\D/g, '');
+  return n.length > 9 && n.length < 15 && !(n[0] === '0' && n.length < 13) && !/^8210\d{8}$/.test(text) && !(/^(?:880\d{10}$|019|088)/.test(n) && eanOf(n))
+    && (/[ -]/.test(text) || n.replace(RRN_LIKE, (all, day, yy, gap, sex) => (isRrn(all, day, yy, gap, sex) ? '' : all)) === n);
+}
+
+const hasParcel = (text = '') => [...text.matchAll(SHIP)].some((m) => !m[1] && isParcel(m[0]));
+
+/** 운송장을 지운 자리. 시트의 칸(탭)과 몇 대인지 적은 말은 남겨요. */
+const hole = (text) => GONE + (text.match(/\t|(?:총|모두|전체)\s?\d{1,3}\s?대(?![가-힣])/g) || []).map((x) => (x === '\t' ? x + GONE : ` ${x} `)).join('');
+
+/** 한 줄에서 택배사 · 송장 말과 이어 적은 운송장 번호들을 `take`에 주고, 그 말까지 지운 줄을 돌려줘요(로젠 123-4567-8901 · 1234-5678-9012 CJ대한통운). */
+function shipIn(line, take) {
+  const all = [...line.matchAll(SHIP)], end = (m) => (m ? m.index + m[0].length : 0);
+  const hits = all.filter((m, i) => {
+    if (m[1]) return true;
+    const before = line.slice(Math.max(end(all[i - 1]), m.index - 20), m.index), after = line.slice(end(m), end(m) + 20);
+    // 네 자리가 넷 이어지면 카드 번호예요
+    const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{4}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
+    return !card && isParcel(m[0]) && (!SHIP_NOT.test(before) || isTalk(before));
+  });
+  let out = '', from = 0;
+  for (let i = 0, j; i < hits.length; i = j + 1) {
+    for (j = i; hits[j + 1] && hits[j + 1].index - end(hits[j]) < 40 && isTalk(line.slice(end(hits[j]), hits[j + 1].index));) j += 1;
+    const run = hits.slice(i, j + 1), who = run.filter((m) => m[1]);
+    // '우체국'은 은행이기도 해요: 그것만 적었으면 우체국 계좌 모양은 빼요
+    const bank = who.every((m) => POST.test(m[1])), nos = run.filter((m) => !m[1] && !(bank && (/^\d{14}$|-\d{6}$/.test(m[0]) || PASSBOOK.test(line))));
+    if (!who.length || !nos.length) continue;
+    for (const m of nos) take(m[0]);
+    out += line.slice(from, run[0].index) + hole(line.slice(run[0].index, end(hits[j])));
+    from = end(hits[j]);
+  }
+  return out + line.slice(from);
+}
+
+/** 번호만 적은 줄들의 바로 위나 아래가 택배사(나 '송장번호') 줄이면(로젠택배 ↵ 123-4567-8901 ↵ 123-4567-8902) 그 말을 번호 줄마다 붙여요. */
+function shipLines(lines) {
+  const bare = (l) => l.replace(SHIP, (m, who) => (!who && isParcel(m) ? ' ' : m));
+  const no = (l = '') => /^[\d /,·-]{10,200}$/.test(l.trim()) && !/\d/.test(bare(l));
+  // 택배사와 택배 말, 운송장 번호만 적은 줄이면 그 택배사
+  const who = (l = '') => {
+    const t = l.length < 200 && !l.includes('\t') ? bare(l.replace(/^\s*(?:택배|배송|운송)(?:사|회사|업체)명?\s?:?/, '')) : '', m = [...t.matchAll(SHIP)].find((x) => x[1]);
+    return m && isTalk(t.replace(SHIP, (x, w) => (w ? ' ' : x))) ? m[1] : '';
+  };
+  const near = (i, step) => (lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step), used = []; // 빈 줄 하나는 건너뛰어요
+  for (let i = 0, end; i < lines.length; i = end + 1) {
+    end = i;
+    if (!no(lines[i])) continue;
+    for (let k = near(i, 1); no(lines[k]); k = near(k, 1)) end = k;
+    const at = [near(i, -1), near(end, 1)].filter((k) => who(lines[k])), word = at.length ? who(lines[at[0]]) : '';
+    if (!word) continue;
+    for (let k = i; k <= end; k += 1) if (lines[k].trim()) lines[k] = `${word} ${lines[k]}`;
+    used.push(...at.filter((k) => !/\d{4}/.test(lines[k])));
+  }
+  for (const k of used) lines[k] = GONE;
 }
 
 // 길 · 동네 이름 뒤에 번지가 있는 주소
@@ -424,6 +513,10 @@ const OTHER_NO = [
 ];
 // 공시 · 정산은 가입 갈래이기도 해서, 바로 뒤가 폰 번호 모양이면 번호예요. 'S26 공시 256 블랙'의 256은 용량이고요
 const COST = /(?:출고가|입고가|매입가|판매가|도매가|소매가|구매가|단가|원가|공급가액?|공시지원금|추가지원금|지원금|할부원금|할부금|기기값|단말기?값|가격|금액|총액|합계|세액|리베이트|정산금|보증금|위약금|잔금|부가세|(?:공시|정산)(?!(?:은|는|이|가)?\s?[:=]?\s?(?:\d{5}(?!00)\d\d(?!\s?[원만])|(?=\d*[A-Z])[A-Z0-9]{10})(?![\dA-Za-z,])))(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?!(?:128|256|512)(?![\d,.]|\s?만))(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3})?|\d{1,4})?|\d[\d,.]{2,10})\s?원?/g;
+// 한 대 값(1대당 · 대당 · 한 대에 · 개당)과 그 뒤의 금액. 원 · 만이 없는 일곱 자리여도 번호가 아니에요
+const EACH = new RegExp('(?:(?<![가-힣])각\\s)?(?:(?:(?<![\\dA-Za-z.,])\\d{1,3}|(?<![가-힣])[한두세네])\\s?(?:대|개|폰|건|EA)\\s?(?:당|마다|에)|(?<![가-힣A-Za-z\\d])(?:대|개|폰|건|EA|기기|단말기?)\\s?(?:당|마다))\\s?[)\\]]?'
+  + '\\s?(?:(?:단|원|매입|입고|공급|도매|판매|출고)?가격?|금액|값)?(?:은|는|이|가)?\\s?[:=]?\\s?[₩\\\\]?\\s?(?!(?:128|256|512)(?![\\d,.]|\\s?만))'
+  + `(?:\\d{1,4}(?:\\.\\d{1,4})?\\s?만(?:\\s?\\d\\s?천)?(?:\\s?\\d{1,4}(?!\\d|\\s?(?:대|개|폰|건|박스)))?|\\d{1,3}(?:,\\d{3})+(?!\\d)|\\d{3,9}(?![\\dA-Za-z]))(?:\\s?${WON})?`, 'gi');
 // 비고 칸에 적은 원가. 직원 화면에 보이면 안 돼요
 const COST_NOTE = /(?:입고가|매입가?|원가|단가|공급가액?|도매가)(?:은|는|이|가)?\s?[:=]?\s?[₩\\]?\s?(?:\d[\d,.]{0,10}\s?만\s?(?:\d\s?천\s?(?:\d{1,3})?|\d{1,4})?|\d[\d,.]{3,10})\s?원?/g;
 // 지금 여기 없는 폰을 말하는 글(품절이에요 · 다음주 입고 예정). 값을 같이 적은 단가 줄은 아니에요
@@ -492,16 +585,17 @@ function unnumber(lines) {
 const SENDER = /보내는|보낸|출발|발송|출고/; // 매장 이름 곁에 있으면 그 매장은 폰이 떠난 곳이에요
 
 /** 아는 이름들(입고처 · 매장) → 글에서 찾는 규칙 `{items, mark, has}`. 띄어쓰기가 달라도, 말투(…에서 · …꺼)가 붙어도 같은 이름이에요. */
-function knownIn(lists) {
+function knownIn(lists, end = '(에서|으?로|꺼|님|이고|입니다|은|는|이|가)?(?=$|[^가-힣A-Za-z0-9])') {
   const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name })));
   if (!items.length) return null;
   items.sort((a, b) => b.name.length - a.name.length);
   const one = (n) => `(${[...n.replace(/[\s()._·-]+/g, '')].map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}')})`;
-  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map((x) => one(x.name)).join('|')})(에서|으?로|꺼|님|이고|입니다|은|는|이|가)?(?=$|[^가-힣A-Za-z0-9])`, 'gi');
+  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map((x) => one(x.name)).join('|')})${end}`, 'gi'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
   return {
     items,
     has: (s) => items.some((x) => squeeze(x.name) === squeeze(s)),
-    mark: (s) => s.replace(re, (...m) => { const end = m[items.length + 1] || ''; return ` ${KNOWN}${m.slice(1).findIndex((x, i) => i < items.length && x !== undefined)}${end === '에서' ? 'f' : /로$/.test(end) ? 't' : ''}${KNOWN} `; }),
+    mark: (s) => s.replace(re, (...m) => { const tail = m[items.length + 1] || ''; return ` ${KNOWN}${which(m)}${tail === '에서' ? 'f' : /로$/.test(tail) ? 't' : ''}${KNOWN} `; }),
+    all: (s) => [...new Set([...s.matchAll(re)].map((m) => items[which(m)]))],
   };
 }
 
@@ -520,10 +614,11 @@ function wordsOf(line, names, known = null) {
   let s = ` ${line.slice(0, 40000).replace(/\s+/g, ' ')} `;
   if (known) s = known.mark(s);
   const marks = /[^\w\s가-힣-]/.test(s); // 기호가 하나도 없는 줄은 기호를 다루는 규칙을 건너뛰어요(긴 글이 빨라요)
-  if (marks) s = s.replace(/\(\s?S\s?\)\s?Serial\s?No\.?|(?<![A-Za-z])S\s?\/\s?N(?![A-Za-z])/gi, ' 일련번호 ').replace(OUR_MARK, ' ');
+  if (marks) s = s.replace(/\(\s?S\s?\)\s?Serial\s?No\.?|(?<![A-Za-z])S\s?\/\s?N(?![A-Za-z])/gi, ' 일련번호 ').replace(OUR_MARK, ' ')
+    .replace(/(?<=\s)\+\s?(?=[₩\\]?\s?(?:\d{1,3}(?:,\d{3})+|(?!(?:128|256|512)\s?만)\d[\d.]*\s?[만천원]))/g, ''); // S26 + 5만원
   for (const r of OTHER_NO) s = s.replace(r, ` ${OTHER} `);
   s = s.replace(/(?<![가-힣])새\s?(?:제품|상품|것|거)(?:입니다|이에요|예요|이요|임)?(?![가-힣])/g, ' ').replace(/(?<![가-힣])사전\s(?=예약)/g, '사전');
-  s = s.replace(COST, ' ').replace(/불량\s?(?:은|는|이|도)?\s?(?:아님|아니|아닌|아닙|없|무(?![가-힣])|X(?![A-Za-z]))[가-힣]*/gi, ' ');
+  s = s.replace(EACH, ' ').replace(COST, ' ').replace(/불량\s?(?:은|는|이|도)?\s?(?:아님|아니|아닌|아닙|없|무(?![가-힣])|X(?![A-Za-z]))[가-힣]*/gi, ' ');
   for (const r of DATES) s = s.replace(r, ' ');
   s = s.replace(MONEY, ' ').replace(/수량\s?:?\s?\d{1,3}(?![\dA-Za-z])/g, ' ');
   if (marks) s = s.replace(/\(\s?(?!(?:32|64|128|256|512)\s?\))\d{1,3}\s?\)/g, ' ');
@@ -539,19 +634,22 @@ function wordsOf(line, names, known = null) {
     .replace(/[([{<]/g, ` ${OPEN} `).replace(/[)\]}>]/g, ` ${SHUT} `);
   let list = [];
   for (const w of s.split(/[\s|:·•*#"'=\u2502\u318D\u30FB\uFF65\u2027\u2219\u22C5]+/)) {
+    if (w[0] === '+') list.push(PLUS); // 혼자 있거나 뒷말에 붙은 것(+256)
     if (/^\d{7}$/.test(w)) list.push(w); else if (w) list.push(...once(names, 'parts', w, () => partsOf(w, names)));
   }
+  list = list.slice(list.findIndex((w) => w !== PLUS)); // 줄 앞의 글머리
   // 점 없이 적은 차례 숫자(3 UIP17PR-256 …). 바로 뒤가 제 세대 숫자가 있는 모델 말일 때만이라 "17 프로 256" · "17 256실버"는 그대로예요
   if (/^(?!128$|256$|512$)\d{1,3}$/.test(list[0]) && /^(?:[A-Z]{0,2}IP(?:HONE)?-?\d|SM-?[A-Z]\d|[SAFM]\d{2}|아이폰|갤럭시|IPHONE|GALAXY)/i.test(list[1] || '')) list = list.slice(1);
-  const alone = list.length === 1;
+  const alone = list.filter((w) => w !== PLUS).length === 1;
   const out = [];
-  let box = null, about = ''; // box: 지금 열려 있는 괄호(up: 그 바깥 괄호)
+  let box = null, about = '', kinds = false; // box: 지금 열려 있는 괄호(up: 그 바깥 괄호)
   const push = (t) => out.push(box ? { ...t, in: box } : t);
   for (let i = 0; i < list.length; i++) {
     const w = list[i];
     const label = about;
     about = '';
     if (w === ARROW && out.length && out[out.length - 1].k === 'known') out[out.length - 1].way = 'from';
+    if (w === PLUS) { push({ k: 'plus' }); kinds = true; continue; }
     if (w === CUT || w === SPLIT || w === ARROW) { push({ k: 'cut', arrow: w === ARROW, comma: w === CUT }); continue; }
     if (w === OPEN) { box = { up: box }; continue; }
     if (w === SHUT) { box = box && box.up; continue; }
@@ -567,7 +665,54 @@ function wordsOf(line, names, known = null) {
     if (two.length === 10 && /^[A-Z0-9]+$/.test(two) && [w, list[i + 1]].every((x) => mixed(x) && classOf(x, names) !== 'M') && !modelLike(two)) { push({ k: 'short', brand: 'apple', text: `${w} ${list[i + 1]}` }); i += 1; continue; }
     const why = label ? 'ask' : /^정산[은는이가]?$/.test(list[i - 1]) ? 'money' : '';
     for (const t of once(names, alone ? 'alone' : 'token', w, () => tokensOf(w, names, alone))) push(why && t.k === 'unit' ? { ...t, doubt: [why] } : t);
+    kinds = kinds || SHORT_KIND.test(w);
   }
+  return kinds ? joinKinds(out) : out;
+}
+
+// 세대 바로 뒤에 떨어져 적은 갈래의 줄임말(폴드8 U · 17 PM · A17 LTE)
+const SHORT_KIND = /^(?:[UEP울플프맥]|P[MLR]|PRM|LTE)$/i;
+const KIND_CELL = /^\(?(?:\+|울트라|플러스|프로\s?맥스|프로|프맥|맥스|에어|미니|엣지|ULTRA|PLUS|PRO\s?MAX|PRO|MAX|AIR|MINI|EDGE|FE|[UEP울플프맥]|P[MLR]|PRM|LTE)\)?$/i;
+const KINDS = /울트라(?!마린)|플러스|프로|프맥|맥스|에어|미니|엣지|ULTRA|PLUS|PRO|MAX|AIR|MINI|EDGE|FE$|SE$|\+$/i;
+// 폰과 같이 온 다른 것(S26 + 케이스). 이 말 앞의 '+'는 모델의 것이 아니에요
+const GIFT = /유심|USIM|ESIM|펜|키보드|보험|인터넷|결합|카드|상품권|쿠폰|증정|선물|헤드셋|스피커|충전|글라스|배터리|택배|퀵|할부|약정|세트|CASE|FILM|PENCIL|^(?:TV|링|서비스)$/i;
+
+/** `ws[i]`가 갈래 없이 세대까지만 적은 이름의 끝인지: S26 · 17 · 폴드 8 · 탭 S11 · S 26. 코드(SM-S942)와 갈래까지 적은 말(17PM)은 아니에요. */
+function genAt(ws, i) {
+  const x = ws[i], y = ws[i - 1];
+  if (!x || !isName(x)) return false;
+  if (x.c === 'M') return /^(?!SM)[^\d]{1,14}(?!(?:32|64)$)\d{1,2}$/i.test(x.text);
+  if (x.c !== 'D' || !/^\d{1,2}$/.test(x.text)) return false;
+  if (y && isName(y) && (y.c === 'M' ? !/\d/.test(y.text) && !KINDS.test(y.text) : y.c === 'D' && /^[A-Z]$/i.test(y.text))) return true;
+  // 숫자만 적은 세대. 곁에 다른 세대가 있으면(S26 12 + 256) 램이에요
+  return /^(?:1[3-9]|2[3-9])$/.test(x.text) && !ws.slice(Math.max(0, i - 8), i + 9).some((z) => z !== x && aged(z));
+}
+
+/** 떨어져 적은 갈래를 앞의 세대에 붙여요: `S26 + 256` → S26+, `폴드8 U`의 U → 모델 말. 비고로 가거나 버려지면 S26+가 말없이 S26으로 들어가요.
+ *  잇는 표시(블랙 + 256 · S26 + 버즈)는 버리고, 어느 쪽인지 모르면 붙이고 물어요(apart). */
+function joinKinds(ws) {
+  const out = [], joined = [], slash = (x) => !!x && x.k === 'cut' && !x.comma && !x.arrow;
+  let links = false; // '+'로 용량 · 색을 이은 글인지(S26 + 256 + 블랙)
+  ws.forEach((x, i) => {
+    const plus = x.k === 'plus', k = slash(ws[i + 1]) ? i + 2 : i + 1, next = ws[k];
+    if (!plus && !(isName(x) && x.c === 'O' && SHORT_KIND.test(x.text))) { out.push(x); return; }
+    const split = slash(out[out.length - 1]), at = out.length - (split ? 2 : 1), gen = out[at];
+    if (!plus) { out.push(genAt(out, at) ? { ...x, c: 'M', ...(split && x.text.length < 2 && { apart: true }) } : x); return; }
+    const spec = (y) => !!y && (y.k === 'unit' || y.k === 'carrier' || y.c === 'C' || hasCap(y));
+    if (gen && gen.c === 'M' && /^U$/i.test(gen.text)) out[at] = { ...gen, apart: true }; // S26 U + 256: 유플러스일 수도 있어요
+    if (!genAt(out, at) && !(gen && /^S\d\dU$/i.test(gen.text))) { links = links || (spec(gen) && spec(next)); return; }
+    let sure = true;
+    if (next && isName(next) && !hasCap(next) && next.c !== 'C') {
+      const more = ws.slice(k + 1, k + 3);
+      // 다른 모델 · 다른 물건이 오거나, 숫자끼리 더한 것(15 + 85)
+      if (next.c === 'M' || NOT_PHONE.test(next.text) || GIFT.test(next.text) || (next.c === 'D' && (gen.c === 'D' || /^[A-Z]$/i.test(next.text) || (more[0] && more[0].c === 'M')))) return;
+      sure = next.c === 'D' ? /G/i.test(next.text) || more.some(hasCap) : STATE.test(next.text) || /^LTE$/i.test(next.text);
+    } else if (next && gen.c === 'D' && !spec(next)) return;
+    if (split) out.pop();
+    out[at] = { ...gen, text: `${gen.text}+`, c: 'M', ...(!sure && { apart: true }) };
+    joined.push(at);
+  });
+  if (links) for (const i of joined) out[i] = { ...out[i], apart: true };
   return out;
 }
 
@@ -619,7 +764,7 @@ const aged = (x) => x.c === 'M' && /\d/.test(x.text); // 제 세대 숫자가 �
 /** 세대까지 적힌 모델이 있는지. 나눠 읽은 것(17 프로 · 폴드 7)도요. */
 const grown = (xs) => xs.some((x, i) => aged(x) || (x.c === 'D' && /^\d{1,2}$/.test(x.text) && [xs[i - 1], xs[i + 1]].some((y) => y && y.c === 'M')));
 const NEEDS_AGE = /^(?:아이폰|애플|프로|프맥|맥스|플러스|미니|IPHONE|APPLE|PRO|MAX|PLUS|MINI)/i; // 세대가 있어야 모델이 되는 말
-const AFTER_AGE = /^(?:프로|프맥|맥스|플러스|미니|울트라|엣지|일반$|기본$|노[멀말]$|PRO|MAX|PLUS|MINI|ULTRA|EDGE|FE|P[MLR]$)/i; // 세대 바로 뒤에 오는 말. 폴드 · 워치 · 에어 앞의 작은 숫자는 대수예요
+const AFTER_AGE = /^(?:프로|프맥|맥스|플러스|미니|울트라|엣지|일반$|기본$|노[멀말]$|PRO|MAX|PLUS|MINI|ULTRA|EDGE|FE|P[MLR]$|PRM$|[UEP울플프맥]$)/i; // 세대 바로 뒤에 오는 말. 폴드 · 워치 · 에어 앞의 작은 숫자는 대수예요
 const WATCH = /워치|WATCH/i, DIAL = /^(?:3[89]|4\d)(?:mm)?$/i; // 워치의 크기(40 · 44)
 
 /** 워치의 크기에 `dial`을 적어요. 모델 없이 크기만 다시 적은 말(40 블랙 번호)은 앞 폰의 모델이나 윗줄의 모델(`watch`)이 워치일 때만이에요. */
@@ -918,7 +1063,7 @@ function finish({ words, units, sheet, under }) {
   const nets = [...new Set(words.filter((w) => w.k === 'carrier').map((w) => w.carrier))]; // 다른 통신사가 둘이면 어느 것인지 몰라요
   const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1));
   return {
-    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess) ? ['ask'] : [])] })),
+    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess || w.apart) ? ['ask'] : [])] })),
     name, text, model, part, novel, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
     carrier: nets.length === 1 ? nets[0] : null, nets,
     defect: bad >= 0 && !some,
@@ -927,6 +1072,7 @@ function finish({ words, units, sheet, under }) {
     zeros: words.filter((w) => w.k === 'zero'),
     // 번호여야 할 것 같은데 자릿수나 모양이 다른 것
     wrong: lone || gone.some((x) => !isRound(x)),
+    gone: gone.map((x) => x.number),
     // 모델은 있는데 다른 것의 번호만 적힌 줄
     none: model && !units.length && words.some((w) => w.k === 'other'),
   };
@@ -949,7 +1095,7 @@ const HEAD = [
   ['kind', /^(?:종류|제조사|브랜드)$/],
   ['status', /^(?:재고)?(?:현황|상태|구분)$/],
   ['sold', /^(?:판매|개통|분출|반품|분실|해지)일자?$/],
-  ['other', /^(?:순번|연번|입고일자?|날짜|일자|결제(?:방식|방법)?|출고가|판매가|공시(?:지원금)?|출고일자?|IMEI\d?|연락처|전화(?:번호)?|고객명?|생년월일|주민번호|담당(?:자|사원)|처리직원|수량)$/],
+  ['other', /^(?:순번|연번|입고일자?|날짜|일자|결제(?:방식|방법)?|출고가|판매가|공시(?:지원금)?|출고일자?|IMEI\d?|연락처|전화(?:번호)?|고객명?|생년월일|주민번호|담당(?:자|사원)|처리직원|수량|(?:택배|배송)?(?:운?송장|등기|택배|배송)(?:번호|NO|넘버)|(?:택배|배송)?운?송장|(?:택배|배송|운송)(?:사|회사|업체)명?)$/],
 ];
 // 사람 이름 칸. 사람 말이 들었어도 다른 것을 적는 칸(고객지역 · 담당매장)은 아니에요
 const PEOPLE = /^(?!.*(?:점|매장|지역|구역|부서|팀|처|업체|센터|메모|비고|구분|유형|상태|요청|관리|등급|종류|여부|내용|사항)$).*(?:고객|손님|이름|성명|성함|담당|직원|사원|(?:가입|구매|판매|예약|신청|명의|계약|개통|주문|등록|작성|처리|검수|입고|수령|사용)[자인]|(?:받는|보낸|보내는|사는|파는)(?:분|사람))/;
@@ -1058,12 +1204,13 @@ const LABEL_CELL = /^\s*(?:거래처|입고처|매입처|통신사|매장|위치
 const DOUBTS = ['zero', 'money', 'above', 'ask'];
 
 /**
- * 붙여 넣은 글 → `{rows, bad, dup, cut, tracking, said}`. dup: 겹친 번호 수, cut: 한도를 넘어 못 넣은 수, tracking: 운송장 번호, said: 글에 적힌 모두 몇 대.
+ * 붙여 넣은 글 → `{rows, bad, dup, cut, tracking, said}`. dup: 겹친 번호 수, cut: 한도를 넘어 못 넣은 수, tracking: 처음 찾은 운송장 번호, said: 글에 적힌 모두 몇 대.
  * rows: `{line, brand, number, raw, format, code, gtin, name, carrier, defect, cost, supplier, place, note, doubt}`(나온 차례, 같은 번호는 한 번).
- *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요.
+ *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요. 거래처를 카톡의 보낸 사람 이름에서 찾은 줄에는 `sender: true`가 더 있어요.
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
- * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요).
+ * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
+ *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 몇 번째 줄인지만이에요).
  * opt.names: 서버가 아는 모델명들(모양이 일련번호 같아도 모델명이면 번호로 세지 않아요). opt.suppliers · opt.places: 아는 입고처 · 매장
  *   이름들(글에 있으면 supplier · place로 가요).
  */
@@ -1079,28 +1226,37 @@ function readAll(text, opt, box) {
   let all = sheeted(tidy(text).slice(0, 1000000).replace(/[\uE000-\uF8FF]/g, ' '));
   // 시트의 칸 안 줄바꿈: 따옴표로 싸인 칸이라 한 줄로 이어요
   if (all.includes('\t')) all = all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m, a, b) => a + b.trim().replace(/\s*\n\s*/g, NEWLINE).replace(/""/g, '"'));
-  // turns: 줄마다 몇 번째 사람 차례인지(카톡 대화에서 말한 사람이 바뀔 때마다 하나씩 늘어요)
-  const turns = [];
-  let who = null, turn = 0;
-  const lines = unnumber(all.split('\n').map((l) => {
-    l = l.replace(AIM, '');
-    for (const r of CHAT_HEAD) {
-      const m = l.match(r);
-      if (!m || (r === CHAT_HEAD[2] && /\d{4}/.test(m[1])) || (r === CHAT_HEAD[2] && wordsOf(m[1], names).some((w) => w.k !== 'name' || w.c !== 'O'))) continue;
-      if (who !== null && m[1] !== who) turn += 1;
-      who = m[1];
-      l = l.slice(m[0].length);
-      break;
-    }
+  // turns: 줄마다 몇 번째 사람 차례인지(카톡 대화에서 말한 사람이 바뀔 때마다 하나씩 늘어요), whos: 줄마다 보낸 사람(대화 제목은 undefined)
+  const turns = [], whos = [], notices = [], rough = all.split('\n').map((l) => l.replace(AIM, ''));
+  let who = null, turn = 0, from = null, last = rough.length - 1;
+  while (last > 0 && !rough[last].trim()) last -= 1;
+  const headed = (l, i, sure) => headOfChat(l, names, known, sure, i < last), sure = rough.some((l, i) => { const head = headed(l, i, false); return head && head.n && head.level < 4; });
+  const lines = unnumber(rough.map((l, i) => {
+    const head = headed(l, i, sure);
+    if (head && head.n) {
+      if (who !== null && head.who !== who) turn += 1;
+      who = head.who;
+      l = l.slice(head.n);
+    } else if (CHAT_NOTICE.test(l) && !/\d{4}/.test(l)) notices.push(i);
+    if (head) from = head.level === 5 && head.who.includes(':') ? '' : head.who;
     turns.push(turn);
+    whos.push(!head && CHAT_TITLE.test(l) ? undefined : from);
     return l;
   }));
+  if (who !== null) for (const i of notices) lines[i] = GONE;
+  shipLines(lines);
   const seq = [];
   const bad = [];
   const labels = [];
   const saids = [];
-  let tracking = null, skipSum = false, ours = null;
+  let skipSum = false, ours = null;
   const forms = []; // 줄마다 모델:이면 'M', 일련번호:면 'N'
+  const parcels = new Set();
+  const parcel = (no, text) => {
+    const n = text.replace(/\D/g, ''), more = parcels.size && !parcels.has(n);
+    parcels.add(n);
+    if (more) bad.push({ line: no, text: `운송장 ${n}`, why: 'tracking' });
+  };
   let heard = null; // 다른 모델을 이야기한 줄(S26 512 하나 더 보내 주세요). 그 아래 번호가 위 모델을 물려받으면 물어요
   // 못 읽은 줄은 줄마다 하나예요
   const missed = new Set();
@@ -1118,10 +1274,15 @@ function readAll(text, opt, box) {
     return any;
   }
 
-  /** 손님 값과 링크를 지운 줄. 운송장 번호는 꺼내 둬요. */
-  function safe(line) {
-    const track = line.match(TRACKING);
-    if (track) { tracking = tracking || track[1].replace(/\D/g, ''); line = line.replace(TRACKING, GONE); }
+  /** 손님 값과 링크를 지운 줄. 운송장 번호는 꺼내 둬요. headed: 머리줄이 있는 표라 칸마다 따로 봐요(택배 | 주문번호의 값은 운송장이 아니에요). */
+  function safe(no, line, headed = false) {
+    const dig = (s) => shipIn(s, (n) => parcel(no, n)).replace(TRACKING, (all, n) => { parcel(no, n); return hole(all); });
+    line = headed ? line.split('\t').map(dig).join('\t') : dig(line);
+    if (isVague(line)) {
+      miss(no, `${no}번째 줄(글은 가렸어요)`, 'rrn');
+      // 번호 칸에는 적힌 그대로 줘요: 화면이 가리고 뺐다고 말해요
+      if (box) for (const [text] of line.matchAll(RRN_LIKE)) if (isVague(text)) box.push({ line: no, after: 0, text });
+    }
     line = hide(line);
     // 집 주소와, 지운 값 바로 곁의 손님 이름. 비고에 남으면 재고와 폰클 파일까지 가요
     if (STREET.test(line)) {
@@ -1153,10 +1314,16 @@ function readAll(text, opt, box) {
     if (line === OUR_SUM) { skipSum = true; return; }
     if (skipSum && line.startsWith('·')) return;
     skipSum = false;
+    // 갈래만 한 줄에 적은 글(S26 ↵ + ↵ 256 ↵ 블랙)
+    const last = KIND_CELL.test(line) && seq[seq.length - 1];
+    if (last && last.t === 'name' && !last.part && genAt(last.own, last.own.length - 1)) {
+      last.own = joinKinds([...last.own, ...(line.includes('+') ? [{ k: 'plus' }] : wordsOf(line, names))]).map((w) => (/^[A-Z]$/i.test(line) && w.text === line ? { ...w, apart: true } : w));
+      return;
+    }
     const below = modelAbove();
     // 02 1234567은 서울 전화 모양이지만, 모델 아래 줄의 맨 앞에 적은 두 자리는 차례예요. 전화일 수도 있어서 물어요
     const order = below && /^0[1-9] \d{7}(?!\d)/.test(line);
-    line = safe(order ? line.slice(3) : line).replace(/(:)?\s*\t+/g, (m, colon) => (colon ? ': ' : ' / ')); // '거래처:'의 옆 칸은 그 값이에요
+    line = safe(no, order ? line.slice(3) : line).replace(/(:)?\s*\t+/g, (m, colon) => (colon ? ': ' : ' / ')); // '거래처:'의 옆 칸은 그 값이에요
     if (!/[\p{L}\p{N}]/u.test(line)) {
       const buried = !box && below && BURIED.test(rawLine);
       if (buried || /#{4,}/.test(line)) seq.push({ t: 'short', line: no, turn: turns[no - 1], text: buried ? rawLine.replace(/\d{7}/, '') : line, sure: true });
@@ -1176,7 +1343,7 @@ function readAll(text, opt, box) {
     if (key) words = words.map((w) => (w.k === 'name' && (w.c === 'O' || w.c === 'W') ? { ...w, c: key } : w));
     const under = words.some((w) => w.c === 'W' && SPOT.test(w.text)) && below;
     const groups = groupsOf(words, watch).map((g) => finish({ ...g, sheet: !!box, under }));
-    if (box) loosen(no, words);
+    if (box) loosen(no, words, new Set(groups.flatMap((g) => g.gone)));
     if (place(no, groups, line, order || undefined)) return;
     // 모델이 적힌 줄이나 모델 아래 줄이면, 같은 모델이 다른 줄에 있어도 못 읽었다고 알려요
     const g = groups[0];
@@ -1186,25 +1353,23 @@ function readAll(text, opt, box) {
 
   /** 번호 칸에서 못 읽은 글(자릿수가 다른 숫자 · R58N12 같은 옛 번호)을 `box`에 담아요. `after`: 그 줄에서 앞에 나온 번호 수.
    *  쉼표로 나눈 토막마다 봐요: 번호 같은 것뿐이면 짧은 조각은 띄어 쓴 하나로(r58 n12), 긴 것은 저마다, 다른 말이 섞였으면 번호 같은 낱말만요.
-   *  읽은 번호가 같이 있으면 번호 같은 것뿐인 토막에서만 담아요(모델 · 창고 자리와 헷갈려요). */
-  function loosen(no, words) {
+   *  읽은 번호가 같이 있으면 번호 같은 것뿐인 토막에서만 담아요(모델 · 창고 자리와 헷갈려요). `gone`: 그 줄의 모델과 어긋나 뺀 번호들(아이폰17 0000001). */
+  function loosen(no, words, gone) {
     let after = 0, part = [];
+    const add = (text, weak = false) => box.push({ line: no, after, text, weak });
     const flush = () => {
-      const units = part.filter((w) => w.k === 'unit').length, rest = part.filter((w) => w.k !== 'unit');
-      const text = (w) => (w.k === 'short' ? w.text : w.k === 'zero' ? w.digits : isName(w) && !hasCap(w) && w.c !== 'M' && /^[A-Za-z0-9-]*\d[A-Za-z0-9-]*$/.test(w.text) ? w.text : '');
-      const plainly = rest.every(text);
-      if (!units && rest.length && plainly && (rest.length === 1 || rest.some((w) => text(w).length < 5))) {
-        const all = rest.map(text).join('');
-        if (all.length > 2) box.push({ line: no, after, text: all });
-      } else {
-        let n = after;
+      const rest = part.filter((w) => w.k !== 'unit'), plainly = rest.every(bitOf), sure = rest.length < part.length || rest.some((w) => solid(bitOf(w)));
+      const one = sure ? '' : !plainly ? spaced(rest) : rest.length === 1 || rest.some((w) => bitOf(w).length < 5) ? rest.map(bitOf).join('') : '';
+      const more = sure && plainly ? spaced(rest.filter((w) => !solid(bitOf(w)))) : ''; // 0000001 000 0002
+      if (one) { if (one.length > 2) add(one); } else {
         for (const w of part) {
-          if (w.k === 'unit') n += 1;
-          const t = !units && plainly ? text(w) : w.k === 'zero' ? !w.digits.endsWith('00') && !SHORT_DATE.test(w.digits) : w.k === 'short' || ((!units || plainly) && text(w).length > 4 && /\d.*\d/.test(w.text));
-          if (t) box.push({ line: no, after: n, text: text(w) });
+          const t = bitOf(w);
+          if (w.k === 'unit') { if (gone.has(w.number)) add(w.number, isRound(w)); else after += 1; }
+          else if (!sure && plainly) add(t);
+          else if (w.k === 'zero' ? !t.endsWith('00') && !SHORT_DATE.test(t) : w.k === 'short' || solid(t) || ((!sure || plainly) && t.length > 4 && /\d.*\d/.test(t))) add(t);
         }
+        if (more) add(more);
       }
-      after += units;
       part = [];
     };
     for (const w of words) if (w.k === 'cut') flush(); else part.push(w);
@@ -1218,15 +1383,20 @@ function readAll(text, opt, box) {
     const flat = flatTable(i);
     if (flat) { readTable(flat.rows); i = flat.end; } else if (tabbed(lines[i])) {
       const rows = [];
-      while (i < lines.length && tabbed(lines[i])) { if (lines[i].trim()) rows.push(...rowsOf(i + 1, lines[i])); i += 1; }
+      let ship = -1, headed = false; // ship: 송장번호 칸
+      for (; i < lines.length && tabbed(lines[i]); i += 1) {
+        const cells = lines[i].split('\t');
+        if (headOf(cells)) { ship = cells.findIndex(isShip); headed = true; } else if (hasParcel(cells[ship])) cells[ship] = `송장 ${cells[ship]}`;
+        if (lines[i].trim()) rows.push(...rowsOf(i + 1, cells.join('\t'), headed));
+      }
       i -= 1;
       readTable(rows);
     } else textRow(i + 1, lines[i]);
   }
 
   /** 표의 한 줄 → `[{no, cells}]`. 두 줄 칸끼리 줄 수가 같으면(색 두 줄 · 번호 두 줄) 줄마다 나눠요. */
-  function rowsOf(no, line) {
-    const cells = cellsOf(safe(line));
+  function rowsOf(no, line, headed) {
+    const cells = cellsOf(safe(no, line, headed));
     const parts = cells.map((c) => c.split(NEWLINE).map((x) => x.trim()).filter(Boolean));
     const n = Math.max(...parts.map((p) => p.length));
     const same = parts.filter((p) => p.length === n);
@@ -1243,12 +1413,12 @@ function readAll(text, opt, box) {
     if (at < 0) return null;
     const rows = [{ no: i + 1, cells: lines.slice(i, i + n).map((l) => l.trim()) }];
     let end = i + n - 1;
-    const values = [];
+    const values = [], ship = lines.slice(i, i + n).findIndex(isShip);
     for (let k = i + n; k < lines.length && !lines[k].includes('\t'); k++) if (lines[k].trim()) values.push(k);
     for (let k = 0; k + n <= values.length; k += n) {
       const chunk = values.slice(k, k + n);
       if (wordOf(lines[chunk[at]].trim(), names).k !== 'unit') break;
-      rows.push({ no: chunk[at] + 1, cells: chunk.map((c) => safe(lines[c]).trim()) });
+      rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship && hasParcel(lines[c]) ? `송장 ${lines[c]}` : lines[c]).trim()) });
       end = chunk[n - 1];
     }
     return rows.length > 1 ? { rows, end } : null;
@@ -1364,6 +1534,8 @@ function readAll(text, opt, box) {
       if (mystery) r.words = r.words.map((ws, i) => (back[i] ? ws.map((w) => ({ ...w, doubt: ['ask'] })) : ws));
     }
     const plan = planOf(keys || [], heads || [], body);
+    const nets = new Set(body.flatMap((r) => r.cells.map((c, i) => (/^(?:[SKL]|SKT?|KT|LGU?\+?)$/i.test(c) ? i : -1)))); // S · K · U로 적은 통신사 칸
+    for (const r of body) joinCells(r, keys || [], nets);
     const states = plan.map(() => ({ above: null, last: {} }));
     for (const r of body) {
       const ws = r.words.flat();
@@ -1371,6 +1543,25 @@ function readAll(text, opt, box) {
       if (!keys && ws.some((w) => w.k === 'ask' || w.k === 'defect') && !ws.some((w) => w.k === 'unit' || w.k === 'zero' || w.k === 'short' || w.c === 'M' || w.c === 'C')) textRow(r.no, r.cells.filter(Boolean).join(' '));
       else tableRow(r, plan, states);
     }
+  }
+
+  /** 갈래만 적은 칸(S26 | 울트라 | 256 · S26 | + | 256)을 그 줄 모델의 세대 뒤에 붙여요. 비고로 가거나 버려지면 말없이 S26으로 들어가요.
+   *  바로 옆 칸이 아니거나 한 글자뿐이면(U는 유플러스이기도 해요) 물어요. */
+  function joinCells(r, keys, nets) {
+    if (r.cells.length < 60) r.cells.forEach((c, i) => {
+      if (c.length > 8 || !KIND_CELL.test(c) || !(keys[i] == null || /^(?:model|status|kind|note)$/.test(keys[i])) || (nets.has(i) && /^U$/i.test(c))) return;
+      // 세대까지만 적은 칸. 왼쪽에서 가까운 것부터 봐요
+      const bare = (j) => { const ws = r.words[j] || [], g = ws.findIndex((w, k) => genAt(ws, k)); return ws.some((w) => isName(w) && KINDS.test(w.text)) || (ws[g + 1] && ws[g + 1].c === 'M') ? -1 : g; };
+      const side = (step) => { let j = i + step; while (j >= 0 && j < r.cells.length && !r.cells[j]) j += step; return j; };
+      const left = side(-1), right = side(1), short = c === '+' || SHORT_KIND.test(c);
+      const j = [left, right, ...r.cells.keys()].find((k, n) => (n !== 1 || !short) && k !== i && bare(k) >= 0);
+      if (j === undefined || (/^[A-Z]$/i.test(c) && j !== left)) return;
+      const ws = r.words[j], g = bare(j), plus = /\+/.test(c), apart = /^[A-Z]$/i.test(c) || !(j === left || j === right) || g < ws.length - 1 ? { apart: true } : null;
+      const mine = plus ? [{ ...ws[g], text: `${ws[g].text}+`, c: 'M', ...apart }] : [ws[g], ...r.words[i].map((w) => ({ ...w, c: 'M', ...apart }))];
+      const all = [...ws.slice(0, g), ...mine, ...ws.slice(g + 1)], at = keys[i] === 'model' ? i : j;
+      r.words = r.words.map((w, k) => (k === at ? all : k === i || k === j ? [] : w));
+      r.cells = r.cells.map((x, k) => (k === at ? r.cells[j] : k === i || k === j ? '' : x));
+    });
   }
 
   /** 맨 윗줄이 열마다의 모델 · 통신사 · 매장 이름인 표인지(그 아래가 번호들이에요). 맞으면 윗줄의 칸들, 아니면 null. */
@@ -1507,7 +1698,7 @@ function readAll(text, opt, box) {
     const bare = rest.filter((i) => ages.has(i) || DIAL.test(cells[i] || ''));
     if (bare.length) {
       const read = trimCounts([...inName, ...rest.flatMap((i) => [{ k: 'cut' }, ...(words[i] || [])])], !!state.above && state.above.some((w) => WATCH.test(w.text))).filter((w) => isName(w) && w.c === 'D');
-      words = words.map((ws, i) => (bare.includes(i) ? ws.flatMap((w) => read.filter((v) => v.text === w.text).slice(0, 1).map((v) => ({ ...v, age: true }))) : ws));
+      words = words.map((ws, i) => (bare.includes(i) ? ws.flatMap((w) => (w.c === 'M' ? [w] : read.filter((v) => v.text === w.text).slice(0, 1).map((v) => ({ ...v, age: true })))) : ws));
     }
     const kinds = rest.map((i) => { const ws = words[i] || []; return ws.some((w) => w.age || w.c === 'M' || w.c === 'C' || hasCap(w)) ? 'name' : ws.length && ws.every((w) => w.k === 'carrier') ? 'carrier' : ''; });
     const coloured = [...inName, ...rest.flatMap((i) => words[i] || [])].some((w) => w.c === 'C');
@@ -1533,7 +1724,7 @@ function readAll(text, opt, box) {
     else if (!ms.length) mine.unshift(...makers);
 
     // 번호 칸
-    const units = [];
+    const units = [], beside = [];
     let broken = false, number = false;
     const lose = (text) => { broken = true; if (box) box.push({ line: no, after: units.length, text }); };
     for (const { i, unsure, cap, named } of serial) {
@@ -1543,14 +1734,20 @@ function readAll(text, opt, box) {
       const before = units.length;
       for (const w of words[i] || []) {
         if (w.k === 'unit') units.push({ ...w, cap, doubt: [...(w.doubt || []), ...(unsure && !w.raw && w.brand === 'samsung' ? ['money'] : [])] });
-        else if (w.k === 'zero') { if (!apple && (named || (!w.digits.endsWith('00') && !SHORT_DATE.test(w.digits)))) units.push({ ...zeroUnit(w.digits), cap }); else lose(w.digits); } else if (w.k === 'short') lose(w.text);
-        else if (w.k !== 'cut') mine.push(named && w.k === 'name' ? { ...w, c: 'N' } : w);
+        else if (w.k === 'zero') { if (!apple && (named || (!w.digits.endsWith('00') && !SHORT_DATE.test(w.digits)))) units.push({ ...zeroUnit(w.digits), cap }); else lose(w.digits); } else if (w.k === 'short') lose(bitOf(w));
+        else if (w.k !== 'cut') beside.push(named && w.k === 'name' ? { ...w, c: 'N' } : w);
       }
       if (units.length === before && COMMA.test(cell)) units.push({ ...unitOf({ brand: 'samsung', number: cell.replace(/,/g, '') }, null, null), cap, doubt: named ? [] : ['money'] });
       else if (units.length === before && !(words[i] || []).some((w) => w.k === 'zero' || w.k === 'short') && (BROKEN.test(cell) || /\d{2}/.test(cell))) lose(cell);
     }
 
-    const g = finish({ words: mine.filter((w) => w.k !== 'cut'), units, sheet: true });
+    // 번호와 한 칸에 적은 모델은 용량 · 색 칸보다 앞이에요. 그 뒤의 모르는 말(S26 울트러)이 비고로 떨어지지 않아요
+    const lead = beside.some((w) => w.c === 'M') && !mine.some((w) => w.c === 'M');
+    const g = finish({ words: (lead ? [...beside, ...mine] : [...mine, ...beside]).filter((w) => w.k !== 'cut'), units, sheet: true });
+    if (box) {
+      const lost = g.units.length ? units.filter((u) => g.gone.includes(u.number)) : words.flat().filter((w) => w.k === 'unit' || w.k === 'short');
+      for (const u of lost) box.push({ line: no, after: g.units.length, text: u.number || bitOf(u), weak: u.k === 'short' || isRound(u) });
+    }
     const doubt = [];
     let own = g.name;
     const above = state.above, iphone = above && !g.model && APPLISH.test(textOf(above));
@@ -1564,7 +1761,7 @@ function readAll(text, opt, box) {
       doubt.push('above');
     }
     // 지운 손님 값의 자리와, 그 자리에 남은 괄호 · 쉼표는 비고가 아니에요
-    const notes = texts('note').map((t) => t.replace(COST_NOTE, ' ')).map((t) => (/[\uE000-\uF8FF]/.test(t) ? t.replace(/[\uE000-\uF8FF]+/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ').replace(/^[\s,/|·:]+|[\s,/|·:]+$/g, '') : t).replace(/\s+/g, ' ').trim());
+    const notes = texts('note').map((t) => t.replace(COST_NOTE, ' ').replace(EACH, ' ')).map((t) => (/[\uE000-\uF8FF]/.test(t) ? t.replace(/[\uE000-\uF8FF]+/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ').replace(/^[\s,/|·:]+|[\s,/|·:]+$/g, '') : t).replace(/\s+/g, ' ').trim());
     const more = { note: [g.note, ...notes].filter(Boolean), carrier: g.carrier, defect: g.defect || /불량/.test(status) };
     if (said('note').some((w) => w.k === 'defect')) more.defect = true;
     const inNote = said('note');
@@ -1710,9 +1907,15 @@ function readAll(text, opt, box) {
   // gapped: 두 줄 사이에 빈 줄(선만 그은 줄도)이 있는지
   const holes = [0];
   for (const l of lines) holes.push(holes[holes.length - 1] + (/[\p{L}\p{N}]/u.test(l) ? 0 : 1));
+  for (const l of labels) if (l.value) l.value = unmark(l.value) || '-'; // 거래처: 010-…처럼 이름이 없으면 없다고 적은 것과 같아요
   const { rows, dup, cut } = settle(seq, miss, labels, box, forms, (a, b) => holes[b - 1] > holes[a]);
+  for (const r of rows) {
+    for (const k of ['supplier', 'place']) if (NOTHING.test(r[k])) r[k] = ''; // 거래처: 없음
+    for (const k of ['name', 'note']) if (/[\uE000-\uF8FF]/.test(r[k])) r[k] = unmark(r[k]);
+  }
+  if (!box && known) fromSenders(rows, lines, whos, labels, known, names, opt);
   bad.sort((x, y) => x.line - y.line);
-  return { rows, bad, dup, cut, tracking, said: saidOf(saids, seq, ours) };
+  return { rows, bad, dup, cut, tracking: [...parcels][0] || null, said: saidOf(saids, seq, ours) };
 }
 
 // 금액이나 전화로 보고 지웠지만 폰의 번호일 수도 있는 것(공시 1234500 · IMEI 1234567, 모델 줄의 02 1234567)
@@ -1739,7 +1942,70 @@ function unfence(line) {
   return line.slice(a, b);
 }
 
+/** 전화 · 송장을 지운 자리의 표시를 뺀 글(거래처: 가상통신 010-… → 가상통신). */
+const unmark = (s) => s.replace(/[\uE000-\uF8FF]+/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ').replace(/\s+/g, ' ').trim();
 const clean = (s) => s.slice(0, 4000).replace(/[\uE000-\uF8FF]/g, ' ').replace(/\(\s*\)|\[\s*\]/g, ' ').trim().replace(/\s+/g, ' ').slice(0, NAME_MAX);
+
+/** 대화 줄의 머리 → `{who, n, level}`(보낸 사람, 머리의 길이). 머리 같은데 이름 자리가 이상하면 글을 그대로 두고(`n` 0) 누가 보냈는지는 모르는 것으로 해요. */
+function headOfChat(l, names, known, sure, more) {
+  if (!/\d:\d\d/.test(l.slice(0, 150))) return null;
+  let odd = null;
+  for (const [level, r] of CHAT_HEADS) {
+    const m = level > 3 && sure ? null : l.match(r);
+    if (!m) continue;
+    // 글이 이어지지 않는 맨 끝 줄은 보낸 사람이 아니라 덧붙인 말이에요(가상통신, 2026. 12. 23. 오후 3:12)
+    const ended = !more && level > 1 && level < 5 && m[0].length === l.length;
+    if (!level || (!ended && once(names, `nick${level}`, `${sure} ${m[1]}`, () => isNick(m[1], level, sure, names, known)))) return { who: m[1], n: m[0].length, level };
+    odd = { who: '', n: 0 };
+  }
+  return odd;
+}
+/** 이 모양(CHAT_HEADS)의 이름 자리에 올 만한 글인지. 매장 이름만 적은 줄은 매장을 적은 것일 수 있어서, 대화인 것이 틀림없을 때만 이름이에요. */
+function isNick(name, level, sure, names, known) {
+  const ws = wordsOf(name, names, known), called = ws.some((w) => w.c === 'O' || w.k === 'known'), last = (known ? known.mark(name) : name).split(/[\s,/]+/).filter(Boolean).pop() || '';
+  if (level === 1) return called || !(ws.some((w) => w.k === 'unit' || w.k === 'ean') || (ws.some((w) => w.c === 'M') && ws.some(hasCap)));
+  if (level === 5) return !/\d{4}/.test(name) && ws.every((w) => w.k === 'known' || (w.k === 'name' && w.c === 'O'));
+  if (!called || (headKey(last) && !/담당자$/.test(last))) return false;
+  if (level === 2) return ws.every((w) => ['name', 'known', 'cut', 'carrier', 'skip'].includes(w.k) && !hasCap(w) && !(w.c === 'M' && /\d/.test(w.text)));
+  return !/\d{4}/.test(name) && ws.every((w) => (w.k === 'known' ? w.key === 'supplier' || sure : w.k === 'cut' || (w.k === 'name' && (w.c === 'O' || (w.c === 'W' && /^[가-힣]/.test(w.text))) && !STATE.test(w.text))));
+}
+
+// 거래처 이름 바로 뒤에 붙여 쓴 직함(가상통신김과장)
+const SENDER_END = '()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:과장|차장|부장|팀장|실장|본부장|지사장|소장|점장|대리|주임|사원|직원|이사|상무|전무|대표|사장|매니저|담당자?|영업|본사)님?(?![가-힣]))';
+// 거래처라고 적은 말과 그 뒤의 말(거래처는 새업체입니다 · 매입처 새업체)
+const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입|도매)처|업체명)(?:명|이름)?(?:\s?(?:[:=→]|-+>?)\s?|[은는]? )([^\n\t,|]{1,60})/g;
+/** 거래처가 안 적힌 폰은 카톡에서 그 줄을 보낸 사람의 거래처예요(`sender`). 글에 적힌 것이 먼저라서, 그 사람이나 대화 밖의 글이 다른 거래처를 말했으면
+ *  (둘이거나 묻는 말) 비워 둬요. 다른 거래처 사람만 말한 이름이 위아래로 이어져 붙은 것은 이 사람 것으로 바꿔요. */
+function fromSenders(rows, lines, whos, labels, known, names, opt) {
+  const ours = new Set((opt.places || []).map(squeeze));
+  const find = knownIn({ supplier: (opt.suppliers || []).filter((s) => squeeze(s).length > 2 && !ours.has(squeeze(s))), place: opt.places }, SENDER_END);
+  // 보낸 사람 → 거래처. 모르는 사람은 '', 대화 밖의 줄(null)과 대화 제목(undefined)은 그대로예요
+  const shops = new Map([[null, null], [undefined, undefined]]);
+  for (const who of new Set(whos)) if (!shops.has(who)) { const hit = find ? find.all(who).filter((x) => x.key === 'supplier') : []; shops.set(who, hit.length === 1 ? hit[0].name : ''); }
+  const shopAt = (line) => shops.get(whos[line - 1]);
+  if (!whos.includes(undefined) && !rows.some((r) => shopAt(r.line))) return;
+  // 그 사람들이 말한 거래처들
+  const texts = new Map([[null, []], ['', []]]);
+  lines.forEach((l, i) => { const shop = shopAt(i + 1); if (!texts.has(shop)) texts.set(shop, []); texts.get(shop).push(l); });
+  const said = new Map([...texts].map(([shop, ls]) => [shop, new Set(known.all(ls.join('\n')).filter((x) => x.key === 'supplier').map((x) => squeeze(x.name)))]));
+  const alone = (text) => unmark(hide(text).replace(SHIP, ' ')); // 전화 · 송장을 뺀 글
+  // 등록되지 않은 이름을 거래처라고 적었으면 어디인지 몰라요('?'). '거래처는 내일 연락드릴게요' 같은 말은 아니고요
+  const strange = (text) => {
+    const x = alone(text.split(' / ')[0]).replace(/(?:입니다|이에요|예요|이요|임)[.!~]*$/, ''), ws = known.all(x).length ? [] : wordsOf(x, names);
+    return ws.length > 0 && ws.every((w) => w.k === 'name' && w.c === 'O') && !NOTHING.test(x) && !headKey(x.split(' ')[0]) && !/^(?:공지|안내|단가|정책|명단|목록|코드|주문|발주|정산|입금|결제|여러|전체|모든)|(?:[요다죠까네]|완료|부탁|확인|문의)[.!?~\s]*$/.test(x);
+  };
+  for (const [shop, ls] of texts) if ([...ls.join('\n').matchAll(SHOP_SAID)].some((m) => strange(m[1]))) said.get(shop).add('?');
+  for (const l of labels) if (l.key === 'supplier' && squeeze(l.value) && !NOTHING.test(l.value)) said.get(shopAt(l.line)).add(squeeze(l.value));
+  for (const r of rows) if (r.supplier && [(l) => l, alone].some((f) => squeeze(f(lines[r.line - 1])).includes(squeeze(r.supplier)))) said.get(shopAt(r.line)).add(squeeze(r.supplier));
+  const titled = (v) => said.has(undefined) && said.get(undefined).has(v) && ![...said].some(([shop, s]) => shop !== undefined && s.has(v)); // 대화 제목에만 있는 이름
+  for (const r of rows) {
+    const shop = shopAt(r.line), v = squeeze(r.supplier), mine = [said.get(shop), said.get(null)];
+    if (titled(v)) Object.assign(r, mine.some((s) => s.has('?')) ? { supplier: '' } : { sender: true });
+    if (!shop || v === squeeze(shop)) continue;
+    if (v ? [...mine, said.get('')].some((s) => s.has(v)) : mine.some((s) => [...s].some((x) => x !== squeeze(shop)))) continue;
+    Object.assign(r, { supplier: shop, sender: true });
+  }
+}
 
 /** 글에 적힌 모두 몇 대. 묶음마다 적었으면(SKT 총 2대 · KT 총 1대) 더하고, 같은 말을 위아래로 되풀이했으면 한 번만 세요. */
 function saidOf(saids, seq, ours) {
@@ -1841,7 +2107,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
     u.carrier = u.carrier || (isUnit(tag) ? null : tag.carrier) || null;
     u.defect = u.defect || (!isUnit(tag) && !!tag.defect);
     for (const s of isUnit(tag) ? [] : [tag.state, tag.sub]) if (s && !u.note.includes(s)) u.note = `${u.note} ${s}`.trim().slice(0, NOTE_MAX);
-    if (tag.asked || tag.faded || own.some((w) => w.guess)) doubt(u, 'ask');
+    if (tag.asked || tag.faded || own.some((w) => w.guess || w.apart)) doubt(u, 'ask');
     if (unsure || isUnit(tag) || tag.weak || tag.vague || tag.novel || u.novel || tag.turn !== u.turn || (u.heard && u.heard.line > tag.line && u.heard.own.some((w) => (w.c === 'M' || hasCap(w)) && !tag.own.some((y) => squeeze(y.text) === squeeze(w.text))))) doubt(u, 'above');
   };
 
@@ -1916,16 +2182,17 @@ function settle(seq, miss, labels, box, forms, gapped) {
     }
   }
 
-  // 번호를 못 받은 모델 줄. 제목(17프로 입고분)과, 아래에 같은 이름의 폰이 있는 요약 줄은 아니에요. 표의 줄(row)은 언제나 번호가 있어야 해요
+  // 번호를 못 받은 모델 줄. 제목(17프로 입고분)과, 아래에 같은 이름의 폰이 있는 요약 줄은 아니에요. 표의 줄(row)은 언제나 번호가 있어야 해요. 한 대 값을 적은 줄은
+  // 글에 번호가 하나도 없어도 말해요: 뒤의 금액을 번호로 안 본 것이에요
   const named = new Set(seq.filter(isUnit).map((u) => squeeze(u.name)));
   for (const [i, x] of seq.entries()) {
     // 모델을 못 읽은 줄은 아래 번호가 비어 있거나 글이 그 줄로 끝날 때 알려요. 바로 아래가 모델 줄이면 제목(S26 시리즈 입고 안내)이에요
     if (x.lost ? !any || !(x.used || i > lastUnit) : (!isModelLine(x) && x.t !== 'away') || x.used || x.maker || !x.own.length) continue;
-    if (!x.lost && !x.row && (!any || !(hue(x) || x.own.some(hasCap) || /\d{3}/.test(textOf(x.own))) || named.has(squeeze(textOf(x.own))))) continue;
+    if (!x.lost && !x.row && ((!any && x.text.search(EACH) < 0) || !(hue(x) || x.own.some(hasCap) || /\d{3}/.test(textOf(x.own))) || named.has(squeeze(textOf(x.own))))) continue;
     miss(x.line, x.text, 'none');
     // 맨 끝의 모델 줄은 바로 위 번호의 것일 수도 있어요
     const u = seq[lastUnit];
-    if (!x.row && !x.away && i > lastUnit && !back && u.name && u.line !== x.line) doubt(u, 'above');
+    if (u && !x.row && !x.away && i > lastUnit && !back && u.name && u.line !== x.line) doubt(u, 'above');
   }
 
   // 상품 바코드 줄. 먼저 나온 것이 머리예요. 모델이 다른 폰까지 이어지지 않아요
@@ -2154,35 +2421,69 @@ export function pair(items) {
 // ───────── 번호 칸 ─────────
 
 const plain = (s) => tidy(HAS_JAMO.test(s) ? unHangul(s) : s).replace(/[\s-]/g, '').toUpperCase();
+/** 혼자서 번호 꼴인 글인지: 일곱 자리 · 열 글자 일련번호 · 규칙 밖의 옛 번호(11~15자) · 이어진 번호(1234567~1234569) */
+const solid = (t) => /^(?:\d{7}(?:~\d{7})?|(?=.*\d)(?=.*[A-Za-z])[A-Za-z\d]{10,15})$/.test(t.replace(/-/g, ''));
+/** 낱말 속의 번호 같은 글. 모델 말 · 용량 · 우리말이면 ''. */
+const bitOf = (w) => (w.k === 'short' ? w.text.replace(/[^A-Za-z\d]+$/, '') : w.k === 'zero' ? w.digits : isName(w) && !hasCap(w) && w.c !== 'M' && /^[A-Za-z0-9-]*\d[A-Za-z0-9-]*$/.test(w.text) ? w.text : '');
+
+/** 말과 같이 띄어 쓴 번호 하나: 000 0001번 · 아이폰17 000 0001 · R58 N12 345AB번. 앞에 모델 · 색이 아닌 말이 있으면(시험아파트 101 1204) 번호가 아니에요. */
+function spaced(ws) {
+  const bits = ws.map((w, i) => (i && ws[i - 1].c === 'M' && /^\d\d?$/.test(w.text) ? '' : bitOf(w) || (isName(w) && w.c === 'O' && (/^([A-Za-z\d-]*\d[A-Za-z\d-]*)(?:번|건|폰|[은는이가을를도와과요임]|이?랑|하고|입니다|이에요|예요|이요)$/.exec(w.text) || [])[1]) || ''));
+  for (let i = 0; i < ws.length; i += 1) {
+    if (!bits[i] && isName(ws[i]) && !/^[MCD]$/.test(ws[i].c)) return '';
+    for (let n = 2; bits[i] && n < 6 && bits[i + n - 1]; n += 1) {
+      const all = bits.slice(i, i + n).join('').replace(/-/g, '');
+      if (/^\d+$/.test(all) ? all.length === 7 && !all.endsWith('00') : solid(all) && !bits[i + n]) return all;
+    }
+  }
+  return '';
+}
+
+// 만 원 단위로 떨어지는 백만 원대
+const PRICE = /^[1-9]\d\d0000$/;
 
 /** 번호 칸에 붙인 글 → 후보들 `[{n, sure}]`(나온 차례, 겹치면 한 번). `sure`가 아닌 것은 번호로 못 읽어서 적힌 그대로(빈칸·하이픈만 빼고 대문자로)예요. */
 function boxOf(text, opt) {
   const one = scan(text);
   if (one && one.kind === 'unit') return [{ n: one.number, sure: true }];
-  let all = tidy(text).split('\n').map((l) => typedRaw(l) || l).join('\n');
+  // 물음표 · 느낌표에서 말이 끝나요: 그 뒤는 다른 번호예요(C8PTESTSN012?/0000002)
+  let all = tidy(text).replace(MAIL, ' ').replace(/\s?(?<![?!])[?!]+(?=[\s/,]|$)/g, ',').split('\n').map((l) => typedRaw(l) || l).join('\n');
   // 시트의 가로 한 줄만 붙였고 칸마다 번호 같은 글뿐이면 저마다 한 번호예요. 줄이 여럿이면 열을 보고 번호 칸을 찾아요
   const wide = all.split('\n').filter((l) => l.includes('\t'));
   const like = (c) => /^(?=.*[A-Za-z])(?=.*\d.*\d)[A-Za-z0-9]{6,12}$/.test(c) || (/^\d{6,9}$/.test(c) && !/00$|^20[2-4]\d[01]\d[0-3]\d$/.test(c) && !SHORT_DATE.test(c));
   if (wide.length === 1 && wide[0].split(/[\s,/;]+/).every((c) => !c || like(c))) all = all.replace(/\t/g, ',');
-  const asIs = (s) => { const p = plain(s), hit = scan(p); return { n: hit && hit.kind === 'unit' ? hit.number : p, sure: false }; };
+  const asIs = (s) => { const p = plain(/[\uE000-\uF8FF]/.test(s) ? unmark(s).replace(/^[\s,/]+|[\s,/]+$/g, '') : s), hit = scan(p); return { n: hit && hit.kind === 'unit' ? hit.number : p, sure: false }; };
   const box = [];
   const { rows } = readAll(all, opt, box);
   let list;
   if (rows.length) {
     const count = new Map(), got = new Set(rows.map((r) => `${r.line}/${r.number}`));
     list = rows.map((r) => { const k = count.get(r.line) || 0; count.set(r.line, k + 1); return { line: r.line, at: k + 0.5, n: r.number, sure: true }; });
-    list.push(...box.filter((x) => !got.has(`${x.line}/${x.text.padStart(7, '0')}`)).map((x) => ({ line: x.line, at: x.after, ...asIs(x.text) })));
+    list.push(...box.filter((x) => !x.weak && !got.has(`${x.line}/${x.text.padStart(7, '0')}`)).map((x) => ({ line: x.line, at: x.after, ...asIs(x.text) })));
     list.sort((x, y) => x.line - y.line || x.at - y.at);
   } else {
-    list = all.split(/[\n,\t;]/).map(asIs).filter((x) => x.n);
+    // 혼자서 번호 꼴인 것이 있는 줄은 그것만(아이폰17 0000001). 없으면 줄 · 쉼표마다 빈칸을 빼고 이어 붙여요: 띄어 쓴 번호 하나일 수 있어요
+    // weak(금액일 때가 많은 끝이 00인 일곱 자리 · 번호 칸 밖의 것)는 그 줄에 다른 번호가 없을 때만 봐요
+    const own = new Map();
+    for (const x of box) { const key = `${x.line}${x.weak ? '?' : ''}`; if (!own.has(key)) own.set(key, []); own.get(key).push(x.text); }
+    list = all.split('\n').flatMap((l, i) => ([`${i + 1}`, `${i + 1}?`].map((key) => own.get(key) || []).find((xs) => xs.some(solid)) || l.split(/[,\t;]/)).map((s) => ({ ...asIs(s), line: i + 1 }))).filter((x) => x.n);
     if (list.some((x) => /\d/.test(x.n))) list = list.filter((x) => /\d/.test(x.n));
   }
+  // 다른 번호와 한 줄에 있는 금액. 담을 곳을 준 칸은 뺐다고 말할 수 있는 칸이에요. 안 준 칸에서는 말없이 빠지지 않게 그대로 둬요
+  if (opt.won) {
+    const lines = new Set(list.filter((x) => !PRICE.test(x.n)).map((x) => x.line)), isWon = (x) => PRICE.test(x.n) && lines.has(x.line);
+    const won = [...list, ...box.map(({ text: n, line }) => ({ n, line }))].filter(isWon).sort((x, y) => x.line - y.line).map((x) => x.n);
+    list = list.filter((x) => !isWon(x));
+    opt.won.push(...new Set(won.filter((n) => !list.some((x) => x.n === n))));
+  }
   const seen = new Set();
-  return list.filter((x) => !seen.has(x.n) && seen.add(x.n));
+  return list.filter((x) => x.n && !seen.has(x.n) && seen.add(x.n));
 }
 
 /** 번호 칸(번호 찾기 · 재고조사 · 이동 …)에 붙인 글 → 번호들(나온 차례, 겹치면 한 번, 500을 넘어도 모두). 번호 모양이 아닌 것(R58N12 · 자릿수가
- *  다른 숫자)도 적힌 그대로 같이 돌려줘요: 규칙 밖의 옛 번호를 찾을 수 있고, 못 읽은 줄이 말없이 사라지지 않게요. */
+ *  다른 숫자)도 적힌 그대로 같이 돌려줘요: 규칙 밖의 옛 번호를 찾을 수 있고, 못 읽은 줄이 말없이 사라지지 않게요. 메일 주소는 빼요.
+ *  opt.won: 빈 배열을 주면, 다른 번호와 한 줄에 있는 만 원 단위의 백만 원대(1234567 1250000)는 금액으로 보고 거기에 담고 돌려주는 번호에서는
+ *  빼요(뺐다고 말해 주세요). 안 주면 번호들과 같이 있어요. */
 export function numbersIn(text, opt = {}) {
   return boxOf(text, opt).map((x) => x.n);
 }
@@ -2653,7 +2954,7 @@ function factsIn(s) {
 function custLines(text) {
   let all = tidy(text).slice(0, 20000).replace(/[\uE000-\uF8FF]/g, ' ');
   if (all.includes('\t')) all = all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m, a, b) => a + b.trim().replace(/\s*\n\s*/g, ' ').replace(/""/g, '"'));
-  const lines = all.split('\n').map((l) => unfence(CHAT_HEAD.reduce((x, r) => x.replace(r, ''), l.trim())).trim())
+  const lines = all.split('\n').map((l) => unfence(CUST_HEADS.reduce((x, r) => x.replace(r, ''), l.trim())).trim())
     .filter((l) => l && !/^\d{4}년\s?\d{1,2}월\s?\d{1,2}일\s?[월화수목금토일]요일$/.test(l));
   const out = [], put = (s, other) => out.push({ s, other: !!other });
   const label = (c) => { const l = c && labelAt(c, 0); return l && l.to >= c.length ? l : null; };

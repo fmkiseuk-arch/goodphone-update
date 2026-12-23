@@ -534,6 +534,19 @@ test('paste: 못 읽은 줄과 적힌 대수가 다르면 보이고, 하나씩 �
   });
 });
 
+test('paste: 주민번호처럼 보여서 뺀 줄은 글을 가린 채 알려요. 그 글은 화면 · 저장소 · 서버 어디에도 안 남아요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste('SM-S948N256 블랙 7654321\nSM-S948N256 블랙 261223-1234567\n261223-3234567 급함\n');
+    assert.equal(page.status(), '1대를 읽었어요 · 못 읽은 줄 2개는 아래에 있어요');
+    assert.deepEqual(page.$('#intake-bad').querySelectorAll('li').map(x => x.textContent.trim()), [2, 3].map(n => `${n}번째 줄(글은 가렸어요)주민번호처럼 보여서 뺐어요  지우기`));
+    assert.equal(page.button('고치기'), undefined, '가린 글은 칸에 다시 넣어도 고칠 수 없어요');
+    for (const left of [page.host.textContent, page.box().value, page.stores.session.dump(), page.stores.local.dump(), page.calls]) assert.doesNotMatch(JSON.stringify(left), /261223|[13]234567/);
+    await page.click(page.button('지우기'));
+    await page.click(page.button('지우기'));
+    assert.ok(page.$('#intake-bad').hidden);
+  });
+});
+
 /** 보이는 [되돌리기]나 [하나 더 되돌리기(…)]. */
 const backs = page => page.$('.it-acts').querySelectorAll('button').filter(b => /되돌리기/.test(b.textContent));
 
@@ -794,6 +807,21 @@ test('paste: 재고에 있는 번호는 흐리게 두고 대수에서 빼요', a
   });
 });
 
+test('tracking: 한 번에 붙인 운송장이 둘이면 모두 넣고, 이번 것만 남길 때도 둘 다 남겨요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const field = () => page.$('#intake-tracking').value;
+    const both = '로젠 311-222-3334\n4112223334 한진택배';
+    await page.paste(both);
+    assert.deepEqual([page.status(), field(), page.button('이 번호만 남기기') ?? null], ['운송장 번호 2개를 넣었어요', '3112223334, 4112223334', null]);
+    await page.click(page.button('되돌리기'));
+    await page.paste('운송장 1112223334');
+    await page.paste(both);
+    assert.deepEqual([page.status(), field()], ['운송장 번호를 더 넣었어요 · 모두 3개', '1112223334, 3112223334, 4112223334']);
+    await page.click(page.button('이 번호들만 남기기'));
+    assert.deepEqual([page.status(), field()], ['운송장 번호를 이번 것 2개만 남겼어요', '3112223334, 4112223334']);
+  });
+});
+
 test('paste: 운송장 · 거래처 · 매장이 저절로 들어가고, 손으로 바꾸면 그것이 먼저예요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(`거래처: 시험 도매\n매장: 가상2호점\n운송장 1234-5678-9012\nUIP17PR-256 실버 ${APPLE1} KT`);
@@ -843,6 +871,61 @@ test('paste: 거래처 없이 먼저 붙인 번호가 뒤에 붙인 글의 거�
     await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE3} SKT`);
     assert.equal(page.status(), '1대를 읽었어요');
     assert.deepEqual(at(page), [`${APPLE1} 2`, `${APPLE2} 2`, `${APPLE3} 1`]);
+  });
+});
+
+/** 카톡 대화의 한 줄을 복사한 모양들(PC · 폰). */
+const TALKS = {
+  PC: (who, s) => `[${who}] [오후 3:12] ${s}`,
+  폰: (who, s) => `2026. 12. 23. 오후 3:12, ${who} : ${s}`,
+  '다른 폰': (who, s) => `${who}, [2026. 12. 23. 오후 3:12]\n${s}`,
+};
+
+test('paste: 카톡 대화를 붙이면 보낸 사람 이름의 거래처와 택배사 곁의 운송장이 저절로 들어가고, 왜 그 거래처인지 말해요', async () => {
+  for (const [name, says] of Object.entries(TALKS)) {
+    await withPage(server({ see: byName }), async page => {
+      const who = '시험도매 김가상';
+      await page.paste(['--------------- 2026년 12월 23일 수요일 ---------------', says(who, `UIP17PR-256 실버 ${APPLE1} KT`), says(who, '사진'), says('이가상', '네 확인했습니다'), says(who, '로젠 123-4567-8901'), says('이가상', '삭제된 메시지입니다.')].join('\n'));
+      assert.deepEqual([page.numbers(), page.$('#intake-supplier').value, page.$('#intake-tracking').value, page.$('#intake-bad').hidden], [[APPLE1], '2', '12345678901', true], name);
+      assert.ok(!page.$('#intake-tracking').hiddenUp(), '찾은 운송장 번호가 안 보여요');
+      assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: 시험도매', name);
+      // 이어서 다른 거래처의 대화를 붙이면 그 폰만 그 거래처예요
+      await page.paste(says('가상거래처', `UIP17PR-256 실버 ${APPLE2} KT`));
+      assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: 가상거래처', name);
+      await page.click(page.go());
+      assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.tracking_no, c.body.units.map(u => u.number)]), [[2, '12345678901', [APPLE1]], [1, null, [APPLE2]]], name);
+    });
+  }
+});
+
+test('paste: 두 거래처가 보낸 대화는 줄마다 자기 거래처예요. 거래처를 모르는 사람이 보낸 폰은 비워 두고 물어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const lines = [['시험도매 김가상', APPLE1], ['가상거래처', APPLE2], ['이가상', APPLE3]].map(([who, number]) => TALKS.PC(who, `UIP17PR-256 실버 ${number} KT`));
+    await page.paste(lines.join('\n'));
+    assert.deepEqual([page.status(), page.$('#intake-supplier').value], ['3대를 읽었어요 · 카톡 보낸 사람: 시험도매, 가상거래처', 'mixed']);
+    assert.equal(page.text('.it-parts'), '묶음 3개로 들어가요: 시험도매 1대 / 가상거래처 1대 / 거래처 없음 1대');
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.status()], [0, '거래처를 골라 주세요']);
+  });
+});
+
+test('paste: 먼저 고른 거래처 · 적은 운송장은 카톡 대화를 붙여도 그대로예요. 보낸 사람이 다르면 물어서 그 폰만 바꿔요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const supplier = () => page.$('#intake-supplier').value;
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.write(page.$('#intake-tracking'), '1112223334');
+    await page.paste(`${TALKS.PC('시험도매 김가상', `UIP17PR-256 실버 ${APPLE1} KT`)}\n${TALKS.PC('시험도매 김가상', '로젠 123-4567-8901')}`);
+    assert.deepEqual([supplier(), page.$('#intake-tracking').value], ['1', '1112223334, 12345678901']);
+    assert.equal(page.status(), '1대를 읽었어요 · 1대는 적힌 값이 달라요 · 카톡 보낸 사람: 시험도매');
+    assert.match(page.text('#intake-bad'), /1대는 거래처가 카톡 보낸 사람\(시험도매\)과 달라요. 앞의 값을 그대로 뒀어요/);
+    await page.click(page.button('새 값으로 바꾸기'));
+    assert.deepEqual([page.status(), supplier(), page.$('#intake-bad').hidden], ['1대를 새로 붙인 글대로 바꿨어요', '2', true]);
+    await page.click(page.button('되돌리기'));
+    assert.equal(supplier(), '1');
+    await page.click(page.button('앞의 값 그대로'));
+    assert.deepEqual([supplier(), page.$('#intake-bad').hidden], ['1', true]);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.tracking_no]), [[1, '1112223334, 12345678901']]);
   });
 });
 

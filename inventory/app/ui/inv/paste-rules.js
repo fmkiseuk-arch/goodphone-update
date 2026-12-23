@@ -1,7 +1,7 @@
 // [붙여넣기]로 입고(설계 5장) · 번호 붙여넣기 · 통신사 채우기의 순수 규칙이에요: 화면 · 저장소 · 시계를 쓰지 않아요(시각은 인자로 받아요).
 // 붙인 글을 읽는 것은 paste-read.js(PC와 같은 파일)예요. 여기서는 읽은 것을 입고 초안의 모양으로 바꾸고, 안 넣는 것마다 할 말을 만들어요.
 // 시험은 ui-test/app-extra.test.mjs에 있어요.
-import { roParticle, typedNumbers } from './app-extra.js';
+import { roParticle } from './app-extra.js';
 import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul } from './paste-read.js';
 
 /** 붙여 넣은 폰의 source(client/src/scan.rs의 PASTED와 같아요). */
@@ -24,7 +24,7 @@ const DOUBT_TEXT = {
   ask: '입고할 폰이 맞나요? 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요',
 };
 /** 못 읽은 줄의 까닭(readStock의 why). */
-const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요' };
+const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', tracking: '송장 번호가 하나 더 있어요. 첫 번호만 넣어요', rrn: '주민번호처럼 보여서 뺐어요' };
 
 /** 이름 견주기: 빈칸 · 기호 · 대소문자는 안 봐요(PC와 같아요). */
 const squeeze = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9\uAC00-\uD7A3+]/g, '');
@@ -579,10 +579,13 @@ export function askNumbers(text) {
   const { plain } = plainIds(text);
   const said = judge(plain);
   const flat = flatOf(plain);
-  const all = typedNumbers(joinRrn(plain, said));
+  // 줄 · 쉼표마다 읽어요(금액의 쉼표는 빼고): 통째로 읽으면 알아본 번호가 있는 글의 이름 · 전화가 안 와서, 몇 개를 뺐는지 못 말해요
+  const won = [];
+  const all = [...new Set(joinRrn(plain, said).split(/[\n;]|,(?!\d{3}(?!\d))/).flatMap((piece) => numbersIn(piece, { won })))];
+  const mails = (plain.match(/[^\s@]+@[^\s@]+/g) || []).length; // numbersIn은 메일 주소를 안 돌려줘요
   const asked = (n) => ASKED.test(n) && !DAY.test(n) && !WON.test(n) && (n.length === 8 ? plain : flat).includes(n);
-  const numbers = all.filter((n) => (said.has(n) || asked(n)) && !flat.includes(`${n}@`));
-  return { numbers, dropped: all.length - numbers.length };
+  const numbers = all.filter((n) => (said.has(n) || asked(n)));
+  return { numbers, dropped: all.length - numbers.length + won.length + mails };
 }
 
 /** 넣은 뒤의 글: 몇 대를 넣었고, 무엇이 왜 안 들어갔는지. */

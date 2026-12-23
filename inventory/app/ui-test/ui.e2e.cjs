@@ -5941,6 +5941,12 @@ async function main() {
         check(JSON.stringify(askedNow && askedNow.args.inputs) === JSON.stringify(want) && JSON.stringify(await lookHeads.allTextContents()) === JSON.stringify(want),
           `'${text}'로 찾은 번호: ${JSON.stringify(askedNow && askedNow.args.inputs)} · 답 ${JSON.stringify(await lookHeads.allTextContents())}`);
       }
+      // 번호 곁의 금액은 찾지 않고, 뺐다고 말해요.
+      await page.locator('#lookup-text').fill('0000001 1250000');
+      await button('찾기').click();
+      await page.locator('#lookup-msg').filter({ hasText: '1개는 뺐어요' }).waitFor({ timeout: 3000 }).catch(() => {});
+      const bareAsk = (await calls()).filter((c) => c.name === 'inv_lookup').pop().args.inputs;
+      check(JSON.stringify(bareAsk) === '["0000001"]' && /1개는 뺐어요/.test(await page.locator('#lookup-msg').textContent()), `번호 곁의 금액: ${JSON.stringify(bareAsk)} · ${await page.locator('#lookup-msg').textContent()}`);
       const asksBefore = await count('inv_lookup');
       await page.locator('#lookup-text').fill(' , \n');
       await button('찾기').click();

@@ -29,7 +29,7 @@ const uniq = list => [...new Set(list)];
 export function newList() {
   return {
     v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], fresh: [], was: null,
-    head: { supplier: null, supplierSure: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
+    head: { supplier: null, supplierSure: false, supplierHand: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
   };
 }
 
@@ -242,6 +242,8 @@ export function setHead(list, field, value, env) {
   if (filled) putBack(list, field, had);
   list.head[field] = value;
   if (field !== 'carrier') list.head[`${field}Sure`] = decided(value);
+  // 빈 줄만 채우려고 고른 것은 다음 대화의 것까지 고른 것이 아니에요
+  if (field === 'supplier') list.head.supplierHand = !filled;
   if (!filled) for (const row of rows) row[field] = field === 'carrier' ? '' : null;
   const later = carriersOf(list, env);
   const after = rows.map(r => later(r).carrier);
@@ -271,6 +273,8 @@ const keyOf = u => `${u.brand}:${u.number}`;
 function found(list, field, value, told) {
   const { head } = list;
   const sure = `${field}Sure`;
+  // 사람이 고른 거래처가 글에도 적혀 있으면 그대로 사람이 고른 것이에요
+  if (field === 'supplier' && !(head[sure] && same(head[field], value))) head.supplierHand = false;
   if (!same(head[field], value)) {
     if (decided(head[field])) for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = head[field];
     head[field] = value;
@@ -469,13 +473,14 @@ export function moveTracking(list, text, key, env) {
   }
   for (const p of list.papers) if (p.text === text) p.sure = true;
 }
-/** 그 운송장이 든 묶음에 이것만 남겨요. */
-export function onlyTracking(list, text) {
+/** 그 운송장(여럿일 수 있어요)이 든 묶음에 이것만 남겨요. */
+export function onlyTracking(list, ...texts) {
+  const text = texts.join(', ');
   if (list.head.trackingHand) { setTracking(list, text); return; }
-  const rows = loose(list).filter(r => tracksOf(r).includes(text));
+  const rows = loose(list).filter(r => tracksOf(r).some(t => texts.includes(t)));
   const gone = rows.length ? rowTrackings(rows) : waiting(list);
   for (const r of rows) r.tracking = text;
-  list.papers = list.papers.filter(p => p.text === text || !gone.includes(p.text));
+  list.papers = list.papers.filter(p => texts.includes(p.text) || !gone.includes(p.text));
 }
 /**
  * 어느 묶음의 것인지 물을 운송장들 [{text, at: 지금 든 묶음, next: 바로 뒤에 넣은 번호의 묶음}]. 송장을 먼저 찍고 폰을 찍는 사람이면 뒤의 것이에요. 뒤의
@@ -585,7 +590,7 @@ function hear(read, text, opt) {
   }
   const heard = new Map(read.rows.filter(r => !r.carrier).map(r => [r, []]));
   const add = (rows, words) => rows.forEach(r => heard.has(r) && heard.get(r).push(...words));
-  const lost = new Set(read.bad.filter(b => b.why !== 'none').map(b => b.line - 1));
+  const lost = new Set(read.bad.filter(b => b.why !== 'none' && b.why !== 'tracking').map(b => b.line - 1));
   said.forEach(({ words, cell }, i) => {
     if (on[i].length) {
       add(on[i], words.filter(w => !on[i].some(r => r.carrier === w)));
@@ -739,6 +744,7 @@ const changedRows = list => live(list).filter(r => changedOf(list, r).length);
 export function changedText(list) {
   const rows = changedRows(list);
   if (!rows.length) return '';
+  if (rows.every(r => r.next.sender && changedOf(list, r).join() === 'supplier')) return `${rows.length}대는 거래처가 카톡 보낸 사람(${uniq(rows.map(r => r.next.sender)).join(', ')})과 달라요`;
   const keys = new Set(rows.flatMap(r => changedOf(list, r)));
   return `${rows.length > 1 ? `이미 있는 ${rows.length}대가` : `${rows[0].number}이(가)`} 새로 붙인 글과 달라요: ${Object.keys(CHANGED).filter(k => keys.has(k)).map(k => CHANGED[k]).join(' · ')}`;
 }
@@ -780,6 +786,7 @@ function fill(list, row, u, via, env) {
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]))) {
     const own = setValue(list, row, key);
     delete next[key];
+    if (key === 'supplier') delete next.sender;
     if (own !== null && !same(own, more[key])) next[key] = more[key];
     else if (blank(row[key])) { row[key] = more[key]; any = true; }
   }
@@ -803,6 +810,10 @@ export function addUnits(list, units, via, env) {
       const row = rowOf(list, u, via, env);
       list.rows.push(row);
       out.added.push(row.id);
+      if (u.hand && !same(row.supplier, u.hand)) {
+        Object.assign(row, { supplier: u.hand, next: { supplier: row.supplier, sender: u.supplier } });
+        out.differ.push(row.id);
+      }
     }
     if (!out.over) out.last = u.number;
   }
@@ -837,10 +848,16 @@ export function addRead(list, read, via, env) {
   if (via !== 'scan' && list.scans.length && list.scans[0].kind === 'ean' && !endPairs(list)) list.scans = carry(list);
   if (via === 'scan' && !read.rows.length && !read.tracking) scanOther(list);
   const told = field => new Set(read.rows.filter(r => squeeze(r[field])).map(keyOf));
-  const names = uniq(read.rows.map(r => r.supplier).filter(s => squeeze(s)));
+  const { supplier, supplierSure, supplierHand } = list.head;
+  // 카톡 보낸 사람의 거래처는 사람이 고른 것을 못 바꾸고(다르면 물어요), 거래처가 빈 다른 폰에도 안 번져요
+  const hand = supplierHand && supplierSure ? supplier : null;
+  const senders = uniq(read.rows.filter(r => r.sender).map(r => r.supplier));
+  const spread = senders.length > 0 && [...read.rows, ...(decided(supplier) ? [] : loose(list))].some(r => !r.supplier);
+  if (senders.length) warn.push(`카톡 보낸 사람: ${senders.join(', ')}`);
+  const names = uniq(read.rows.filter(r => !(hand && r.sender)).map(r => r.supplier).filter(s => squeeze(s)));
   const known = new Set(likeSuppliers(list, env).map(x => x.name));
   const open = opens(list, env);
-  if (names.length === 1) found(list, 'supplier', supplierIn(env, names[0]), told('supplier'));
+  if (names.length === 1 && !spread) found(list, 'supplier', supplierIn(env, names[0]), told('supplier'));
   const places = uniq(read.rows.map(r => r.place).filter(p => squeeze(p)));
   if (env.role === 'staff') {
     const today = placeOf(list, null, env);
@@ -854,17 +871,19 @@ export function addRead(list, read, via, env) {
   }
   const left = Object.fromEntries(opens(list, env));
   const followed = Object.fromEntries(open.map(([field, ids]) => [field, ids.filter(id => !left[field].includes(id) && !told(field).has(keyOf(byId(list, id))))]));
-  // 손으로 적은 운송장은 줄의 것보다 먼저라서, 번호마다 옮겨 적지 않으면 이 글의 운송장이 말없이 빠져요
-  if (read.tracking && read.rows.length) settleTracking(list);
-  const trackings = read.tracking && !read.rows.length ? addTracking(list, read.tracking, env) : null;
-  const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: read.tracking || '' })), via, env);
+  // 손으로 적은 운송장은 줄의 것보다 먼저라서, 번호마다 옮겨 적지 않으면 이 글의 운송장이 말없이 빠져요. 둘째부터의 운송장은 bad에 따로 와요
+  const parcels = [read.tracking, ...read.bad.filter(b => b.why === 'tracking').map(b => b.text.replace(/\D/g, ''))].filter(Boolean);
+  if (parcels.length && read.rows.length) settleTracking(list);
+  const trackings = read.rows.length ? null : parcels.reduce((_, t) => addTracking(list, t, env), null);
+  const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: parcels.join(', '), hand: r.sender ? hand : null })), via, env);
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
   if (env.role === 'staff' && out.added.length && read.rows.some(r => !blank(r.cost ?? null))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
   if (via === 'scan') {
     for (const r of read.rows) scanned(list, r);
     repair(list);
   }
-  for (const b of read.bad) tell(list, 'bad', { text: b.text, why: b.why });
+  const bad = read.bad.filter(b => b.why !== 'tracking');
+  for (const b of bad) tell(list, 'bad', { text: b.text, why: b.why });
   const cut = read.cut || 0;
   if (read.said && read.said !== read.rows.length + cut) {
     tell(list, 'tips', { text: `글에는 ${read.said}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요` });
@@ -878,7 +897,7 @@ export function addRead(list, read, via, env) {
     addTip(list, `${why}${stay}. ${when}${from}붙여 주세요`, undefined, stay);
     warn.push(stay);
   }
-  return { ...out, bad: read.bad.length, trackings, warn, followed };
+  return { ...out, bad: bad.length, trackings, parcels, warn, followed };
 }
 
 export function dropBad(list, id) {
@@ -1748,7 +1767,7 @@ function stamp(list) {
 function rest(list, was = null) {
   const { head } = list;
   const mine = key => !was || same(head[key], was[key]);
-  if (mine('supplier')) Object.assign(head, { supplier: head.supplier && head.supplier.id ? head.supplier : null, supplierSure: false });
+  if (mine('supplier')) Object.assign(head, { supplier: head.supplier && head.supplier.id ? head.supplier : null, supplierSure: false, supplierHand: false });
   if (mine('place')) Object.assign(head, { place: null, placeSure: false });
   if (mine('tracking')) Object.assign(head, { tracking: '', trackingHand: false });
   for (const key of ['carrier', 'note', 'reason']) if (mine(key)) head[key] = '';
@@ -1809,7 +1828,7 @@ export function clearAll(list, env) {
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
 const CELLS = [...READ_CELLS, 'via', 'doubt', 'paired', 'slipped', 'share', 'carrier', 'heard', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
-const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
+const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));
 const cellsOf = row => copy(Object.fromEntries(CELLS.map(k => [k, row[k] ?? null])));
 
@@ -1867,7 +1886,7 @@ export function undo(list, { rows, keep, added = [], cells = [], head, scans, pa
 // ───────── 적어 둔 목록(sessionStorage) ─────────
 
 /** 못 읽은 줄은 붙인 글 그대로라, 주민번호나 전화가 든 줄은 적어 두지 않아요. */
-const openBad = bad => bad.filter(b => b.text.search(PRIVATE) < 0);
+const openBad = bad => bad.filter(b => b.why === 'tracking' || b.text.search(PRIVATE) < 0);
 
 /**
  * 아직 못 읽고 기다리는 글(거래처 목록을 받기 전)에서 적어 둘 것. 글 그대로에는 손님 값이 있을 수 있어서, 읽어 낸 것만 남겨요. 찍은 번호나
