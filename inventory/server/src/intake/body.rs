@@ -103,13 +103,18 @@ fn int_or_null(v: Option<&Value>, field: &str) -> Result<Option<i64>, ApiError> 
     }
 }
 
+/// 거래처 번호 또는 `null`.
+pub fn supplier_id(v: Option<&Value>, field: &str) -> Result<Option<i64>, ApiError> {
+    match int_or_null(v, field)? {
+        Some(id) if !(1..=SUPPLIER_ID_MAX).contains(&id) => Err(bad(field)),
+        id => Ok(id),
+    }
+}
+
 /// 등록 본문의 모양을 확인해요(약속 2-5). 모르는 칸은 무시해요. 등록한 사람 칸은 읽지 않아요(열쇠로 정해요).
 pub fn parse_batch(v: &Value) -> Result<BatchIn, ApiError> {
     let batch_id = uuid(v.get("batch_id"), "batch_id")?;
-    let supplier_id = match int_or_null(v.get("supplier_id"), "supplier_id")? {
-        Some(id) if !(1..=SUPPLIER_ID_MAX).contains(&id) => return Err(bad("supplier_id")),
-        id => id,
-    };
+    let supplier_id = supplier_id(v.get("supplier_id"), "supplier_id")?;
     let supplier_name = match text(v.get("supplier_name"), "supplier_name", usize::MAX)? {
         Some(name) => {
             let name = name.trim();

@@ -342,6 +342,7 @@ button.link.it-model.need { color: var(--primary); font-weight: 600; }
 .it-note.info { color: var(--muted); }
 .it-note.warn { padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); }
 .it-note.bad { color: var(--bad); font-weight: 600; }
+.it-notes .link { margin-right: 6px; font-size: 13px; }
 .it-table tr.off { background: var(--head); color: var(--muted); }
 .it-table tr.wait .it-model { color: var(--muted); }
 .it-table tr.locked { background: var(--primary-soft); }

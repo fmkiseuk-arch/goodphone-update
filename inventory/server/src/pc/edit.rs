@@ -3,6 +3,7 @@
 
 use super::gate::{pass, path_id, path_uuid, OfficeWrite};
 use super::input::{self, Patch};
+use super::naming::follow_supplier;
 use super::record::record;
 use super::session::PcSession;
 use super::view;
@@ -29,7 +30,7 @@ const BATCH_FIELDS: [&str; 7] = [
 ];
 /// `PATCH /units/{unit_id}`가 받는 칸. `was`는 화면이 알던 입고가와 상태예요.
 const UNIT_FIELDS: [&str; 6] = ["carrier", "defect", "note", "cost", "payment", "was"];
-/// 거래처 바꿈으로 입고가를 지운 기록의 사유.
+/// 거래처 바꿈으로 입고가를 지우거나 모델 이름을 바꾼 기록의 사유.
 const SUPPLIER_REASON: &str = "거래처 바꿈";
 
 fn bad(field: &str) -> ApiError {
@@ -202,6 +203,13 @@ fn apply_batch_patch(
         )
     };
 
+    let moved = match new_supplier {
+        Some(id) => {
+            let suppliers = (cur.supplier_id, id);
+            follow_supplier(tx, batch_id, suppliers, SUPPLIER_REASON, &actor, now)?
+        }
+        None => 0,
+    };
     // ① 거래처 ② 결제 ③ 결제 기록 ④ 나머지 칸.
     let cleared = match new_supplier {
         Some(id) => change_supplier(tx, batch_id, id, &actor, now)?,
@@ -295,6 +303,7 @@ fn apply_batch_patch(
     }
     let mut v = view::batch_view(tx, &st.cfg, batch_id, viewer, now)?;
     v["cost_cleared"] = json!(cleared);
+    v["names_moved"] = json!(moved);
     Ok(v)
 }
 

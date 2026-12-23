@@ -113,11 +113,13 @@ pub fn blocked_message(live: &LiveUnit) -> String {
 }
 
 /// 앱에서 온 폰의 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14). 모델은 붙은
-/// 열쇠로만 찾고, 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰도 봐요(붙여넣기 입고 설계 3-9).
+/// 열쇠로만 찾고, 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰, 묶음의 거래처(`supplier`)가 늘 넣던 이름도 봐요(붙여넣기 입고
+/// 설계 3-9).
 pub fn judge(
     conn: &Connection,
     finder: &mut Finder,
     u: &UnitIn,
+    supplier: Option<i64>,
     sender_test: bool,
     check_rules: bool,
 ) -> rusqlite::Result<Judged> {
@@ -129,6 +131,8 @@ pub fn judge(
             brand: &u.brand,
             keys: u.keys(),
             name: u.name_text.as_deref(),
+            supplier,
+            carrier: None,
         };
         Ok(finder.resolve(conn, &ask)?.model)
     })

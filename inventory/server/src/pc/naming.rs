@@ -26,7 +26,8 @@ const DEFAULT_KIND: &str = "휴대폰";
 const KEY_KINDS: [&str; 3] = ["gtin", "label_key", "code"];
 /// 같이 붙여 넣은 모델 글의 열쇠 종류(붙여넣기 입고 설계 3-8). 표가 따로예요(`model_texts`).
 const TEXT: &str = "text";
-/// `model_bound` 기록의 칸: 다른 폰에 이름을 붙일 때 글만 같아서 따라 바뀐 폰이면 그 다른 폰의 `unit_id`예요.
+/// `model_bound` 기록의 칸: 다른 폰에 이름을 붙일 때 글만 같아서 따라 바뀐 폰이면 그 다른 폰의 `unit_id`예요. 거래처를 바로잡아 저절로
+/// 바뀐 폰이면 제 `unit_id`예요. 이 칸이 있으면 사람이 그 폰에 붙인 이름이 아니에요.
 const SAME_AS: &str = "same_as";
 
 fn bad(field: &str) -> ApiError {
@@ -65,6 +66,25 @@ struct Held {
 }
 
 impl Held {
+    /// 아직 안 들어온 폰.
+    fn asked(ask: &Ask) -> Held {
+        let own = |text: Option<&str>| text.map(str::to_string);
+        Held {
+            unit_id: 0,
+            brand: ask.brand.to_string(),
+            model_id: None,
+            gtin: own(ask.keys.gtin),
+            gtin_doubt: ask.keys.gtin_doubt,
+            label_key: own(ask.keys.label_key),
+            code: own(ask.keys.code),
+            one_colour: ask.keys.code_one_colour,
+            name_text: own(ask.name),
+            pasted: true,
+            test: false,
+            app_model: None,
+        }
+    }
+
     fn barcodes(&self) -> Keys<'_> {
         Keys {
             gtin: self.gtin.as_deref(),
@@ -120,9 +140,9 @@ impl Held {
         })
     }
 
-    /// `unit_keys` 가운데 그 모델에 붙여도 되는 것. 글은 세대 · 용량 · 색까지 그 모델과 같게 말할 때만이에요: '실버'라고 적힌
-    /// 폰을 사람이 블랙으로 고쳤다고 그 글을 블랙으로 기억하면 다음 실버가 블랙이 돼요.
-    fn keys_for(
+    /// `unit_keys` 가운데 그 모델을 말하는 것. 글은 세대 · 용량 · 색까지 그 모델과 같게 말할 때만이에요: '실버'라고 적힌 폰을 사람이
+    /// 블랙으로 고쳤다고 그 글을 블랙으로 기억하면 다음 실버가 블랙이 돼요.
+    fn keys_like(
         &self,
         conn: &Connection,
         finder: &mut Finder,
@@ -133,6 +153,22 @@ impl Held {
             if !names::pins(text, model)
                 || finder.fights(conn, &self.brand, text, model.model_id)?
             {
+                keys.retain(|(kind, _)| kind != TEXT);
+            }
+        }
+        Ok(keys)
+    }
+
+    /// `keys_like` 가운데 저절로 기억할 것. 폰클 이름이 거래처마다 다른 폰의 글은 아니에요: 다른 거래처의 같은 글까지 그 이름이 돼요.
+    fn keys_for(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+        model: &ModelHit,
+    ) -> rusqlite::Result<Vec<(String, String)>> {
+        let mut keys = self.keys_like(conn, finder, model)?;
+        if let Some(text) = self.name_text.as_deref() {
+            if finder.other_names(conn, &self.brand, text, model.model_id)? {
                 keys.retain(|(kind, _)| kind != TEXT);
             }
         }
@@ -318,6 +354,50 @@ fn forget_key(
     Ok(())
 }
 
+/// 그 열쇠를 이 모델(`id`)에 새로 적을지. 다른 모델에 붙은 것은 사람이 [다음부터도]라고 했을 때(`again`)만 바꿔요.
+fn writes(
+    conn: &Connection,
+    (kind, key): &(String, String),
+    id: i64,
+    again: bool,
+) -> rusqlite::Result<bool> {
+    let on = match bound_to(conn, kind, key)? {
+        Some((on, _, _)) => models::by_id(conn, on)?.map(|m| m.model_id),
+        None => None,
+    };
+    // 글은 같은 모델이어도 새로 적어요: 앞서 기억한 뒤에 글과 똑같은 모델이 생겼어도 이 말이 더 새 말이에요
+    Ok(on.is_none_or(|on| again && (on != id || kind == TEXT)))
+}
+
+/// 모델을 모르는 줄에서 이 모델을 고르면 그 줄의 바코드 · 글(설계 3-4의 `group`)을 기억하는지: `Some(true)`면 고르기만 해도,
+/// `Some(false)`면 [다음부터도]라고 해야 다음에 저절로 붙어요. `None`이면 그래도 또 묻거나, 말해 둘 것이 없어요.
+pub(super) fn keeps(
+    conn: &Connection,
+    finder: &mut Finder,
+    ask: &Ask,
+    model: &ModelHit,
+) -> rusqlite::Result<Option<bool>> {
+    let u = Held::asked(ask);
+    let Some(first) = u.unit_keys().into_iter().next() else {
+        return Ok(None);
+    };
+    let id = model.model_id;
+    let still = match ask.name {
+        // 거래처마다 이름이 다른 폰은 사람에게 물을 것이 없어요: 이름은 거래처가 정해요
+        Some(text) if first.0 == TEXT => finder.other_names(conn, ask.brand, text, id)?,
+        Some(text) => finder.asks_still(conn, ask.brand, text, id)?,
+        None => false,
+    };
+    if still || names::other_kind(model, ask.brand) {
+        return Ok(None);
+    }
+    if writes(conn, &first, id, false)? && u.keys_for(conn, finder, model)?.contains(&first) {
+        return Ok(Some(true));
+    }
+    let told = writes(conn, &first, id, true)? && u.keys_told(conn, finder, model)?.contains(&first);
+    Ok(told.then_some(false))
+}
+
 /// 폰들이 가르쳐 준 것을 저절로 기억해요(붙여넣기 입고 설계 3-7 · 3-8): `picks`의 폰마다 열쇠와 글을 그 폰의 모델에 붙여요.
 /// `picks`의 값이 참이면(사람이 [다음부터도]) 다른 모델에 붙은 것도 바꿔요.
 /// 같은 묶음에서 서로 다른 모델이 된 열쇠, 번호와 갈래가 다른 모델, 시험 폰, `came`(그 묶음이 들어온 때) 뒤에 잊은 열쇠에서는 배우지
@@ -358,12 +438,7 @@ fn learn(
             {
                 continue;
             }
-            let on = match bound_to(tx, &key.0, &key.1)? {
-                Some((on, _, _)) => models::by_id(tx, on)?.map(|m| m.model_id),
-                None => None,
-            };
-            // 글은 같은 모델이어도 새로 적어요: 앞서 기억한 뒤에 글과 똑같은 모델이 생겼어도 이 말이 더 새 말이에요
-            if on.is_none_or(|on| again && (on != id || key.0 == TEXT)) {
+            if writes(tx, &key, id, again)? {
                 bind_keys(tx, &[key], id, true, actor, now)?;
             }
         }
@@ -467,7 +542,7 @@ pub(crate) fn remember_picked(
 }
 
 /// [확인]한 폰들에서 아직 아무 데도 안 붙은 열쇠와 글을 기억해요. 붙여넣기 입고로 온 폰 가운데 지금 다시 찾아도 그 모델이
-/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰에서는 배우지 않아요.
+/// 나오는 폰만이에요: [이번만] 다르게 고른 폰, 글과 바코드가 다른 말을 하는 폰, 거래처가 늘 넣던 이름으로 찾은 폰에서는 배우지 않아요.
 pub(crate) fn remember_confirmed(
     tx: &Transaction,
     batch_id: &str,
@@ -476,12 +551,13 @@ pub(crate) fn remember_confirmed(
     now: i64,
 ) -> Result<(), ApiError> {
     let batch = held_in(tx, batch_id)?;
-    let came: i64 = tx.query_row(
-        "SELECT received_at FROM batches WHERE batch_id = ?1",
+    let (came, supplier): (i64, Option<i64>) = tx.query_row(
+        "SELECT received_at, supplier_id FROM batches WHERE batch_id = ?1",
         [batch_id],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let mut finder = Finder::new(now);
+    // 방금 [확인]한 제 폰들은 '늘 넣던 이름'에 세지 않아요
+    let mut finder = Finder::new(now).apart_from(batch_id);
     let mut picks = HashMap::new();
     for u in &batch {
         if !u.pasted || u.model_id.is_none() || !confirmed.contains(&u.unit_id) {
@@ -491,12 +567,83 @@ pub(crate) fn remember_confirmed(
             brand: &u.brand,
             keys: u.barcodes(),
             name: u.name_text.as_deref(),
+            supplier,
+            carrier: None,
         };
-        if finder.resolve(tx, &ask)?.model.map(|m| m.model_id) == u.model_id {
+        let found = finder.resolve(tx, &ask)?;
+        let again = found.model.map(|m| m.model_id) == u.model_id;
+        if again && found.how != Some("supplier") {
             picks.insert(u.unit_id, false);
         }
     }
     learn(tx, &mut finder, &batch, &picks, came, actor, now)
+}
+
+/// 묶음의 거래처를 `was`에서 `new`로 바꾸기 바로 전이에요. 폰클 이름은 거래처마다 달라서(붙여넣기 입고 설계 3-2), 아직 [확인]하지 않은 폰
+/// 가운데 거래처로 이름을 정한 것은 새 거래처의 이름으로 바꾸고, 새 거래처로 모르면 비워서 물어요. 사람이 고르거나 붙인 이름은 그대로예요. 바꾼
+/// 대수를 돌려줘요.
+pub(super) fn follow_supplier(
+    tx: &Transaction,
+    batch_id: &str,
+    (was, new): (Option<i64>, i64),
+    reason: &str,
+    actor: &Actor,
+    now: i64,
+) -> Result<usize, ApiError> {
+    let units = held(
+        tx,
+        "batch_id = ?1 AND state = 'pending' AND deleted = 0 AND name_text IS NOT NULL",
+        [batch_id],
+    )?;
+    let mut finder = Finder::new(now).apart_from(batch_id);
+    let mut moved = 0;
+    for u in units {
+        let mut told = |supplier: Option<i64>| {
+            let ask = Ask {
+                brand: &u.brand,
+                keys: u.barcodes(),
+                name: u.name_text.as_deref(),
+                supplier,
+                carrier: None,
+            };
+            finder.resolve(tx, &ask)
+        };
+        let (old, found) = (told(was)?, told(Some(new))?);
+        let old_id = old.model.map(|m| m.model_id);
+        let after = found.model.map(|m| m.model_id);
+        // 앞의 같은 글(`recent`)은 제 묶음의 폰일 수도 있어서, 사람이 고른 이름일 수 있어요
+        let auto = u.model_id.is_none() || old_id == u.model_id && old.how != Some("recent");
+        if !auto || !found.by_supplier || after == u.model_id {
+            continue;
+        }
+        let (place_id, named): (i64, bool) = tx.query_row(
+            "SELECT place_id, EXISTS(SELECT 1 FROM events e WHERE e.unit_id = u.unit_id
+                                     AND e.kind = ?2 AND e.reason IS NOT ?3)
+             FROM units u WHERE unit_id = ?1",
+            params![u.unit_id, MODEL_BOUND, reason],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if named {
+            continue;
+        }
+        tx.execute(
+            "UPDATE units SET model_id = ?2 WHERE unit_id = ?1",
+            params![u.unit_id, after],
+        )?;
+        record(
+            tx,
+            MODEL_BOUND,
+            actor,
+            Some(batch_id),
+            Some(u.unit_id),
+            Some(place_id),
+            Some(reason),
+            &json!({ "before": u.model_id, "after": after, "keys": [], (SAME_AS): u.unit_id }),
+            now,
+        )?;
+        moved += 1;
+    }
+    Ok(moved)
 }
 
 /// 반려하거나 뺀 폰이 그 묶음에서 가르친 열쇠와 글을 잊어요: 모델을 잘못 골라 반려한 목록을 다시 붙였을 때 같은 모델이 저절로 들어가면
@@ -683,13 +830,21 @@ pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<Str
         .read(move |c| {
             let unit = held(c, "unit_id = ?1 AND deleted = 0", [unit_id])?.pop();
             let unit = unit.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            let (batch_id, supplier, carrier): (String, Option<i64>, String) = c.query_row(
+                "SELECT b.batch_id, b.supplier_id, u.carrier
+                 FROM units u JOIN batches b ON b.batch_id = u.batch_id WHERE u.unit_id = ?1",
+                [unit_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
             let words = unit.words();
             let ask = Ask {
                 brand: &unit.brand,
                 keys: unit.barcodes(),
                 name: words.as_deref(),
+                supplier,
+                carrier: Some(&carrier),
             };
-            let found = Finder::new(now).resolve(c, &ask)?;
+            let found = Finder::new(now).apart_from(&batch_id).resolve(c, &ask)?;
             let hits = found.model.iter().chain(&found.candidates);
             let hits = hits
                 .filter(|hit| Some(hit.model_id) != unit.model_id && hit.matched_kind != "apart");
@@ -800,9 +955,14 @@ fn name_in(
         return Err(someone_first(tx, was, (me.model_id, state))?);
     }
     let model = models::by_id(tx, model_id)?;
-    let keys = match &model {
-        Some(model) => me.keys_for(tx, &mut Finder::new(now), model)?,
-        None => Vec::new(),
+    // `like`는 이 묶음에서 같이 바꿀 폰을 찾는 것, `keys`는 기억할 것
+    let (like, keys) = match &model {
+        Some(model) => {
+            let mut finder = Finder::new(now);
+            let like = me.keys_like(tx, &mut finder, model)?;
+            (like, me.keys_for(tx, &mut finder, model)?)
+        }
+        None => (Vec::new(), Vec::new()),
     };
     let taught = bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
 
@@ -819,15 +979,15 @@ fn name_in(
     )?;
     for other in others {
         let mut same = other.unit_keys();
-        same.retain(|k| keys.contains(k));
+        same.retain(|k| like.contains(k));
         let coded = same.iter().any(|(kind, _)| kind != TEXT);
         let had = other.model_id;
         // 아직 모델이 없거나 이 폰과 같은 모델로 맞았던 폰이에요
-        let like = had.is_none() || had == me.model_id;
+        let alike = had.is_none() || had == me.model_id;
         // 글만 같은 폰은 제 바코드가 다른 모델이거나 번호의 갈래가 다르거나 사람이 이미 이름을 붙였으면 그대로 둬요
         let follows = coded
             || !same.is_empty()
-                && like
+                && alike
                 && fits(tx, model.as_ref(), &other)?
                 && !named_by_hand(tx, other.unit_id)?;
         // 다 말하지 않는 글은 열쇠가 아니라서 따라 바뀌지 않아요. 글이 같은 폰이 더 있다고 알리고, 사람이 그러라고 했을 때만 붙여요. 그때는
@@ -835,7 +995,7 @@ fn name_in(
         let group = if said.same {
             had == said.same_model
         } else {
-            like
+            alike
         };
         let asked = !follows
             && group

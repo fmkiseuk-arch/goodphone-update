@@ -395,6 +395,10 @@ fn models_come_with_their_usual_carrier() {
         assert_eq!(rows[3]["model"], Value::Null);
         let v = ok(&h.get("/pc/api/intake/models"));
         assert_eq!(usual(&v["models"]), both);
+        // 그 줄의 모델을 찾을 때(`find`)도요
+        let find = json!({"rows": [row("GPTEST0004", "")], "find": "17 프로"});
+        let v = ok(&h.post("/pc/api/intake/read", &find));
+        assert_eq!(usual(&v["models"]), both);
     }
 
     let pasted = |number: &str, name: &str| {

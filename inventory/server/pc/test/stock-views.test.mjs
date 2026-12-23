@@ -3256,6 +3256,27 @@ test('batch_leaving_asks_again_for_costs_the_confirm_did_not_cover', async () =>
   });
 });
 
+test('supplier_change_that_moves_names_says_so', async () => {
+  // 붙여넣기 입고 3-2: 폰클 이름은 거래처마다 달라서, 확인 전에 거래처를 바로잡으면 서버가 이름도 맞춰요(names_moved). 말없이 바뀌면 안 돼요.
+  const { renderBatch } = await import('../view-batch.js');
+  const list = [1, 2].map(n => ({ supplier_id: n, name: `가상대리점${n}`, active: true, cost_rule: 'release_price' }));
+  let supplier = list[0];
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A)], { supplier });
+  const live = liveBatch(now, (method, path, sent) => {
+    supplier = list.find(x => x.supplier_id === sent.supplier_id);
+    return { status: 200, data: { ...now(), cost_cleared: 0, names_moved: supplier.supplier_id === 2 ? 3 : 0 } };
+  });
+  await withPage((method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers: list } } : live(method, path, sent)), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    for (const id of ['2', '1']) {
+      page.root.querySelector('#b-supplier').value = id;
+      page.root.querySelector('#b-supplier').dispatchEvent({ type: 'change' });
+      await page.settle();
+    }
+    assert.deepEqual(page.toasts(), ['거래처를 따라 모델 이름이 3대 바뀌었어요. 한 번 봐 주세요']);
+  });
+});
+
 test('supplier_change_that_clears_costs_asks_first', async () => {
   // 설치 전 점검 NEWEYE-5: 확인한 묶음에서 거래처를 '입고가 나중에' 거래처로 잘못 고르면(칸에서 ↓ 한 번이면 돼요) 저절로 들어간 입고가가 모두
   // 지워지고 나서야 알려 줬어요. 이제 몇 대가 지워지는지 말하고 먼저 물어요. 지워질 것이 없으면 묻지 않아요.

@@ -4886,6 +4886,60 @@ async function main() {
       await ob.close();
     }
 
+    step = '12-4-3. 부르는 이름으로 붙인 폰: called_name_takes_the_suppliers_usual_name(설계 2026-12-23 3-2)';
+    {
+      // 제 묶음을 제가 [확인]할 수 있는 관리자로 해요.
+      const boss = await openPage(browser, errors, c => c.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base }));
+      const cn = boss.page;
+      await cn.goto(`${base}/pc`);
+      await cn.getByRole('button', { name: '관리자' }).click();
+      await cn.getByLabel('관리자 비밀번호').fill('735190');
+      await cn.getByRole('button', { name: '로그인' }).click();
+      await cn.getByRole('link', { name: '입고하기', exact: true }).waitFor();
+      // 시험거래처는 12-4-1에서 이 폰을 UIP17PR-256으로 넣었어요. 다른 거래처는 같은 폰을 다른 폰클 이름으로 넣어 왔어요.
+      const put = await cn.evaluate(async () => {
+        const post = async (path, body) => {
+          const r = await fetch(`/pc/api${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          const got = await r.json();
+          if (!r.ok) throw new Error(`${path} ${r.status} ${got.error.message}`);
+          return got;
+        };
+        const { places } = await (await fetch('/pc/api/intake/lists', { cache: 'no-store' })).json();
+        const { supplier_id } = await post('/suppliers', { name: '가상거래처2' });
+        const batch_id = crypto.randomUUID();
+        const new_model = { model_name: 'AIP17PR-256', pet_name: '아이폰 17 프로', capacity: '256G', colour: '실버', kind: '휴대폰' };
+        await post('/intake', { batch_id, supplier_id, receive_method: 'parcel', place_id: places[0].place_id,
+          units: [{ brand: 'apple', number: 'GPTEST0041', via: 'paste', name: 'AIP17PR-256 실버', new_model, carrier: 'SKT', cost: 1230000 }] });
+        return (await post(`/batches/${encodeURIComponent(batch_id)}/confirm`, {})).state;
+      });
+      check(put === 'confirmed', `다른 거래처의 폰을 미리 넣지 못했어요(${put})`);
+      await cn.getByRole('link', { name: '입고하기', exact: true }).click();
+      await cn.locator('#intake-supplier option', { hasText: '가상거래처2' }).waitFor({ state: 'attached' });
+      await cn.locator('#intake-text').click();
+      await cn.evaluate(text => navigator.clipboard.writeText(text), '거래처: 시험거래처\n아이폰 17 프로 256 실버 GPTEST0042 SKT');
+      await cn.keyboard.press('Control+V');
+      // 붙이기만 했는데 모델이 정해져서 고를 것이 없어요.
+      const named = cn.locator('tr[data-row]', { hasText: 'GPTEST0042' });
+      const model = named.locator('.it-model');
+      await model.filter({ hasText: 'UIP17PR-256' }).waitFor();
+      await named.locator('.it-notes', { hasText: '이 거래처에서 늘 들어오던 이름이에요' }).waitFor();
+      await cn.locator('#intake-go:not([disabled])', { hasText: '입고 완료 (1대)' }).waitFor();
+      check(await cn.locator('#intake-groups').isHidden(), '모델이 정해졌는데 [골라 주세요]가 보여요');
+      await cn.locator('#intake-supplier').selectOption({ label: '가상거래처2' });
+      await model.filter({ hasText: 'AIP17PR-256' }).waitFor();
+      check(await cn.locator('#intake-groups').isHidden(), '거래처를 바꿨더니 모델을 다시 골라야 해요');
+      // 한 번 눌러 다른 이름으로 바꿔요. 사람이 고른 이름은 거래처를 바꿔도 그대로예요.
+      await named.locator('button', { hasText: 'UIP17PR-256(으)로 바꾸기' }).click();
+      await model.filter({ hasText: 'UIP17PR-256' }).waitFor();
+      await cn.locator('#intake-supplier').selectOption({ label: '시험거래처' });
+      await cn.locator('#intake-supplier').selectOption({ label: '가상거래처2' });
+      await cn.waitForTimeout(500);
+      check(/UIP17PR-256/.test(await model.textContent()), `사람이 고른 이름이 거래처를 바꿨더니 '${await model.textContent()}'(으)로 바뀌었어요`);
+      await cn.getByRole('button', { name: '비우기', exact: true }).click();
+      await named.waitFor({ state: 'detached' });
+      await closeChecked(boss.context, cn, '이름 관리자');
+    }
+
     step = '12-5. 판매 ② 접수(개통실): office_must_pick_store_and_seller';
     await page.goto(`${base}/pc/#consult`);
     await page.locator('nav.side a.on[data-tab="consult"]').waitFor();

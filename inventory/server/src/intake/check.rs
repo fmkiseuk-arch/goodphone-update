@@ -62,7 +62,8 @@ pub async fn check(
             let mut carriers = Vec::with_capacity(read_units.len());
             let mut finder = Finder::new(now);
             for u in read_units {
-                let j = judge::judge(c, &mut finder, &u, person.test, true)?;
+                // 미리 검사는 거래처를 아직 몰라요
+                let j = judge::judge(c, &mut finder, &u, None, person.test, true)?;
                 let model = j.model.as_ref().map(|m| usual.often_of_model(c, m.model_id));
                 carriers.push(model.transpose()?.flatten());
                 judged.push((u, j));

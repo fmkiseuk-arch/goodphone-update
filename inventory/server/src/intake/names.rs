@@ -15,6 +15,8 @@ pub const CANDIDATES_MAX: usize = 8;
 const RECENT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 /// 최근 것을 볼 때 읽는 폰 수(뒤에서부터).
 const RECENT_UNITS: i64 = 10_000;
+/// 거래처가 그 폰을 늘 어느 이름으로 넣었는지 볼 때 새것부터 보는 대수.
+const USUAL_UNITS: usize = 10;
 /// `units.app_model` 한 칸의 글자 수(앱이 보내는 것과 같은 한도).
 const PART_MAX: usize = crate::limits::NAME_MAX;
 
@@ -344,8 +346,8 @@ const SUFFIXES: &[(&str, Is)] = &[
     ("노멀", L(Base)),
 ];
 
-/// 갤럭시 코드 → 부르는 이름(앱 `LabelTables`의 이름과 같아요). 이것만으로 고르지는 않아요: 펫네임이 없는 줄의 후보
-/// 차례와, 글의 코드와 이름이 서로 다른 말을 하는지 볼 때만 써요.
+/// 갤럭시 코드 → 부르는 이름(앱 `LabelTables`의 이름과 같아요). 재고의 갤럭시는 거의 코드뿐이라, 펫네임이 없는 줄은 이 이름으로
+/// 불러요. 글의 코드와 이름이 서로 다른 말을 하는지도 이것으로 봐요.
 const GALAXY_NAMES: &[(&str, &str)] = &[
     ("S921", "S24"),
     ("S926", "S24+"),
@@ -386,6 +388,15 @@ const GALAXY_NAMES: &[(&str, &str)] = &[
     ("M176", "와이드9"),
     ("M366", "점프4"),
     ("A276", "점프5"),
+];
+
+/// 부르는 이름이 같은 두 폰: 이름, LTE 폰의 코드, 5G 폰의 코드. 이름만 적은 글은 어느 폰인지 말하지 않아요(하나만 표에 있어도요).
+/// 위의 표에 `5G`라고 적힌 A25 · A35 · A36 · A37은 5G뿐이에요.
+const LTE_AND_5G: &[(&str, &str, &str)] = &[
+    ("A15", "A155", "A156"),
+    ("A16", "A165", "A166"),
+    ("A17", "A175", "A176"),
+    ("A18", "A185", "A186"),
 ];
 
 /// 첫 글자 → 그 글자로 시작하는 낱말들(긴 것 먼저: 울트라마린 > 울트라).
@@ -1098,6 +1109,12 @@ impl<'a> Gist<'a> {
         self.shorts.is_empty() && mine.eq(names.iter().map(String::as_str).filter(bare))
     }
 
+    /// 통신 방식을 서로 다르게 적었는지: `A17 5G`는 LTE 폰(A175)이 아니에요.
+    fn other_network(&self, names: &BTreeSet<String>) -> bool {
+        let apart = |a: &str, b: &str| self.names.contains_key(a) && names.contains(b);
+        apart("5G", "LTE") || apart("LTE", "5G")
+    }
+
     /// 표의 이름과 다르게 적었지만 뜻이 하나뿐인지: 맥스는 프로 맥스뿐이고(`17 맥스`), 세대가 없는 모델에 세대를 붙여 적기도 해요
     /// (`17 에어`).
     fn means(&self, names: &BTreeSet<String>) -> bool {
@@ -1113,7 +1130,7 @@ impl<'a> Gist<'a> {
 
     /// 글이 이 이름을 그대로 말하는지(통신 방식은 한쪽에만 있어도 돼요: 표의 이름은 `A36 5G`인데 글은 `A36`).
     fn calls(&self, names: &BTreeSet<String>) -> bool {
-        self.same_names(names) || self.same_but_network(names)
+        self.same_names(names) || self.same_but_network(names) && !self.other_network(names)
     }
 
     /// 이름이 다르지만 덜 적은 것일 수 있는지: 표에 말이 더 있거나(`17 맥스` → 17 프로 맥스), 세대가 없는 모델에 세대를
@@ -1419,9 +1436,7 @@ fn grip(text: &str, model: &ModelHit) -> Option<bool> {
     let same_four = match (g.four, row.four.as_deref()) {
         (None, _) => true,
         (Some(four), Some(mine)) => four == mine,
-        (Some(four), None) => {
-            galaxy_names(four).is_none_or(|names| bare_names(&names) == bare_names(&row.names))
-        }
+        (Some(four), None) => is_name_of(&galaxy_names(four), &row.names),
     };
     let coded = product || at.is_some() || g.four.is_some() && same_four;
     let mut rest: Vec<&Word> = g.rest.clone();
@@ -1442,7 +1457,11 @@ fn grip(text: &str, model: &ModelHit) -> Option<bool> {
             (false, _) => coded || odd_name,
             // 이름을 모르는 새 코드예요
             (true, true) => !row.code.is_empty() && !is_known_galaxy(&g),
-            (true, false) => g.calls(&row.names) || g.means(&row.names) || row.wrote(&g),
+            (true, false) if g.other_network(&row.names) => false,
+            (true, false) => {
+                let also = row.also.iter().any(|names| g.same_names(names));
+                also || g.calls(&row.names) || g.means(&row.names) || row.wrote(&g)
+            }
         };
 
     let mut caps = g.caps.clone();
@@ -1589,6 +1608,11 @@ impl Shade {
             words: words_of(&pieces_of(colour)).iter().map(plain).collect(),
         }
     }
+
+    /// 다른 이름의 같은 색인지(`딥 블루` · `딥블루`).
+    fn same_colour(&self, other: &Shade) -> bool {
+        self.key.is_some() && self.key == other.key || self.words == other.words
+    }
 }
 
 /// 글의 색 말(`said`)이 그 색을 덜 적은 것인지(`오렌지` → 코스믹 오렌지). 다른 색의 말이 더 있으면(`실버` · 실버블루) 아니에요.
@@ -1606,6 +1630,8 @@ struct Row {
     code: String,
     /// 코드의 용량 뒤에 더 붙은 말(`UIP17-256-NP`의 `NP`).
     tail: Vec<String>,
+    /// 그 꼬리가 말하는 기종(`-PRO` · `-LTE`). 다르면 다른 폰이에요.
+    tail_names: BTreeSet<String>,
     lead: Option<String>,
     four: Option<String>,
     cap: Option<u32>,
@@ -1614,14 +1640,16 @@ struct Row {
     shorts: Vec<(BTreeSet<String>, Vec<&'static [&'static str]>)>,
     /// 이름에 하나로 못 정하는 줄임말(`17P`)이 있는지. 적힌 그대로인 글만 저절로 골라요.
     vague: bool,
+    /// 그 폰만 부르는 다른 이름들(버디5의 `A17 5G`, A36 5G의 `A36`).
+    also: Vec<BTreeSet<String>>,
     /// 이름의 모르는 말(`키즈폰 무너`). 글에도 있어야 해요.
     extras: Vec<String>,
     /// 그 말 바로 뒤의 번호(`엑스커버 7`). 글의 번호가 다르면 다른 기종이에요.
     numbers: Vec<(String, String)>,
     /// 이름에 적힌 색 말(`S26 울트라 256 블랙`). 글에도 있어야 하고, 글에서는 그대로 색이기도 해요.
     hues: Vec<String>,
-    /// 이름을 믿고 저절로 고르면 안 되는 줄: 표가 스스로 다른 말을 하거나(코드는 17, 펫네임은 17 프로), 표에 이름이 없어
-    /// `GALAXY_NAMES`로 짐작한 줄이에요. 코드를 그대로 적은 글에는 상관없어요.
+    /// 이름을 믿고 저절로 고르면 안 되는 줄: 표가 스스로 다른 말을 해요(코드는 17, 펫네임은 17 프로). 코드를 그대로 적은 글에는
+    /// 상관없어요.
     unsure: bool,
     /// 이름이 `GALAXY_NAMES`에서 온 것인지(표에는 코드뿐이에요).
     guessed: bool,
@@ -1696,18 +1724,37 @@ fn bare_names(names: &BTreeSet<String>) -> BTreeSet<&str> {
     names.filter(|n| *n != "5G" && *n != "LTE").collect()
 }
 
-/// 갤럭시 코드 앞 네 글자의 부르는 이름.
-fn galaxy_names(four: &str) -> Option<BTreeSet<String>> {
-    let (_, name) = GALAXY_NAMES.iter().find(|(code, _)| *code == four)?;
-    Some(owned(&Gist::of(&words_of(&pieces_of(name)))))
+/// 갤럭시 코드 앞 네 글자의 부르는 이름들. 첫째가 표의 이름이고, 나머지도 그 폰만 부르는 말이에요. 표에 없는 코드면 비어요.
+fn galaxy_names(four: &str) -> Vec<BTreeSet<String>> {
+    let Some((_, name)) = GALAXY_NAMES.iter().find(|(code, _)| *code == four) else {
+        return Vec::new();
+    };
+    let of = |name: &str| owned(&Gist::of(&words_of(&pieces_of(name))));
+    match LTE_AND_5G
+        .iter()
+        .find(|(_, lte, five)| four == *lte || four == *five)
+    {
+        Some((_, lte, _)) if four == *lte => vec![of(&format!("{name} LTE"))],
+        Some((both, ..)) => vec![
+            of(name),
+            of(&format!("{name} 5G")),
+            of(&format!("{both} 5G")),
+        ],
+        None if name.ends_with("5G") => vec![of(name), of(name.trim_end_matches("5G"))],
+        None => vec![of(name)],
+    }
+}
+
+/// 표에 적힌 이름이 그 코드의 이름인지. 통신 방식은 안 적기도 해요. 버디5를 `A17`이라고만 적은 줄은 어느 폰인지 몰라요.
+fn is_name_of(known: &[BTreeSet<String>], names: &BTreeSet<String>) -> bool {
+    let first = known.first();
+    first.is_none_or(|name| bare_names(name) == bare_names(names)) || known.contains(names)
 }
 
 /// 글의 이름이 `GALAXY_NAMES`의 이름인지. 이름을 모르는 새 코드 옆에 있으면(`SM-S952N 갤럭시 S26`) 둘 가운데 하나는 틀린
 /// 거예요.
 fn is_known_galaxy(said: &Gist) -> bool {
-    let mut known = GALAXY_NAMES
-        .iter()
-        .filter_map(|(four, _)| galaxy_names(four));
+    let mut known = GALAXY_NAMES.iter().flat_map(|(four, _)| galaxy_names(four));
     known.any(|names| said.calls(&names))
 }
 
@@ -1747,6 +1794,7 @@ impl Row {
             None => (String::new(), None, Vec::new()),
         };
         tail.retain(|word| !is_colour(&words_of(&pieces_of(word))));
+        let tail_names = owned(&Gist::of(&words_of(&pieces_of(&tail.join(" ")))));
 
         let mut names = BTreeSet::new();
         let mut unsure = false;
@@ -1763,21 +1811,19 @@ impl Row {
         }
         let lead = told.iter().fold(head.lead, |lead, g| lead.or(g.lead));
         let four = told.iter().fold(head.four, |four, g| four.or(g.four));
-        let guess = four.and_then(galaxy_names);
+        let mut also = four.map(galaxy_names).unwrap_or_default();
         if !names.is_empty() {
             // 코드가 말하는 이름과 견줘요
-            unsure |= (head.named() && !head.same_names(&names))
-                || guess
-                    .as_ref()
-                    .is_some_and(|g| bare_names(g) != bare_names(&names));
+            unsure |= (head.named() && !head.same_names(&names)) || !is_name_of(&also, &names);
         } else if head.named() {
             names = owned(&head);
             vague = !head.shorts.is_empty();
-        } else if let Some(guess) = guess {
-            names = guess;
-            unsure = true;
+        } else if let Some(name) = also.first() {
+            names = name.clone();
             guessed = true;
         }
+        // 이름이 적힌 줄은 LTE라고 안 적었으면 `A17 LTE`도 물어요
+        also.retain(|name| *name != names && !name.contains("LTE"));
 
         let mut extras: Vec<String> = Vec::new();
         for w in told.iter().flat_map(|g| &g.rest) {
@@ -1816,9 +1862,11 @@ impl Row {
             cap: caps.first().copied(),
             code,
             tail,
+            tail_names,
             names,
             shorts,
             vague,
+            also,
             extras,
             numbers: numbers.collect(),
             hues,
@@ -1843,6 +1891,35 @@ impl Row {
         self.shorts.iter().any(same)
     }
 
+    /// 이 줄의 이름 가운데 글이 말하는 것. 어느 것도 아니면 표의 이름이에요.
+    fn name_for(&self, said: &Gist) -> &BTreeSet<String> {
+        let all = || std::iter::once(&self.names).chain(&self.also);
+        let same = all().find(|names| said.same_names(names));
+        same.or_else(|| all().find(|names| said.calls(names)))
+            .or_else(|| all().find(|names| said.same_but_network(names)))
+            .unwrap_or(&self.names)
+    }
+
+    /// 폰클 이름만 다른 같은 폰인지(`UIP17PR-256` · `AIP17PR-256`, `SM-S942N_256G` · `SM-S942N_256G-NEW`). 이름을 믿을 수 없는
+    /// 줄은 아니에요.
+    fn same_phone(&self, other: &Row) -> bool {
+        let named = match (&self.four, &other.four) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            _ => !self.names.is_empty() && self.names == other.names,
+        };
+        // 펫네임이 꼬리를 말로도 적은 이름(`-NP` · 아이폰 17 2026)도 꼬리만 다른 이름이에요
+        let bare = |row: &Row| row.extras.is_empty() || !row.tail.is_empty();
+        named
+            && self.cap == other.cap
+            && ![self, other].iter().any(|row| row.unsure || row.vague)
+            && self.tail_names == other.tail_names
+            && (self.extras == other.extras || bare(self) && bare(other))
+    }
+
+    fn shade_like(&self, colour: &Shade) -> Option<&Shade> {
+        self.shades.iter().find(|shade| shade.same_colour(colour))
+    }
+
     /// 이름에 적힌 색이 글에도 있는지.
     fn has_hues(&self, rest: &[&Word]) -> bool {
         let said = |hue: &String| rest.iter().any(|w| plain(w) == *hue);
@@ -1863,7 +1940,8 @@ impl Row {
         if !self.has_hues(&rest) {
             rank = rank.max(PART);
         }
-        let same = !left.uneven() && (left.same_but_network(&self.names) || self.wrote(left));
+        let same = left.same_but_network(self.name_for(left)) || self.wrote(left);
+        let same = !left.uneven() && same;
         // 이름을 모르는 새 갤럭시 코드 옆의 이름은 그 코드의 이름이에요(다른 코드의 이름이 아니라면)
         let its_own = self.names.is_empty()
             && self.four.is_some()
@@ -1925,19 +2003,20 @@ impl Row {
             raise(PART);
         }
         let own = self.wrote(said);
-        match (said.named(), self.names.is_empty()) {
-            (true, false) if own || said.same_names(&self.names) => {
+        let names = self.name_for(said);
+        match (said.named(), names.is_empty()) {
+            (true, false) if own || said.same_names(names) => {
                 met = true;
                 if !own && !said.shorts.is_empty() || said.uneven() {
                     raise(LOOSE);
                 }
             }
-            (true, false) if said.same_but_network(&self.names) => {
+            (true, false) if said.same_but_network(names) => {
                 met = true;
                 network = true;
             }
             // 갈래를 잘못 적은 글이면 이름이 똑같은 줄과 같은 자리예요
-            (true, false) if said.near_names(&self.names) => {
+            (true, false) if said.near_names(names) => {
                 met = true;
                 raise(if said.strays(&rest) { PART } else { NEAR });
             }
@@ -1963,7 +2042,7 @@ impl Row {
         if !met {
             raise(APART);
         }
-        let guess = rank == FULL && self.guessed;
+        let guess = rank == FULL && self.guessed && !said.other_network(names);
         if self.unsure || network || self.vague && !own {
             rank = rank.max(PART);
         }
@@ -2074,7 +2153,7 @@ struct Fit<'a> {
     rank: u8,
     /// 줄의 말로 설명하고 남은 말. 이것이 색이어야 해요.
     rest: Vec<&'a Word>,
-    /// 이름 · 용량은 맞는데 이름이 표가 아니라 `GALAXY_NAMES`에서 온 것이라 저절로는 못 고르는지.
+    /// 이름이 `GALAXY_NAMES`에서 온 줄에 이름 · 용량이 맞는지(통신 방식은 몰라도요).
     guess: bool,
 }
 
@@ -2147,7 +2226,8 @@ impl Table {
         if !row.code.is_empty() {
             self.by_code.entry(row.code.clone()).or_default().push(at);
         }
-        for word in row.names.iter().chain(&row.extras).chain(&row.four) {
+        let names = row.names.iter().chain(row.also.iter().flatten());
+        for word in names.chain(&row.extras).chain(&row.four) {
             self.by_word.entry(word.clone()).or_default().push(at);
         }
         self.rows.push(row);
@@ -2233,6 +2313,10 @@ impl Table {
             .collect()
     }
 
+    fn row_of(&self, model_id: i64) -> Option<usize> {
+        self.place.get(&model_id).map(|(row, _)| *row)
+    }
+
     fn shade(&self, model_id: i64) -> Option<(&Row, &Shade)> {
         let (row, shade) = *self.place.get(&model_id)?;
         Some((&self.rows[row], &self.rows[row].shades[shade]))
@@ -2257,7 +2341,7 @@ impl Table {
         if let (Some(at), Some(left)) = (&code, &left) {
             let elsewhere = near.iter().any(|&i| {
                 let row = &self.rows[i];
-                left.named() && row.four.is_some() && left.calls(&row.names)
+                left.named() && row.four.is_some() && left.calls(row.name_for(left))
             });
             fits.extend(
                 coded
@@ -2305,7 +2389,7 @@ impl Table {
         for (i, fit) in &fits {
             let row = &self.rows[*i];
             let told = if coded.is_empty() {
-                fit.rank < NEAR && (whole.calls(&row.names) || row.wrote(&whole))
+                fit.rank < NEAR && (whole.calls(row.name_for(&whole)) || row.wrote(&whole))
             } else {
                 coded.contains(i)
             };
@@ -2320,7 +2404,20 @@ impl Table {
             let fit = fits.iter().find(|(at, _)| *at == i);
             fit.map_or(&[][..], |(_, fit)| fit.rest.as_slice())
         };
-        if let [one] = sure.as_slice() {
+        // 표가 A175를 `갤럭시 A17`이라고 불러도, 5G인 A176이 표에 같이 있으면 `A17`은 어느 폰인지 몰라요
+        let guessed = |fit: &Fit| fit.guess && fit.rank > FULL;
+        let either = coded.is_empty() && fits.iter().any(|(_, fit)| guessed(fit));
+        let twins = if coded.is_empty() && clipped.is_none() && !either {
+            self.twins(&sure, &fits)
+        } else {
+            Vec::new()
+        };
+        // 꼬리만 더 붙은 이름이 있으면 어느 이름인지 몰라요. 펫네임이 꼬리를 말로도 적은 줄이면, 그 말이 없는 글은 꼬리 없는 이름이에요
+        let split = twins.iter().any(|i| {
+            let more = !sure.contains(i);
+            more && sure.iter().all(|k| self.rows[*k].extras == self.rows[*i].extras)
+        });
+        if let ([one], false) = (sure.as_slice(), either || split) {
             let row = &self.rows[*one];
             let shade = row.shade_of(rest_of(*one));
             out.model = shade.map(|k| row.shades[k].model_id);
@@ -2343,6 +2440,7 @@ impl Table {
                 });
             }
         }
+        out.twins = self.colours_of(&twins, &whole, rest_of);
         out.sure = sure;
 
         // 후보: 가장 잘 맞는 줄들의 색. 이름의 일부만 맞은 줄은 더 나은 줄이 없을 때만 줘요(`17 256 실버`에 17 프로를
@@ -2384,18 +2482,125 @@ impl Table {
         }
         // 글이 이름 · 용량 · 색까지 그대로 말하는 모델이 맨 앞이에요
         found.sort_unstable_by_key(|f| (!out.exact.contains(&f.3), *f));
-        found.truncate(CANDIDATES_MAX);
         let named = said.words.iter().any(is_naming);
         let apart = found.iter().filter(|f| named && f.0 == APART);
         out.apart = apart.map(|f| f.3).collect();
         out.candidates = found.into_iter().map(|(_, _, _, id)| id).collect();
         if let Some(clipped) = clipped {
             // 떨어진 갈래가 이름이 아닐 때의 모델도 같이 물어요
-            let other = self.read(&clipped, brand, news).model;
+            let other = self.read(&clipped, brand, news);
+            let names = other.twins.iter().filter_map(|twin| twin.model);
+            let other = other.model.map_or_else(|| names.collect(), |id| vec![id]);
             let at = out.candidates.len().min(1);
             out.candidates.splice(at..at, other);
         }
         out
+    }
+
+    /// 이름 · 용량을 다 말한 글이 가리키는 폰의 이름이 여럿이면 그 줄들. 꼬리(`-NEW`)만 더 붙은 이름은 글에 꼬리가 없어도 들고, 색이
+    /// 하나도 없는 줄은 쓰지 않는 이름이에요.
+    fn twins(&self, sure: &[usize], fits: &[(usize, Fit)]) -> Vec<usize> {
+        let used = |i: &usize| !self.rows[*i].shades.is_empty();
+        let mut names: Vec<usize> = sure.iter().copied().filter(used).collect();
+        let Some(first) = names.first().map(|i| &self.rows[*i]) else {
+            return Vec::new();
+        };
+        let tailed = |i: &usize| used(i) && !self.rows[*i].tail.is_empty();
+        if !sure.iter().any(tailed) {
+            let more = fits.iter().map(|(i, _)| *i).filter(tailed);
+            names.extend(more.filter(|i| self.rows[*i].same_phone(first)));
+        }
+        let same = names.iter().all(|i| self.rows[*i].same_phone(first));
+        if same && names.len() > 1 {
+            names
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 그 이름들에서 글이 말하는 색. 한 이름에만 없는 색은 그 이름의 새 색이고, 한 이름에서라도 갈리는 말이면 어느 색인지 몰라요.
+    fn colours_of<'a>(
+        &self,
+        twins: &[usize],
+        whole: &Gist,
+        rest_of: impl Fn(usize) -> &'a [&'a Word],
+    ) -> Vec<Twin> {
+        let named = |i: usize| {
+            let row = &self.rows[i];
+            row.shade_of(rest_of(i)).map(|k| &row.shades[k])
+        };
+        let colour = twins.iter().find_map(|i| named(*i));
+        let clear = twins.iter().all(|i| match (named(*i), colour) {
+            (Some(shade), Some(colour)) => shade.same_colour(colour),
+            (None, Some(colour)) => self.rows[*i].shade_like(colour).is_none(),
+            _ => true,
+        });
+        let new = |i: usize| match colour {
+            Some(colour) => Some(colour.colour.clone()),
+            None => {
+                let rest = rest_of(i);
+                let new = self.rows[i].new_colour(rest);
+                new.filter(|_| !whole.strays(rest))
+            }
+        };
+        let twins = twins.iter().map(|&row| {
+            let model = named(row).filter(|_| clear).map(|shade| shade.model_id);
+            let new = if clear && model.is_none() { new(row) } else { None };
+            Twin { row, model, new }
+        });
+        twins.collect()
+    }
+
+    /// 글이 그 모델의 폰을 말해도 폰클 이름은 못 가리는 줄들(그 모델의 줄도 들어 있어요). 이름이 하나뿐이거나 글이 이름까지 말하면(코드 ·
+    /// 꼬리) 비어요.
+    fn names_of(&self, said: &Said, reading: &Reading, model_id: i64) -> Vec<usize> {
+        let Some(&(at, _)) = self.place.get(&model_id) else {
+            return Vec::new();
+        };
+        if reading.twins.iter().any(|twin| twin.row == at) {
+            return reading.twins.iter().map(|twin| twin.row).collect();
+        }
+        if !reading.coded.is_empty() || reading.sure == [at] {
+            return Vec::new();
+        }
+        let words: Vec<String> = said.words.iter().map(plain).collect();
+        let says = |list: &[String]| list.iter().all(|word| words.contains(word));
+        let tailed = |row: &Row| !row.tail.is_empty() && says(&row.tail);
+        let lead = Gist::of(&said.words).lead;
+        let row = &self.rows[at];
+        let other = |other: &Row| {
+            other.same_phone(row)
+                && !other.shades.is_empty()
+                && tailed(other) == tailed(row)
+                && says(&other.hues)
+                && lead.is_none_or(|lead| other.lead.as_deref() == Some(lead))
+        };
+        let names = (0..self.rows.len()).filter(|i| *i == at || other(&self.rows[*i]));
+        let names: Vec<usize> = names.collect();
+        if names.len() > 1 {
+            names
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// 그 모델이 `names` 가운데 한 이름의 `colour`인지.
+    fn is_twin(&self, names: &[usize], model_id: i64, colour: &str) -> bool {
+        let colour = Shade::of(0, colour);
+        let place = self.place.get(&model_id);
+        place.is_some_and(|(row, k)| {
+            names.contains(row) && self.rows[*row].shades[*k].same_colour(&colour)
+        })
+    }
+
+    /// 그 이름(`row`)에서 그 모델과 같은 색.
+    fn twin(&self, row: usize, model_id: i64) -> Twin {
+        let colour = self.shade(model_id).map(|(_, shade)| shade);
+        let model = colour.and_then(|colour| self.rows[row].shade_like(colour));
+        let model = model.map(|shade| shade.model_id);
+        let new = colour.filter(|_| model.is_none());
+        let new = new.map(|colour| colour.colour.clone());
+        Twin { row, model, new }
     }
 
     /// 글이 그대로 말하는 모델이 표에 따로 있는지.
@@ -2407,7 +2612,7 @@ impl Table {
         if !reading.exact.is_empty() {
             return !reading.exact.contains(&model_id);
         }
-        let row = self.place.get(&model_id).map(|(i, _)| *i);
+        let row = self.row_of(model_id);
         let elsewhere = |rows: &[usize]| !rows.is_empty() && row.is_none_or(|i| !rows.contains(&i));
         elsewhere(&reading.sure) || elsewhere(&reading.coded) || elsewhere(&reading.named)
     }
@@ -2445,10 +2650,29 @@ struct Reading {
     /// 글이 이름과 용량을 그대로 말하는 줄(펫네임이 없어 저절로는 못 고르는 줄도)과, 그 가운데 색까지 맞는 모델.
     named: Vec<usize>,
     exact: Vec<i64>,
+    /// 글이 말하는 폰의 폰클 이름이 여럿일 때 그 이름들.
+    twins: Vec<Twin>,
+    /// 같은 글에 사람이 고른 적이 있는 모델(기억한 글 · 앞의 폰). 후보보다 앞이에요.
+    hints: Vec<i64>,
+    /// 맞는 차례대로 모두(여덟 개만 보여 주는 것은 `ask_which`가 해요).
     candidates: Vec<i64>,
     /// `candidates` 가운데 글의 이름과 상관없이 최근에 들어와서 넣은 것(글이 이름을 말할 때만).
     apart: Vec<i64>,
+    /// 후보 가운데 앞에 둘 이름(거래처나 통신사의 평소 이름).
+    lead: Option<usize>,
+    /// 그 거래처의 평소 이름에 아직 없는 색. 다른 거래처의 이름을 고르지 않고 그 이름으로 만들자고 해요.
+    fresh: Vec<Suggest>,
     suggest: Option<Suggest>,
+}
+
+/// 폰클 이름이 여럿인 폰의 이름 하나.
+#[derive(Clone)]
+struct Twin {
+    row: usize,
+    /// 글이 말하는 색의 모델.
+    model: Option<i64>,
+    /// 그 색이 이 이름에 아직 없으면 그 색의 글.
+    new: Option<String>,
 }
 
 impl Reading {
@@ -2522,6 +2746,10 @@ pub struct Ask<'a> {
     pub brand: &'a str,
     pub keys: Keys<'a>,
     pub name: Option<&'a str>,
+    /// 그 폰이 온 거래처(모르면 `None`). 폰클 이름이 여럿인 폰의 이름은 거래처가 정해요.
+    pub supplier: Option<i64>,
+    /// 그 폰의 통신사. 후보의 차례에만 써요.
+    pub carrier: Option<&'a str>,
 }
 
 /// 이름이나 색이 표에 없을 때 권하는 새 모델([새 모델 만들기]에 채워요).
@@ -2534,9 +2762,9 @@ pub struct Suggest {
 #[derive(Clone, Debug, Default)]
 pub struct Found {
     pub model: Option<ModelHit>,
-    /// 어떻게 찾았나: `gtin` · `label_key` · `code` · `text` · `name` · `recent`.
+    /// 어떻게 찾았나: `gtin` · `label_key` · `code` · `text` · `supplier` · `name` · `recent`.
     pub how: Option<&'static str>,
-    /// 모델을 못 정했을 때만 있어요.
+    /// 모델을 못 정했을 때와, `supplier`로 정했을 때의 같은 폰의 다른 이름들.
     pub candidates: Vec<ModelHit>,
     pub suggest: Option<Suggest>,
     /// 글이나 모델 이름의 갈래(아이폰 · 갤럭시)가 번호와 달라요. 그러면 고르지 않고 물어요.
@@ -2544,6 +2772,8 @@ pub struct Found {
     /// 번호 바코드에 적힌 기종과 찾은 모델의 기종(`A175` · `F766`). 서로 다를 때만 있고, 그러면 고르지 않고 물어요: 옆 박스의
     /// 상품 바코드가 붙었거나 글을 잘못 적은 거예요.
     pub code_warn: Option<[String; 2]>,
+    /// 폰클 이름이 여럿인 폰이라 거래처가 바뀌면 다시 찾아야 하는지.
+    pub by_supplier: bool,
 }
 
 /// 표에 없는 이름의 새 모델(`아이폰 18 프로 256 실버` → 아이폰 18 프로 256G · 실버). 붙인 글을 통째로 이름으로 만들면 색이 이름에
@@ -2773,6 +3003,25 @@ pub struct Finder {
     done: HashMap<String, Found>,
     /// `fights`가 이미 읽은 글((brand, 글) → 읽은 것).
     said: HashMap<(String, String), Reading>,
+    /// 거래처나 통신사마다 재고가 된 폰들의 모델명 줄(새것부터).
+    came: HashMap<String, Rc<Vec<usize>>>,
+    /// 세지 않을 묶음.
+    apart: String,
+}
+
+/// 누구의 폰을 셀지.
+enum Whose<'a> {
+    Supplier(i64),
+    Carrier(&'a str),
+}
+
+/// 그 폰을 지금까지 어느 이름으로 넣었나.
+enum Usual {
+    /// 넣은 적이 없어요.
+    Unknown,
+    /// 새것부터 열 대가 모두 이 줄이에요.
+    One(usize),
+    Mixed,
 }
 
 impl Finder {
@@ -2783,7 +3032,15 @@ impl Finder {
             recent: None,
             done: HashMap::new(),
             said: HashMap::new(),
+            came: HashMap::new(),
+            apart: String::new(),
         }
+    }
+
+    /// 거래처의 평소 이름을 셀 때 이 묶음의 폰은 빼요: [확인]한 묶음을 다시 볼 때 제 폰이 저를 뒷받침하면 안 돼요.
+    pub fn apart_from(mut self, batch_id: &str) -> Finder {
+        self.apart = batch_id.to_string();
+        self
     }
 
     fn table(&mut self, conn: &Connection) -> rusqlite::Result<Rc<Table>> {
@@ -2803,7 +3060,92 @@ impl Finder {
         Ok(self.recent.clone().unwrap_or_default())
     }
 
-    /// 열쇠 → 기억한 글 → 모델 표의 이름 → 90일 안의 같은 것. 서로 다른 말을 하면 고르지 않고 후보로 줘요.
+    /// 그 폰(`names`)을 `whose`가 지금까지 넣던 이름. 한 번이라도 재고가 된 폰만 새것부터 봐요.
+    fn usual(
+        &mut self,
+        conn: &Connection,
+        table: &Table,
+        whose: Whose,
+        names: &[usize],
+    ) -> rusqlite::Result<Usual> {
+        if names.is_empty() {
+            return Ok(Usual::Unknown);
+        }
+        let (which, whose) = match whose {
+            Whose::Supplier(id) => ("b.supplier_id = ?1", id.to_string()),
+            Whose::Carrier(name) => (
+                "u.carrier = ?1 AND u.unit_id > (SELECT MAX(unit_id) FROM units) - ?3",
+                name.to_string(),
+            ),
+        };
+        let key = format!("{which} {whose}");
+        let came = match self.came.get(&key) {
+            Some(came) => came.clone(),
+            None => {
+                let mut st = conn.prepare(&format!(
+                    "SELECT u.model_id FROM batches b JOIN units u ON u.batch_id = b.batch_id
+                     WHERE {which} AND b.batch_id <> ?2 AND b.deleted = 0
+                       AND u.confirmed_at IS NOT NULL AND u.model_id IS NOT NULL
+                       AND u.state <> 'rejected' AND u.test = 0 AND u.deleted = 0
+                     ORDER BY u.confirmed_at DESC, u.unit_id DESC LIMIT ?3"
+                ))?;
+                let values = params![whose, self.apart, RECENT_UNITS];
+                let ids = st.query_map(values, |r| r.get::<_, i64>(0))?;
+                let ids = ids.collect::<rusqlite::Result<Vec<i64>>>()?;
+                let rows = ids.iter().filter_map(|id| table.place.get(id));
+                let came: Rc<Vec<usize>> = Rc::new(rows.map(|(row, _)| *row).collect());
+                self.came.insert(key, came.clone());
+                came
+            }
+        };
+        let mut newest = came.iter().filter(|row| names.contains(row));
+        let Some(first) = newest.next() else {
+            return Ok(Usual::Unknown);
+        };
+        Ok(if newest.take(USUAL_UNITS - 1).all(|row| row == first) {
+            Usual::One(*first)
+        } else {
+            Usual::Mixed
+        })
+    }
+
+    fn usual_of_supplier(
+        &mut self,
+        conn: &Connection,
+        table: &Table,
+        ask: &Ask,
+        names: &[usize],
+    ) -> rusqlite::Result<Usual> {
+        match ask.supplier {
+            Some(id) => self.usual(conn, table, Whose::Supplier(id), names),
+            None => Ok(Usual::Unknown),
+        }
+    }
+
+    /// 물을 때 후보의 맨 앞에 둘 이름: 그 거래처의 것, 모르거나 섞여 있으면 그 통신사로 늘 들어오던 것. 통신사로 고르면 거래처로 고를
+    /// 때보다 자주 틀려서, 고르지는 않고 앞에만 둬요.
+    fn leading(
+        &mut self,
+        conn: &Connection,
+        table: &Table,
+        ask: &Ask,
+        names: &[usize],
+    ) -> rusqlite::Result<Option<usize>> {
+        let carrier = ask.carrier.filter(|name| *name != "unknown");
+        let whose = [
+            ask.supplier.map(Whose::Supplier),
+            carrier.map(Whose::Carrier),
+        ];
+        for one in whose.into_iter().flatten() {
+            if let Usual::One(row) = self.usual(conn, table, one, names)? {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
+    /// 열쇠 → 기억한 글 → 모델 표의 이름 → 90일 안의 같은 것. 서로 다른 말을 하면 고르지 않고 후보로 줘요. 폰은 알아도 폰클 이름이
+    /// 여럿이면 그 거래처가 늘 넣던 이름이에요.
     pub fn resolve(&mut self, conn: &Connection, ask: &Ask) -> rusqlite::Result<Found> {
         let k = &ask.keys;
         let same = format!(
@@ -2814,6 +3156,8 @@ impl Finder {
                 k.label_key,
                 (k.code, k.code_one_colour),
                 ask.name,
+                ask.supplier,
+                ask.carrier,
             )
         );
         if let Some(found) = self.done.get(&same) {
@@ -2852,7 +3196,7 @@ impl Finder {
         let Some(text) = ask.name.filter(|text| key_of(text).is_some()) else {
             return match keyed {
                 Some(hit) => Ok(settled(hit)),
-                None => self.by_recent(conn, ask, brand, None),
+                None => self.by_recent(conn, ask, brand, None, &mut Vec::new()),
             };
         };
         let said = Said::of(text);
@@ -2874,6 +3218,7 @@ impl Finder {
         let remembered = remembered(conn, text)?;
         // 기억한 글은 이름보다 먼저예요. 세대 · 용량 · 색을 다 말하지 않는 글이거나, 글과 똑같은 모델이 그 뒤에 표에 생겼으면 첫
         // 후보로만 줘요
+        let mut taught = None;
         if let Some((hit, chg)) = &remembered {
             let told = reading.model.iter().chain(&reading.exact);
             let newer = told
@@ -2881,37 +3226,106 @@ impl Finder {
                 .filter_map(|id| table.shade(*id))
                 .any(|(_, shade)| shade.chg > *chg);
             if keeps(text, hit) && !newer {
-                reading.model = Some(hit.model_id);
-                reading.sure.clear();
-                reading.coded.clear();
+                taught = Some(hit.model_id);
             } else {
                 reading.exact.extend(reading.model.take());
-                reading.candidates.insert(0, hit.model_id);
+                reading.hints.push(hit.model_id);
             }
         }
-        match (keyed, reading.model) {
-            (Some(hit), _) if table.agrees(&said, &reading, hit.model_id) => Ok(settled(hit)),
+        // 폰클 이름이 여럿인 폰의 이름은 거래처가 정해요. 기억한 글은 다른 거래처의 폰에서 배웠을 수 있어서 거래처로 모를 때만 봐요
+        let mut names = match taught {
+            Some(id) => table.names_of(&said, &reading, id),
+            None => reading.twins.iter().map(|twin| twin.row).collect(),
+        };
+        // 어느 폰인지 덜 말한 글(`17P 256`)로 물을 때는 첫 후보의 폰의 이름들이에요
+        let first = reading.candidates.first().filter(|_| names.is_empty());
+        let first = first.map(|id| table.names_of(&said, &reading, *id));
+        reading.lead = self.leading(conn, &table, ask, first.as_ref().unwrap_or(&names))?;
+        match self.usual_of_supplier(conn, &table, ask, &names)? {
+            Usual::One(row) => {
+                let twin = match taught {
+                    Some(id) => Some(table.twin(row, id)),
+                    None => reading.twins.iter().find(|twin| twin.row == row).cloned(),
+                };
+                // 바코드가 다른 폰이나 다른 색이라고 하면 물어요
+                let coded = |colour: &str| {
+                    let hit = keyed.as_ref();
+                    hit.is_none_or(|hit| table.is_twin(&names, hit.model_id, colour))
+                };
+                match twin {
+                    Some(Twin {
+                        model: Some(id), ..
+                    }) => match table.shade(id) {
+                        Some((_, shade)) if coded(&shade.colour) => {
+                            return Ok(by_supplier(&table, id, &names));
+                        }
+                        _ => taught = Some(id),
+                    },
+                    Some(Twin {
+                        new: Some(colour), ..
+                    }) if coded(&colour) => {
+                        let first = keyed.iter().map(|hit| hit.model_id).chain(taught);
+                        let first: Vec<i64> = first.collect();
+                        let model_name = table.rows[row].model_name.clone();
+                        let new = Suggest { model_name, colour };
+                        if !first.is_empty() {
+                            return Ok(Found {
+                                suggest: Some(new),
+                                by_supplier: true,
+                                ..ask_which(&table, first, &reading)
+                            });
+                        }
+                        reading.exact.extend(reading.model.take());
+                        reading.fresh.push(new);
+                    }
+                    // 색이 갈리는 말이거나 바코드가 다른 말을 해요. 다른 이름으로 넘어가지는 않아요
+                    _ => {
+                        let other = |id: &mut i64| table.row_of(*id) != Some(row);
+                        reading.exact.extend(reading.model.take_if(other));
+                    }
+                }
+            }
+            Usual::Mixed => {
+                reading.exact.extend(reading.model.take());
+                reading.hints.extend(taught.take());
+            }
+            Usual::Unknown => {}
+        }
+        let how = if remembered.is_some() { "text" } else { "name" };
+        if taught.is_some() {
+            reading.model = taught;
+            reading.sure.clear();
+            reading.coded.clear();
+        }
+        let mut found = match (keyed, reading.model) {
+            (Some(hit), _) if table.agrees(&said, &reading, hit.model_id) => settled(hit),
             (Some(hit), other) => {
                 let mut first = vec![hit.model_id];
                 first.extend(other);
-                Ok(ask_which(&table, first, &reading))
+                ask_which(&table, first, &reading)
             }
             (None, Some(id)) => {
-                let how = if remembered.is_some() { "text" } else { "name" };
                 let hit = table.shade(id).map(|(row, shade)| row.hit(shade, how));
-                Ok(hit.map(settled).unwrap_or_default())
+                hit.map(settled).unwrap_or_default()
             }
-            (None, None) => self.by_recent(conn, ask, brand, Some((&said, text, reading))),
-        }
+            (None, None) => {
+                let named = Some((&said, text, reading));
+                self.by_recent(conn, ask, brand, named, &mut names)?
+            }
+        };
+        found.by_supplier = !names.is_empty();
+        Ok(found)
     }
 
-    /// 90일 안에 같은 바코드 · 코드 · 글로 들어온 폰의 모델. 그 폰들의 모델이 서로 다르면 후보로만 줘요.
+    /// 90일 안에 같은 바코드 · 코드 · 글로 들어온 폰의 모델. 그 폰들의 모델이 서로 다르면 후보로만 줘요. 같은 글로 온 폰의 이름이
+    /// 여럿이면 `names`에 그 이름들을 더해요.
     fn by_recent(
         &mut self,
         conn: &Connection,
         ask: &Ask,
         brand: Option<Maker>,
         named: Option<(&Said, &str, Reading)>,
+        names: &mut Vec<usize>,
     ) -> rusqlite::Result<Found> {
         let table = self.table(conn)?;
         let recent = self.recent(conn)?;
@@ -2920,18 +3334,17 @@ impl Finder {
         let mut ids: BTreeSet<i64> = BTreeSet::new();
         if let Some(gtin) = k.gtin.filter(|_| !k.gtin_doubt) {
             let since = recent.since("gtin", gtin, since);
-            ids.extend(recent_of(
-                conn,
-                "u.gtin = ?1 AND u.gtin_doubt = 0",
-                gtin,
-                since,
-            )?);
+            let came = recent_of(conn, "u.gtin = ?1 AND u.gtin_doubt = 0", gtin, since)?;
+            ids.extend(came.into_iter().map(|(id, _)| id));
         }
         if let Some(code) = k.code.filter(|_| k.code_one_colour) {
             ids.extend(recent.codes.get(code).into_iter().flatten());
         }
+        // 거래처의 평소 이름으로 정한 것과, 어느 폰인지는 알아도 이 거래처의 이름은 모르는 것
+        let mut usual = None;
+        let mut open: Vec<(Vec<usize>, i64)> = Vec::new();
         let blank = Said::of("");
-        let (said, reading) = match named {
+        let (said, mut reading) = match named {
             Some((said, text, mut reading)) => {
                 if let Some(key) = &said.key {
                     // 그 글로 정해도 되는 것만 정하고, 나머지는(색 없는 글로 온 폰의 색) 앞쪽 후보로만 줘요
@@ -2939,37 +3352,94 @@ impl Finder {
                     let mut seen = HashSet::new();
                     let since = recent.since("text", key, since);
                     let came = recent_of(conn, "u.name_key = ?1", key, since)?;
-                    for id in came.into_iter().filter(|id| seen.insert(*id)) {
+                    for (id, supplier) in came.into_iter().filter(|one| seen.insert(*one)) {
                         let Some((row, shade)) = table.shade(id) else {
                             continue;
                         };
                         if pins(text, &row.hit(shade, "recent")) {
-                            ids.insert(id);
+                            // 이름이 여럿인 폰이면 그 글은 어느 폰인지까지만 말해요
+                            let twins = table.names_of(said, &reading, id);
+                            let from_here = supplier.is_some() && supplier == ask.supplier;
+                            match self.usual_of_supplier(conn, &table, ask, &twins)? {
+                                Usual::One(at) => {
+                                    let twin = table.twin(at, id);
+                                    usual = usual.or(twin.model);
+                                    ids.extend(twin.model);
+                                    let model_name = table.rows[at].model_name.clone();
+                                    let new = twin.new.map(|colour| Suggest { model_name, colour });
+                                    let fresh = &mut reading.fresh;
+                                    fresh.extend(new.filter(|new| !fresh.contains(new)));
+                                    hints.extend(twin.model.is_none().then_some(id));
+                                }
+                                Usual::Unknown if twins.is_empty() || from_here => {
+                                    ids.insert(id);
+                                }
+                                _ => {
+                                    hints.push(id);
+                                    open.push((twins.clone(), id));
+                                }
+                            }
+                            for at in twins {
+                                if !names.contains(&at) {
+                                    names.push(at);
+                                }
+                            }
                         } else if brand.is_none() || row.maker.is_none() || row.maker == brand {
                             hints.push(id);
                         }
                     }
-                    reading.candidates.splice(0..0, hints);
+                    reading.hints.splice(0..0, hints);
                 }
                 (said, reading)
             }
             None => (&blank, table.read(&blank, brand, &recent)),
         };
         ids.retain(|id| table.place.contains_key(id));
-        if let (1, Some(id)) = (ids.len(), ids.first()) {
-            if table.agrees(said, &reading, *id) {
+        if let Some((_, shade)) = usual.and_then(|id| table.shade(id)) {
+            // 같은 바코드의 폰이 같은 폰의 다른 이름이면 거래처의 이름이에요
+            ids.retain(|id| usual == Some(*id) || !table.is_twin(names, *id, &shade.colour));
+        }
+        // 같은 글이 다른 폰으로도 왔으면 물어요
+        let elsewhere = |one: i64| {
+            open.iter().any(|(twins, id)| {
+                let shade = table.shade(*id).map(|(_, shade)| shade);
+                !shade.is_some_and(|shade| table.is_twin(twins, one, &shade.colour))
+            })
+        };
+        if let (1, Some(id), true) = (ids.len(), ids.first(), reading.fresh.is_empty()) {
+            if !elsewhere(*id) && table.agrees(said, &reading, *id) {
+                if usual == Some(*id) {
+                    return Ok(by_supplier(&table, *id, names));
+                }
                 if let Some((row, shade)) = table.shade(*id) {
                     return Ok(settled(row.hit(shade, "recent")));
                 }
             }
         }
+        if !names.is_empty() {
+            reading.lead = self.leading(conn, &table, ask, names)?;
+        }
+        let elsewhere = |id: &i64| reading.lead.is_some() && reading.lead != table.row_of(*id);
         let mut came: Vec<i64> = ids.into_iter().collect();
-        came.sort_by_key(|id| recent.order(*id));
+        came.sort_by_key(|id| (elsewhere(id), recent.order(*id)));
         // 글이 그대로 말하는 모델이 먼저예요: 이름을 대충 적은 폰이 최근에 들어왔다고 맨 앞에 두면 잘못 누르기 쉬워요
-        let told = reading.candidates.iter().copied();
+        let told = reading.hints.iter().chain(&reading.candidates).copied();
         let mut first: Vec<i64> = told.filter(|id| reading.exact.contains(id)).collect();
+        first.sort_by_key(elsewhere);
+        // 같은 글 · 바코드가 다른 폰으로도 왔으면 새 색을 권하지 않아요
+        let new = match reading.fresh.as_slice() {
+            [new] => {
+                let mut others = came.iter().chain(open.iter().map(|(_, id)| id));
+                others.all(|id| table.is_twin(names, *id, &new.colour)).then(|| new.clone())
+            }
+            _ => None,
+        };
         first.extend(came);
-        Ok(ask_which(&table, first, &reading))
+        let mut found = ask_which(&table, first, &reading);
+        if !reading.fresh.is_empty() {
+            found.suggest = new;
+        }
+        Ok(found)
     }
 
     /// `came`에 들어온 폰이 온 뒤에 그 열쇠를 잊었는지. 그 폰은 잊은 모델로 들어온 것일 수 있어요.
@@ -2991,6 +3461,42 @@ impl Finder {
         text: &str,
         model_id: i64,
     ) -> rusqlite::Result<bool> {
+        let (table, reading) = self.read(conn, brand, text)?;
+        Ok(table.fights(reading, model_id))
+    }
+
+    /// 바코드로 그 모델을 알아도 글이 다른 말을 해서 또 묻게 되는지.
+    pub fn asks_still(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        text: &str,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let (table, reading) = self.read(conn, brand, text)?;
+        Ok(!table.agrees(&Said::of(text), reading, model_id))
+    }
+
+    /// 그 모델의 폰이 여러 폰클 이름으로 있는데 글은 어느 이름인지 말하지 않는지. 이름은 거래처마다 달라서 이런 글은 저절로 기억하지
+    /// 않아요: 다른 거래처의 같은 글까지 그 이름이 돼요.
+    pub fn other_names(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        text: &str,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let (table, reading) = self.read(conn, brand, text)?;
+        let names = table.names_of(&Said::of(text), reading, model_id);
+        Ok(!names.is_empty())
+    }
+
+    fn read(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        text: &str,
+    ) -> rusqlite::Result<(Rc<Table>, &Reading)> {
         let table = self.table(conn)?;
         let recent = self.recent(conn)?;
         let same = (brand.to_string(), text.to_string());
@@ -2998,7 +3504,7 @@ impl Finder {
             .said
             .entry(same)
             .or_insert_with(|| table.read(&Said::of(text), maker_of_brand(brand), &recent));
-        Ok(table.fights(reading, model_id))
+        Ok((table, reading))
     }
 
     /// 붙인 글이 그 모델과 다른 말(세대 · 용량 · 색)을 하는지. 표에 없는 색 · 용량을 말해도 달라요. 덜 적었을 뿐인 글은 아니에요.
@@ -3083,12 +3589,38 @@ fn settled(hit: ModelHit) -> Found {
     }
 }
 
-/// 못 정했어요: `first`를 앞에 두고 후보를 줘요. 글의 이름과 상관없이 최근에 들어온 모델은 `matched_kind`가 `apart`예요.
+/// 거래처가 늘 넣던 이름으로 정했어요. 후보는 같은 폰 · 같은 색의 다른 이름들이에요.
+fn by_supplier(table: &Table, model_id: i64, names: &[usize]) -> Found {
+    let Some((row, shade)) = table.shade(model_id) else {
+        return Found::default();
+    };
+    let others = names.iter().map(|i| &table.rows[*i]);
+    let others = others.filter(|other| other.model_name != row.model_name);
+    let same = |other: &Row| Some(other.hit(other.shade_like(shade)?, "model_id"));
+    let mut found = settled(row.hit(shade, "supplier"));
+    found.candidates = others.filter_map(same).take(CANDIDATES_MAX).collect();
+    found.by_supplier = true;
+    found
+}
+
+/// 못 정했어요: `first`를 앞에 두고 후보를 줘요. 앞에 둘 이름(`lead`)이 있으면, 글이나 앞의 폰이 말하는 색 먼저, 그 색 안에서 그 이름
+/// 먼저예요: 민트라고 적었는데 늘 들어오던 이름의 블랙이 앞에 있으면 잘못 누르기 쉬워요.
+/// 글의 이름과 상관없이 최근에 들어온 모델은 `matched_kind`가 `apart`예요.
 fn ask_which(table: &Table, first: Vec<i64>, reading: &Reading) -> Found {
+    let mut rest: Vec<i64> = reading.hints.iter().chain(&reading.candidates).copied().collect();
+    if reading.lead.is_some() {
+        let shade = |id: &i64| table.shade(*id).map(|(_, shade)| shade);
+        let told: Vec<&Shade> = reading.exact.iter().chain(&reading.hints).filter_map(shade).collect();
+        rest.sort_by_key(|id| {
+            let said = shade(id).is_some_and(|shade| told.iter().any(|one| one.same_colour(shade)));
+            (!said, table.row_of(*id) != reading.lead)
+        });
+    }
     let mut seen = HashSet::new();
-    // 두 번 있으면 앞의 것은 그 글로 온 폰이나 표의 이름이 말한 것이에요
+    // 그 글로 온 폰의 모델이거나, 후보에 두 번 있으면(표의 이름이 말한 것) 글과 상관있어요
     let told = |id: &i64| {
-        first.contains(id) || reading.candidates.iter().filter(|had| *had == id).count() > 1
+        let twice = reading.candidates.iter().filter(|had| *had == id).count() > 1;
+        twice || first.contains(id) || reading.hints.contains(id)
     };
     let kind = |id: &i64| match reading.apart.contains(id) && !told(id) {
         true => "apart",
@@ -3097,7 +3629,7 @@ fn ask_which(table: &Table, first: Vec<i64>, reading: &Reading) -> Found {
     Found {
         candidates: first
             .iter()
-            .chain(&reading.candidates)
+            .chain(&rest)
             .filter(|id| seen.insert(**id))
             .filter_map(|id| Some((table.shade(*id)?, kind(id))))
             .map(|((row, shade), kind)| row.hit(shade, kind))
@@ -3126,14 +3658,19 @@ fn remembered(conn: &Connection, text: &str) -> rusqlite::Result<Option<(ModelHi
     }
 }
 
-/// `since` 뒤에 들어온 폰 가운데 `which`가 맞는 것의 모델들(새 것부터 200대만 봐요).
-fn recent_of(conn: &Connection, which: &str, key: &str, since: i64) -> rusqlite::Result<Vec<i64>> {
+/// `since` 뒤에 들어온 폰 가운데 `which`가 맞는 것의 (모델, 거래처)들(새 것부터 200대만 봐요).
+fn recent_of(
+    conn: &Connection,
+    which: &str,
+    key: &str,
+    since: i64,
+) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
     let mut st = conn.prepare(&format!(
-        "SELECT u.model_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
+        "SELECT u.model_id, b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
          WHERE {which} AND u.model_id IS NOT NULL AND u.test = 0 AND u.deleted = 0
            AND u.state <> 'rejected' AND b.received_at >= ?2
          ORDER BY u.unit_id DESC LIMIT 200"
     ))?;
-    let rows = st.query_map(params![key, since], |r| r.get(0))?;
+    let rows = st.query_map(params![key, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
 }

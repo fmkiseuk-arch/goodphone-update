@@ -7,7 +7,7 @@ use super::cost::put_cost;
 use super::gate::{pass, AnyRead, SalesGet, SalesWrite};
 use super::input;
 use super::models::search_words;
-use super::naming::{find_or_create_model, remember_picked};
+use super::naming::{find_or_create_model, keeps, remember_picked};
 use super::session::PcSession;
 use super::view::confirm_blockers;
 use crate::db::settings::SettingsCache;
@@ -141,22 +141,33 @@ fn model_names(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 
 // ───────── 붙인 줄 물어보기 ─────────
 
-/// `POST /pc/api/intake/read`: 줄마다 판정(지금 앱의 미리 검사와 같은 글)과 찾은 모델.
+/// `POST /pc/api/intake/read`: 줄마다 판정(지금 앱의 미리 검사와 같은 글)과 찾은 모델. 줄에 거래처(`supplier_id`)가 있으면 그
+/// 거래처가 늘 넣던 이름으로 찾아요. `find`(찾는 글)가 있으면 첫 줄에 고를 모델들(`models`)도 줘요: 붙인 글은 주소에 적지 않아요.
 pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body) -> ApiResult {
     let (g, body) = pass(g, body).await?;
     let v = ApiJson::read_max(body, INTAKE_BODY_MAX).await?;
     let units = rows_of(&v, "rows")?
         .iter()
         .enumerate()
-        .map(|(i, row)| unit_of(&format!("rows[{i}]"), row))
-        .collect::<Result<Vec<UnitIn>, ApiError>>()?;
+        .map(|(i, row)| {
+            let supplier = format!("rows[{i}].supplier_id");
+            let supplier = body::supplier_id(row.get("supplier_id"), &supplier)?;
+            Ok((unit_of(&format!("rows[{i}]"), row)?, supplier))
+        })
+        .collect::<Result<Vec<(UnitIn, Option<i64>)>, ApiError>>()?;
+    let find = match v.get("find").filter(|v| !v.is_null()) {
+        Some(q) => Some(q.as_str().ok_or_else(|| bad("find"))?.to_string()),
+        None => None,
+    };
     let (test, now) = (g.s.test, st.clock.now_ms());
     let mut usual = Usual::new(st.settings.carriers());
-    let rows = st
+    let office = g.s.role != Role::Staff;
+    let v = st
         .db
         .read(move |c| {
             let mut finder = Finder::new(now);
-            let lines = units.iter().map(|u| told(c, &mut finder, u, test));
+            let lines = units.iter();
+            let lines = lines.map(|(u, supplier)| told(c, &mut finder, u, *supplier, test, office));
             let mut rows = lines.collect::<rusqlite::Result<Vec<Value>>>()?;
             for row in &mut rows {
                 tell_usual(c, &mut usual, &mut row["model"])?;
@@ -164,10 +175,21 @@ pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body
                     tell_usual(c, &mut usual, hit)?;
                 }
             }
-            Ok(rows)
+            let mut v = json!({ "rows": rows });
+            if let (Some(q), Some((u, supplier))) = (find, units.first()) {
+                let ask = ask_of(u, *supplier);
+                let found = finder.resolve(c, &ask)?;
+                let hits = search(c, &q, now)?;
+                let mut models = choices(c, &mut finder, &ask, &found, &hits, office)?;
+                for model in models.as_array_mut().into_iter().flatten() {
+                    tell_usual(c, &mut usual, model)?;
+                }
+                v["models"] = models;
+            }
+            Ok(v)
         })
         .await?;
-    Ok(Out(json!({ "rows": rows })))
+    Ok(Out(v))
 }
 
 /// 화면이 보낸 한 줄에서 등록이 아는 칸.
@@ -208,19 +230,53 @@ fn unit_of(place: &str, row: &Value) -> Result<UnitIn, ApiError> {
     Ok(u)
 }
 
-fn ask_of(u: &UnitIn) -> Ask<'_> {
+fn ask_of(u: &UnitIn, supplier: Option<i64>) -> Ask<'_> {
     Ask {
         brand: &u.brand,
         keys: u.keys(),
         name: u.name_text.as_deref(),
+        supplier,
+        carrier: u.carrier.as_deref(),
     }
 }
 
+/// 그 줄에 고를 모델들. 가르칠 수 있는 사람(`office`)에게는 고르면 다음에 저절로 붙는지(`keeps`)도 말해요. 거래처마다 이름이 다른 폰의
+/// 글과, 번호와 갈래가 다른 글은 기억하지 않아요.
+fn choices(
+    conn: &Connection,
+    finder: &mut Finder,
+    ask: &Ask,
+    found: &Found,
+    hits: &[ModelHit],
+    office: bool,
+) -> rusqlite::Result<Value> {
+    let never = found.by_supplier || found.kind_warn || found.code_warn.is_some();
+    let one = |m: &ModelHit| {
+        let mut v = model_json(m);
+        if office {
+            v["keeps"] = match never {
+                true => Value::Null,
+                false => json!(keeps(conn, finder, ask, m)?),
+            };
+        }
+        Ok(v)
+    };
+    let all = hits.iter().map(one);
+    Ok(Value::Array(all.collect::<rusqlite::Result<_>>()?))
+}
+
 /// 답의 한 줄(설계 3-4). 번호가 규칙에 안 맞으면 모델 칸은 모두 비워요.
-fn told(conn: &Connection, finder: &mut Finder, u: &UnitIn, test: bool) -> rusqlite::Result<Value> {
+fn told(
+    conn: &Connection,
+    finder: &mut Finder,
+    u: &UnitIn,
+    supplier: Option<i64>,
+    test: bool,
+    office: bool,
+) -> rusqlite::Result<Value> {
     let mut found = Found::default();
     let mut judged = judge::judge_with(conn, u, test, true, || {
-        found = finder.resolve(conn, &ask_of(u))?;
+        found = finder.resolve(conn, &ask_of(u, supplier))?;
         Ok(found.model.clone())
     })?;
     // 모델을 비워 두는 까닭이에요. 어차피 못 넣는 번호는 못 넣는 까닭만 말해요
@@ -246,13 +302,17 @@ fn told(conn: &Connection, finder: &mut Finder, u: &UnitIn, test: bool) -> rusql
         _ if found.kind_warn || found.code_warn.is_some() => None,
         _ => names::group_of(&u.keys(), name),
     };
+    let asks = office && found.model.is_none();
+    let hits = &found.candidates;
+    let candidates = choices(conn, finder, &ask_of(u, supplier), &found, hits, asks)?;
     let mut line = json!({
         "message": null,
         "where": null,
         "group": group,
         "model": found.model.as_ref().map(model_json),
         "how": found.how,
-        "candidates": found.candidates.iter().map(model_json).collect::<Vec<_>>(),
+        "by_supplier": found.by_supplier,
+        "candidates": candidates,
         "suggest": found.suggest.map(|s| json!({"model_name": s.model_name, "colour": s.colour})),
         "kind_warn": found.kind_warn,
         // 새 모델 만들기 창을 채워 줄 글
@@ -380,6 +440,8 @@ fn search(conn: &Connection, q: &str, now_ms: i64) -> rusqlite::Result<Vec<Model
         brand: "",
         keys,
         name: Some(q),
+        supplier: None,
+        carrier: None,
     };
     let found = Finder::new(now_ms).resolve(conn, &ask)?;
     Ok(found.model.into_iter().chain(found.candidates).collect())
@@ -792,7 +854,7 @@ fn put_in(
         let found = if chosen && !line.picked {
             Found::default()
         } else {
-            finder.resolve(tx, &ask_of(u))?
+            finder.resolve(tx, &ask_of(u, b.supplier_id))?
         };
         // 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을 골랐다고 그 바코드가 고른 모델의 것은 아니에요
         let blanked = found

@@ -442,13 +442,13 @@ fn intake_read_finds_models_and_groups() {
         row("GPTEST0004", "실버"),
         json!({"brand": "apple", "number": "GPTEST0005"}),
     ];
-    for (_, h) in everyone(&ts) {
+    for (role, h) in everyone(&ts) {
         let v = read(&h, rows.clone());
         assert_eq!(
             v[0],
             json!({"brand": "apple", "number": "QW3RT5YU8P", "verdict": "new", "message": null,
                 "where": null, "group": "text:아이폰17프로256실버", "model": model_json(silver, "실버"),
-                "how": "name", "candidates": [], "suggest": null, "kind_warn": false,
+                "how": "name", "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false,
                 "split": {"model": "아이폰 17 프로", "colour": "실버", "capacity": "256GB"}})
         );
         let group = |i: usize| v[i]["group"].clone();
@@ -474,10 +474,12 @@ fn intake_read_finds_models_and_groups() {
         let mut want = vec![silver, blue];
         want.sort_unstable();
         assert_eq!(ids, want);
-        assert!(v[5]["candidates"]
-            .as_array()
-            .unwrap()
-            .contains(&model_json(silver, "실버")));
+        // 고르면 그 글을 기억하는지는 가르칠 수 있는 사람에게만 와요
+        let mut one = model_json(silver, "실버");
+        if role != "staff" {
+            one["keeps"] = Value::Null;
+        }
+        assert!(v[5]["candidates"].as_array().unwrap().contains(&one));
         // 표에 없는 색은 새 모델을 권해요
         assert_eq!(
             v[6]["suggest"],
@@ -486,6 +488,28 @@ fn intake_read_finds_models_and_groups() {
         assert_eq!((&v[7]["model"], group(7)), (&Value::Null, Value::Null));
         assert_eq!(v[7]["split"]["colour"], "실버");
         assert_eq!((&v[8]["model"], group(8)), (&Value::Null, Value::Null));
+    }
+}
+
+/// 화면이 보내는 줄과 서버의 답을 `pc/test/intake-read.json` 하나에 두고 화면 시험(`intake-list.test.mjs`)도 같이 읽어요: 화면은 그 줄을
+/// 그대로 보내는지, 그 답의 까닭을 글로 보여 주는지 봐요. 한쪽만 바뀌면 떨어져요.
+#[test]
+fn the_screen_tests_read_the_real_answers() {
+    let ts = TestServer::start();
+    let [aip_here, ..] = three_suppliers(&ts);
+    s26(&ts);
+    seed::model_key(&ts, "gtin", GTIN, pro(&ts).0);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/pc/test/intake-read.json");
+    let file: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    // 거래처 번호는 화면 시험의 것이라 여기의 것으로 바꿔요
+    let mut rows: Vec<Value> = file.iter().map(|case| case["row"].clone()).collect();
+    for row in rows.iter_mut().filter(|row| !row["supplier_id"].is_null()) {
+        row["supplier_id"] = json!(aip_here);
+    }
+    let v = read(&ts.pc_office("박시험"), rows);
+    assert_eq!(v.len(), file.len());
+    for (case, got) in file.iter().zip(&v) {
+        assert_eq!(got, &case["answer"], "{}: 진짜 답은 {got}", case["why"]);
     }
 }
 
@@ -544,7 +568,8 @@ fn intake_read_judges_like_the_app() {
             v[4],
             json!({"brand": "apple", "number": "짧아요", "verdict": "invalid",
                 "message": "번호 규칙에 안 맞아요", "where": null, "group": null, "model": null,
-                "how": null, "candidates": [], "suggest": null, "kind_warn": false, "split": null})
+                "how": null, "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false,
+                "split": null})
         );
         assert_eq!(v[5]["kind_warn"], true, "번호는 갤럭시인데 모델은 아이폰");
         assert_eq!(v[5]["model"], Value::Null);
@@ -752,6 +777,9 @@ fn another_model_than_the_number_barcode_says_is_asked() {
     seed::set_unit(&ts, "1000005", &format!("gtin = '{GTIN2}', gtin_doubt = 0"));
     let v = ask(&office, &photo("1000006", GTIN2));
     assert_eq!(v["message"], why);
+    // 그래서 '다음부터도'도 묻지 않아요
+    assert_eq!(v["candidates"][0]["model_id"], flip);
+    assert_eq!(v["candidates"][0]["keeps"], Value::Null);
     ok(&put(
         &office,
         &desk(&ts, vec![chosen(photo("1000006", GTIN2), a17)]),
@@ -795,6 +823,10 @@ fn intake_read_checks_its_body() {
         ("name", json!("가".repeat(121))),
         ("name", json!("아이폰\t17")),
         ("name", json!(17)),
+        ("supplier_id", json!("1")),
+        ("supplier_id", json!(0)),
+        ("supplier_id", json!(1.5)),
+        ("carrier", json!(7)),
     ] {
         assert_eq!(
             one(cell, value.clone()),
@@ -874,6 +906,23 @@ fn intake_reads_500_rows_quickly() {
         .all(|(n, r)| r["model"]["model_name"] == format!("SM-X{:04}N_256G", n * 3)));
     println!("500줄: {took:?}");
     // 다듬지 않은 빌드라 느려요(올릴 때의 빌드는 이보다 열 배쯤 빨라요). 한없이 느려지는 것만 막아요
+    assert!(took < Duration::from_secs(20), "{took:?}");
+
+    // 모두 물어야 하는 줄이면, 가르칠 수 있는 사람에게는 후보마다 고르면 기억하는지도 봐요
+    let rows: Vec<Value> = (0..100)
+        .map(|n| {
+            json!({"brand": "samsung", "number": format!("{:07}", 1_000_000 + n),
+                "name": format!("SM-X{:04}N 256 새벽빛", n * 3)})
+        })
+        .collect();
+    let h = ts.pc_office("박시험");
+    let from = Instant::now();
+    let v = read(&h, rows);
+    let took = from.elapsed();
+    println!("모두 물어볼 100줄: {took:?}");
+    let told = |m: &Value| m["keeps"] == json!(false);
+    let asked = |r: &Value| r["candidates"].as_array().unwrap().iter().filter(|m| told(m)).count();
+    assert!(v.iter().all(|r| asked(r) == 3), "{}", v[0]);
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
@@ -2748,7 +2797,7 @@ fn confirm_remembers_what_staff_picked() {
     ts.work_today("김시험", "창동");
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
-    let unit = coded(galaxy("1234567", "S26 256 블랙"), GTIN);
+    let unit = coded(galaxy("1234567", "S26 256 자급 블랙"), GTIN);
     let v = ask(&staff, &unit);
     assert_eq!(v["model"], Value::Null, "처음에는 물어요");
     assert_eq!(v["candidates"][0]["model_id"], black);
@@ -2765,7 +2814,7 @@ fn confirm_remembers_what_staff_picked() {
         memory(&ts),
         [
             kept(&format!("gtin:{GTIN}"), black),
-            kept("text:S26256블랙", black)
+            kept("text:S26256자급블랙", black)
         ]
     );
     let by = ts.read(|c| {
@@ -2778,10 +2827,10 @@ fn confirm_remembers_what_staff_picked() {
             .unwrap()
     });
     let who = ["박시험", "office", "사무실(왕) 박시험"];
-    assert_eq!(by[0], [&["S26 256 블랙"][..], &who[..]].concat());
+    assert_eq!(by[0], [&["S26 256 자급 블랙"][..], &who[..]].concat());
     assert_eq!(by[1], [&[GTIN][..], &who[..]].concat());
     // 다음에는 글만 와도, 바코드만 와도 저절로 맞아요
-    let text_only = galaxy("1234568", "s26 / 256 (블랙)");
+    let text_only = galaxy("1234568", "s26 / 256 자급 (블랙)");
     assert_eq!(found(&staff, &text_only), (Some(black), "text".into()));
     let gtin_only = coded(galaxy("1234569", ""), GTIN);
     assert_eq!(found(&staff, &gtin_only), (Some(black), "gtin".into()));
@@ -2790,7 +2839,7 @@ fn confirm_remembers_what_staff_picked() {
     assert_eq!(model_of(&ts, "1234569"), Some(black));
     // 앱에서 붙인 폰도 같이 맞아요
     let app = kim(&ts);
-    let mut u = pasted("7654321", "S26 256 블랙");
+    let mut u = pasted("7654321", "S26 256 자급 블랙");
     u["brand"] = json!("samsung");
     let v = app_check(&app, vec![u]).json();
     assert_eq!(v["units"][0]["model"]["model_name"], S26);
@@ -2987,8 +3036,8 @@ fn office_picks_are_remembered_at_once() {
     let b = desk(
         &ts,
         vec![
-            chosen(coded(galaxy("4000001", "S26 256 화이트"), GTIN), white),
-            chosen(coded(galaxy("4000002", "S26 256 화이트"), GTIN2), black),
+            chosen(coded(galaxy("4000001", "S26 256 자급 화이트"), GTIN), white),
+            chosen(coded(galaxy("4000002", "S26 256 자급 화이트"), GTIN2), black),
         ],
     );
     ok(&put(&h, &b));
@@ -3104,8 +3153,6 @@ fn always_on_a_barcode_line_leaves_a_text_that_names_another_model() {
 fn naming_remembers_the_text_too() {
     let ts = TestServer::start();
     let (black, white) = s26(&ts);
-    // 이름이 똑같은 다른 줄(통신사 코드가 붙은 것)
-    let twin = seed::model(&ts, "SM-S942NK_256G", "블랙", Some("256G"), None);
     let (silver, blue) = pro(&ts);
     seed::model_key(&ts, "gtin", GTIN2, white);
     ts.work_today("김시험", "창동");
@@ -3115,21 +3162,21 @@ fn naming_remembers_the_text_too() {
     let b = parcel(
         &ts,
         vec![
-            galaxy("1000001", "S26 256 블랙"),
-            galaxy("1000002", "s26-256 블랙"),
+            galaxy("1000001", "S26 256 자급 블랙"),
+            galaxy("1000002", "s26-256 자급 블랙"),
             galaxy("1000003", "S26 256"),
             galaxy("1000004", "S26 256"),
             // 글은 블랙인데 바코드는 화이트: 같은 글이라고 저절로 바꾸지 않아요
-            coded(galaxy("1000005", "S26 256 블랙"), GTIN2),
+            coded(galaxy("1000005", "S26 256 자급 블랙"), GTIN2),
             // 갤럭시 글인데 번호는 아이폰이에요
-            line("GPTEST0009", "S26 256 블랙"),
+            line("GPTEST0009", "S26 256 자급 블랙"),
             line("GPTEST0001", "아이폰 17 프로 256 실버"),
             line("GPTEST0002", "아이폰 17 프로 256 실버"),
         ],
     );
     ok(&put(&staff, &b));
     let ids = |numbers: &[&str]| json!(numbers.iter().map(|n| unit_id(&ts, n)).collect::<Vec<_>>());
-    let text = json!({"kind": "text", "key": "S26256블랙"});
+    let text = json!({"kind": "text", "key": "S26256자급블랙"});
     let r = name_unit(&ts, &office, "1000001", black, false);
     assert_eq!(
         ok(&r),
@@ -3139,7 +3186,7 @@ fn naming_remembers_the_text_too() {
     assert_eq!(model_of(&ts, "1000005"), None);
     assert_eq!(model_of(&ts, "GPTEST0009"), None);
     let mut want = known;
-    want.push(kept("text:S26256블랙", black));
+    want.push(kept("text:S26256자급블랙", black));
     assert_eq!(memory(&ts), want);
     // 색을 말하지 않는 글은 그 폰만이에요
     let r = name_unit(&ts, &office, "1000003", white, false);
@@ -3154,14 +3201,14 @@ fn naming_remembers_the_text_too() {
     assert_eq!(model_of(&ts, "GPTEST0002"), Some(silver));
     assert_eq!(memory(&ts), want);
     // 다음에 온 같은 글은 저절로 맞아요. 한 대만 화이트로 고쳐도 `블랙`이라는 글은 블랙 그대로예요
-    let next = galaxy("2000001", "S26 256 블랙");
+    let next = galaxy("2000001", "S26 256 자급 블랙");
     assert_eq!(found(&staff, &next), (Some(black), "text".into()));
     let b = parcel(
         &ts,
         vec![
             next,
-            galaxy("2000002", "S26 256 블랙"),
-            galaxy("2000003", "S26 256 블랙"),
+            galaxy("2000002", "S26 256 자급 블랙"),
+            galaxy("2000003", "S26 256 자급 블랙"),
             galaxy("2000004", "S26 256 새벽빛"),
             galaxy("2000005", "S26 256 새벽빛"),
         ],
@@ -3178,26 +3225,35 @@ fn naming_remembers_the_text_too() {
     );
     assert_eq!(memory(&ts), want);
 
-    // 이미 기억한 글은 물어야 바뀌어요
-    let r = name_unit(&ts, &office, "2000003", twin, false);
+    // 이미 기억한 글은 물어야 바뀌어요: 개통실이 [다음부터도] 화이트라고 잘못 가르친 글이에요
+    let key = "text:S26256자급블랙";
+    let odd = chosen(galaxy("3000001", "S26 256 자급 블랙"), white);
+    ok(&put(&office, &with(desk(&ts, vec![odd]), "rebind", json!([key]))));
+    want.pop();
+    want.push(kept(key, white));
+    assert_eq!(memory(&ts), want);
+    let wrong = ["3000002", "3000003"].map(|n| galaxy(n, "S26 256 자급 블랙"));
+    ok(&put(&staff, &parcel(&ts, wrong.to_vec())));
+    let r = name_unit(&ts, &office, "3000003", black, false);
     assert_eq!((r.status, r.code().as_str()), (409, "key_bound"));
     let e = r.json()["error"].clone();
     assert_eq!(
         e["message"],
-        format!("이 글은 지금 {S26} 블랙이에요. 바꿀까요?")
+        format!("이 글은 지금 {S26} 화이트예요. 바꿀까요?")
     );
-    let text = json!({"kind": "text", "key": "S26256블랙", "model_id": black});
+    let text = json!({"kind": "text", "key": "S26256자급블랙", "model_id": white});
     assert_eq!(e["keys"], json!([text]));
     assert_eq!(memory(&ts), want);
-    assert_eq!(model_of(&ts, "2000003"), Some(black));
-    let r = name_unit(&ts, &office, "2000003", twin, true);
+    assert_eq!(model_of(&ts, "3000003"), Some(white));
+    let r = name_unit(&ts, &office, "3000003", black, true);
     assert_eq!(
         ok(&r)["applied_unit_ids"],
-        ids(&["2000002", "2000003"]),
+        ids(&["3000002", "3000003"]),
         "같은 글로 같은 모델이 됐던 폰도 같이 바뀌어요"
     );
+    assert_eq!(model_of(&ts, "3000002"), Some(black));
     want.pop();
-    want.push(kept("text:S26256블랙", twin));
+    want.push(kept(key, black));
     assert_eq!(memory(&ts), want);
 }
 
@@ -3290,16 +3346,16 @@ fn phones_to_name_are_counted_by_their_text() {
         &ts,
         vec![
             galaxy("1000001", "갤럭시 가상폰 블랙"),
-            galaxy("1000002", "S26 256 블랙"),
+            galaxy("1000002", "S26 256 자급 블랙"),
             line("GPTEST0001", "UIP17PR-256 실버"),
             // 띄어쓰기 · 대소문자만 다른 글은 같은 글이에요
-            galaxy("1000003", "s26-256블랙"),
+            galaxy("1000003", "s26-256 자급 블랙"),
             galaxy("1000004", "갤럭시 가상폰  블랙"),
             // 글이 달라도 상품 바코드가 같으면 한 번에 붙어요
             coded(galaxy("1000005", "가상폰 A"), GTIN2),
             coded(galaxy("1000006", ""), GTIN2),
             // 갤럭시 글인데 번호는 아이폰이에요: 앞의 두 대를 따라가지 않아요
-            line("GPTEST0002", "S26 256 블랙"),
+            line("GPTEST0002", "S26 256 자급 블랙"),
             // 아무 말도 없는 두 대는 서로 같은 폰인지 몰라요
             galaxy("1000007", ""),
             galaxy("1000008", ""),
@@ -3354,7 +3410,7 @@ fn the_naming_window_gets_what_the_intake_screen_gets() {
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
     let phones = [
-        galaxy("1000001", "S26 256 블랙"),
+        galaxy("1000001", "S26 256 자급 블랙"),
         line("GPTEST0001", "아이폰 17 프로 256"),
         line("GPTEST0002", "UIP18PR-256 실버"),
         line("GPTEST0003", "S26 256 블랙"),
@@ -3598,11 +3654,11 @@ fn phones_with_the_same_text_are_named_one_by_one() {
     named(1, twin, true, [black, twin, twin, twin]);
     named(2, black, true, [black, twin, black, black]);
     named(0, twin, true, [twin, twin, black, twin]);
-    // 같은 글로 새로 온 폰은 마지막에 말한 것이에요
-    assert_eq!(
-        found(&staff, &galaxy("1000009", "S26 256 블랙")),
-        (Some(twin), "text".into())
-    );
+    // 이름이 여럿인 폰의 글은 기억하지 않아요(거래처마다 달라요). 이 거래처의 것도 섞여 있으니 물어요: 마지막에 온 폰의 것이 맨 앞이에요
+    let v = ask(&staff, &galaxy("1000009", "S26 256 블랙"));
+    let first = &v["candidates"][0]["model_id"];
+    assert_eq!((&v["model"], first), (&Value::Null, &json!(twin)));
+    assert_eq!(memory(&ts), []);
 }
 
 /// 다 적지 않은 글은 기억하지 않아요. 대신 같은 묶음에 그 글의 폰이 더 있다고 알려 주고, 사람이 '예'라고 하면(`same`) 한 번에 붙여요.
@@ -3750,12 +3806,14 @@ fn renaming_tells_of_the_phones_that_had_the_same_name() {
     assert_eq!(models(&mix), [Some(black), Some(black), None]);
     assert_eq!(named(mix[0], white).1, json!(black));
 
-    // 글이 다 말해서 저절로 따라 붙은 폰에서 고쳐도, 사람이 고른 폰(맨 뒤의 폰이어도)까지 말해요
+    // 표에 나중에 생긴 모델: 글이 다 말해서 저절로 따라 붙은 폰에서 고쳐도, 사람이 고른 폰(맨 뒤의 폰이어도)까지 말해요
     let auto = ["4000001", "4000002", "4000003"];
-    ok(&put(&staff, &parcel(&ts, auto.map(|n| galaxy(n, "S26 256 블랙")).to_vec())));
-    ok(&name_unit(&ts, &office, auto[2], black, false));
-    assert_eq!(models(&auto), [Some(black); 3]);
-    assert_eq!(named(auto[0], white), (ids(&auto[1..]), json!(black)));
+    ok(&put(&staff, &parcel(&ts, auto.map(|n| galaxy(n, "S26 256 핑크")).to_vec())));
+    assert_eq!(models(&auto), [None; 3]);
+    let pink = seed::model(&ts, "SM-S942N_256G", "핑크", Some("256G"), None);
+    ok(&name_unit(&ts, &office, auto[2], pink, false));
+    assert_eq!(models(&auto), [Some(pink); 3]);
+    assert_eq!(named(auto[0], white), (ids(&auto[1..]), json!(pink)));
 }
 
 /// 창을 연 사이 옆 사람이 이름을 붙였거나 확인했으면, 화면이 알던 것(`was`)과 달라서 바꾸기 전에 물어요.
@@ -3816,23 +3874,13 @@ fn a_pick_that_fights_the_text_is_for_that_phone_only() {
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
     let text = |n: u32| galaxy(&format!("30000{n:02}"), "S26 256 블랙");
-    let asked = |odd: i64| {
-        let v = ask(&office, &text(99));
-        assert_eq!(v["model"], Value::Null, "{v}");
-        let ids: Vec<&Value> = v["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|c| &c["model_id"])
-            .collect();
-        assert_eq!(ids[..2], [&json!(black), &json!(odd)]);
-    };
+    let named = || assert_eq!(found(&office, &text(99)), (Some(black), "name".into()));
     // 개통실이 골라도
     for (n, odd) in [(1, white), (2, fe)] {
         ok(&put(&office, &desk(&ts, vec![chosen(text(n), odd)])));
         assert_eq!(model_of(&ts, &format!("300000{n}")), Some(odd));
         assert_eq!(memory(&ts), []);
-        asked(odd);
+        named();
         seed::set_unit(&ts, &format!("300000{n}"), "state = 'rejected'");
     }
     // 직원이 고르고 개통실이 [확인]해도 기억하지 않아요
@@ -3840,8 +3888,8 @@ fn a_pick_that_fights_the_text_is_for_that_phone_only() {
     ok(&put(&staff, &b));
     assert_eq!(confirm(&office, &b).status, 200);
     assert_eq!(memory(&ts), []);
-    asked(fe);
-    // 글이 말하는 모델을 고르면 그때부터 저절로예요
+    named();
+    // 글이 말하는 모델을 고르면 그 글을 기억해요
     ok(&put(&office, &desk(&ts, vec![chosen(text(4), black)])));
     assert_eq!(memory(&ts), [kept("text:S26256블랙", black)]);
     assert_eq!(found(&staff, &text(5)), (Some(black), "text".into()));
@@ -3940,10 +3988,7 @@ fn a_colour_added_later_is_found_by_its_own_text() {
         found(&staff, &silver_text(4)),
         (Some(silver), "name".into())
     );
-    // 펫네임이 없는 갤럭시는 처음 한 번 물어요. 앞의 후보는 글이 말하는 블랙이에요
-    let v = ask(&staff, &black_text(4));
-    assert_eq!(v["model"], Value::Null, "{v}");
-    assert_eq!(v["candidates"][0]["model_id"], black, "{v}");
+    assert_eq!(found(&staff, &black_text(4)), (Some(black), "name".into()));
 }
 
 /// [다음부터도]라고 해도 색 · 용량을 다 말하지 않거나 사람 이름 · 동네가 붙은 글은 기억하지 않아요: 기억한 글은 열쇠 목록에 보이고
@@ -4001,6 +4046,158 @@ fn a_person_may_insist_after_the_exact_model_came() {
     assert_eq!((&v["model"], ids), (&Value::Null, json!([silver, deep])));
     always(2);
     assert_eq!(found(&office, &unit(3)), (Some(deep), "text".into()));
+}
+
+/// 고르면 그 글 · 바코드를 기억하는지(`keeps`)를 미리 말해요: `true`면 고르기만 해도, `false`면 [다음부터도]라고 해야 다음에 저절로
+/// 붙고, `null`이면 그래도 또 물어요. 모델마다 정말 골라 넣고 다시 물어서 확인해요.
+#[test]
+fn what_a_pick_will_teach_is_told_beforehand() {
+    let ts = TestServer::start();
+    let (silver, _) = pro(&ts);
+    let (black, white) = s26(&ts);
+    for name in ["SM-A175N_128G", "SM-A176N_128G"] {
+        seed::model(&ts, name, "블랙", Some("128G"), None);
+    }
+    let h = ts.pc_office("박시험");
+    let run = |sql: &str| ts.write(|tx| tx.execute_batch(sql)).unwrap();
+    // 90일 안의 같은 글이 아니라 기억한 것만 답하게 해요
+    let reject = "UPDATE units SET state = 'rejected'";
+    // 바코드 하나(화이트)와 글 하나(블랙)만 기억하고 있어요. 그 글과 똑같은 모델(화이트)은 그 뒤에 바뀌었어요
+    let clean = || {
+        run(&format!(
+            "{reject};
+             UPDATE model_texts SET deleted = 1, at = 1; UPDATE model_keys SET deleted = 1, at = 1;
+             INSERT INTO model_keys(kind, key, model_id, at) VALUES ('gtin', '{GTIN2}', {white}, 1)
+                 ON CONFLICT(kind, key) DO UPDATE SET model_id = excluded.model_id, deleted = 0;
+             INSERT INTO model_texts(key, text, model_id, at)
+                 VALUES ('S26256화이트', 'S26 256 화이트', {black}, 1)
+                 ON CONFLICT(key) DO UPDATE SET model_id = excluded.model_id, deleted = 0;
+             UPDATE models SET colour = colour WHERE model_id = {white}"
+        ))
+    };
+    let mut n = 0;
+    let mut next = |brand: &str, name: &str, cells: &Value| {
+        n += 1;
+        let mut unit = match brand {
+            "apple" => line(&format!("GPTEST{n:04}"), name),
+            _ => galaxy(&(1_000_000 + n).to_string(), name),
+        };
+        for (cell, value) in cells.as_object().unwrap() {
+            unit[cell] = value.clone();
+        }
+        unit
+    };
+    let doubted = json!({"gtin": GTIN, "gtin_doubt": true});
+    let code = json!({"code": "SMA17512", "code_one_colour": true});
+    let (yes, told, never) = (json!(true), json!(false), Value::Null);
+    let mut seen = Vec::new();
+    for (brand, name, cells) in [
+        ("samsung", "S26 256 새벽빛", json!({})),
+        ("samsung", "S26 256 새벽빛", doubted),
+        ("samsung", "S26 256 새벽빛", json!({"gtin": GTIN})),
+        ("samsung", "S26 256 화이트", json!({})),
+        ("samsung", "S26 블랙", json!({})),
+        ("samsung", "S26 256 블랙", json!({"gtin": GTIN2})),
+        ("samsung", "A17 128 블랙", json!({})),
+        ("samsung", "A17 128 블랙", code),
+        ("samsung", "아이폰 17 프로 256 실버", json!({})),
+        ("samsung", "", json!({"gtin": GTIN})),
+        ("samsung", "", json!({"gtin": GTIN, "gtin_doubt": true})),
+        ("apple", "아이폰 17 프로 256", json!({"gtin": GTIN})),
+        ("apple", "아이폰 17 프로 256", json!({})),
+        ("apple", "17프로 256 새벽빛 김가상", json!({})),
+        ("apple", "17프로 256 새벽빛", json!({})),
+    ] {
+        clean();
+        let unit = next(brand, name, &cells);
+        let v = ok(&h.post("/pc/api/intake/read", &json!({"rows": [unit], "find": ""})));
+        let at = &v["rows"][0];
+        assert_eq!(at["model"], Value::Null, "{name} {cells} {at}");
+        let models = v["models"].as_array().unwrap();
+        assert_eq!(models.len(), 6, "{v}");
+        for m in at["candidates"].as_array().unwrap() {
+            assert!(models.contains(m), "후보와 찾은 것의 말이 달라요: {name} {cells} {v}");
+        }
+        for m in models {
+            let id = m["model_id"].as_i64().unwrap();
+            let mut settles = |rebind: Vec<&str>| {
+                clean();
+                let b = desk(&ts, vec![chosen(next(brand, name, &cells), id)]);
+                ok(&put(&h, &with(b, "rebind", json!(rebind))));
+                run(reject);
+                found(&h, &next(brand, name, &cells)).0 == Some(id)
+            };
+            let is = match settles(vec![]) {
+                true => &yes,
+                false if settles(at["group"].as_str().into_iter().collect()) => &told,
+                false => &never,
+            };
+            assert_eq!(m.get("keeps"), Some(is), "{name} {cells} {m}");
+            seen.push((name, cells.to_string(), id, is.to_string()));
+        }
+    }
+    // 세 가지가 다 나오는 표인지
+    for (name, cells, id, is) in [
+        ("S26 256 새벽빛", json!({}), black, "false"),
+        ("S26 256 블랙", json!({"gtin": GTIN2}), black, "false"),
+        ("S26 256 블랙", json!({"gtin": GTIN2}), white, "null"),
+        ("S26 블랙", json!({}), black, "null"),
+        ("아이폰 17 프로 256", json!({"gtin": GTIN}), silver, "true"),
+        ("17프로 256 새벽빛", json!({}), silver, "false"),
+        ("17프로 256 새벽빛 김가상", json!({}), silver, "null"),
+    ] {
+        let one = (name, cells.to_string(), id, is.to_string());
+        assert!(seen.contains(&one), "{one:?} {seen:?}");
+    }
+}
+
+/// `keeps`는 가르칠 수 있는 개통실 · 관리자에게만, 묻는 줄에만 줘요. 거래처마다 이름이 다른 폰의 글은 기억하지 않아서 `null`이에요.
+#[test]
+fn what_a_pick_teaches_is_told_to_the_office_only() {
+    let ts = TestServer::start();
+    let [old, _, new] = three_suppliers(&ts);
+    s26(&ts);
+    let keeps = |list: &Value| -> Vec<Option<Value>> {
+        let list = list.as_array().unwrap().iter();
+        list.map(|m| m.get("keeps").cloned()).collect()
+    };
+    let odd = galaxy("1234567", "S26 256 새벽빛");
+    let open = from(row("GPTEST0001", CALLED), new);
+    let find = |h: &Http, unit: &Value, q: &str| {
+        h.post("/pc/api/intake/read", &json!({"rows": [unit], "find": q}))
+    };
+    for (role, h) in everyone(&ts) {
+        // 어느 폰인지 덜 말한 글(`17P`)이어도 고른 폰의 이름이 거래처마다 다르면 같아요
+        let short = from(row("GPTEST0003", "17P 256 실버"), old);
+        let lines = vec![odd.clone(), open.clone(), from(row("GPTEST0002", CALLED), old), short];
+        let v = read(&h, lines);
+        assert_eq!((&v[3]["model"], &v[3]["by_supplier"]), (&Value::Null, &json!(false)));
+        let rows = [0, 1, 2, 3].map(|i| keeps(&v[i]["candidates"]));
+        let [found, twins] = [&odd, &open].map(|u| keeps(&ok(&find(&h, u, "프로 256"))["models"]));
+        if role == "staff" {
+            assert_eq!(rows, [vec![None; 2], vec![None; 2], vec![None], vec![None; 2]]);
+            assert_eq!([found, twins], [vec![None; 4], vec![None; 4]]);
+        } else {
+            let never = Some(Value::Null);
+            let two = vec![never.clone(); 2];
+            let want = [vec![Some(json!(false)); 2], two.clone(), vec![None], two];
+            assert_eq!(rows, want, "{role}");
+            // 갤럭시라고 적은 글을 아이폰으로는 기억하지 않아요
+            assert_eq!([found, twins], [vec![never.clone(); 4], vec![never; 4]], "{role}");
+        }
+        // 찾는 규칙은 `models`와 같아요
+        let listed = ok(&h.get(&format!("/pc/api/intake/models?q={}", url("S26 256"))));
+        let mut same = ok(&find(&h, &odd, "S26 256"))["models"].take();
+        for m in same.as_array_mut().unwrap() {
+            m.as_object_mut().unwrap().remove("keeps");
+        }
+        assert_eq!(same, listed["models"]);
+        assert_eq!(same.as_array().unwrap().len(), 2);
+        let v = ok(&h.post("/pc/api/intake/read", &json!({"rows": [odd], "find": null})));
+        assert!(v.get("models").is_none(), "{v}");
+        let v = json!({"rows": [odd], "find": 7});
+        assert_eq!(refused(&h.post("/pc/api/intake/read", &v)), bad("find"));
+    }
 }
 
 /// 시트의 줄이 밀려 갤럭시 번호 옆에 아이폰 글이 왔어요. 그 폰을 갤럭시로 골랐다고 아이폰 글까지 갤럭시로 기억하지 않아요.
@@ -4278,6 +4475,41 @@ fn a_phone_from_before_does_not_bring_back_what_was_forgotten() {
     assert!(memory(&ts).contains(&kept(&format!("gtin:{GTIN}"), silver)));
 }
 
+/// 잊은 바코드 · 글로 이미 정한 이번 폰은 그 모델 그대로 들어가요. 화면(`forgot`)은 그 바코드를 의심이라고 보내요: 그래야 들어간 뒤에도
+/// [확인]한 뒤에도 그 바코드가 그 모델이라고 하지 않아서, 다음 폰에서 다시 물어요.
+#[test]
+fn a_phone_left_as_it_was_does_not_bring_back_what_was_forgotten() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let (office, admin) = (ts.pc_office("박시험"), ts.pc_admin());
+    let odd = "S26 256 새벽빛";
+    let by_gtin = |n: u32| coded(galaxy(&format!("10000{n:02}"), ""), GTIN);
+    let by_text = |n: u32| galaxy(&format!("20000{n:02}"), odd);
+    let b = desk(&ts, vec![chosen(by_gtin(1), black), chosen(by_text(1), black)]);
+    ok(&put(&office, &with(b, "rebind", json!(["text:S26256새벽빛"]))));
+    assert_eq!(found(&office, &by_gtin(2)), (Some(black), "gtin".into()));
+    assert_eq!(found(&office, &by_text(2)), (Some(black), "text".into()));
+    ts.advance(Duration::from_secs(60));
+    for (kind, key) in [("gtin", GTIN), ("text", odd)] {
+        ok(&forget(&office, kind, key));
+    }
+    ts.advance(Duration::from_secs(60));
+    let left = |unit: Value| with(unit, "model_id", json!(black));
+    let unsure = with(left(by_gtin(2)), "gtin_doubt", json!(true));
+    let b = desk(&ts, vec![unsure, left(by_text(2))]);
+    ok(&put(&office, &b));
+    let asks = |n: u32| {
+        assert_eq!(found(&office, &by_gtin(n)).0, None);
+        assert_eq!(found(&office, &by_text(n)).0, None);
+    };
+    asks(3);
+    assert_eq!(confirm(&admin, &b).status, 200);
+    assert_eq!(model_of(&ts, "1000002"), Some(black));
+    assert_eq!(model_of(&ts, "2000002"), Some(black));
+    asks(4);
+    assert_eq!(memory(&ts), []);
+}
+
 fn reject(h: &Http, batch: &Value) -> Resp {
     let id = batch["batch_id"].as_str().unwrap();
     let body = json!({"reason": "모델을 잘못 골랐어요"});
@@ -4553,4 +4785,246 @@ fn a_short_text_is_picked_only_once() {
         assert_eq!(v["models"][0]["model_id"], want, "{q}");
         assert_eq!(v["models"].as_array().unwrap().len(), 1, "{q}");
     }
+}
+
+// ───────── 거래처마다 다른 폰클 이름 (PS4-1) ─────────
+
+const AIP: &str = "AIP17PR-256 (아이폰 17 프로 256G)";
+/// 부르는 이름으로 적어서 `PRO`와 `AIP` 가운데 어느 이름인지는 말하지 않는 글.
+const CALLED: &str = "아이폰 17 프로 256 실버";
+
+/// `PRO`와 같은 폰의 다른 이름. 실버 · 딥블루.
+fn aip(ts: &TestServer) -> (i64, i64) {
+    let of = |colour: &str| seed::model(ts, AIP, colour, Some("256G"), Some("아이폰 17 프로"));
+    (of("실버"), of("딥블루"))
+}
+
+/// 그 거래처에서 와 재고가 된 폰 한 대.
+fn stocked(ts: &TestServer, supplier: i64, number: &str, model: i64) {
+    let unit = ("apple", number, Some(model));
+    let id = seed::batch(ts, "창동", "stock", &[unit], "2026-12-01");
+    let sql = "UPDATE batches SET supplier_id = ?1 WHERE batch_id = ?2";
+    ts.write(|tx| tx.execute(sql, rusqlite::params![supplier, id]))
+        .unwrap();
+}
+
+/// 거래처 셋: 늘 `AIP`로 넣던 시험거래처, 늘 `PRO`로 넣던 곳, 처음 오는 곳.
+fn three_suppliers(ts: &TestServer) -> [i64; 3] {
+    let old = seed::supplier_id(ts, "시험거래처");
+    let two = seed::supplier(ts, "가상거래처2", None);
+    stocked(ts, old, "GPTEST9001", aip(ts).0);
+    stocked(ts, two, "GPTEST9002", pro(ts).0);
+    [old, two, seed::supplier(ts, "가상거래처3", None)]
+}
+
+fn from(unit: Value, supplier: impl Into<Value>) -> Value {
+    with(unit, "supplier_id", supplier.into())
+}
+
+/// 같은 글이어도 거래처가 늘 넣던 이름이에요. [입고하기]의 줄 · [입고 완료] · 앱 등록이 모두 같은 셈이에요.
+#[test]
+fn the_usual_name_of_the_supplier_on_every_road() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let ids = |v: &Value| {
+        let list = v["candidates"].as_array().unwrap();
+        list.iter().map(|m| m["model_id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let called = || row("GPTEST0001", CALLED);
+    for h in [&staff, &office] {
+        let rows = vec![
+            from(called(), old),
+            from(called(), two),
+            from(called(), new),
+            from(called(), Value::Null),
+            called(),
+            from(row("GPTEST0001", "UIP17PR-256 실버"), old),
+        ];
+        let v = read(h, rows);
+        for (v, model, other) in [(&v[0], aip, uip), (&v[1], uip, aip)] {
+            assert_eq!((&v["model"]["model_id"], &v["how"]), (&json!(model), &json!("supplier")));
+            assert_eq!(ids(v), [other], "한 번 눌러 바꿀 이름이에요");
+            assert_eq!((&v["by_supplier"], &v["suggest"]), (&json!(true), &Value::Null));
+        }
+        for v in &v[2..5] {
+            assert_eq!((&v["model"], &v["how"]), (&Value::Null, &Value::Null), "{v}");
+            assert_eq!(ids(v).len(), 2);
+            assert_eq!(v["by_supplier"], true);
+        }
+        assert_eq!((&v[5]["model"]["model_id"], &v[5]["how"]), (&json!(uip), &json!("name")));
+        assert_eq!(v[5]["by_supplier"], false, "글에 코드가 있어요");
+    }
+
+    let of = |supplier: i64, number: &str| from(desk(&ts, vec![line(number, CALLED)]), supplier);
+    ok(&put(&staff, &parcel(&ts, vec![line("GPTEST0001", CALLED)])));
+    ok(&put(&office, &of(two, "GPTEST0002")));
+    ok(&put(&office, &of(new, "GPTEST0003")));
+    // 목록에 없는 거래처(이름만 적은 것)
+    let typed = with(of(new, "GPTEST0004"), "supplier_name", json!("가상거래처4"));
+    ok(&put(&office, &from(typed, Value::Null)));
+    let app = kim(&ts);
+    ok(&app_register(&ts, &app, vec![pasted("GPTEST0005", CALLED)]));
+    let numbers = [1, 2, 3, 4, 5].map(|n| model_of(&ts, &format!("GPTEST000{n}")));
+    assert_eq!(numbers, [Some(aip), Some(uip), None, None, Some(aip)]);
+}
+
+/// 거래처로 고른 이름은 글도 바코드도 기억하지 않아요: 다른 거래처의 폰까지 그 이름이 돼요. 사람이 고른 이름도 그 글은 저절로
+/// 기억하지 않아요. 그 거래처의 이름은 재고가 된 폰이 말해 줘요.
+#[test]
+fn a_name_that_differs_by_supplier_is_not_remembered() {
+    let ts = TestServer::start();
+    let [_, _, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = parcel(&ts, vec![coded(line("GPTEST0001", CALLED), GTIN)]);
+    ok(&put(&staff, &b));
+    assert_eq!(model_of(&ts, "GPTEST0001"), Some(aip));
+    assert_eq!(confirm(&office, &b).status, 200);
+    assert_eq!(memory(&ts), []);
+
+    // 처음 온 거래처는 물어요. 직원이 고른 이름은 [확인] 때 바코드만 기억해요
+    let next = |n: usize| from(row(&format!("GPTEST000{n}"), CALLED), new);
+    assert_eq!(found(&staff, &next(2)), (None, "".into()));
+    let unit = coded(line("GPTEST0002", CALLED), GTIN2);
+    let b = from(parcel(&ts, vec![with(unit, "model_id", json!(uip))]), new);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    let mut want = vec![kept(&format!("gtin:{GTIN2}"), uip)];
+    assert_eq!(memory(&ts), want);
+    // 그다음부터는 그 거래처의 이름이에요
+    assert_eq!(found(&staff, &next(3)), (Some(uip), "supplier".into()));
+
+    // 개통실이 골라도 같아요. [다음부터도]라고 한 글만 기억하고, 그것도 거래처로 모를 때만 써요
+    let picked = |n: usize| desk(&ts, vec![chosen(line(&format!("GPTEST000{n}"), CALLED), uip)]);
+    ok(&put(&office, &picked(3)));
+    assert_eq!(memory(&ts), want);
+    let text = "text:아이폰17프로256실버";
+    ok(&put(&office, &with(picked(4), "rebind", json!([text]))));
+    want.push(kept(text, uip));
+    assert_eq!(memory(&ts), want);
+    let last = seed::supplier(&ts, "가상거래처4", None);
+    let ask = |supplier: i64| found(&staff, &from(row("GPTEST0009", CALLED), supplier));
+    assert_eq!(ask(last), (Some(uip), "text".into()));
+    assert_eq!(ask(seed::supplier_id(&ts, "시험거래처")), (Some(aip), "supplier".into()));
+}
+
+/// 개통실이 [확인] 전에 묶음의 거래처를 바로잡으면 거래처로 정한 이름도 새 거래처의 것이 돼요. 새 거래처로 모르면 비워서 물어요. 사람이
+/// 고르거나 붙인 이름과 글에 코드를 적은 폰은 그대로예요.
+#[test]
+fn names_follow_the_supplier_corrected_before_confirm() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    let office = ts.pc_office("박시험");
+    let turn = |b: &Value, supplier: i64| {
+        let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
+        let r = office.patch(&path, &json!({"supplier_id": supplier}));
+        assert_eq!(r.status, 200);
+        r.json()["names_moved"].as_i64()
+    };
+    let names = |numbers: &[&str]| -> Vec<Option<i64>> {
+        numbers.iter().map(|number| model_of(&ts, number)).collect()
+    };
+    let coded = line("GPTEST0003", "AIP17PR-256 실버");
+    let b = desk(&ts, vec![line("GPTEST0001", CALLED), line("GPTEST0002", CALLED), coded]);
+    ok(&put(&office, &b));
+    let mine = ["GPTEST0001", "GPTEST0002", "GPTEST0003"];
+    assert_eq!(names(&mine), [Some(aip); 3]);
+    assert_eq!(turn(&b, two), Some(2));
+    assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
+    assert_eq!(turn(&b, new), Some(2));
+    assert_eq!(names(&mine), [None, None, Some(aip)]);
+    // 붙이면 같은 글의 폰도 같이 붙고, 그 뒤로는 거래처를 바꿔도 그대로예요
+    ok(&name_unit(&ts, &office, "GPTEST0001", uip, false));
+    assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
+    for supplier in [old, two, new] {
+        assert_eq!(turn(&b, supplier), Some(0));
+        assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
+    }
+
+    // 거래처를 모르던 묶음은 거래처를 정하면 이름도 붙어요. 넣을 때 사람이 고른 이름은 그대로예요
+    let hand = with(line("GPTEST0005", CALLED), "model_id", json!(aip));
+    let typed = with(desk(&ts, vec![line("GPTEST0004", CALLED), hand]), "supplier_name", json!("가상거래처4"));
+    let b = from(typed, Value::Null);
+    ok(&put(&office, &b));
+    let mine = ["GPTEST0004", "GPTEST0005"];
+    assert_eq!(names(&mine), [None, Some(aip)]);
+    assert_eq!(turn(&b, two), Some(1));
+    assert_eq!(names(&mine), [Some(uip), Some(aip)]);
+    // [확인]한 폰의 이름은 거래처를 바꿔도 그대로예요
+    assert_eq!(confirm(&ts.pc_admin(), &b).status, 200);
+    assert_eq!(turn(&b, old), Some(0));
+    assert_eq!(names(&mine), [Some(uip), Some(aip)]);
+}
+
+/// 표에 없는 말로 온 폰도, 앞에 같은 글로 온 폰의 모델이 [이름 붙이기] 창에 보여요. 그 모델이 글의 색과 같든 다르든요.
+#[test]
+fn the_window_shows_what_the_same_text_came_as() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    for (text, model, [old, new]) in [
+        ("갤럭시 가상폰 블랙", black, ["2000001", "2000002"]),
+        ("갤럭시 없는폰 블랙", white, ["2000003", "2000004"]),
+    ] {
+        ok(&put(&staff, &parcel(&ts, vec![galaxy(old, text)])));
+        ok(&name_unit(&ts, &office, old, model, false));
+        ok(&put(&staff, &parcel(&ts, vec![galaxy(new, text)])));
+        let v = ok(&office.get(&format!("/pc/api/units/{}/model", unit_id(&ts, new))));
+        assert_eq!(v["candidates"][0]["model_id"], json!(model), "{text}: {v}");
+    }
+}
+
+/// 이름 붙이기 창도 같은 셈이에요: 후보는 그 묶음의 거래처가 늘 넣던 이름(거래처로 모르면 그 통신사의 이름)이 맨 앞이고, 붙이면 같은
+/// 묶음의 같은 글에 같이 붙지만 글은 기억하지 않아요(그래서 기억한 글과 달라도 묻지 않아요).
+#[test]
+fn naming_a_phone_whose_name_differs_by_supplier() {
+    let ts = TestServer::start();
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let old = seed::supplier_id(&ts, "시험거래처");
+    let new = seed::supplier(&ts, "가상거래처3", None);
+    let units = |from: usize| (from..from + 2).map(|n| line(&format!("GPTEST000{n}"), CALLED));
+    let mine = parcel(&ts, units(1).chain([coded(line("GPTEST0003", CALLED), GTIN)]).collect());
+    ok(&put(&staff, &mine));
+    ok(&put(&staff, &from(parcel(&ts, units(4).collect()), new)));
+    seed::set_unit(&ts, "GPTEST0005", "carrier = 'KT'");
+    let first = |number: &str| {
+        let v = ok(&office.get(&format!("/pc/api/units/{}/model", unit_id(&ts, number))));
+        let list = v["candidates"].as_array().unwrap().clone();
+        assert_eq!(list.len(), 2, "{v}");
+        list[0]["model_id"].as_i64().unwrap()
+    };
+    // 통신사마다 늘 들어오던 이름
+    stocked(&ts, seed::supplier(&ts, "가상거래처5", None), "GPTEST9001", uip);
+    seed::set_unit(&ts, "GPTEST9001", "carrier = 'SKT'");
+    stocked(&ts, seed::supplier(&ts, "가상거래처6", None), "GPTEST9002", aip);
+    seed::set_unit(&ts, "GPTEST9002", "carrier = 'KT'");
+    assert_eq!([first("GPTEST0004"), first("GPTEST0005")], [uip, aip]);
+    assert_eq!(first("GPTEST0001"), uip);
+    stocked(&ts, old, "GPTEST9003", aip);
+    assert_eq!(first("GPTEST0001"), aip, "거래처가 먼저예요");
+
+    let put_text = "INSERT INTO model_texts(key, text, model_id, at) VALUES ('아이폰17프로256실버', ?1, ?2, 1)";
+    ts.write(|tx| tx.execute(put_text, rusqlite::params![CALLED, uip])).unwrap();
+    let known = memory(&ts);
+    let v = ok(&name_unit(&ts, &office, "GPTEST0001", aip, false));
+    let ids = ["GPTEST0001", "GPTEST0002", "GPTEST0003"].map(|n| unit_id(&ts, n));
+    assert_eq!([&v["model_id"], &v["applied_unit_ids"]], [&json!(aip), &json!(ids)]);
+    assert_eq!(v["saved_keys"], json!([]));
+    assert_eq!(model_of(&ts, "GPTEST0004"), None, "다른 거래처의 묶음이에요");
+    assert_eq!(memory(&ts), known);
+    // 바코드는 그 폰의 것이라 지금처럼 기억해요
+    let v = ok(&name_unit(&ts, &office, "GPTEST0003", uip, false));
+    assert_eq!(v["saved_keys"], json!([{"kind": "gtin", "key": GTIN}]));
 }

@@ -109,10 +109,11 @@ export function cutScan(el, at) {
   return value.slice(at, end);
 }
 
-/** 모델 찾기(3-5). q가 비면 최근에 들어온 차례예요. */
-export async function findModels(q) {
+/** 모델 찾기(3-5). q가 비면 최근에 들어온 차례예요. row(서버에 묻는 한 줄)를 주면 그 줄에 고를 때 글을 기억하는지(keeps)도 와요. */
+export async function findModels(q, row = null) {
   if (personal(q)) throw new Error('모델 이름이 아니라서 찾지 않았어요. 손님 정보는 여기에 넣지 말아 주세요');
-  const got = await api('GET', `/intake/models?q=${encodeURIComponent(q)}`, undefined, { timeoutMs: FIND_MS });
+  const ask = row ? ['POST', '/intake/read', { rows: [row], find: q }] : ['GET', `/intake/models?q=${encodeURIComponent(q)}`, undefined];
+  const got = await api(...ask, { timeoutMs: FIND_MS });
   return Array.isArray(got.models) ? got.models : [];
 }
 
@@ -126,7 +127,7 @@ function capacityIn(text) {
  * 고르는 칸 하나.
  * opt.candidates · suggest: 서버가 준 후보와 새 모델의 이름 · 색(3-4). split: 서버가 글을 이름 · 색 · 용량으로 나눈 것. said: 붙인 글(새 모델 칸을
  * 채울 때). canMake: 새 모델을 만들 수 있는지.
- * opt.query: 찾기 칸에 처음 적어 둘 글. first: 열자마자 찾을 글(null이면 치기 전에는 안 찾아요). found: 이미 찾아 둔 것.
+ * opt.about(): 찾을 때 findModels에 줄 row. opt.query: 찾기 칸에 처음 적어 둘 글. first: 열자마자 찾을 글(null이면 치기 전에는 안 찾아요). found: 이미 찾아 둔 것.
  * opt.onPick(choice, byKey): 골랐어요. onScan(글): 찾기 칸에 커서가 있을 때 찍개로 찍은 글. onClose(): Esc(없으면 찾던 것만 지워요).
  */
 export function pickBox(opt) {
@@ -189,7 +190,7 @@ export function pickBox(opt) {
     let got = [];
     let text = '맞는 모델이 없어요';
     try {
-      got = await findModels(q);
+      got = await findModels(q, opt.about && opt.about());
     } catch (e) {
       text = personal(q) ? e.message : `못 찾아봤어요. ${e.message}`;
     }

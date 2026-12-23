@@ -34,7 +34,11 @@ export function newList() {
 }
 
 const byId = (list, id) => list.rows.find(r => r.id === id) || null;
-const groupOf = row => (row.seen && row.seen.group) || null;
+/** 한 번 고르면 같이 바뀌는 묶음. 폰클 이름이 거래처마다 다른 폰은 거래처도 같아야 해요: 한 거래처의 이름을 골랐다고 다른 거래처의 폰까지 바뀌면 안 돼요. */
+export function groupOf({ seen }) {
+  if (!seen || !seen.group) return null;
+  return seen.by_supplier ? `${seen.group}@${seen.supplier_id ?? ''}` : seen.group;
+}
 /** 서버가 받지 않을 번호가 아니면 true(보는 중 · 못 찾아본 번호도 넣을 수 있어요). */
 export const canSend = row => !(row.seen && OUT.has(row.seen.verdict));
 
@@ -63,6 +67,11 @@ const placeName = (env, id) => ((env.places || []).find(x => x.place_id === id) 
   || (env.work && env.work.place_id === id ? env.work.place_name : '') || '';
 
 export const supplierOf = (list, row) => row.supplier || list.head.supplier;
+/** 넣을 때의 거래처: 직접 적은 이름이 목록에 있는 거래처면 그 거래처예요. */
+function realSupplier(list, row, env) {
+  const own = supplierOf(list, row);
+  return own && !own.id ? supplierIn(env, own.name) || own : own;
+}
 
 /** 그 거래처가 서버 목록의 어느 것인지 {…목록의 칸들, key: 같은 거래처인지 견줄 것}. 직접 적은 이름이 목록에 있으면 그 거래처로 들어가요(batchesOf). */
 const ownSupplier = (env, s) => {
@@ -1301,16 +1310,40 @@ function carry(list) {
 
 // ───────── 서버가 본 것(3-4) ─────────
 
+/** 그 줄의 거래처 번호. 아직 모르거나 새 거래처면 null. */
+const supplierId = (list, row, env) => (realSupplier(list, row, env) || {}).id || null;
+
+/** 서버에 물을 한 줄. 같은 폰도 폰클 이름은 거래처마다 달라서 거래처도 보내요. 통신사로는 고르지 않고, 물을 때 후보의 차례만 바꿔요. */
+export const askRow = (list, r, env, of) => ({
+  brand: r.brand, number: r.number, raw: r.raw, format: r.format, gtin: r.gtin, gtin_doubt: r.gtin_doubt, code: r.code, code_one_colour: r.code_one_colour, name: r.name || null,
+  supplier_id: supplierId(list, r, env), carrier: carrierOfRow(list, r, env, of) || null,
+});
+
 /** 아직 안 물은 줄들을 물을 몸. 없으면 null. token은 늦게 온 답을 가리는 표예요. */
-export function takeAsk(list) {
+export function takeAsk(list, env = {}) {
   const rows = loose(list).filter(r => r.look === 'wait' && !r.ask).slice(0, MAX_UNITS);
   if (!rows.length) return null;
   const token = list.seq += 1;
+  const of = carriersOf(list, env);
   for (const r of rows) r.ask = token;
   return {
     token, ids: rows.map(r => r.id),
-    body: { rows: rows.map(r => ({ brand: r.brand, number: r.number, raw: r.raw, format: r.format, gtin: r.gtin, gtin_doubt: r.gtin_doubt, code: r.code, code_one_colour: r.code_one_colour, name: r.name || null })) },
+    body: { rows: rows.map(r => askRow(list, r, env, of)) },
   };
+}
+
+/**
+ * 거래처가 바뀐 뒤: 폰클 이름이 거래처마다 다른 줄은 앞 거래처의 이름을 버리고 다시 물어요. 사람이 고른 줄은 그대로예요. 못 물어봐도 되풀이하지
+ * 않게, 새로 물을 거래처를 먼저 적어 둬요.
+ */
+export function askMoved(list, env) {
+  for (const row of live(list)) {
+    const { seen } = row;
+    const supplier_id = supplierId(list, row, env);
+    if (!seen || !seen.by_supplier || seen.supplier_id === supplier_id || byHand(modelOf(list, row))) continue;
+    Object.assign(seen, { model: null, how: null, candidates: [], suggest: null, supplier_id });
+    lookAgain(row);
+  }
 }
 
 const asked = (list, ask) => ask.ids.map((id, i) => [byId(list, id), i]).filter(([r]) => r && r.ask === ask.token);
@@ -1327,16 +1360,18 @@ export function putSeen(list, ask, answer) {
     if (!a || a.brand !== row.brand || a.number !== row.number) { row.look = 'fail'; continue; }
     const m = modelOf(list, row);
     const g = groupOf(row);
-    const { model: old = null, late = false } = row.seen || {};
+    const { model: old = null, late = false, group: was } = row.seen || {};
     row.look = 'ok';
-    // 글을 보고 고른 모델은 상품 바코드가 붙어 묶음이 바뀌어도 그 번호의 것이에요. 상품 바코드를 보고 고른 것은 그 바코드의 것이라 안 따라가요
-    if (g && g !== a.group && !g.startsWith('gtin:') && Object.hasOwn(list.picks, g)) row.held = g;
     row.seen = {
       verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
-      candidates: a.model ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
+      candidates: a.model && a.how !== 'supplier' ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
+      by_supplier: Boolean(a.by_supplier), supplier_id: ask.body.rows[i].supplier_id,
       // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요
       late: byHand(m) && Boolean(a.model) && FROM_CODE.has(a.how) && !agrees(m, a) && (late || !sameModel({ model: old }, a)),
     };
+    // 글을 보고 고른 모델은 상품 바코드가 붙거나 거래처가 바뀌어 묶음이 바뀌어도 그 번호의 것이에요. 상품 바코드를 보고 고른 것은 그 바코드의 것이라, 바코드가 바뀌면 안 따라가요
+    const kept = [g, row.held].find(k => k && Object.hasOwn(list.picks, k) && (was === row.seen.group || !k.startsWith('gtin:')));
+    if (kept !== groupOf(row)) row.held = kept || null;
     if (could && !canSend(row)) out.push(row);
   }
   return out;
@@ -1359,28 +1394,31 @@ export const sameModel = (a, b) => Boolean(a && b && a.model && b.model) && a.mo
 /** 새로 만들기로 한 모델은 번호가 없어서 이름 · 색으로 봐요. */
 const agrees = (m, seen) => sameModel(m, seen) || Boolean(m.new_model && seen.model && squeeze(modelLine(m.new_model)) === squeeze(modelLine(seen.model)));
 /**
- * 이 줄의 모델 {model | new_model, from}: 이 번호만 고른 것 → 같은 글 · 바코드로 고른 것(held: 묶음이 바뀌기 전의 글로 고른 것) → 서버가 찾은 것 →
- * 고정한 것. 없으면 null. 보낸 줄은 보낸 그대로예요.
+ * 이 줄의 모델 {model | new_model, from}: 이 번호만 고른 것 → 같은 글 · 바코드로 고른 것(held: 묶음이 바뀌기 전의 글로 고른 것) → 잊은 뒤에 두기만 한
+ * 것 → 서버가 찾은 것 → 고정한 것. 없으면 null. 보낸 줄은 보낸 그대로예요.
  */
 export function modelOf(list, row) {
   if (row.send) return row.sent;
-  if (row.pick) return { ...row.pick, from: 'row' };
+  if (row.pick && !row.pick.kept) return { ...row.pick, from: 'row' };
   const g = groupOf(row);
   for (const k of [g, row.held]) if (k && Object.hasOwn(list.picks, k)) return { ...list.picks[k], from: 'group', ...(k === g ? {} : { held: true }) };
+  // 잊은 바코드의 모델은 그 바코드의 것이라, 짝이 바뀌면 안 따라가요
+  if (row.pick && (row.pick.forgot.kind === 'text' || row.pick.forgot.key === row.gtin)) return { ...row.pick, from: 'kept' };
   if (row.seen && row.seen.model) return { model: row.seen.model, from: 'auto' };
   return row.pin ? { ...row.pin, from: 'pin' } : null;
 }
 
-/** [골라 주세요]의 줄들: 모르는 이름 · 상품 바코드마다 하나({key, kind, label, count, brand, candidates, suggest}). */
-export function openGroups(list) {
+/** [골라 주세요]의 줄들: 모르는 이름 · 상품 바코드마다 하나({key, id: 첫 줄, kind, label, whose, count, brand, candidates, suggest}). whose는 이름을 거래처마다 고르는 폰의 거래처예요. */
+export function openGroups(list, env = {}) {
   const out = new Map();
   for (const row of live(list)) {
     const key = groupOf(row);
     if (!key || row.look !== 'ok' || modelOf(list, row)) continue;
     let g = out.get(key);
     if (!g) {
-      const kind = key.slice(0, key.indexOf(':'));
-      out.set(key, g = { key, kind, label: kind === 'text' ? row.name : key.slice(kind.length + 1), count: 0, brand: row.brand, candidates: [], suggest: null, split: null });
+      const { group, by_supplier: own, supplier_id: id } = row.seen;
+      const kind = group.slice(0, group.indexOf(':'));
+      out.set(key, g = { key, id: row.id, kind, label: kind === 'text' ? row.name : group.slice(kind.length + 1), whose: own && id ? supplierName(env, { id }) : '', count: 0, brand: row.brand, candidates: [], suggest: null, split: null });
     }
     g.count += 1;
     if (g.brand !== row.brand) g.brand = null;
@@ -1401,9 +1439,21 @@ const members = (list, g) => live(list).filter(r => groupOf(r) === g || (r.held 
 /** 고른 모델이 맞는지 다시 볼 까닭. 없으면 ''. */
 export function oddPick(list, row) {
   const m = modelOf(list, row);
+  if (m && m.from === 'kept' && row.seen.model && !agrees(m, row.seen)) return `다시 찾은 모델은 달라요(${modelLine(row.seen.model)}). 지금 모델이 맞나요?`;
   if (!byHand(m)) return '';
   if (row.seen && row.seen.late && !agrees(m, row.seen)) return `바코드로 찾은 모델은 달라요(${modelLine(row.seen.model)}). 고른 모델이 맞나요?`;
   return m.held && row.gtin && list.rows.some(r => r.held === row.held && r.gtin && r.gtin !== row.gtin) ? '같은 글인데 상품 바코드가 서로 달라요. 고른 모델이 맞나요?' : '';
+}
+
+/** 모델명의 앞 코드('AIP17PR-256 (아이폰 17 프로 256G)' → 'AIP17PR-256'). */
+const codeOf = m => m.model_name.replace(/\s*\(.*$/, '') || m.model_name;
+/** 거래처가 늘 넣던 이름으로 정한 폰의 다른 폰클 이름들 [{model, text: 짧은 이름}]. 지금 모델은 빼요. */
+export function otherNames(list, row) {
+  const { seen } = row;
+  if (!seen || seen.how !== 'supplier') return [];
+  const all = [seen.model, ...seen.candidates];
+  const text = m => (all.filter(x => codeOf(x) === codeOf(m)).length > 1 ? m.model_name : codeOf(m));
+  return all.map(model => ({ model, text: text(model) })).filter(x => !sameModel(x, modelOf(list, row)));
 }
 
 /** 이 번호와 같은 글 · 바코드인 대수(이 번호까지). 묶음이 없으면 1. */
@@ -1418,7 +1468,9 @@ export function pickRow(list, id, choice, scope) {
   if (!row || row.send) return;
   const g = groupOf(row);
   if (scope === 'row' || !g) {
-    row.pick = choice;
+    // 잊은 뒤에 두기만 한 모델이 맞다고 해도, 잊은 바코드까지 그 모델이라는 뜻은 아니에요
+    const { forgot: was } = sameModel(row.pick, choice) ? row.pick : {};
+    row.pick = was ? { ...choice, forgot: was } : choice;
     if (row.seen) row.seen.late = false;
     return;
   }
@@ -1427,6 +1479,26 @@ export function pickRow(list, id, choice, scope) {
   pickGroup(list, g, choice, scope === 'always');
   list.rebind = list.rebind.filter(x => x !== g);
   if (scope === 'always') list.rebind.push(g);
+}
+
+/** 이 번호의 모델을 정한, 기억해 둔 글이나 상품 바코드 {kind, key}(3-8의 잊는 주소에 보내는 모양). 사람이 고른 모델이거나 잊을 것이 없으면 null. */
+export function forgettable(list, row) {
+  const m = !row.send && row.look === 'ok' && canSend(row) ? modelOf(list, row) : null;
+  if (!m || m.from !== 'auto') return null;
+  return { text: { kind: 'text', key: row.name }, gtin: { kind: 'gtin', key: row.gtin } }[row.seen.how] || null;
+}
+
+/**
+ * 잊은 뒤: 그것으로 정한 번호들은 지금 모델 그대로 두고 다시 물어요. 고른 것이 아니라 두기만 한 것(kept)이에요. forgot은 잊은 글 · 바코드예요: 그
+ * 바코드의 모델이라고 하면, 이 폰이 들어간 뒤에 같은 바코드가 또 그 모델이 돼요(unitBody).
+ */
+export function forgot(list, { kind, key }) {
+  for (const row of loose(list)) {
+    const mine = forgettable(list, row);
+    if (!mine || mine.kind !== kind || squeeze(mine.key) !== squeeze(key)) continue;
+    row.pick = { model: row.seen.model, kept: true, forgot: mine };
+    lookAgain(row);
+  }
 }
 
 /** 이 갈래(아이폰 · 갤럭시)의 번호 가운데 모델도 글도 바코드도 없는 것들(모델을 한꺼번에 채울 때). */
@@ -1487,6 +1559,8 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   if (row.defect) info.push('불량');
   if (row.note) info.push(`비고: ${row.note}`);
   if (row.cost !== null && env.role !== 'staff') info.push(`입고가 ${fmtWon(row.cost)}`);
+  if (m && m.from === 'auto' && row.seen.how === 'supplier') info.push('이 거래처에서 늘 들어오던 이름이에요');
+  if (!m && row.look === 'ok' && row.seen.suggest) info.push(`모델 표에 아직 없어요: ${modelLine(row.seen.suggest)}`);
   return [...warn.map(text => ({ tone: 'warn', text })), ...info.map(text => ({ tone: 'info', text }))];
 }
 
@@ -1550,7 +1624,7 @@ function unitBody(list, row, env, { carrier, by }) {
   const m = modelOf(list, row);
   const fresh = m && m.new_model && env.role !== 'staff' ? m.new_model : null;
   return {
-    brand: row.brand, number: row.number, via: row.via, raw: row.raw, format: row.format, gtin: row.gtin, gtin_doubt: row.gtin_doubt,
+    brand: row.brand, number: row.number, via: row.via, raw: row.raw, format: row.format, gtin: row.gtin, gtin_doubt: row.gtin_doubt || Boolean(m && m.forgot && m.forgot.kind === 'gtin'),
     code: row.code, code_one_colour: row.code_one_colour, name: row.name || null,
     model_id: m && m.model ? m.model.model_id : null, picked: Boolean(m && m.from === 'group' && m.bind && !oddPick(list, row)), new_model: fresh,
     carrier, ...(['model', 'guess'].includes(by) ? { carrier_guess: true } : {}), defect: row.defect, note: row.note || null, ...(env.role === 'staff' ? {} : { cost: row.cost }),

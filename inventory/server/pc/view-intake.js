@@ -39,6 +39,10 @@ const OWN = { supplier: '거래처', place: '매장' };
 const GROUPS_MAX = 3;
 /** 아래 띠(.it-bar)의 위 여백. */
 const BAR_GAP = 10;
+/** 줄에 바로 보이는 다른 폰클 이름의 수. 나머지는 모델을 누르면 다 있어요. */
+const OTHERS_MAX = 2;
+/** 기억해 둔 것의 종류 → 부르는 말. */
+const KNOWN = { text: '글', gtin: '바코드' };
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
 const NO_LISTS = '목록을 못 받았어요';
@@ -273,7 +277,7 @@ function build(root, ctx) {
     acts: h('span', { class: 'it-acts' }),
     lists: h('p', { class: 'notice bad it-lists' }),
     supplier: select({ id: 'intake-supplier' }, pickSupplier),
-    supplierName: text('intake-supplier-name', 60, v => { S.named = v; L.renameSupplier(S.list, v, env()); sayFollowed(); draw(); }),
+    supplierName: text('intake-supplier-name', 60, v => { S.named = v; L.renameSupplier(S.list, v, env()); sayFollowed(); changed(); }),
     carrier: select({ id: 'intake-carrier' }, v => choose(cur.carrier, 'carrier', v, carrierText(v))),
     method: select({ id: 'intake-method' }, v => { S.list.head.method = v; draw(); }),
     today: h('p', { class: 'it-today' }),
@@ -597,8 +601,13 @@ function drawRows() {
       el.disabled = !edit;
     }
     const said = L.notesOf(list, row, e, of);
-    patch(notes, [said, row.look === 'fail'], el => {
+    const others = edit && m && m.from === 'auto' ? L.otherNames(list, row).slice(0, OTHERS_MAX) : [];
+    const known = office() && L.forgettable(list, row);
+    patch(notes, [said, row.look === 'fail', others, known], el => {
       el.append(...said.map(n => h('span', { class: `it-note ${n.tone}` }, n.text)));
+      el.append(...others.map(({ model: to, text }) => button(`${text}(으)로 바꾸기`, { class: 'link', 'data-act': `to${to.model_id}`, 'aria-label': `${row.number} ${L.modelLine(to)}(으)로 바꾸기` },
+        ev => pickedRow(row.id, { model: to }, !ev.detail))));
+      if (known) el.append(button(`이 ${KNOWN[known.kind]} 잊기`, { class: 'link', 'data-act': 'forget', 'aria-label': `${row.number} 이 ${KNOWN[known.kind]} 잊기` }, () => forget(known)));
       if (row.look === 'fail' && !locked) el.append(button('다시', { class: 'link', 'data-act': 'again' }, () => { L.askAgain(S.list); changed(); }));
     });
     act.children[0].disabled = locked;
@@ -694,8 +703,37 @@ function afterPick(byKey) {
   (next ? next.querySelector('.it-q') : cur.box).focus();
 }
 
+/** 모델을 모르던 글 · 바코드의 모델을 골랐어요. 따라 바뀐 통신사도 말해요(text는 그 앞에 할 말). 고르기만 해서는 서버가 기억하지 않는 것이면(keeps: false) 다음부터도 할지 그 줄(id) 아래에서 물어요. */
+function pickedGroup(id, key, choice, byKey, text = '') {
+  const { list } = S;
+  L.pickGroup(list, key, choice);
+  if (text) say([text, followedText()].filter(Boolean).join(' · ')); else sayFollowed();
+  if (!office() || !choice.model || choice.model.keeps !== false) { afterPick(byKey); return; }
+  askMore(id, '다음부터도 이 모델로 할까요?', [['이번만', null], ['다음부터도', () => L.pickRow(list, id, choice, 'always')]], () => afterPick(byKey));
+}
+
+/** 찾을 때 같이 보낼 줄. 가르칠 수 없는 사람이거나 가르칠 글 · 바코드가 없으면 null이에요. */
+const teaching = row => (office() && row && L.groupOf(row) ? L.askRow(S.list, row, env()) : null);
+
+/** 잘못 기억한 글 · 상품 바코드를 잊어요(3-8). 그것으로 정한 이번 폰들의 모델은 그대로 둬요. */
+async function forget(known) {
+  const g = gen;
+  try {
+    await api('POST', '/model-keys/forget', known);
+  } catch (e) {
+    if (g !== gen) return;
+    // 기억하고 있지 않아요: 그사이 다른 사람이 잊은 거예요
+    if (e.status !== 404) { say(`못 잊었어요. ${e.message}`); return; }
+  }
+  if (g !== gen) return;
+  L.forgot(S.list, known);
+  const [what, more] = known.kind === 'text' ? ['글을', '(글에 모델이 다 적혀 있으면 적힌 대로 붙어요)'] : ['바코드를', ''];
+  say(`이 ${what} 잊었어요. 이번 폰은 지금 모델 그대로 두고, 다음부터는 다시 물어요${more}`);
+  changed();
+}
+
 function drawGroups() {
-  const groups = L.openGroups(S.list);
+  const groups = L.openGroups(S.list, env());
   cur.groups.hidden = !groups.length;
   if (groups.length <= cur.most) cur.most = GROUPS_MAX;
   const { most } = cur;
@@ -711,16 +749,17 @@ function drawGroups() {
 
 function makeGroup(g, key) {
   const label = g.kind === 'gtin' ? `상품 바코드 ${g.label}` : g.kind === 'code' ? `모델 코드 ${g.label}` : g.label;
+  // 앞의 줄을 뺐을 수 있어서 그때마다 봐요
+  const first = () => (L.openGroups(S.list, env()).find(x => x.key === g.key) || g).id;
   const pick = pickBox({
     candidates: g.candidates, suggest: g.suggest, split: g.split, said: g.kind === 'text' ? g.label : '', canMake: office(), onScan: text => take(text, 'scan'),
+    about: () => teaching(rowOf(first())),
     onPick: (choice, byKey) => {
-      L.pickGroup(S.list, g.key, choice);
-      say([`${label} → ${L.modelLine(choice.model || choice.new_model)}`, followedText()].filter(Boolean).join(' · '));
-      afterPick(byKey);
+      pickedGroup(first(), g.key, choice, byKey, `${label} → ${L.modelLine(choice.model || choice.new_model)}`);
     },
   });
-  const el = h('div', { class: 'it-group', 'data-key': key, role: 'group', 'aria-label': label },
-    h('p', { class: 'it-group-head' }, h('b', { class: 'it-group-name' }, label), ' ', h('span', { class: 'it-group-n' })), pick.el);
+  const el = h('div', { class: 'it-group', 'data-key': key, role: 'group', 'aria-label': [label, g.whose].filter(Boolean).join(' · ') },
+    h('p', { class: 'it-group-head' }, h('b', { class: 'it-group-name' }, label), ' ', g.whose && `${g.whose} `, h('span', { class: 'it-group-n' })), pick.el);
   el.pick = pick;
   return el;
 }
@@ -748,9 +787,9 @@ function openRow(id) {
   const m = L.modelOf(S.list, row);
   const { candidates = [], suggest = null, split = null } = row.seen || {};
   const pick = pickBox({
-    candidates: m ? [] : candidates, suggest, split, said: row.name, canMake: office(), onScan: text => take(text, 'scan'),
+    candidates: m ? L.otherNames(S.list, row).map(x => x.model) : candidates, suggest, split, said: row.name, canMake: office(), onScan: text => take(text, 'scan'),
     // 모델이 있으면 같은 모델의 다른 색부터, 없으면 최근 모델부터 보여요
-    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null,
+    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null, about: () => (m ? null : teaching(row)),
     onPick: (choice, byKey) => pickedRow(id, choice, byKey), onClose: () => closeRow(id),
   });
   openUnder(id, pick.el);
@@ -766,25 +805,23 @@ function pickedRow(id, choice, byKey) {
   cur.open = null;
   if (!row) { draw(); return; }
   const had = L.modelOf(list, row);
-  const group = row.seen && row.seen.group;
-  if (L.sameModel(had, choice)) {
+  const group = L.groupOf(row);
+  const same = L.sameModel(had, choice);
+  // 잊은 글 · 바코드의 모델을 그대로 다시 고르면 또 기억할지 물어요
+  if (same && !had.forgot) {
     // 맞는지 물은 것을 그대로 다시 골랐으면 맞다는 뜻이에요
     if (L.oddPick(list, row)) L.pickRow(list, id, choice, 'row');
     closeRow(id);
     return;
   }
-  if (group && (!had || had.from === 'pin')) {
-    L.pickGroup(list, group, choice);
-    sayFollowed();
-    afterPick(byKey);
-    return;
-  }
+  if (group && (!had || had.from === 'pin')) { pickedGroup(id, group, choice, byKey); return; }
   L.pickRow(list, id, choice, 'row');
   sayFollowed();
   const n = L.sameGroup(list, id);
   const all = (scope) => () => L.pickRow(list, id, choice, scope);
   const blanks = L.blanksLike(list, id);
-  if (group && office()) {
+  // 폰클 이름이 거래처마다 다른 글은 서버가 기억하지 않아요
+  if (group && office() && !row.seen.by_supplier) {
     askMore(id, `다음부터도 이 모델로 할까요?${n > 1 ? ` 같은 글 · 바코드가 ${n}대예요.` : ''}`, [[n > 1 ? '이 번호만' : '이번만', null], ...(n > 1 ? [[`이번만 ${n}대`, all('group')]] : []), ['다음부터도', all('always')]]);
   } else if (group && n > 1) {
     askMore(id, `같은 글 · 바코드인 ${n}대도 이 모델로 할까요?`, [['이 번호만', null], [`${n}대 모두`, all('group')]]);
@@ -796,13 +833,13 @@ function pickedRow(id, choice, byKey) {
   }
 }
 
-function askMore(id, text, acts) {
+/** 줄 아래에서 물어요. then: 답한 뒤에 할 일. */
+function askMore(id, text, acts, then = () => { changed(); cur.box.focus(); }) {
   const done = run => {
     if (run) run();
     sayFollowed();
     cur.open = null;
-    changed();
-    cur.box.focus();
+    then();
   };
   const buttons = acts.map(([t, run]) => button(t, {}, () => done(run)));
   const box = h('div', { class: 'row it-ask', role: 'group', 'aria-label': text, on: { keydown: ev => { if (ev.key === 'Escape') { ev.preventDefault(); done(null); } } } }, h('span', {}, text), buttons);
@@ -1102,6 +1139,7 @@ function bringScan(el) {
 
 /** 목록이 바뀐 뒤: 다시 그리고, 아직 안 물은 줄을 물어요. */
 function changed() {
+  L.askMoved(S.list, env());
   draw();
   look();
 }
@@ -1201,7 +1239,7 @@ function sayOut(out) {
 /** 새 줄을 서버에 물어요(3-4). 한 번에 하나만 묻고, 그사이 온 줄은 답을 받은 뒤 한꺼번에 물어요. */
 async function look() {
   if (S.looking || !S.lists) return;
-  const job = L.takeAsk(S.list);
+  const job = L.takeAsk(S.list, env());
   if (!job) return;
   const g = gen;
   S.looking = true;

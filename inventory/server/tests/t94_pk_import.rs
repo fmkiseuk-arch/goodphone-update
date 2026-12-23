@@ -732,6 +732,35 @@ fn admin_batch_undo_is_blocked_on_imports() {
     );
 }
 
+/// 폰클에서 가져온 재고가 거래처마다 그 폰을 어느 이름으로 넣는지 말해 줘요: 첫날부터 부르는 이름으로 붙인 폰의 폰클 이름이 저절로
+/// 정해져요(붙여넣기 입고 설계 3-2). 새것은 파일의 차례가 아니라 입고일로 봐요.
+#[test]
+fn imported_stock_tells_each_suppliers_name() {
+    let ts = TestServer::start();
+    let (plain, new) = ("SM-S942N_256G", "SM-S942N_256G-NEW");
+    let phone = |n: usize, supplier: &str, name: &str, day: &str| {
+        let over = [("입고처", supplier), ("모델명", name), ("입고일", day), ("출고일", day)];
+        row(&format!("{n:07}"), &over)
+    };
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    rows.extend((101..111).map(|n| phone(n, "가상거래처1", plain, "2026-12-01")));
+    rows.push(phone(111, "가상거래처2", new, "2026-12-01"));
+    rows.push(phone(112, "가상거래처1", new, "2026-10-01"));
+    import(&ts, &file(rows), json!({}));
+    let id = |n: u8| count(&ts, &format!("SELECT supplier_id FROM suppliers WHERE name = '가상거래처{n}'"));
+    let line = |supplier: Value| {
+        json!({"brand": "samsung", "number": "7100101", "name": "S26 256 블랙", "supplier_id": supplier})
+    };
+    let lines = [json!(id(1)), json!(id(2)), Value::Null].map(line);
+    let r = ts.pc_office("박시험").post("/pc/api/intake/read", &json!({ "rows": lines }));
+    assert_eq!(r.status, 200, "{}", r.code());
+    let v = r.json();
+    let told = |i: usize| (v["rows"][i]["model"]["model_name"].clone(), v["rows"][i]["how"].clone());
+    assert_eq!(told(0), (json!(plain), json!("supplier")));
+    assert_eq!(told(1), (json!(new), json!("supplier")));
+    assert_eq!(told(2), (Value::Null, Value::Null), "거래처를 모르면 물어요");
+}
+
 #[test]
 fn list_recent_with_can_undo() {
     let ts = TestServer::start();

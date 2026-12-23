@@ -212,6 +212,7 @@ export async function renderBatch(root, ctx) {
 
   const patchBatch = (body, from) => change('PATCH', path, body, r => {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
+    if (r.names_moved > 0) toast(`거래처를 따라 모델 이름이 ${r.names_moved}대 바뀌었어요. 한 번 봐 주세요`);
   }, from);
   const admin = ctx.session.role === 'admin';
 

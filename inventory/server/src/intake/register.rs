@@ -216,7 +216,7 @@ fn judge_all(conn: &Connection, n: &NewBatch) -> rusqlite::Result<Vec<Judged>> {
     let mut finder = Finder::new(n.received_at);
     n.b.units
         .iter()
-        .map(|u| judge::judge(conn, &mut finder, u, n.test, !n.trusted))
+        .map(|u| judge::judge(conn, &mut finder, u, n.b.supplier_id, n.test, !n.trusted))
         .collect()
 }
 
