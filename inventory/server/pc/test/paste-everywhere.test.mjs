@@ -303,9 +303,11 @@ test('찍개: 0.3초 넘게 멈칫해서 갈라진 조각도 합치면 바코드
     assert.equal(slip(wait, 'SMA1', '75AA12', '34567Z').text, 'SMA175AA1234567Z');
     // 합쳐도 아는 바코드가 아니고 숫자뿐이면 어디서 잘렸는지 몰라요: 뒤의 7자리를 번호로 넣지 않게 통째로예요
     assert.equal(slip(wait, '99', '9609', '7679431').text, '96097679431');
-    // 앞의 것도 뒤의 것도 저마다 바코드면 끝 글쇠 없이 따로 찍은 둘이에요
-    const two = slip(wait, APPLE, EAN);
-    assert.deepEqual([two.before, two.text], [[{ text: APPLE, cells: [] }], EAN]);
+    // 앞의 것도 뒤의 것도 저마다 바코드면 끝 글쇠 없이 따로 찍은 둘이에요. 송장처럼 숫자뿐이라 모르는 긴 것도요
+    for (const [one, other] of [[APPLE, EAN], ['123456789013', APPLE], ['12345678901', `S${APPLE}`]]) {
+      const two = slip(wait, one, other);
+      assert.deepEqual([two.before, two.text], [[{ text: one, cells: [] }], other]);
+    }
   }
   assert.equal(slip(1100, '880609', '7679431').text, '7679431', '1초를 쉬었으면 따로예요');
 });
@@ -2367,9 +2369,9 @@ test('찍기: 끝 글쇠를 기다리는 시간은 늘 1ms 이상이에요. 셈�
     newScanner();
     if (hash === '#intake') page.$('#intake-text').focus();
     else away();
-    // 이 때들은 남은 시간이 0.000…4ms로 나와요
-    for (const at of [0.1, 0.7, 1 / 3]) {
-      page.clock = Math.ceil(page.clock) + 20_000 + at;
+    // 타이머가 셈보다 조금 일찍 울려서 1ms보다 짧게 남은 때예요. 앞의 시험들이 시계를 얼마나 돌렸는지에 안 흔들리게 크게 줘요
+    for (const early of [0.25, 0.5, 0.75]) {
+      page.clock = Math.ceil(page.clock) + 20_000;
       page.scan(APPLE, null);
       const waits = [];
       for (let i = 0; i < 6; i += 1) {
@@ -2378,10 +2380,10 @@ test('찍기: 끝 글쇠를 기다리는 시간은 늘 1ms 이상이에요. 셈�
         const [[id, { fn, ms }]] = got;
         waits.push(ms);
         page.timers.delete(id);
-        page.clock += i ? ms - 4e-12 : ms;
+        page.clock += i === 1 ? ms - early : ms;
         fn();
       }
-      assert.ok(waits.length > 1 && waits.every(ms => ms >= 1), `${hash} ${at}: ${waits}`);
+      assert.ok(waits.length > 2 && waits.every(ms => ms >= 1), `${hash} ${early}: ${waits}`);
       await page.ring(700);
       await page.ring(700);
       if (hash !== '#intake') { await enter('office', hash, []); newScanner(); away(); }
@@ -2780,6 +2782,58 @@ test('사람 손: 금액을 적는 칸이면 스스로 듣는 칸이어도, 고�
     [...'1250000', 'Enter'].forEach(c => page.key(c, 70));
     assert.deepEqual(got, want, `${money}`);
     el.remove();
+  }
+});
+
+test('소리: 재고의 모델명 칸 · 상품 바코드의 짝을 모를 때 · 서버에 못 물었을 때도 한 번 울려요', async () => {
+  await withEar(async ears => {
+    // 재고의 모델명 칸에서 못 읽은 것
+    await enter('office', '#stocktakes', []);
+    Object.assign(more, { 'GET /suppliers': () => ok({ suppliers: [] }), 'GET /stock': () => ok({ places: [], rows: [], totals: {} }) });
+    globalThis.location.hash = '#stock';
+    await page.settle();
+    page.$('#stock-q').focus();
+    page.scan(IMEI);
+    await page.settle();
+    assert.deepEqual([tellings(), ears()], [['IMEI예요. 일련번호 바코드를 찍어 주세요'], 1]);
+    // 찍은 상품 바코드가 붙을 번호가 없을 때
+    await openBox();
+    for (const [text, rings, says] of [['1234567', 0, /1234567 넣었어요/], [EAN, 0, /1234567에 상품 바코드를 붙였어요/], [EAN, 1, /상품 바코드가 잇달아 찍혀서 짝을 모르겠어요|앞에서 찍은 상품 바코드예요/]]) {
+      page.scan(text);
+      await page.settle();
+      assert.match(page.text('#intake-status'), says);
+      assert.equal(ears(), rings, `${text}: ${page.text('#intake-status')}`);
+    }
+    // 서버에 못 물었을 때: 찍은 것만이에요
+    for (const [put, rings] of [[() => page.scan(APPLE), 1], [() => page.paste(APPLE, page.body), 0]]) {
+      await enter('office', '#stocktakes', [APPLE]);
+      more['POST /lookup'] = () => null;
+      away();
+      ears();
+      await put();
+      await page.settle();
+      assert.match(tellings().join(), /서버에 닿지 않아요/);
+      assert.equal(ears(), rings);
+    }
+  });
+});
+
+test('찍기: 글 칸 안에서 찍는 가운데 섞여 오는 안 보이는 글쇠(GS · ETX는 Ctrl+글쇠)도 브라우저의 바로 가기로 안 새요. 사람의 바로 가기는 그대로예요', async () => {
+  for (const [hash, sel] of [['#intake', '#intake-text'], ['#lookup', '#lookup-text']]) {
+    await enter('office', hash, [APPLE]);
+    newScanner();
+    page.$(sel).focus();
+    page.clock += 2000;
+    [...'SQW3RT'].forEach(c => page.key(c, 5));
+    assert.ok(page.key(']', 5, { ctrlKey: true }).defaultPrevented, `${sel}: GS`);
+    [...'5YU8P'].forEach(c => page.key(c, 5));
+    assert.ok(page.key('c', 5, { ctrlKey: true }).defaultPrevented, `${sel}: ETX`);
+    page.key('Enter', 5);
+    await page.settle();
+    assert.deepEqual(hash === '#intake' ? listed() : headed(), [APPLE], sel);
+    page.clock += 2000;
+    page.hand('1234');
+    assert.ok(!page.key('v', 180, { ctrlKey: true }).defaultPrevented, `${sel}: 사람이 누른 Ctrl+V를 막았어요`);
   }
 });
 

@@ -2657,7 +2657,10 @@ fn guides_teach_the_scanner() {
     assert!(pc_has("!ev.ctrlKey && !ev.altKey && !ev.metaKey"));
     assert!(pc_has("끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요"));
     m.want("찍개 맞추기", line_in(scan, "'ALT 모드'"), &["**보통(키보드) 모드**", "글 칸 밖에서 찍은 것을 못 알아봐요"]);
-    m.want("끝 글쇠", line_in(scan, "**Enter**를 안 보내는"), &["그대로 써도 돼요", "1초 안에 저절로 들어가요", "'끝에 Enter를 안 보내는 찍개예요 …'", "하루에 한 번"]);
+    m.want("끝 글쇠", line_in(scan, "**Enter**를 안 보내는"), &["그대로 써도 돼요", "1초쯤 뒤에 저절로 들어가요", "'끝에 Enter를 안 보내는 찍개예요 …'", "하루에 한 번"]);
+    // 글쇠 사이가 90ms를 넘는 찍개는 사람 손과 못 가려요.
+    assert!(pc_has("const SLOW_MS = 90;") && pc_has("직접 친 번호예요"));
+    m.want("느린 찍개", line_in(scan, "**글자 사이 시간**"), &["'직접 친 번호예요'", "찍개 설명서", "가장 짧게", "Enter"]);
     m.want("잇기", scan, &["USB나 블루투스 찍개", "한글 자판이어도 읽어요", "대문자 잠금"]);
     // [입고하기]: 큰 칸 밖에서 누른 글자는 큰 칸으로 가요. 창이 떠 있으면 안 들어요.
     assert!(pc_has("if (dialogOpen()) return;") && pc_has("넣었어요 · 모두 ${S.list.rows.length}대"));
@@ -3066,7 +3069,7 @@ fn guides_carry_the_notes_of_the_paste_bundles() {
     let mut m = Missing::default();
     // Ctrl+Enter는 바로 찾고, 사람이 친 Enter(찍개처럼 빠르지 않아요)는 막지 않아서 그대로 새 줄이에요.
     assert!(pc_has("if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {\n      e.preventDefault();\n      find();\n"));
-    assert!(pc_has("if (!keys.fast(e.timeStamp, whole)) return;\n      e.preventDefault();\n"));
+    assert!(pc_has("if (!keys.fast(e.timeStamp, whole, true)) return;\n      e.preventDefault();\n"));
     m.want("PX-3", line_in(any, "- **[번호 찾기]**:"), &["[찾기]를 안 눌러도", "**Enter**가 새 줄", "**Ctrl+Enter**가 [찾기]"]);
     assert!(pc_has("같이 할 수 있는 일이 없어요. 상태가 같은 폰만 골라 주세요") && pc_has("중간에 멈췄어요. "));
     // 찾은 폰은 모두 체크된 채로 나와요(체크를 뺀 번호만 기억해요). 모르고 누르면 다 바뀌어요.
@@ -3150,8 +3153,8 @@ fn paste_design_follows_the_code() {
     let anywhere = part_of(&design, "4-2. ");
     assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요"));
     m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요\"", "주민번호가 든 글 같은 손님 글"]);
-    assert!(pc_has("export const LOOK_MS = 120;") && pc_has("const SLOW_MS = 90;") && pc_has("? 600 : 400;"));
-    m.want("4-2 찍개", anywhere, &["글쇠 사이 50ms 안", "90ms", "0.12초", "0.6초", "\"안 들어간 찍기는 소리로 알리기\""]);
+    assert!(pc_has("export const LOOK_MS = 120;") && pc_has("const SLOW_MS = 90;") && pc_has("? 600 : 400;") && pc_has("return 1_000;") && pc_has("찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요"));
+    m.want("4-2 찍개", anywhere, &["글쇠 사이 50ms 안", "90ms", "0.12초", "0.6초", "앞부분일 수 있는 글", "\"찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요\"", "\"안 들어간 찍기는 소리로 알리기\""]);
     let boxes = part_of(&design, "4-3. ");
     assert!(pc_has("번호라서 [번호 찾기]에서 찾았어요") && pc_has("입고가인지 출고가인지 알 수 없어서 넣지 않았어요."));
     m.want("4-3", boxes, &["`cost-paste.js`", "\"번호라서 [번호 찾기]에서 찾았어요\"", "머리줄까지 같이 붙이라고"]);

@@ -1284,7 +1284,9 @@ export function keyMeter() {
     left(ok = no) {
       const now = shot(ok);
       if (!now) return [];
-      return [...slows.filter(r => r.end <= now.start), ...(seams.includes(now) ? [] : seams)].filter(r => ok(r.start, r.end) === 2).map(r => [r.start, r.end]);
+      // 송장처럼 숫자뿐인 긴 것도 따로 찍은 하나예요. 무엇인지는 부르는 쪽이 말해요
+      const one = r => ok(r.start, r.end) === 2 || (ok(r.start, r.end) === 1 && r.end - r.start > FAST_LEN);
+      return [...slows.filter(r => r.end <= now.start), ...(seams.includes(now) ? [] : seams)].filter(one).map(r => [r.start, r.end]);
     },
     /** 그 자리의 찍기 앞에 쉬지 않고 이어 찍은 것이 있으면 그 맨 처음 자리. */
     head: at => (seams.length ? Math.min(seams[0].start, at) : at),
