@@ -183,24 +183,54 @@ export const BACK_RRN = /주민(?:등록)?\s?(?:번호)?\s?[:=]?\s?\(?(?:뒷|뒤
 /** 띄어 이은 휴대폰 번호('010 - 1234 - 5678'). */
 const ODD_TEL = /(?<!\d)(01[016789]) {0,2}[-.~·_ ] {0,2}(\d{3,4}) {0,2}[-.~·_ ] {0,2}(\d{4})(?!\d)/g;
 
+/** 폰이 들어왔다는 말, 날짜 바로 앞에 적은 그 이름표(입고일:), 태어난 날 · 주민번호라는 말. */
+const CAME = /입고|매입|반입|들어온/, CAME_AT = /(?:입고|매입|반입|들어온)\s?(?:일자?|날짜?)?\s?[:=(]?\s?$/, BORN = /생년|생일|(?:뒷|뒤)\s?(?:자리|번호)|주민/;
+/** 모델 · 용량의 숫자 바로 뒤. 전화 번호 뒤는 아니에요. */
+const AFTER_SIZE = /(?<![\d-])\d{1,4}(?:[GT]B?)?\s?$/i;
+const TEL = /(?<!\d)0\d{1,2}[-. )]{0,2}\d{3,4}[-. ]?\d{4}(?!\d)/;
+
 /** 두 숫자 사이에 쓴 기호(없으면 빈칸 둘)가 바로 앞이나 뒤에도 있나요: 번호나 칸을 나열한 글이에요. */
 const listed = (mark, before, after) => (mark ? before.trimEnd().endsWith(mark[0]) || after.trimStart().startsWith(mark[0]) : before.endsWith('  ') || after.startsWith('  '));
 
 /**
  * 주민번호 · 전화를 읽개가 아는 모양으로 고친 글(`plain`: 읽개가 곁의 이름과 같이 지워요)과, 주민번호를 고친 것이 있는지(`odd`). 그대로 두면 그 속의
  * 여섯 자리 · 일곱 자리가 폰 번호가 돼요. 폰 번호를 나열한 것일 수도 있으면 고치지 않고 `maybe`에 담아 물어봐요. 요즘 날짜와 이은 번호(261223.1234567)는
- * 떼어 놔요. `came`은 maybe 가운데 점 · 줄표로 적은 20년대 날짜(22.07.03) 뒤의 것이에요: 그 앞이 사람의 이름이 아니면 폰이 들어온 날이에요.
+ * 떼어 놔요. `came`은 maybe 가운데 폰이 들어온 날(점 · 줄표로 적은 20년대 날짜) 뒤의 것이에요: 아이의 태어난 날과 모양이 같아서, 폰의 글이라는 증거가 있을
+ * 때만이에요.
  */
 function plainIds(text) {
   let odd = false;
   const maybe = new Set();
   const came = new Set();
-  const ask = (no, day, sep, before) => {
-    maybe.add(no).add(`0${day}`);
-    const [, name] = before.match(/([가-힣]{2,4})[^가-힣A-Za-z\d\n]*$/) || [];
-    if (/[./-]/.test(sep) && /^2/.test(day) && !(name && nameKind([name], isPerson))) came.add(no);
-  };
   const tidied = tidy(text);
+  const kind = memo((name) => nameKind([name], isPerson));
+  /** 글에 적힌 사람: 틀림없는 이름이면 2, 두 글자라 매장(홍대)일 수도 있으면 1, 없으면 0. 모델 · 용량 바로 뒤의 말(S26 256 하늘)은 색이에요. */
+  const who = (t) => [...t.matchAll(/(?<![가-힣])([가-힣]{2,5}?)(?:님|씨)?(?![가-힣])/g)].filter((m) => !AFTER_SIZE.test(t.slice(0, m.index)))
+    .reduce((most, m) => Math.max(most, { sure: 2, ask: 1 }[kind(m[1])] || 0), 0);
+  /** 머리글이 '입고일'인 칸들: `[몇째 칸, 글에서의 자리]`. */
+  const cameCols = memo(() => {
+    let from = 0;
+    return tidied.split('\n').flatMap((line) => {
+      const at = from;
+      from += line.length + 1;
+      return CAME.test(line) ? line.split('\t').flatMap((cell, i) => (CAME.test(cell) ? [[i, at]] : [])) : [];
+    });
+  });
+  const isStock = (t) => readStock(t).rows.some((r) => r.name && /\d/.test(r.name));
+  const ask = (no, day, sep, all, at, end) => {
+    maybe.add(no).add(`0${day}`);
+    if (!/[./-]/.test(sep) || !/^2/.test(day) || BORN.test(tidied)) return;
+    const from = all.lastIndexOf('\n', at - 1) + 1;
+    const left = all.slice(from, at), right = all.slice(end).split('\n', 1)[0], line = all.slice(from, end) + right;
+    const sheet = line.includes('\t');
+    if (CAME_AT.test(left) || (sheet && cameCols().some(([i, top]) => top < from && i === left.split('\t').length - 1))) { came.add(no); return; }
+    const [, name] = left.match(/([가-힣]{2,4})[^가-힣A-Za-z\d]*$/) || [];
+    if (who(left) === 2 || (name && kind(name) && !AFTER_SIZE.test(left.slice(0, left.lastIndexOf(name))))) return;
+    // 시트의 줄은 모델 · 날짜 · 번호 다음에 산 손님을 적기도 해요
+    if (sheet && isStock(`${left} ${no}`)) { came.add(no); return; }
+    const seen = Math.max(who(left), who(right));
+    if (seen < (sheet || TEL.test(left) || TEL.test(right) ? 1 : 2) && (CAME.test(line) || isStock(line))) came.add(no);
+  };
   const cols = serialCols(tidied);
   const guest = memo(() => { // 손님의 전화나 틀림없는 이름이 적힌 글
     const seen = noTown(tidied.replace(RRN_APART, SOME_RRN));
@@ -217,7 +247,7 @@ function plainIds(text) {
       odd = true;
       return `${day}-${no}`;
     }
-    if ((split || sep) && m.search(RRN_PAIR) < 0 && guest()) ask(no, day, sep || '', all.slice(0, at));
+    if ((split || sep) && m.search(RRN_PAIR) < 0 && guest()) ask(no, day, sep || '', all, at, at + m.length);
     return m;
   }).replace(RRN_PAIR, (m, ...rest) => {
     const [at, all, { cen, yy, dot, mm, dd, gap, no }] = rest.slice(-3);
@@ -232,7 +262,7 @@ function plainIds(text) {
       odd = true;
       return `${day}-${no}`;
     }
-    if (fits) ask(no, day, dot, all.slice(0, at));
+    if (fits) ask(no, day, dot, all, at, at + m.length);
     return m;
   }).replace(HIDDEN_RRN, SOME_RRN).replace(BACK_RRN, SOME_RRN).replace(ODD_TEL, '$1-$2-$3');
   return { plain, odd: odd || plain.includes(SOME_RRN), maybe, came };
