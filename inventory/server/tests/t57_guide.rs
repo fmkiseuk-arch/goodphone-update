@@ -2282,6 +2282,294 @@ fn attendance_readme_follows_the_second_final_fixes() {
     m.done();
 }
 
+// ── 늦게 합쳐진 고침의 글(DOC3L) ──
+
+/// LATE-APP: 뒤로 가기 · 키보드 · 아주 오래된 폰의 안내 · 출근 전 위치 글 · 비워지는 칸 · 기다리는 글을 안내들이 앱 화면 글 그대로 말해요.
+#[test]
+fn guides_follow_the_late_app_fixes() {
+    const UI: &str = "inventory/app/ui";
+    let app = read(APP_GUIDE);
+    let top = &app[..app.find("\n## 1. ").expect("1절 앞")];
+    let one = section(&app, "\n## 1. ");
+    let intake = section(&app, "\n## 3. ");
+    let mut m = Missing::default();
+
+    // 뒤로 가기: 첫 화면과 로그인 화면에서는 앱을 끝내지 않고 물러나요. 그래서 '완전히 껐다가'는 최근 앱 목록에서 밀어야 돼요.
+    assert!(repo_has("inventory/app/plugins/boxscan/android/src/main/java/BackPress.kt", "leave = { activity.moveTaskToBack(true) },"));
+    m.want("뒤로 가기", line_in(top, "앱이 꺼지지 않고 뒤로 물러나기만"), &["첫 화면", "뒤로 가기", "보던 화면 그대로"]);
+    let off = "앱을 완전히 껐다가(최근 앱 목록에서 밀어서 끄기) 다시 켜";
+    assert!(repo_has(&format!("{UI}/inv/intake.js"), off) && repo_has("inventory/app/src-tauri/src/inv.rs", &format!("{off} 주세요")));
+    m.want("완전히 끄기", line_in(top, &format!("'{off} 주세요'")), &["밀어서 끈 다음 다시 켜요", "뒤로 가기로는 꺼지지 않아요"]);
+    // 키보드: 앱 틀이 키보드만큼 자리를 비우고, 그래도 가려진 칸은 화면이 데려와요.
+    let shell = "inventory/app/src-tauri/gen/android/app/src/main/java/kr/goodphone/inventory/MainActivity.kt";
+    assert!(repo_has(shell, "padForWebPage(findViewById(android.R.id.content))"));
+    assert!(repo_has(&format!("{UI}/inv/dom.js"), "export function showTyped() {"));
+    m.want("키보드", line_in(top, "키보드가 올라와도"), &["치는 칸", "맨 아래 단추", "키보드 위에"]);
+
+    // 아주 오래된 폰: 화면 글을 index.html에서 그대로 가져와 견줘요.
+    let html = read(concat!(env!("CARGO_MANIFEST_DIR"), "/../app/ui/index.html"));
+    let note = &html[html.find("<p id=\"old-webview\"").expect("옛 웹뷰 안내")..];
+    let note = &note[note.find('>').expect("여는 꺾쇠") + 1..note.find("</p>").expect("닫는 꺾쇠")];
+    assert!(note.contains("WebView") && note.contains("Chrome"), "{note}");
+    assert!(repo_has(&format!("{UI}/old-webview.js"), "note.hidden = false;\n  }, 5000);"));
+    m.want("오래된 폰", line_in(one, &format!("'{note}'")), &["앱을 켜고"]);
+    let after = &one[one.find(note).unwrap_or(one.len())..];
+    m.want(
+        "오래된 폰 할 일",
+        after,
+        &["**Android System WebView**", "**Chrome**", "**[업데이트]**", "최근 앱 목록에서 이 앱을 밀어서", "앱을 지우지 않아요", "저절로 없어지면", "캡처해서 보내 주세요"],
+    );
+
+    // 비밀번호 칸은 앱을 떠나면 비워져요(폰을 넘겨받은 사람이 그대로 들어가지 않게).
+    assert!(repo_has(&format!("{UI}/inv/main.js"), "for (const id of ['login-pin', 'person-pin']) $(id).value = '';"));
+    m.want("비밀번호 칸", line_in(section(&app, "\n## 2. "), "다른 앱에 다녀오면"), &["비밀번호 칸", "비워져", "다시 넣어요"]);
+
+    // 오늘 출근을 안 찍었으면 위치를 골라도 서버가 안 받아요. 찍은 뒤에는 [등록]할 때 서버가 출퇴근에 새로 물어요.
+    let js = format!("{UI}/inv/intake.js");
+    let not_in = "아직 출근을 안 찍었어요. 출퇴근 앱에서 출근을 찍고 [등록]해 주세요";
+    let no_today = "오늘 근무 위치를 아직 못 받았어요";
+    let by_server = "(등록할 때 오늘 근무 매장으로 정해져요)";
+    assert!(repo_has(&js, &format!("const NOT_IN = '{not_in}';")));
+    assert!(repo_has(&js, &format!("const NO_TODAY_WORK = '{no_today}';")) && repo_has(&js, &format!("`${{NO_TODAY_WORK}}{by_server}`")));
+    assert!(code_has("intake/place.rs", "Att::NotWorking { .. } if !i.late => Err(PlaceErr::NotWorking),"));
+    assert!(code_has("intake/place.rs", "match work::fresh(st, &person.name, at).await {"));
+    let step1 = &intake[intake.find("**입고 1/3").expect("1/3")..intake.find("**입고 2/3").expect("2/3")];
+    let step3 = &intake[intake.find("**입고 3/3").expect("3/3")..];
+    m.want(
+        "출근 전",
+        line_in(step1, &format!("'{not_in}'")),
+        &["출근부터 찍어요", "위치를 골라도", "'출근부터 찍어 주세요'", "이 글이 남아 있어도 [등록]하면 돼요"],
+    );
+    m.want("근무를 못 받음", line_in(step1, &format!("'{no_today}{by_server}'")), &["그대로 하면 돼요", "서버가 오늘 근무 매장으로"]);
+    // 3/3의 '근무 위치를 몰라요'는 이제 매장 짝이 없거나 공용 폰이 누구 것인지 잊었을 때만 나와요. 등록한 뒤에는 서버가 정한 매장이 보여요.
+    assert!(repo_has(&js, "if (!work || work.unmapped || (work.working && !work.place_name)) return '근무 위치를 몰라요';"));
+    assert!(repo_has(&js, "if (place) $('register-place').textContent = `위치: ${place}`;"));
+    let unknown = line_in(step3, "'위치: 근무 위치를 몰라요'");
+    m.want("이어지지 않은 매장", unknown, &["재고 위치와 이어지지 않", "**[← 2/3으로]** → **[← 1/3으로]**", "위치와 사유"]);
+    m.hold("이어지지 않은 매장", !unknown.contains("출근을 찍었는지"), "출근 전에는 이 글이 아니라 '아직 출근을 안 찍었어요. …'가 나와요");
+    m.want("3/3의 출근 전 글", line_in(step3, "'아직 출근을 안 찍었어요. …'"), &["1/3에 적은 대로"]);
+    m.want("등록 뒤 위치", line_in(step3, "등록한 뒤에는"), &["'위치' 줄", "들어간 매장"]);
+
+    // [번호 찾기]: 한 줄에 여럿 적어도 되고, 열 때마다 비워져요.
+    let find = section(&app, "\n## 5. ");
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "find(typedNumbers($('lookup-text').value))"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "$('lookup-text').value = '';\n  say($('lookup-msg'), '');\n  fill($('lookup-results'));"));
+    m.want("번호 여럿", line_in(find, "쉼표나 빈칸으로"), &["하나씩 따로 찾아요"]);
+    m.want("번호 찾기 비우기", line_in(find, "열 때마다"), &["앞에서 찾던 번호와 답은 비워져"]);
+
+    // [로그아웃]: 누르면 기다리는 글이 보여요(사진을 올리는 중이면 길어요).
+    let out = "로그아웃하는 중이에요…";
+    assert!(repo_has(&format!("{UI}/inv/settings.js"), &format!("const LOGOUT_WAIT = '{out}';")));
+    m.want("로그아웃 기다림", line_in(section(&app, "\n## 6. "), &format!("'{out}'")), &["다시 누르지 않고", "2분까지"]);
+
+    // 2단계 안내: 뺀 바로 뒤에 누른 단추, 방금 보낸 폰, 못 찾은 모델.
+    let two = read(STAGE2_GUIDE);
+    let act = section(&two, "\n## 2. ");
+    let act_js = format!("{UI}/inv/act.js");
+    let pulled = "방금 뺀 폰이 있어서 보내지 않았어요. 줄을 새로 그린 뒤 다시 눌러 주세요";
+    let sent = "방금 보낸 폰이에요. 답을 기다리는 중이에요";
+    assert!(repo_has(&act_js, &format!("const PULLED = '{pulled}';")) && repo_has(&act_js, &format!("const SENT_WAIT = '{sent}';")));
+    m.want("[빼기] 뒤", line_in(act, &format!("'{pulled}'")), &["**[빼기]**", "줄이 바뀐 뒤 다시 눌러요"]);
+    m.want("보낸 폰", line_in(act, &format!("'{sent}'")), &["답이 오면 그 줄이 저절로 바뀌어요", "다시 찍지 않아요"]);
+    assert!(repo_has(&format!("{UI}/inv/stock.js"), "`'${q.trim()}' - 찾은 모델이 없어요.`"));
+    m.want("못 찾은 모델", line_in(section(&two, "\n## 3. "), "- **[모델 찾기]**"), &["찾은 말과 함께 '찾은 모델이 없어요.'", "말을 줄여 다시 찾아요"]);
+
+    // 판매 ② 안내: 뒤로 가기로 나가도 앱이 살아 있어서 적던 손님 값은 30분까지 남아요. 남이 폰을 쓸 때는 [로그아웃]이에요: [새 상담]은
+    // 적던 것만 지우고, 로그인한 폰의 [내 접수]는 비밀번호를 묻지 않고 7일 치 손님 값을 가리지 않고 보여요.
+    assert!(repo_has(&format!("{UI}/inv/slip.js"), "const IDLE_MS = 30 * 60_000;"));
+    assert!(repo_has(&format!("{UI}/inv/home.js"), "$('btn-myslips').hidden = !(status.me && status.me.person);"));
+    assert!(repo_has(&format!("{UI}/inv/main.js"), "mySlips: () => openMySlips(),"));
+    let sales2 = read(SALES2);
+    let left = line_in(section(&sales2, "\n## 2. "), "앱에서 나간 것은");
+    m.want("접수 칸", left, &["뒤로 가기", "30분까지 남아 있어요", "먼저 [설정]에서 **[로그아웃]**해요", "로그인이 남아서", "[내 접수]의 손님 값이 그대로 열려요"]);
+    m.hold("접수 칸", !left.contains("**[새 상담]**을 누르거나"), "[새 상담]만 누르고 폰을 넘기면 안 돼요");
+    m.done();
+}
+
+/// LATE-ATT: 출퇴근 안내서가 출퇴근 4(지원 가는 날 · 대타)와 고른 휴무(`휴무?`)의 고침을 화면 글과 같은 말로 해요.
+#[test]
+fn attendance_readme_follows_the_late_fixes() {
+    const GS: &str = "attendance/Code.gs";
+    let text = read(ATTENDANCE);
+    let mut m = Missing::default();
+    // 대타 목록을 열어 둔 사이에 매장이나 시간이 바뀌었으면 막고, 화면이 새 목록을 받아요.
+    let moved = "그사이 매장이나 시간이 바뀌었어요. 목록을 다시 확인해 주세요.";
+    assert!(repo_has(GS, &format!("if (seen && seen !== r.what) throw new Error('{moved}');")));
+    assert!(repo_has("attendance/Index.html", "if (/목록을 다시/.test(err.message)) loadReqs();"));
+    m.want("바뀐 대타", line_in(&text, "| **대타 구하기** |"), &[moved, "안 받아져요", "새 목록이 바로 나와요"]);
+    // 받은 대타는 같은 매장이어도 매장 이름까지 적어 둬서, 승인 카드와 알림에 보여요. 지원 근무로 읽지 않게요.
+    assert!(repo_has(GS, "r.what = (v0.store ? v0.store + ' ' : '') + v0.what;"));
+    m.want(
+        "받은 대타의 매장 이름",
+        line_in(&text, "- **직원 화면 대타 목록**"),
+        &["승인 카드와 알림", "같은 매장 대타여도", "`가산 12:00-21:00`"],
+    );
+    // 며칠 휴가 묶음: 날마다 시간이 다르면 카드(Admin.html)와 알림(reqLine_)에서 시간을 빼요.
+    assert!(repo_has(GS, ".some(function (x) { return x.what !== r.what; }) ? '' : r.what + ' 근무 → ')"));
+    assert!(repo_has("attendance/Admin.html", "grp.some(function (x) { return x.what !== q.what; }) ? '' : esc(q.what) + ' 근무 → ')"));
+    m.want("며칠 휴가", line_in(&text, "- **여러 날 휴가 묶음**"), &["날마다 근무 시간이 다르면", "시간은 나오지 않아요"]);
+    // 고른 휴무인 채로 다른 매장에 나온 날(칸 '휴무? 가산')도 자기 매장에 나온 날처럼 안 쌓아요.
+    assert!(repo_has(GS, "!WISH_RE.test(mark.split(' ')[0])"));
+    m.want("고른 휴무", line_in(&text, "- **적립**은 밤 마감 정리가"), &["`휴무? 가산`", "쌓지 않아요"]);
+    m.done();
+}
+
+/// LATE-PC: 두 곳에서 같이 고쳤을 때 · 파일 넣기로 없어지는 줄 · 저장이 안 된 값 · [넣기] 전에 떠날 때를 안내들이 PC 화면 글 그대로 말해요.
+#[test]
+fn guides_follow_the_late_pc_fixes() {
+    let sales1 = read(SALES1);
+    let sales2 = read(SALES2);
+    let two = read(STAGE2_GUIDE);
+    let install = read(GUIDE);
+    let mut m = Missing::default();
+
+    // [자료]의 표(④~⑫ · ⑭)와 [설정] ②: 저장하지 않고 알려요. 적던 것은 사람이 옮겨 적고, 떠날 때 묻는 것에는 [예]예요.
+    let table = "다른 곳에서 먼저 저장했어요. 이 표를 적어 둔 뒤 화면을 다시 열어 주세요";
+    assert!(pc_has(&format!("const GRID_CHANGED = '{table}';")));
+    m.want(
+        "[자료] 먼저 저장",
+        line_in(section(&sales1, "\n## 문제 해결"), &format!("'{table}'")),
+        &["**[자료]**", "저장되지 않았어요", "적던 줄을 사진으로", "**[예]**", "다시 적어 **[저장]**"],
+    );
+    let ledger = section(&sales2, "\n## 4. ");
+    m.want("⑭ 먼저 저장", line_in(ledger, &format!("'{table}'")), &["저장되지 않은 거예요", "**[자료]**를 다시 열어"]);
+    let field = "다른 곳에서 먼저 저장했어요. 이 칸을 적어 둔 뒤 화면을 다시 열어 주세요";
+    assert!(pc_has(&format!("toast('{field}');")) && pc_has("section('② 결제 방식 · 통신사', drawLists)"));
+    m.want(
+        "[설정] 먼저 저장",
+        line_in(section(&install, "\n## 문제 해결"), &format!("\"{field}\"")),
+        &["② 결제 방식 · 통신사", "저장되지 않았어요", "**[예]**", "다시 고쳐 **[저장]**"],
+    );
+
+    // ⑬ 파일로 넣기: 파일에 든 표에 저장 안 한 줄이 있으면 물음 끝에 그 수가 붙어요. 파일은 그 표를 통째로 바꿔서, 먼저 저장한 줄도
+    // 없어져요(저장한 줄은 다음 물음의 수에도 안 들어가서 말없이 없어져요). 그래서 넣은 뒤에 다시 적어요.
+    assert!(pc_has("(lost ? ` 저장 안 한 줄 ${lost}개가 없어져요.` : '')"));
+    assert!(pc_has("for (const [key, value] of got.puts) {\n        try {\n          await api('PUT', `/sales/admin/${key}`, { value });"));
+    assert!(code_has("sales/store.rs", "ON CONFLICT(key) DO UPDATE SET value = excluded.value,"));
+    let lost = line_in(section(&sales1, "\n## 1. "), "'저장 안 한 줄 ○개가 없어져요.'");
+    m.want(
+        "⑬ 없어지는 줄",
+        lost,
+        &["통째로", "먼저 [저장]해도 없어져요", "**[아니요]**", "파일을 넣은 뒤 그 표에 다시 적어 **[저장]**해요", "파일에 없는 표에 적던 줄은 그대로"],
+    );
+    m.hold("⑬ 없어지는 줄", !lost.contains("[저장]**부터"), "먼저 저장하면 살아남는다고 하지 않아요");
+    // ⑭: 한쪽만 적은 줄은 저장하지 않고 빈 칸을 짚어 줘요.
+    let half = "우리 이름과 장부 이름을 둘 다 적어 주세요";
+    assert!(pc_has(&format!("cell.focus();\n          msg.tell('{half}');")));
+    m.want("⑭ 빈 칸", line_in(ledger, &format!("'{half}'")), &["빨간 테두리", "채우고 다시 **[저장]**"]);
+
+    // 묶음 보기: 저장이 안 된 값은 칸에 남지 않아요(마지막으로 아는 서버 값으로 돌아가요).
+    let six = section(&two, "\n## 6. ");
+    let off = "서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요";
+    assert!(pc_has(&format!("message: '{off}'")) && pc_has("if (from) unsaved.add(from);\n      await reload(sent);"));
+    m.want("저장 안 된 값", line_in(six, &format!("'{off}'")), &["저장되지 않은 거예요", "저장된 값으로 돌아가", "다시 넣어요"]);
+    // [넣기]를 안 한 입고가: 다른 메뉴를 누르면 물어요.
+    assert!(pc_has("return `저장 안 한 줄 ${unsaved}개의 고친 값이 사라져요. 계속할까요?`;"));
+    assert!(pc_has("ctx.setLeave(() => [...boxes.values()].filter(b => b.value.trim()).length") && pc_has("ctx.setLeave(() => leftCosts()"));
+    m.want(
+        "안 넣은 입고가",
+        line_in(six, "'저장 안 한 줄 ○개의 고친 값이 사라져요. 계속할까요?'"),
+        &["[원가 대기]", "'모델별 입고가'", "**[넣기]**를 눌러야 들어가요", "**[아니요]**"],
+    );
+    m.done();
+}
+
+/// LATE-INSTALL: 설치 날 점검에서 확인된 안내서 글. 시험 접수의 판매일자 · 6절의 서버 기록 줄 · 직원 폰에서 안 열리는 앱 파일 · 폰 [상담]의 로그아웃이에요.
+#[test]
+fn install_day_late_lines() {
+    let mut m = Missing::default();
+
+    // 판매일자는 접수한 날이에요. 장부 파일의 시간대가 서울이 아니어도 출퇴근 코드가 그날로 맞춰서, 사장님이 시간대를 볼 일은 없어요.
+    assert!(repo_has("attendance/Code.gs", "if (tz && tz !== 'Asia/Seoul') return Utilities.parseDate(v.date, tz, 'yyyy-MM-dd');"));
+    let sales2 = read(SALES2);
+    let trial = section(&sales2, "\n4. 왼쪽 메뉴 '판매'의 **[상담]**에서 시험 접수를");
+    m.want("판매일자", line_in(trial, "전화번호 · 주민번호 · 판매일자가 윗줄과 같은 모양이에요."), &["판매일자는 오늘 날짜예요."]);
+    let put = read(&format!("{SPECS}/2026-12-18-sales2-contracts.md"));
+    m.want("판매일자 약속", line_in(&put, "날짜 값은 한국 날짜 0시의 `Date`"), &["장부 파일의 시간대가 서울이 아니면 그 시간대의 그날 0시"]);
+
+    // 6절의 서버 기록 줄은 개발자만 봐요. 설치하는 날에는 [서버 상태]의 '마지막 전체 백업'이 '성공'인지만 봐요. 첫 백업 앞에는 '아직
+    // 몰라요', 그 뒤에는 시각 뒤에 성공 · 실패 · 하는 중 · 끝나지 않음이 붙고, 저절로 바뀌지 않아서 [새로 고침]을 눌러야 새로 읽어요.
+    assert!(pc_has("const UNKNOWN = '아직 몰라요';") && pc_has("let fullBackup = UNKNOWN;") && pc_has("['마지막 전체 백업', fullBackup],"));
+    assert!(pc_has("fullBackup = `${fmtKst(backup.full_at)} · ${fullBackupText(backup.full_at, backup.full_ok, s.sent_at)}`;"));
+    assert!(pc_has("if (ok === true) return '성공';\n  if (ok === false) return '실패';\n") && pc_has("? '끝나지 않음' : '하는 중';"));
+    assert!(pc_has("on: { click: redraw } }, '새로 고침')"));
+    let guide = read(GUIDE);
+    let log = line_in(section(&guide, "## 6. 설치하는 날 확인 (이 순서대로)"), "op=backup_part");
+    m.want(
+        "서버 기록 줄",
+        log,
+        &[
+            "개발자만 보는 줄",
+            "사장님과 클로드는",
+            "PC 화면 **[서버 상태]**의 '마지막 전체 백업'이 '… · 성공'인지만",
+            "'하는 중'이나 '아직 몰라요'면",
+            "**[새로 고침]**",
+            "'실패'나 '끝나지 않음'이면 그 화면을 개발자에게",
+        ],
+    );
+    m.hold("서버 기록 줄", !log.contains("개발자나 클로드"), "클로드에게 `logs`를 보라고 하지 않아요");
+    m.hold("서버 기록 줄", !log.contains("날짜와 시각만"), "되면 '성공'이 붙어요. 날짜와 시각만 나오는 때는 없어요");
+
+    // 직원 폰은 사장님과 다른 구글 계정이라 공유해 줘야 앱 파일이 열려요. 공유는 그 파일 하나만이에요.
+    let app = read(APP_GUIDE);
+    let first = section(&app, "\n## 1. ");
+    let first = &first[..first.find("\n2. ").expect("1절 2번")];
+    m.want("앱 파일이 안 열릴 때", line_in(first, "액세스 권한"), &["직원 폰", "요청 단추를 누르지 말고", "사장님께 말해요"]);
+    m.want(
+        "앱 파일 공유",
+        line_in(first, "**그 앱 파일 하나만** 공유"),
+        &["'링크가 있는 모든 사용자'", "'뷰어'", "카톡", "폴더와 설치 꾸러미는 공유하지 않아요"],
+    );
+    let two = read(STAGE2_GUIDE);
+    m.want("새 판 공유", line_in(section(&two, "\n## 1. "), "새 판은 새 파일이라"), &["다시 공유", "(1단계-앱-안내.md) 1절"]);
+
+    // 폰 [상담]도 로그아웃하면(손으로 · 저절로) 비워져요. 최근 견적 · 즐겨찾기는 그 폰에 남아요.
+    let main = "inventory/app/ui/inv/main.js";
+    assert!(repo_has("inventory/app/ui/inv/consult.js", "export function consultClear() {\n  tabStore.write(CART_KEY, []);\n  S = D ? calc.settle(D, calc.newState()) : null;"));
+    let js = read(&format!("{}/../../{main}", env!("CARGO_MANIFEST_DIR"))).replace("\r\n", "\n");
+    let own = &js[js.find("async loggedOut() {").expect("손으로 로그아웃")..];
+    assert!(own[..own.find("\n  },").expect("끝")].contains("consultClear();"), "손으로 로그아웃하면 상담을 비워요");
+    assert!(repo_has(main, "      noteKeyGone();\n      consultClear();"), "저절로 로그아웃돼도 상담을 비워요");
+    let sales1 = read(SALES1);
+    m.want(
+        "폰 로그아웃",
+        line_in(section(&sales1, "\n## 3. "), "폰의 상담 입력과 담은 견적도 비워져요"),
+        &["같이 쓰는 폰은 다 쓰면", "**[새 상담]**", "[설정]에서 **[로그아웃]**해요", "저절로 로그아웃된 때도", "최근 견적과 즐겨찾기는 그 폰에 남아요"],
+    );
+    m.done();
+}
+
+/// 노트에서-빠진-것: 늦게 합쳐진 고침 가운데 안내서 · 설계 문서에 빠져 있던 둘. 유선의 월 요금 칸도 '3만'을 읽고, 폰 뒤로 가기는 앱을 끝내지 않아요.
+#[test]
+fn guides_have_the_left_out_notes() {
+    let mut m = Missing::default();
+
+    // MONEYDIFF-1: 유선의 월 요금 칸 셋도 다른 돈 칸처럼 '3만'을 읽어요. 칸 이름과 계산 파일은 PC와 앱이 같아요.
+    for at in ["inventory/server/pc", "inventory/app/ui/inv"] {
+        for label in ["'인터넷 월요금(원)'", "'TV 월요금(원)'", "'추가판매 월 요금'"] {
+            assert!(repo_has(&format!("{at}/consult-fields.js"), label), "{at}: {label} 칸이 없어요");
+        }
+        for rule in ["case 'inetXFee':case 'tvXFee':S[id]=wonSet(v);break;", "case 'chWxFee':S.chWxFee=wonSet(v);break;"] {
+            assert!(repo_has(&format!("{at}/sales-calc.js"), rule), "{at}: {rule}");
+        }
+    }
+    let sales1 = read(SALES1);
+    m.want(
+        "MONEYDIFF-1",
+        line_in(section(&sales1, "\n## 3. "), "'12.5만'"),
+        &["유선의 월 요금 칸(인터넷 월요금 · TV 월요금 · 추가판매 월 요금)도", "'3만'"],
+    );
+
+    // 폰 뒤로 가기: 첫 화면 · 로그인 화면에서는 앱을 끝내지 않고 물러나기만 해요. 설계 문서의 '실기기에서 확인해요 · 안 되면 바꿔요'가 끝난 일이에요.
+    let back = "inventory/app/plugins/boxscan/android/src/main/java/BackPress.kt";
+    assert!(repo_has(back, "leave = { activity.moveTaskToBack(true) }") && repo_has(back, "const val WAIT_MS = 1000L"));
+    let ui = read(&format!("{SPECS}/2026-12-17-ui-redesign-design.md"));
+    m.want("뒤로 가기", line_in(&ui, "- **폰 뒤로 가기:**"), &["첫 화면과 로그인 화면에서 누르면 앱을 끝내지 않고 뒤로 물러나요", "`BackPress.kt`"]);
+    let after = line_in(section(&ui, "- **앱 뒤로 가기:**"), "그렇게 바꿨어요");
+    m.want("뒤로 가기 걱정", after, &["`BackPress.kt`", "페이지에 돌아갈 곳이 있는지 물어요", "1초"]);
+    m.done();
+}
+
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,
 /// 터미널 말·진짜 주소·긴 숫자·연결 정보 한 줄·64자 16진이 없어요.
 #[test]

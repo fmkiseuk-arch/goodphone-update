@@ -385,6 +385,8 @@ fn paths_cover_files_the_tests_read() {
         "attendance/README.md",
         // t57_guide 의 install_guide_follows_the_second_final_fixes 가 [이름 바꾸기] 단추를 읽어요(DOC3A).
         "attendance/Admin.html",
+        // t57_guide 의 attendance_readme_follows_the_late_fixes 가 대타 목록을 새로 받는 줄을 읽어요(DOC3L).
+        "attendance/Index.html",
         // t57_guide 의 specs_use_made_up_examples 가 읽어요.
         "docs/superpowers/specs/2026-12-02-inventory-design.md",
         "docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md",
