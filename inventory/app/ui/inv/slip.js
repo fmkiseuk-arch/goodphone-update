@@ -7,7 +7,7 @@ import { call, scanner } from './api.js';
 import { h, fill, choose, brandCode } from './dom.js';
 import * as F from './slip-fields.js';
 import { PASTE_MAX } from './paste-rules.js';
-import { GROWN_ASK, customerBack, customerNotice, customerPaste, customerSwitch, grownAsMinor } from './customer-split.js';
+import { GROWN_ASK, customerBack, customerNotice, customerPaste, customerPicked, customerSwitch, grownAsMinor } from './customer-split.js';
 import { SPLIT_AT, fidOf, serialPaste } from './slip-paste.js';
 import { todayKst } from './sales-text.js';
 import { sumLines, paidOf } from './price-box.js';
@@ -614,7 +614,10 @@ function field(f, sale) {
           SL.agencyOff = ev.target.value ? '' : F.autoAgency(choices, '');
         }
         if (touched()) return;
-        if (f.id === 'cust.kind') redraw();
+        if (f.id === 'cust.kind') {
+          kindPicked();
+          redraw();
+        }
         if (f.id === 'deal.agency') agencyChanged();
       },
     }, opts.map(([v, t]) => h('option', { value: v, selected: v === obj[key] }, t)));
@@ -770,12 +773,18 @@ function splitBox() {
     SL.split.undo ? btn('되돌리기', null, () => pressSplit(customerBack)) : null);
 }
 
+/** 구분을 손으로 골랐어요(구분 칸 · [구분 바꾸기]). 단추가 바꾸려던 구분이면 단추를 누른 것처럼 넣어요. */
+function kindPicked() {
+  if (customerPicked(SL.split, SL.cust.kind)) takeSplit(customerSwitch(SL.split, typedNow(), roomNow()));
+}
+
 /** 알림의 단추를 눌렀어요. 30분이 지났으면 지우기만 해요(앞 손님 것이 되살아나지 않게). 다 되돌렸으면 알림도 치워요. */
 function pressSplit(how) {
   if (SL.busy || touched()) return;
   const got = how(SL.split, typedNow(), roomNow());
   const { at } = got.split;
-  if (how === customerBack) got.split = got.all ? null : { ...got.split, back: true };
+  // 뒤에 붙인 글만 되돌려서 앞에 붙인 글의 단추가 남았으면 알림도 남겨요
+  if (how === customerBack && !got.split.offer) got.split = got.all ? null : { ...got.split, back: true };
   takeSplit(got);
   const el = document.getElementById(idOf(fidOf(at))) || document.getElementById(idOf('cust.name'));
   if (el) el.focus();
@@ -1071,6 +1080,7 @@ async function submit() {
     if (pick === true) {
       SL.cust.kind = '미성년자';
       if (touched()) return;
+      kindPicked();
       render();
       const agent = document.getElementById(idOf('cust.agent'));
       if (agent) agent.focus();

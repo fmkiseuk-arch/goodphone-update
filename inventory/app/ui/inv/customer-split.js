@@ -22,6 +22,8 @@ const custNames = kind => ({
 });
 /** 손님 → 대리인의 같은 칸. */
 const TO_AGENT = { name: 'agent', rrn: 'agent_rrn', phone: 'agent_phone' };
+/** 손님이 누구인지 보는 칸들. */
+const WHO = ['name', 'phone', 'rrn'];
 /** 한 사람(한 계좌)의 칸들: 섞이면 안 돼요. */
 const AGENT_KEYS = ['agent', 'agent_rel', 'agent_phone', 'agent_rrn'];
 const BANK_KEYS = ['bank', 'account', 'holder'];
@@ -58,6 +60,20 @@ function stranger(values, now) {
   if (differs('name', values, now)) return 'name';
   if (rrnOk(now.rrn, now.kind === '법인') && differs('rrn', values, now)) return 'rrn';
   return !agrees('name', values, now) && !agrees('rrn', values, now) && differs('phone', values, now) ? 'phone' : '';
+}
+
+/** 손으로 고친 값(b)이 딴것인지. 틀린 글자를 고쳤거나(이름 한 글자, 번호 두 자리) 말을 덧붙인 것은 아니에요. */
+function far(key, a, b) {
+  const [x, y] = [flat(key, a), flat(key, b)];
+  if (x.includes(y) || y.includes(x)) return false;
+  return Math.abs(x.length - y.length) + [...x].filter((c, i) => i < y.length && c !== y[i]).length > (key === 'name' ? 1 : 2);
+}
+
+/** 글을 붙일 때의 손님(guest)을 그 뒤에 다른 손님으로 고쳤으면 그렇게 보는 칸, 아니면 ''. 태어난 날이 다르거나, 남은 칸이 다 딴것일 때예요. */
+function swapped(guest, now) {
+  const keys = WHO.filter(key => bare(guest[key]) && bare(now[key]));
+  if (keys.includes('rrn') && bare(guest.rrn).slice(0, 7) !== bare(now.rrn).slice(0, 7)) return 'rrn';
+  return keys.length && keys.every(key => far(key, guest[key], now[key])) ? keys[0] : '';
 }
 
 // ── 누구의 글인지 ──
@@ -266,8 +282,8 @@ function readCustomer(text, at, now) {
 }
 
 /**
- * customerPlan의 셈(read는 readCustomer가 읽은 글이에요). none은 '…칸이 없어요' 줄, other는 다른 손님의 글로 보게 한 칸이에요. keep은 값이
- * now에 없어도 적혀 있는 칸들이에요(견주지 않고 그대로 둬요).
+ * customerPlan의 셈(read는 readCustomer가 읽은 글이에요). none은 '…칸이 없어요' 줄, no는 못 넣은 글, other는 다른 손님의 글로 보게 한 칸이에요.
+ * keep은 값이 now에 없어도 적혀 있는 칸들이에요(견주지 않고 그대로 둬요).
  */
 function plan(read, at, now, room, over = false, keep = []) {
   const { values, rest, note } = read;
@@ -303,11 +319,13 @@ function plan(read, at, now, room, over = false, keep = []) {
     else puts.push([key, values[key]]);
   }
   const put = list(puts.map(([key]) => key));
-  const no = [...lost, ...rest].join(', ');
+  const all = [...lost, ...rest].join(', ');
+  const no = all.length > LOST_LONG ? `${all.slice(0, LOST_LONG)}…` : all;
   const none = [...missing].join(' · ');
   return {
     puts,
     other,
+    no,
     none: none && `구분이 ${now.kind}${josa(now.kind, '이라', '라')} ${none} 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요`,
     lines: [
       put && `${put}${josa(put, '을', '를')} ${puts.length > 1 ? '나눠 ' : ''}넣었어요`,
@@ -315,7 +333,7 @@ function plan(read, at, now, room, over = false, keep = []) {
       now.kind === '미성년자' && puts.some(([key, value]) => key === 'rrn' && grown(value, now.today)) && '주민번호로 보면 어른이에요. 구분을 확인해 주세요',
       ...why,
       kept.length && `${list(kept)}${josa(list(kept), '은', '는')} 이미 적혀 있어서 그대로 뒀어요`,
-      no && `이 글은 못 넣었어요: ${no.length > LOST_LONG ? `${no.slice(0, LOST_LONG)}…` : no}`,
+      no && `이 글은 못 넣었어요: ${no}`,
     ].filter(Boolean),
   };
 }
@@ -342,7 +360,8 @@ export function customerUndo(puts, now, old = {}) {
 
 // ── 화면이 부르는 셋: 붙였을 때 · 구분을 바꾸고 넣는 단추 · [되돌리기] ──
 // 셋 다 {kind: 바꿀 구분(그대로면 ''), cells: 쓸 [칸, 값]들, split: 화면이 들고 있을 알림}을 줘요. 화면은 구분부터 바꾸고 칸을 써요(구분마다
-// 칸이 달라요). split은 {at: 붙인 칸, lines, none, offer, undo}예요. 붙인 글은 단추(offer)가 있을 때만 거기 있고, 알림과 같이 없어져요.
+// 칸이 달라요). split은 {at: 붙인 칸, lines, none, from: none을 말한 구분, offer, undo}예요. 붙인 글은 단추(offer)가 있을 때만 거기 있고,
+// 알림과 같이 없어져요. 구분을 손으로 골랐는데 customerPicked면, 화면은 단추를 누른 것처럼 customerSwitch를 불러요.
 
 /** 구분을 바꾸고 넣는 단추. need: 이 칸에 넣을 것이 있을 때만 보여요. */
 const SWITCH = {
@@ -373,57 +392,93 @@ function asKid(text, at, now, mine) {
   return !kid.boss && AGENT_KEYS.some(key => kid.values[key] !== undefined) && young(kid.values.rrn || now.rrn, today) ? { ...kid, note: '' } : null;
 }
 
-/** at 칸에 글을 붙였어요. 앞의 넷은 customerPlan과 같고, last는 지금 보이는 알림(split)이에요: 하나도 안 넣었으면 앞에 넣은 것을 되돌릴 수 있어요. */
+/** 앞에 붙인 글의 단추(offer)를 새 글을 붙인 뒤(now)에도 둘지: 그 글의 손님이 아직 적혀 있을 때만이에요. 새 글보다 앞의 것이라고 표시해요. */
+function keepOffer(last, now) {
+  const { offer } = last || {};
+  if (!offer || now.kind !== '개인' || swapped(offer.guest, now)) return null;
+  const known = WHO.filter(key => bare(offer.guest[key]));
+  return known.length && !known.some(key => bare(now[key])) ? null : { ...offer, line: SWITCH[offer.kind].line, earlier: true };
+}
+
+/** at 칸에 글을 붙였어요. 앞의 넷은 customerPlan과 같고, last는 지금 보이는 알림(split)이에요: 앞에 넣은 것을 되돌리거나 단추를 마저 누를 수 있어요. */
 export function customerPaste(text, at, now, room, over, last) {
   const mine = readCustomer(text, at, now);
   const kid = mine.sign ? null : asKid(text, at, now, mine);
   const sign = kid ? '미성년자' : mine.sign;
   const got = planFor(kid || mine, at, now, room, over);
   if (!got) return null;
-  const { puts, lines, none, other } = got;
+  const { puts, lines, none, no, other } = got;
   const old = over ? { [at]: now[at] } : {};
+  const after = { ...now, ...Object.fromEntries(puts) };
   const next = { ...now, kind: sign };
   const then = sign && !other && planFor(kid || readCustomer(text, at, next), at, next, roomIn(room), over);
-  const offer = then && then.puts.some(([key]) => SWITCH[sign].need.includes(key)) ? { at, kind: sign, line: SWITCH[sign].line, text, puts, old } : null;
-  return { kind: '', cells: puts, split: { at, lines, none, offer, undo: puts.length ? { puts, old } : last ? last.undo : null } };
+  const guest = Object.fromEntries(WHO.map(key => [key, after[key]]));
+  const offer = then && then.puts.some(([key]) => SWITCH[sign].need.includes(key)) ? { at, kind: sign, line: SWITCH[sign].line, text, puts, old, no, guest } : null;
+  const kept = offer ? null : keepOffer(last, after);
+  return {
+    kind: '', cells: puts,
+    split: {
+      at, from: now.kind, offer: offer || kept, undo: puts.length ? { puts, old } : last ? last.undo : null,
+      ...(kept ? { lines: [...lines, none].filter(Boolean), none: last.none } : { lines, none }),
+    },
+  };
 }
 
-/** 구분을 바꾸고 넣는 단추를 눌렀어요: 방금 넣은 것을 거두고 같은 글을 처음부터 다시 나눠요. 그 뒤에 손으로 고친 칸은 그대로 둬요. */
+/** 구분을 손으로 kind로 골랐을 때, 단추가 바꾸려던 구분인지. */
+export const customerPicked = (split, kind) => Boolean(split && split.offer) && split.offer.kind === kind;
+
+/**
+ * 구분을 바꾸고 넣는 단추를 눌렀거나, 손으로 그 구분을 골랐어요(now.kind): 방금 넣은 것을 거두고 같은 글을 처음부터 다시 나눠요. 그 뒤에 손으로
+ * 고친 칸은 그대로 두고, 다른 손님의 것으로 고쳤으면 하나도 안 바꿔요.
+ */
 export function customerSwitch(split, now, room) {
   const { offer } = split;
-  const { at, kind, text, puts, old } = offer;
+  const { at, kind, text, puts, old, guest } = offer;
+  const picked = now.kind === kind;
   const back = backTo(puts, now, old);
   const before = { ...now, ...Object.fromEntries(back) };
   const keep = puts.map(([key]) => key).filter(key => !back.some(([k]) => k === key) && bare(now[key]));
   const over = at in old && before[at] === old[at];
   const next = { ...before, ...Object.fromEntries(keep.map(key => [key, ''])), kind };
   const got = planFor(readCustomer(text, at, next), at, next, roomIn(room), over, keep);
-  // 그 사이에 다른 손님의 것을 적었어요. 고치고 다시 누를 수 있어요
-  if (!got || !got.puts.length) return { kind: '', cells: [], split: { ...split, offer: { ...offer, line: got ? got.lines[0] : offer.line } } };
+  const other = swapped(guest, now) || got.other;
+  if (other) {
+    const name = custNames(now.kind)[other];
+    const why = `적힌 손님과 ${name}${josa(name, '이', '가')} 달라요.`;
+    return { kind: '', cells: [], split: picked ? { ...split, none: `${why} 새 손님이면 칸을 비우고 다시 붙여 주세요`, from: kind }
+      : { ...split, offer: { ...offer, line: `${why} 같은 손님이면 ${name} 칸을 비우고 [${SWITCH[kind].button}]를 다시 눌러 주세요` } } };
+  }
   const cells = Object.entries({ ...Object.fromEntries(back), ...Object.fromEntries(got.puts) }).filter(([key, value]) => now[key] !== value);
-  const was = { kind, cells: Object.fromEntries([...AGENT_KEYS, ...SWITCH[kind].need].map(key => [key, before[key]])) };
-  return { kind, cells, split: { at, lines: [SWITCH[kind].done, ...got.lines], none: got.none, offer: null, undo: { puts: got.puts, old: over ? old : {}, was } } };
+  const was = picked ? null : { kind, cells: Object.fromEntries([...AGENT_KEYS, ...SWITCH[kind].need].map(key => [key, before[key]])) };
+  return {
+    kind: picked ? '' : kind, cells,
+    split: { at, lines: [picked ? '' : SWITCH[kind].done, ...got.lines].filter(Boolean), none: got.none, from: kind, offer: null, undo: { puts: got.puts, old: over ? old : {}, was } },
+  };
 }
 
 /**
  * [되돌리기]를 눌렀어요. 단추로 바꾼 구분도 돌려요. 그 뒤에 그 구분의 칸(대리인 · 법인번호)을 적었으면 안 보이게 되니까 그대로 둬요. all은
  * 그대로 둔 것 없이 다 되돌렸는지예요.
  */
-export function customerBack({ at, undo: { puts, old, was } }, now) {
+export function customerBack({ at, none, from, offer, undo: { puts, old, was } }, now) {
   const cells = backTo(puts, now, old);
   const left = { ...now, ...Object.fromEntries(cells) };
   const switched = Boolean(was) && now.kind === was.kind;
   const wrote = switched && Object.entries(was.cells).some(([key, value]) => bare(left[key]) && left[key] !== value);
   const kindLine = wrote ? '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요' : '구분을 개인으로 되돌렸어요';
-  return { kind: switched && !wrote ? '개인' : '', cells, all: cells.length === puts.length && !wrote, split: { at, lines: [customerUndo(puts, now, old).line, ...(switched ? [kindLine] : [])], none: '', offer: null, undo: null } };
+  const lines = [customerUndo(puts, now, old).line, ...(switched ? [kindLine] : [])];
+  // 뒤에 붙인 글만 되돌렸으면 앞에 붙인 글의 단추는 남아요
+  const kept = offer && offer.puts !== puts ? { none, offer } : { none: '', offer: null };
+  return { kind: switched && !wrote ? '개인' : '', cells, all: cells.length === puts.length && !wrote, split: { at, lines, from, ...kept, undo: null } };
 }
 
 /** 알림에 보일 것: {at: 둘 칸, lines, button: 구분을 바꾸고 넣는 단추 글(없으면 '')}. 구분을 손으로 바꿨으면 단추는 없어요. */
-export function customerNotice({ at, lines, none, offer }, kind) {
+export function customerNotice({ at, lines, none, from, offer }, kind) {
   const on = Boolean(offer) && kind === '개인';
+  const miss = none && from !== kind ? '구분을 바꿨어요. 같은 글을 다시 붙여 주세요' : none;
   return {
     at: at.startsWith('agent') && kind === '개인' ? 'name' : at, // 개인이면 대리인 칸이 없어요
-    lines: [...lines, on ? offer.line : none].filter(Boolean),
+    lines: [...lines, offer && offer.earlier && `앞에 붙인 글은 못 넣었어요: ${offer.no}`, on ? offer.line : miss].filter(Boolean),
     button: on ? SWITCH[offer.kind].button : '',
   };
 }

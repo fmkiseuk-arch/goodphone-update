@@ -1,6 +1,6 @@
 // 접수 칸에 붙이거나 찍은 글을 들어요(설계 2026-12-23 4-3 · 4-4). 셈은 paste-everywhere.js · customer-split.js, 접수 값은 view-slip.js에 있어요.
 // 손님 글은 어디에도 적어 두지 않아요(기록 · 저장소 · 오류 글), 서버로도 안 보내요.
-import { CUST_BOXES, GROWN_ASK, customerBack, customerNotice, customerPaste, customerSwitch, grownAsMinor } from './customer-split.js';
+import { CUST_BOXES, GROWN_ASK, customerBack, customerNotice, customerPaste, customerPicked, customerSwitch, grownAsMinor } from './customer-split.js';
 import { askChoice, h, toast } from './dom.js';
 import { kstDate } from './forms-print.js';
 import { keyMeter } from './intake-list.js';
@@ -72,10 +72,16 @@ export async function grownOk(cust) {
 
 /** 지금 보이는 알림(customer-split.js의 split). 손님 글이라 이 메모리에만 있고, 접수 칸을 비우거나 접수가 되면 지워요. */
 let split = null;
-/** 알림의 단추를 눌렀을 때 할 일(hearCustomer가 넣어요). */
+/** 셈(customerSwitch · customerBack)을 해서 접수 칸에 쓰기(hearCustomer가 넣어요). press는 알림의 단추를 눌렀을 때예요. */
+let write = null;
 let press = null;
 export function splitClear() {
   split = null;
+}
+
+/** 구분을 손으로 골랐어요(구분 칸 · [구분 바꾸기]). 단추가 바꾸려던 구분이면 단추를 누른 것처럼 넣어요. */
+export function kindPicked(kind) {
+  if (customerPicked(split, kind)) write(customerSwitch);
 }
 
 /** 붙인 칸 바로 아래에 둘 알림(다른 칸이면 빈 목록). kind는 지금 구분이에요. */
@@ -107,6 +113,7 @@ export function hearCustomer(panel, slip, idle, draw) {
   /** 셈한 것을 써요. 구분마다 칸이 달라서, 구분부터 사람이 고른 것처럼 바꿔요. */
   const take = ({ kind, cells, split: next }) => {
     if (kind) {
+      split = null; // 구분 칸의 'change'를 들은 kindPicked가 또 넣지 않게요
       boxOf('kind').value = kind;
       boxOf('kind').dispatchEvent(new Event('change'));
     }
@@ -114,9 +121,10 @@ export function hearCustomer(panel, slip, idle, draw) {
     split = next;
     draw();
   };
+  write = how => take(how(split, now(), roomOf));
   press = how => {
     if (idle()) return; // 앞 손님 것이 되살아나면 안 돼요
-    take(how(split, now(), roomOf));
+    write(how);
     boxOf(customerNotice(split, slip.cust.kind).at).focus();
   };
   panel.addEventListener('paste', ev => {

@@ -37,6 +37,11 @@ function form(typed = {}) {
       return f;
     },
     press: () => take(S.customerSwitch(split, { ...now }, room)),
+    /** 구분을 손으로 골라요. */
+    pick(kind) {
+      now.kind = kind;
+      return S.customerPicked(split, kind) ? f.press() : f;
+    },
     undo: () => take(S.customerBack(split, { ...now })),
     /** 적힌 칸들(구분까지). */
     get cells() { return Object.fromEntries(Object.entries(now).filter(([key, value]) => key !== 'today' && value !== '')); },
@@ -307,10 +312,30 @@ test('kid_typed: 적힌 손님이 아이인데 이름표 없이 어른의 글을
   assert.deepEqual(form({ name: '이가상', rrn: '200101-3234567' }).paste('박시험 150303-4234567 010-9876-5432').lines, [DIFF]);
 });
 
-test('switch_by_hand: 구분을 손으로 바꾸면 단추는 없어지고, 다시 붙이라고 해요', () => {
-  const f = form().paste(KID);
-  f.now.kind = '미성년자';
-  assert.deepEqual([f.button, f.lines[2]], ['', '구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요']);
+test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단추를 누른 것처럼 넣어요. 되돌려도 고른 구분은 그대로예요', () => {
+  for (const [text, kind, cells] of [[KID, '미성년자', KID_CELLS], [COMPANY, '법인', COMPANY_CELLS]]) {
+    const f = form().paste(text).pick(kind);
+    assert.deepEqual(f.cells, cells);
+    assert.deepEqual([f.lines.length, f.lines[0].endsWith('나눠 넣었어요'), f.button], [1, true, ''], '손으로 바꾼 구분을 바꿨다고 하지 않아요');
+    assert.deepEqual([f.undo().cells, f.lines], [{ kind }, ['넣은 칸을 비웠어요']]);
+  }
+  // 그 사이에 다른 손님의 것으로 고쳤으면 안 넣어요
+  const g = form().paste(KID);
+  Object.assign(g.now, { name: '박나상', rrn: '150303-4234567' });
+  g.pick('미성년자');
+  assert.deepEqual(g.cells, { kind: '미성년자', name: '박나상', rrn: '150303-4234567' });
+  assert.equal(g.lines[2], '적힌 손님과 주민번호가 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요');
+  assert.equal(g.pick('개인').button, '미성년자로 바꾸고 넣기', '구분을 돌리면 단추가 다시 보여요');
+});
+
+test('kind_changed: 붙인 뒤에 구분을 바꿨으면, 바꾸라고 하지 않고 같은 글을 다시 붙이라고 해요', () => {
+  const again = '구분을 바꿨어요. 같은 글을 다시 붙여 주세요';
+  const f = form().paste('이름: 김가상\n주민번호: 900101-1234567\n대리인: 이가상(모) 010-9876-5432');
+  assert.equal(f.lines[2], '구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요');
+  for (const kind of ['미성년자', '법인']) assert.equal(f.pick(kind).lines[2], again, kind);
+  assert.equal(f.pick('개인').lines[2], '구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요');
+  assert.deepEqual([form().paste(KID).pick('법인').lines[2], form({ kind: '미성년자' }).paste(COMPANY).pick('법인').lines.pop()], [again, again]);
+  assert.deepEqual(form().paste('이름: 김가상\n연락처: 010-1234-5678').pick('법인').lines, ['이름 · 전화를 나눠 넣었어요'], '없는 칸이 없던 글이면 그대로예요');
 });
 
 test('switch_after_edit: 붙인 뒤에 손으로 고친 칸은 단추를 눌러도 그대로예요', () => {
@@ -328,9 +353,69 @@ test('switch_refused: 그 사이에 다른 번호를 적었으면 아무것도 �
   f.now.rrn = '900101-1234567';
   f.press();
   assert.deepEqual(f.cells, { kind: '개인', name: '가상법인', phone: '010-1234-5678', rrn: '900101-1234567' });
-  assert.deepEqual(f.lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상', '적힌 손님과 법인번호가 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요']);
+  assert.deepEqual(f.lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상', '적힌 손님과 주민번호가 달라요. 같은 손님이면 주민번호 칸을 비우고 [법인으로 바꾸고 넣기]를 다시 눌러 주세요']);
   f.now.rrn = '';
   assert.deepEqual([f.button, f.press().cells], ['법인으로 바꾸고 넣기', COMPANY_CELLS]);
+});
+
+test('switch_other_guest: 붙인 뒤에 다른 손님의 것으로 고쳤으면, 단추를 눌러도 앞 손님의 대리인 · 주소를 안 넣어요', () => {
+  const why = (what, button) => `적힌 손님과 ${what}${S.josa(what, '이', '가')} 달라요. 같은 손님이면 ${what} 칸을 비우고 [${button}]를 다시 눌러 주세요`;
+  const minor = '미성년자로 바꾸고 넣기';
+  const company = '법인으로 바꾸고 넣기';
+  const child = '이름: 이가상\n연락처: 010-1234-5678\n주민번호: 200101-3234567\n주소: 서울시 가상구 가상로 12\n엄마: 김가상 010-9876-5432 800101-2234567';
+  for (const [text, typed, fix, what, button] of [
+    [child, {}, { name: '박나상', phone: '010-1111-2222', rrn: '150303-4234567', addr: '' }, '주민번호', minor],
+    [child, {}, { rrn: '150303-4234567' }, '주민번호', minor],
+    ['엄마: 김가상 010-9876-5432', { name: '이가상', rrn: '200101-3234567' }, { name: '박나상', rrn: '150303-4234567' }, '주민번호', minor], // 손님은 손으로 적었어요
+    [COMPANY, {}, { name: '시험물산', phone: '010-9876-5432' }, '이름', company],
+  ]) {
+    const f = form(typed).paste(text);
+    Object.assign(f.now, fix);
+    const before = f.cells;
+    f.press();
+    assert.deepEqual([f.cells, f.lines[f.lines.length - 1], f.button], [before, why(what, button), button], JSON.stringify(fix));
+  }
+  // 틀린 글자를 고쳤거나 이름 · 전화 하나만 고쳤으면 같은 손님이에요. 칸을 비웠으면 다시 넣어요
+  for (const [text, fix] of [
+    [child, { rrn: '200101-3234568' }], [child, { name: '박나상', phone: '010-1111-2222' }], [child, { name: '', phone: '', rrn: '' }],
+    [COMPANY, { name: '시험물산' }], [COMPANY, { phone: '010-9876-5432' }], [COMPANY, { name: '가상법인 서울지점', phone: '010-9876-5432' }], [COMPANY, { name: '가산법인', phone: '010-9876-5432' }],
+  ]) {
+    const f = form().paste(text);
+    Object.assign(f.now, fix);
+    assert.deepEqual([f.press().now.agent, f.button], ['김가상', ''], JSON.stringify(fix));
+  }
+});
+
+test('switch_second_paste: 단추를 누르기 전에 계좌 같은 글을 더 붙여도 단추와 못 넣은 대리인이 남아요', () => {
+  const bank = '가상은행 110-222-3334 김가상';
+  const left = '앞에 붙인 글은 못 넣었어요: 대리인 김가상, 관계 부, 대리인 연락처 010-1234-5678, 대리인 주민번호 800101-1234567';
+  const put = { bank: '가상은행', account: '110-222-3334', holder: '김가상' };
+  const f = form().paste(KID).paste(bank, 'account');
+  assert.deepEqual([f.lines, f.button], [['은행 · 계좌 · 예금주를 나눠 넣었어요', left, '손님이 미성년자예요'], '미성년자로 바꾸고 넣기']);
+  // 뒤에 붙인 것만 되돌려도 남고, 누르면 앞의 글을 나눠요
+  assert.deepEqual([f.undo().cells, f.lines, f.button], [{ kind: '개인', name: '김아들', rrn: '100101-3234567' }, ['넣은 칸을 비웠어요', left, '손님이 미성년자예요'], '미성년자로 바꾸고 넣기']);
+  assert.deepEqual(f.press().cells, KID_CELLS);
+  const home = { phone: '010-5555-6666', addr: '서울시 가상구 가상로 12' };
+  const g = form().paste(KID).paste(bank, 'account').paste('연락처: 010-5555-6666\n주소: 서울시 가상구 가상로 12', 'addr').press();
+  assert.deepEqual([g.cells, g.lines.length], [{ ...KID_CELLS, ...put, ...home }, 2]);
+  assert.deepEqual(g.undo().cells, { kind: '개인', ...put, ...home });
+  // 구분을 손으로 골라도 같아요
+  assert.deepEqual(form().paste(KID).paste(bank, 'account').pick('미성년자').cells, { ...KID_CELLS, ...put });
+  // 다른 손님의 글이라 하나도 안 넣었어도 앞의 것은 그대로 할 수 있어요
+  const no = form().paste(KID).paste('이름: 박가상\n연락처: 010-2345-6789');
+  assert.deepEqual([no.lines[0], no.lines[1], no.button], ['적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요', left, '미성년자로 바꾸고 넣기']);
+  // 앞의 손님이 접수 칸에 없으면 버려요: 비웠거나 다른 손님으로 고쳤어요
+  for (const gone of [{ name: '', rrn: '' }, { name: '박나상', rrn: '900101-1234567' }]) {
+    const h = form().paste(KID);
+    Object.assign(h.now, gone);
+    h.paste('이름: 박나상\n연락처: 010-2345-6789');
+    assert.deepEqual([h.button, JSON.stringify(h.split).includes('김가상')], ['', false], JSON.stringify(gone));
+  }
+  // 새 글에도 단추가 있으면 새 글의 것이에요. 구분이 개인이 아니면 안 들고 있어요
+  assert.equal(form().paste(KID).paste(`${KID}\n연락처: 010-5555-6666`).split.offer.text.includes('5555'), true);
+  const held = form().paste(KID);
+  held.now.kind = '법인';
+  assert.equal(held.paste(bank, 'account').split.offer, null);
 });
 
 test('switch_undo: 되돌리기는 구분까지 되돌려요. 그 뒤에 그 구분의 칸을 적었거나 구분을 바꿨으면 구분은 그대로예요', () => {
@@ -534,11 +619,55 @@ for (const side of ['PC', '앱']) {
     assert.deepEqual([shown(), told()], [{ kind: '법인', agent_rrn: '800101-1234567' }, ['넣은 칸을 비웠어요', '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요']]);
   });
 
-  test(`${side} 접수: 구분을 손으로 바꾸면 단추가 없어져요`, async () => {
+  test(`${side} 접수: 단추가 바꾸려던 구분을 손으로 골라도 대리인 칸까지 채워요. 다른 구분을 고르면 같은 글을 다시 붙이라고 해요`, async () => {
+    const put = ['이름 · 주민번호 · 대리인 · 관계 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요'];
     await open(side);
     await pasteIn(side, 'name', CHILD);
+    box('kind').focus();
     await page.choose(box('kind'), '미성년자');
-    assert.deepEqual([told()[2], buttons()], ['구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요', ['되돌리기']]);
+    assert.deepEqual([shown(), told(), buttons()], [CHILD_CELLS, put, ['되돌리기']]);
+    assert.equal(page.doc.activeElement, box('kind'), '고르던 칸에 커서가 없어요');
+    await press('되돌리기');
+    assert.deepEqual(shown(), { kind: '미성년자' });
+    await open(side);
+    await pasteIn(side, 'name', CHILD);
+    await page.choose(box('kind'), '법인');
+    assert.deepEqual([told()[2], buttons()], ['구분을 바꿨어요. 같은 글을 다시 붙여 주세요', ['되돌리기']]);
+    // [접수]를 눌러서 나온 물음에서 구분을 바꿔도 같아요
+    await open(side, CHECK.wired);
+    await pasteIn(side, 'name', `${CHILD}\n연락처: 010-9876-5432`);
+    await page.click(side === 'PC' ? page.$('.slip-go') : page.button('접수'));
+    await press('구분 바꾸기');
+    assert.deepEqual([shown(), told().length], [{ ...CHILD_CELLS, phone: '010-9876-5432' }, 1]);
+    assert.equal(page.doc.activeElement, box('agent'));
+  });
+
+  test(`${side} 접수: 단추를 누르기 전에 계좌를 더 붙여도 단추가 남아요. 뒤에 붙인 것만 되돌려도요`, async () => {
+    const bank = '가상은행 110-222-3334 김가상';
+    const left = '앞에 붙인 글은 못 넣었어요: 대리인 김가상, 관계 부, 대리인 연락처 010-1234-5678, 대리인 주민번호 800101-1234567';
+    await open(side);
+    await pasteIn(side, 'name', CHILD);
+    await pasteIn(side, 'account', bank);
+    assert.deepEqual([told(), buttons()], [['은행 · 계좌 · 예금주를 나눠 넣었어요', left, '손님이 미성년자예요'], ['미성년자로 바꾸고 넣기', '되돌리기']]);
+    await press('되돌리기');
+    assert.deepEqual([told(), buttons()], [['넣은 칸을 비웠어요', left, '손님이 미성년자예요'], ['미성년자로 바꾸고 넣기']]);
+    await page.write(box('memo'), '가상 메모');
+    assert.equal(buttons().length, 1, '다른 칸을 적었다고 단추가 없어졌어요');
+    await pasteIn(side, 'account', bank);
+    await press('미성년자로 바꾸고 넣기');
+    assert.deepEqual([shown(), buttons()], [{ ...CHILD_CELLS, bank: '가상은행', account: '110-222-3334', holder: '김가상' }, ['되돌리기']]);
+  });
+
+  test(`${side} 접수: 붙인 뒤에 다른 손님의 것으로 고쳤으면 단추를 눌러도 앞 손님의 대리인을 안 넣어요`, async () => {
+    await open(side);
+    await pasteIn(side, 'name', CHILD);
+    await page.write(box('name'), '박나상');
+    await page.write(box('rrn'), '210303-4234567');
+    await press('미성년자로 바꾸고 넣기');
+    assert.deepEqual([shown(), told()[2]], [{ kind: '개인', name: '박나상', rrn: '210303-4234567' }, '적힌 손님과 주민번호가 달라요. 같은 손님이면 주민번호 칸을 비우고 [미성년자로 바꾸고 넣기]를 다시 눌러 주세요']);
+    for (const key of ['name', 'rrn']) await page.write(box(key), '');
+    await press('미성년자로 바꾸고 넣기');
+    assert.deepEqual(shown(), CHILD_CELLS, '칸을 비우면 같은 글을 다시 넣어요');
   });
 
   test(`${side} 접수: 대리인 칸에 붙인 글의 알림은 구분을 개인으로 바꾸면 이름 칸 아래로 가요`, async () => {

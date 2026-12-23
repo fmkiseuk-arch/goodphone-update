@@ -9,7 +9,7 @@ import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './fo
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 import { sumLines, paidOf } from './price-box.js';
-import { grownOk, hearCustomer, hearSerial, splitClear, splitNote } from './slip-paste.js';
+import { grownOk, hearCustomer, hearSerial, kindPicked, splitClear, splitNote } from './slip-paste.js';
 import { slipListWord, shouldLogout } from './logic.js';
 
 const IDLE_MS = 30 * 60_000;
@@ -600,7 +600,10 @@ function field(f, sale) {
         SL.agencyOff = sel.value ? '' : F.autoAgency(choices, '');
       }
       touched();
-      if (f.id === 'cust.kind') redraw();
+      if (f.id === 'cust.kind') {
+        kindPicked(sel.value);
+        redraw();
+      }
       if (f.id === 'deal.agency') agencyChanged();
     });
     wrap.append(sel);
@@ -1037,6 +1040,7 @@ async function submit() {
     if (pick === 'fix') {
       SL.cust.kind = '미성년자';
       touched();
+      kindPicked('미성년자');
       render();
       const agent = document.getElementById(idOf('cust.agent'));
       if (agent) agent.focus();
