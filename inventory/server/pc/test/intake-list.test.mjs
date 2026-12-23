@@ -2547,10 +2547,19 @@ test('keyMeter: 1초 안에 이어진 조각들은 가장 그럴듯하게 읽히
   assert.deepEqual(got(ship, '1234567'), ['1234567', ship]);
   assert.deepEqual(got('1PMTXA3KH/A', APPLE1), [APPLE1, '1PMTXA3KH/A']);
   assert.deepEqual(got('1PMTX', 'A3KH/A', APPLE1), [APPLE1, '1PMTXA3KH/A']);
+  assert.deepEqual(got('12', '34567', '7654321'), ['7654321', '1234567']);
+  // 한 글자가 붙은 상품 바코드나 S + 열두 자(옛 아이폰)로도 읽히지만, 앞의 것이 갈라진 것이에요
+  assert.deepEqual(got('SQW3RT5YU8', 'P', EAN), [EAN, 'SQW3RT5YU8P']);
+  assert.deepEqual(got('SQW3RT5Y', 'U8P', '51', '23456789043'), ['5123456789043', 'SQW3RT5YU8P']);
   // 유심 번호처럼 하나가 이만큼 긴 것은 이어요
   assert.deepEqual(got('898230123456', '7890123'), ['8982301234567890123']);
   // 갈라진 송장 + 번호인지 번호 + 갈라진 송장인지 몰라요
   assert.deepEqual(got('5123456', '78904', '7654321'), ['5123456789047654321']);
+  // 모르는 것은 거기까지만이에요. 그 뒤의 것은 읽어요
+  assert.deepEqual(got('5123456', '78904', '7654321', EAN), [EAN, '5123456789047654321']);
+  // 조각이 열이어도 가운데를 안 잘라요: 앞의 조각을 잊으면 송장의 뒷부분이 번호로 보여요
+  assert.deepEqual(got('51234', '7654321', EAN.slice(0, 5), EAN.slice(5), S1.slice(0, 4), S1.slice(4), '4901542', '03237518', APPLE1.slice(0, 5), APPLE1.slice(5)),
+    [APPLE1, '512347654321', EAN, S1, '490154203237518']);
   // 아는 바코드 앞의 조각은 못 읽은 것으로 따로 말해요. 한 글자는 사람이 친 것일 수 있어서 칸에 둬요
   assert.deepEqual(got('51234', EAN), [EAN, '51234']);
   assert.deepEqual(got('5', '1234567'), ['1234567']);

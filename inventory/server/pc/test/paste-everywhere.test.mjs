@@ -260,6 +260,11 @@ test('찍개: 끝 글쇠를 안 보내면 찍은 글을 따로 꺼내 줘요. �
   assert.equal(spot.late(), null);
 });
 
+test('찍개: 이어 찍은 둘이 붙은 글을 알아봐요. 하나가 그만큼 긴 바코드는 아니에요', () => {
+  for (const text of ['5123456789047654321', 'SM-S942NZKAKOO7654321', '1PMTXA3KH/A1234567', `SMA175AA1234567Z${IMEI}`, `SMA175AA1234567 ${IMEI}`]) assert.equal(E.gluedScan(text), true, text);
+  for (const text of ['SMA175AA1234567Z', 'SM-S942NZKAKOO', EAN, '8982301234567890123', `010${EAN}211234567`, '1234567 512GB 블랙 900000']) assert.equal(E.gluedScan(text), false, text);
+});
+
 test('찍개: 끝 글쇠가 안 온 글은 잘린 것일 수 있는 만큼만 기다려요. 끝 글쇠를 보내던 찍개면 더 오래예요', () => {
   endKey.sends = null;
   // 끝 검사 글자까지 맞는 갤럭시 원문 · 별표까지 온 Code 39는 잘릴 수 없어서 글쇠 사이의 넷 배(0.12초 ~ 0.3초)면 돼요
@@ -282,6 +287,7 @@ test('찍개: 끝 글쇠가 안 온 글은 잘린 것일 수 있는 만큼만 �
   assert.equal(E.restFor('SMA175AA1234567Z', 5), 1000);
   assert.equal(E.restFor('SMA175AA1234567Z', 5, true), 120, '앞의 것도 끝 글쇠가 없었으면 다른 찍개로 바꾼 것이에요');
   endKey.sends = null;
+  for (const text of [EAN, IMEI, '1234567']) assert.equal(E.restFor(text, 5, false, true), 1000, '멈칫해서 갈라진 조각들을 이은 글은 더 이어질 수 있어요');
 });
 
 test('찍개: 0.3초 넘게 멈칫해서 갈라진 조각도 합치면 바코드인 것은 한 번 찍은 것이에요. 뒤의 7자리를 갤럭시 번호로 안 봐요', () => {

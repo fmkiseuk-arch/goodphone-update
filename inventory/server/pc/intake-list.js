@@ -1379,7 +1379,9 @@ const EVEN_MS = 40;
 export const SEAM_MS = 1_000;
 export const seamOf = pace => SEAM_MS + (pace < FAST_MS ? 0 : pace);
 /** 이어진 조각은 이만큼만 봐요: 글자마다 0.3초씩 쉬며 치는 사람의 글은 모두 조각이에요. */
-const CHAIN_MAX = 7;
+const CHAIN_MAX = 16;
+/** 이보다 긴 바코드는 없어요(날짜 · 일련번호까지 든 상품 바코드). */
+const CODE_MAX = 48;
 /** cutShots의 값: 사람이 친 것일 수 있는 맨 앞의 한두 글자 · 느린 찍개의 일곱 자리(둘이면 열네 자리 송장이 갈라진 것일 수 있어요). */
 const TYPED = 0.3;
 const SLOW_SEVEN = 0.6;
@@ -1405,7 +1407,8 @@ export function shotEnded(last, time, pace = 0) {
 
 /**
  * 1초 안에 이어진 조각들(parts: 글자 수 n)을 한 번씩 찍은 것으로 나눠요: [첫 조각, 끝 조각]들이에요. 멈칫해서 갈라진 것인지 따로 찍은 것인지는 때로는
- * 몰라서, 가장 그럴듯하게 읽히는 나누기(값이 가장 작은 것)를 골라요. ok(첫 조각, 끝 조각): 붙인 글이 무엇인지(wholeScan)예요. -1은 못 붙이는 것이에요. 똑같이 그럴듯한 나누기가 둘이면 거기부터 끝까지 한 덩어리로 둬요: 하나를 고르면 틀린 번호일 수 있어요.
+ * 몰라서, 가장 그럴듯하게 읽히는 나누기(값이 가장 작은 것)를 골라요. ok(첫 조각, 끝 조각): 붙인 글이 무엇인지(wholeScan)예요. -1은 못 붙이는 것이에요.
+ * 똑같이 그럴듯한 나누기가 둘이면 둘이 다시 만나는 곳까지 한 덩어리로 둬요: 하나를 고르면 틀린 번호일 수 있어요.
  */
 export function cutShots(parts, ok) {
   const worth = (i, j, n, front) => {
@@ -1413,8 +1416,10 @@ export function cutShots(parts, ok) {
     const v = Number(ok(i, j));
     // S가 붙은 아이폰 번호나 검사 숫자가 맞는 긴 바코드는 그것으로 하나예요
     const sure = k => parts[k].n > 10 && ok(k, k) === 2;
-    // 검사 글자가 없는 일곱 자리 · 열 자는 남의 조각끼리 붙어도 번호처럼 보이고, 상품 바코드 앞의 한 글자는 찍개가 붙인 표시처럼 보여요
-    if (v === 2) return n > 11 ? (i < j && sure(j) ? 0.2 : 0) : i < j && n < 11 ? 1 : 0.2;
+    if (v === 2 && i === j) return n > 11 ? 0 : 0.2;
+    // 검사 글자가 없는 일곱 자리 · 열 자 · 옛 아이폰의 열두 자는 남의 조각끼리 붙어도 번호처럼 보이고, 상품 바코드 앞의 한 글자는 찍개가 붙인 표시처럼
+    // 보여요
+    if (v === 2) return n < 11 ? 0.7 : n < 12 || (n > 13 && sure(j)) ? 0.2 : n < 14 ? 0.3 : 0;
     if (i < j) {
       // 열 자가 넘는 것 뒤에 이어져서 이렇게 긴 바코드는 없어요: 모르는 바코드를 찍고 바로 다음 것을 찍었어요
       if (v < 0 || (!v && front && n > 16)) return Infinity;
@@ -1422,15 +1427,20 @@ export function cutShots(parts, ok) {
     }
     return n < 10 ? 3 : v ? 1 : n < 17 ? 1.5 : 2.9;
   };
+  const blur = (a, b) => {
+    const k = a.findIndex(x => b.some(y => y[1] === x[1]));
+    return [[a[0][0], a[k][1]], ...a.slice(k + 1)];
+  };
   const best = [];
   best[parts.length] = { cost: 0, cuts: [] };
   for (let i = parts.length - 1; i >= 0; i -= 1) {
     let [top, n, front] = [{ cost: Infinity }, 0, false];
     for (let j = i; j < parts.length; j += 1) {
       n += parts[j].n;
+      if (i < j && n > CODE_MAX) break;
       const cost = worth(i, j, n, front) + best[j + 1].cost;
       if (cost < top.cost - 0.01) top = { cost, cuts: [[i, j], ...best[j + 1].cuts] };
-      else if (cost < top.cost + 0.01) top.cuts = [[i, parts.length - 1]];
+      else if (cost < top.cost + 0.01) top.cuts = blur(top.cuts, [[i, j], ...best[j + 1].cuts]);
       front = n > 9;
     }
     best[i] = top;

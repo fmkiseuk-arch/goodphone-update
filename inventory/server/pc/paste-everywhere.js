@@ -65,8 +65,9 @@ export function tornBy(front, rest) {
   const parts = [{ n: front.length, cost: 0.2 }, ...rest.map(t => ({ n: t.length }))];
   return cutShots(parts, (i, j) => (i ? wholeScan(text(i - 1, j - 1)) : wholeScan(text(0, j - 1), front)))[0][1];
 }
-/** 끝 글쇠 없이 이어 찍은 둘을 못 나눈 글인지. 유심 번호 · 상품 바코드와 날짜(89 · 01 · 99)는 하나가 이만큼 길고, 갤럭시 원문은 열여섯 자예요. */
-export const gluedScan = text => /^(?!(?:89|01|99)\d+$|01\d{14}|HTTP|SM.{15,16}$)[A-Z0-9/. $+%-]{17,}$/i.test(unHangul(String(text)).trim()) && wholeScan(text) < 2;
+/** 끝 글쇠 없이 이어 찍은 둘을 못 나눈 글인지. 유심 번호 · 상품 바코드와 날짜(89 · 01 · 99)는 하나가 이만큼 길고, 갤럭시 원문은 열여섯 자예요.
+ * 빈칸은 원문의 검사 글자일 때만이에요: 띄어 쓴 줄은 한 줄로 읽어요. */
+export const gluedScan = text => /^(?!(?:89|01|99)\d+$|01\d{14}|HTTP|SM.{15,16}$)(?:[A-Z0-9/.$+%-]|(?<=[A-Z]\d{7}) ){17,}$/i.test(unHangul(String(text)).trim()) && wholeScan(text) < 2;
 export const GLUED = '둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요';
 
 /** 이번 글(meter) 바로 앞에도 끝 글쇠 없이 통째로 찍은 것이 있는지. */
