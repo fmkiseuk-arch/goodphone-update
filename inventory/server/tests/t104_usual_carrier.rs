@@ -2,7 +2,7 @@
 
 use goodphone_server::ids;
 use goodphone_server::intake::usual::{
-    usual_carrier_of_model, usual_carrier_of_supplier, Usual, LOOK_SQL, MODEL_SQL, SUPPLIER_SQL,
+    usual_carrier_of_model, usual_carrier_of_supplier, Often, Usual, LOOK_SQL, MODEL_SQL, SUPPLIER_SQL,
 };
 use goodphone_server::testkit::{body, forbidden_keys_in, seed, Http, Opts, Resp, TestServer};
 use rusqlite::params;
@@ -209,21 +209,30 @@ fn one_request_asks_once() {
     let model = pro(&ts).0;
     came(&ts, Some(supplier), None, &[LGU]);
     let mut usual = Usual::new(known());
-    let same_id = ts.read(|c| [usual.of_supplier(c, supplier).unwrap(), usual.of_model(c, supplier).unwrap()]);
-    assert_eq!(same_id, [Some(LGU.into()), None], "거래처와 모델은 번호가 같아도 남이에요");
+    let one = Often {
+        carrier: LGU.into(),
+        how: "few",
+    };
+    let same_id = ts.read(|c| {
+        [
+            usual.often_of_supplier(c, supplier).unwrap(),
+            usual.often_of_model(c, supplier).unwrap(),
+        ]
+    });
+    assert_eq!(same_id, [Some(one.clone()), None], "거래처와 모델은 번호가 같아도 남이에요");
     came(&ts, Some(supplier), Some(model), &[LGU]);
     let mut usual = Usual::new(known());
     let ask = |usual: &mut Usual| {
         ts.read(|c| {
             (
-                usual.of_supplier(c, supplier).unwrap(),
-                usual.of_model(c, model).unwrap(),
+                usual.often_of_supplier(c, supplier).unwrap(),
+                usual.often_of_model(c, model).unwrap(),
             )
         })
     };
-    assert_eq!(ask(&mut usual), (Some(LGU.into()), Some(LGU.into())));
+    assert_eq!(ask(&mut usual), (Some(one.clone()), Some(one.clone())));
     came(&ts, Some(supplier), Some(model), &["KT"]);
-    assert_eq!(ask(&mut usual), (Some(LGU.into()), Some(LGU.into())));
+    assert_eq!(ask(&mut usual), (Some(one.clone()), Some(one.clone())));
     assert_eq!(ask(&mut Usual::new(known())), (None, None));
 }
 
@@ -274,13 +283,13 @@ fn both_lists_fill_a_blank_default_with_the_usual_carrier() {
         supplier(new, "라 거래처", Value::Null, Value::Null),
         supplier(usual, "시험거래처", json!("SKT"), Value::Null),
     ]);
-    assert_eq!(ok(&kim(&ts).get("/api/v1/lists"))["suppliers"], want);
     let mut want = want;
-    for (n, auto) in [(0, true), (1, false), (2, true)] {
+    for n in [0, 1, 2] {
         want[n]["usual_how"] = json!("few");
-        if auto {
-            want[n]["default_auto"] = json!(true);
-        }
+    }
+    assert_eq!(ok(&kim(&ts).get("/api/v1/lists"))["suppliers"], want);
+    for n in [0, 2] {
+        want[n]["default_auto"] = json!(true);
     }
     for h in everyone(&ts) {
         assert_eq!(ok(&h.get("/pc/api/intake/lists"))["suppliers"], want);
@@ -410,6 +419,9 @@ fn models_come_with_their_usual_carrier() {
         .collect();
     let null = Value::Null;
     assert_eq!(told, [Some(&json!(LGU)), Some(&null), Some(&null)]);
+    // 몇 대뿐이면 앱도 '늘'이라고 하지 않게 얼마나 늘 그랬는지도 줘요. 모르면 그 칸이 없어요
+    let how = |n: usize| v["units"][n].get("usual_how");
+    assert_eq!([how(0), how(1), how(2)], [Some(&json!("few")), None, None]);
 }
 
 /// 그 폰의 통신사 알림 칸들(`carrier_usual` · `carrier_usual_by` · `carrier_usual_how` · `carrier_guess`)만.
@@ -643,6 +655,37 @@ fn a_carrier_guessed_from_the_model_is_told_until_confirmed() {
     // 앞의 묶음을 확인했어도 네 대 가운데 하나가 달라서 거래처로는 아직 몰라요
     let id = b["batch_id"].as_str().unwrap();
     assert_eq!(seen(&h, id), (vec![guess(), same()], marks(0, 1)));
+}
+
+/// 앱도 거래처로 몰라서 모델로 짐작해 넣은 통신사는 그렇다고 알려요. 확인 화면의 말은 PC에서 넣은 것과 같아요. 예전 앱은 그 칸이 없어요.
+#[test]
+fn the_app_tells_a_guessed_carrier_too() {
+    let ts = TestServer::start();
+    let model = pro(&ts).0;
+    let new = seed::supplier(&ts, "나 거래처", None);
+    came(&ts, None, Some(model), &[LGU; 2]);
+    let unit = |number: &str, guess: Option<Value>| {
+        let mut u = body::unit_manual(number);
+        u["via"] = json!("paste");
+        u["name_text"] = json!("아이폰17프로 256 실버");
+        u["carrier"] = json!(LGU);
+        if let Some(guess) = guess {
+            u["carrier_guess"] = guess;
+        }
+        u
+    };
+    let app = kim(&ts);
+    let id = ids::new_uuid_v4();
+    let units = vec![unit("GPTEST0001", Some(json!(true))), unit("GPTEST0002", None)];
+    ok(&app.post("/api/v1/batches", &body::batch(&id, new, units)));
+    let h = ts.pc_office("박시험");
+    let units = vec![json!({"carrier_guess": true}), json!({})];
+    assert_eq!(seen(&h, &id), (units, marks(0, 1)));
+
+    let odd = vec![unit("GPTEST0003", Some(json!("네")))];
+    let r = app.post("/api/v1/batches", &body::batch(&ids::new_uuid_v4(), new, odd));
+    let field = r.json()["error"]["field"].clone();
+    assert_eq!((r.status, field), (400, json!("units[0].carrier_guess")));
 }
 
 /// 목록은 화면을 열 때마다, 읽기는 500줄까지 물어요. 폰 5만 대가 쌓여도 거래처 60곳 · 모델 500가지에 금방 답해야 해요.

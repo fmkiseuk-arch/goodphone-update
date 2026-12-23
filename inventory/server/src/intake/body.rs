@@ -45,7 +45,7 @@ pub struct UnitIn {
     pub via: Option<String>,
     /// 같이 온 모델 글(앞뒤 빈칸은 뺐어요. 빈칸뿐이면 없는 것이에요).
     pub name_text: Option<String>,
-    /// PC [입고하기]가 거래처로 몰라서 짐작으로 넣은 통신사인지(확인 화면이 그렇다고 말해요).
+    /// 화면(PC [입고하기] · 앱)이 거래처로 몰라서 짐작으로 넣은 통신사인지(확인 화면이 그렇다고 말해요).
     pub carrier_guess: bool,
 }
 
@@ -296,7 +296,7 @@ pub fn parse_unit(place: &str, item: &Value) -> Result<UnitIn, ApiError> {
         photos: parse_photos(o.get("photos"), &at("photos"))?,
         via,
         name_text: name_text(o.get("name_text"), &at("name_text"))?,
-        carrier_guess: false,
+        carrier_guess: flag(o.get("carrier_guess"), &at("carrier_guess"))?,
     })
 }
 

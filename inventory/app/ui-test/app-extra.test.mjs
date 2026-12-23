@@ -10,10 +10,10 @@ import {
 } from '../ui/inv/app-extra.js';
 import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import {
-  applyPaste, askNumbers, carrierFills, doubtText, fillsText, joinUndo, looseCarrier, pastePlan, pastedText, pastedUnits, planRows, undoPaste, unscannedText, usualText,
+  applyPaste, askNumbers, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastePlan, pastedText, pastedUnits, planRows, undoPaste, unscannedText, usualText,
 } from '../ui/inv/paste-rules.js';
 import { SPLIT_AT, serialPaste, splitPlan, splitUndo } from '../ui/inv/slip-paste.js';
-import { eventText } from '../../server/pc/logic.js';
+import { eventText, GUESS_CARRIER as PC_GUESS_CARRIER, usualCarrierText } from '../../server/pc/logic.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
 
@@ -1017,6 +1017,13 @@ test('carrierFills: 모르는 폰만 거래처의 통신사로, 거래처의 것
 
 test('usualText: 지금까지 늘 쓰던 통신사와 다를 때만 노란 글', () => {
   assert.equal(usualText('이 거래처는', 'LG U+', 'SKT'), '이 거래처는 지금까지 늘 LG U+였어요');
+  // 몇 대뿐이거나 다른 것도 섞여 있었으면 '늘'이라고 하지 않아요(PC [입고하기]와 같은 말). 서버가 안 알려 주면(예전 서버) 예전 말이에요.
+  assert.deepEqual(['few', 'most', 'all', undefined].map((how) => usualText('이 모델은', 'KT', 'SKT', how)),
+    ['이 모델은 지난번에 KT였어요', '이 모델은 지금까지 거의 KT였어요', '이 모델은 지금까지 늘 KT였어요', '이 모델은 지금까지 늘 KT였어요']);
+  for (const [who, by] of [['이 거래처는', 'supplier'], ['이 모델은', 'model']]) for (const how of ['few', 'most', 'all']) for (const usual of ['KT', '알뜰폰']) {
+    assert.equal(usualText(who, usual, 'SKT', how), usualCarrierText(usual, by, how));
+  }
+  assert.equal(GUESS_CARRIER, PC_GUESS_CARRIER);
   assert.equal(usualText('이 모델은', '알뜰폰', 'unknown'), '이 모델은 지금까지 늘 알뜰폰이었어요');
   assert.equal(usualText('이 거래처는', 'SKT', 'SKT'), '');
   for (const none of [null, undefined, '']) assert.equal(usualText('이 거래처는', none, 'SKT'), '');

@@ -223,7 +223,6 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 .inv-extra .verdict.bad { color: var(--error); }
 .inv-extra .field { margin: 8px 0 0; }
 .inv-extra .notice, #paste-rows .notice { margin: 6px 0 0; padding: 6px 10px; font-size: 14px; }
-.inv-extra .carrier-by { margin-left: 6px; }
 .inv-extra button.link { margin: 6px 0 0; }
 /* 보내기 대기 · 번호 찾기 · 최근 입고의 줄 */
 .row-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; word-break: keep-all; overflow-wrap: anywhere; }

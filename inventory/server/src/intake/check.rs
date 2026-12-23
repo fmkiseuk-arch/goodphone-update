@@ -4,7 +4,7 @@
 use super::body::{self, UnitIn};
 use super::judge::{self, Judged, Verdict};
 use super::names::Finder;
-use super::usual::Usual;
+use super::usual::{Often, Usual};
 use crate::auth::key::{Key, Scope};
 use crate::error::{ApiError, Code};
 use crate::http::gate::GateRead;
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 struct Checked {
     judged: Vec<(UnitIn, Judged)>,
     /// 폰마다 그 모델의 평소 통신사(모델을 모르면 없음).
-    usual: Vec<Option<String>>,
+    usual: Vec<Option<Often>>,
     display: String,
     place_id: Option<i64>,
 }
@@ -63,7 +63,7 @@ pub async fn check(
             let mut finder = Finder::new(now);
             for u in read_units {
                 let j = judge::judge(c, &mut finder, &u, person.test, true)?;
-                let model = j.model.as_ref().map(|m| usual.of_model(c, m.model_id));
+                let model = j.model.as_ref().map(|m| usual.often_of_model(c, m.model_id));
                 carriers.push(model.transpose()?.flatten());
                 judged.push((u, j));
             }
@@ -133,7 +133,10 @@ pub async fn check(
                     line["model"] = Value::Null;
                 }
             }
-            line["usual_carrier"] = json!(usual);
+            line["usual_carrier"] = json!(usual.as_ref().map(|o| &o.carrier));
+            if let Some(often) = usual {
+                line["usual_how"] = json!(often.how);
+            }
             line
         })
         .collect();

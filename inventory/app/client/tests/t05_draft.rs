@@ -208,6 +208,21 @@ fn pasted_unit_says_so_and_carries_the_model_text() {
     assert_eq!(scanned["note"], Value::Null);
 }
 
+/// 거래처로 몰라서 모델로 짐작한 통신사만 그렇다고 알려요: 개통실의 확인 화면이 한 번 더 봐 달라고 해요. 다른 폰은 예전 모양 그대로 가요.
+#[test]
+fn a_carrier_guessed_from_the_model_says_so() {
+    let guess = |carrier: &str, by: Option<&str>| {
+        let phone: ScanPhone = serde_json::from_value(galaxy("0000001")).unwrap();
+        let p = DraftPhone { phone, carrier: carrier.into(), carrier_by: by.map(str::to_string), ..DraftPhone::default() };
+        unit_of(&p, vec![]).get("carrier_guess").cloned()
+    };
+    assert_eq!(guess("LG U+", Some("model")), Some(json!(true)));
+    for by in [None, Some("hand"), Some("text"), Some("supplier"), Some("guess"), Some("label")] {
+        assert_eq!(guess("LG U+", by), None, "{by:?}");
+    }
+    assert_eq!(guess("unknown", Some("model")), None);
+}
+
 /// 붙여 넣은 번호를 박스에서 찍으면: 찍은 것이 더 확실해서 읽은 것을 바꿔요(더 찍은 대수는 0). 붙인 글의 모델 · 비고와 통신사 · 불량은 그대로고,
 /// '앞의 0을 채웠어요' 같은 노란 표시는 없어져요. 손으로 다시 넣은 것은 더 확실한 것이 아니라 그대로예요.
 #[test]

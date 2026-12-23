@@ -276,5 +276,9 @@ pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
     if s.source == PASTED {
         unit["via"] = json!("paste");
     }
+    // 거래처로 몰라서 모델이 늘 쓰던 것으로 채운 통신사예요: 개통실의 확인 화면이 맞는지 봐 달라고 해요.
+    if p.carrier_by.as_deref() == Some("model") && p.carrier != "unknown" {
+        unit["carrier_guess"] = json!(true);
+    }
     unit
 }

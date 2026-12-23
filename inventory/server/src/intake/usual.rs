@@ -121,14 +121,6 @@ impl Usual {
         }
     }
 
-    pub fn of_supplier(&mut self, conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
-        Ok(self.often_of_supplier(conn, id)?.map(|o| o.carrier))
-    }
-
-    pub fn of_model(&mut self, conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
-        Ok(self.often_of_model(conn, id)?.map(|o| o.carrier))
-    }
-
     pub fn often_of_supplier(
         &mut self,
         conn: &Connection,

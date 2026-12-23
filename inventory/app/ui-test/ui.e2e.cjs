@@ -2783,7 +2783,7 @@ async function main() {
     {
       // usual_carrier_fills_and_warns: 서버가 주는 새 칸(거래처의 usual_carrier, 미리 검사의 usual_carrier)이에요. 막지는 않아요.
       const SUPPLIERS = [
-        { supplier_id: 4, name: '가상부가1', default_carrier: 'SKT', usual_carrier: 'SKT' },
+        { supplier_id: 4, name: '가상부가1', default_carrier: 'SKT', usual_carrier: 'SKT', usual_how: 'few' },
         { supplier_id: 5, name: '가상부가2', default_carrier: null, usual_carrier: null },
         { supplier_id: 6, name: '가상대리점', default_carrier: 'LG U+', usual_carrier: 'LG U+' },
       ];
@@ -2825,7 +2825,7 @@ async function main() {
       check((await usual1().textContent()) === '이 거래처는 지금까지 늘 LG U+였어요', `1/3의 노란 글: ${await usual1().textContent()}`);
       await shot('usual-carrier1');
       await page.locator('#in-supplier').selectOption('4');
-      check((await page.locator('#in-carrier').inputValue()) === 'KT' && (await usual1().textContent()) === '이 거래처는 지금까지 늘 SKT였어요', `거래처를 바꾸니 사람이 고른 통신사가 ${await page.locator('#in-carrier').inputValue()} · ${await usual1().textContent()}`);
+      check((await page.locator('#in-carrier').inputValue()) === 'KT' && (await usual1().textContent()) === '이 거래처는 지난번에 SKT였어요', `거래처를 바꾸니 사람이 고른 통신사가 ${await page.locator('#in-carrier').inputValue()} · ${await usual1().textContent()}`);
       // 나갔다 와도 사람이 고른 것이에요.
       await button('처음').click();
       await visible('inv-home');
@@ -2839,7 +2839,7 @@ async function main() {
       await button('찍기').click();
       await visible('inv-intake2');
       await checked();
-      check((await page.locator('#usual-line2').textContent()) === '이 거래처는 지금까지 늘 SKT였어요', `2/3의 노란 글: ${await page.locator('#usual-line2').textContent()}`);
+      check((await page.locator('#usual-line2').textContent()) === '이 거래처는 지난번에 SKT였어요', `2/3의 노란 글: ${await page.locator('#usual-line2').textContent()}`);
       check((await page.locator('#carrier-line').textContent()) === '통신사별 · KT 2대 · 자급제 1대', `사람이 고른 통신사가 안 갔어요: ${await page.locator('#carrier-line').textContent()}`);
       await clean(step);
       // 통신사를 모르는 거래처로 바꾸면 앞 거래처의 통신사가 남아 있다고 말해요. 거래처를 비우면 그 거래처의 노란 글은 없어져요.
@@ -2869,7 +2869,7 @@ async function main() {
       await button('찍기').click();
       await visible('inv-intake2');
       await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · LG U+ 1대 · KT 1대 · 자급제 1대');
-      check((await cardText('1234567', '.carrier')) === '통신사 LG U+' && (await cardText('1234567', '.carrier-by')) === '이 모델이 늘 쓰던 통신사예요', `모델이 늘 쓰던 통신사 카드: ${await cardText('1234567', '.inv-extra')}`);
+      check((await cardText('1234567', '.carrier')) === '통신사 LG U+' && (await cardText('1234567', '.carrier-by')) === '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?', `모델이 늘 쓰던 통신사 카드: ${await cardText('1234567', '.inv-extra')}`);
       check((await cardText('0000005', '.usual')) === null && (await cardText('1234567', '.usual')) === null, '맞는 통신사인데 노란 글이 있어요');
       const saved = () => page.evaluate(() => window.__fakeState.draft.phones.map((x) => `${x.carrier}/${x.carrier_by}`));
       check(JSON.stringify(await saved()) === JSON.stringify(['LG U+/model', 'KT/model', '자급제/label']), `저장한 통신사: ${JSON.stringify(await saved())}`);

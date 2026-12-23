@@ -76,9 +76,16 @@ export function carrierFills(phones, own, usualOf, carriers) {
     .filter((f) => f.carrier !== f.dp.carrier && (carriers || []).includes(f.carrier));
 }
 
-/** 지금까지 늘 쓰던 통신사(`usual`)와 다를 때의 노란 글. 같거나 모르면 ''. `who`는 '이 거래처는' · '이 모델은'이에요. */
-export function usualText(who, usual, now) {
-  return usual && usual !== now ? `${who} 지금까지 늘 ${usual}${was(usual)}` : '';
+/** 거래처로 몰라서 모델이 늘 쓰던 통신사로 채운 폰의 노란 글(PC [입고하기]와 같은 말). */
+export const GUESS_CARRIER = '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?';
+
+/**
+ * 평소 통신사(`usual`)와 다를 때의 노란 글. 같거나 모르면 ''. `who`는 '이 거래처는' · '이 모델은'이에요.
+ * `how`: 'few'면 아직 몇 대뿐이고 'most'면 다른 것도 섞여 있어서 '늘'이라고 하지 않아요(PC와 같은 말. 예전 서버는 안 줘요).
+ */
+export function usualText(who, usual, now, how) {
+  const often = { few: '지난번에', most: '지금까지 거의' }[how] || '지금까지 늘';
+  return usual && usual !== now ? `${who} ${often} ${usual}${was(usual)}` : '';
 }
 
 // ---- 붙인 글 → 입고 초안 ----

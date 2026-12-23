@@ -7,7 +7,7 @@ use crate::error::ApiError;
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
 use crate::intake::body::RECEIVE_METHODS;
-use crate::intake::usual::usual_carrier_of_supplier;
+use crate::intake::usual::Usual;
 use crate::intake::{check, register};
 use crate::limits::DRAIN_MAX;
 use crate::work::{self, Source};
@@ -194,8 +194,8 @@ async fn me(_: Gate, key: Key, State(st): State<St>) -> ApiResult {
 }
 
 /// `GET /api/v1/lists`(약속 2-2): 사용 중인 거래처(이름 순)·위치(순서 값, 같으면 이름 순), 수령 방법,
-/// 통신사(설정). 거래처의 기본 통신사가 비었거나 지금 통신사 목록에 없으면 평소 통신사(`usual_carrier`, 모르면 `null`)로 채워요. 이름
-/// 순은 SQLite의 기본(바이트) 순이에요.
+/// 통신사(설정). 거래처의 기본 통신사가 비었거나 지금 통신사 목록에 없으면 평소 통신사(`usual_carrier`, 모르면 `null`)로 채워요. 얼마나
+/// 늘 그랬는지(`usual_how`)는 알 때만 있어요. 이름 순은 SQLite의 기본(바이트) 순이에요.
 async fn lists(_: Gate, _: Key, State(st): State<St>) -> ApiResult {
     let carriers = st.settings.carriers();
     let known = carriers.clone();
@@ -207,17 +207,23 @@ async fn lists(_: Gate, _: Key, State(st): State<St>) -> ApiResult {
                  WHERE deleted = 0 AND active = 1
                  ORDER BY name",
             )?;
+            let mut usual = Usual::new(known.clone());
             let suppliers = stmt
                 .query_map([], |r| {
                     let carrier: Option<String> = r.get(2)?;
                     let carrier = carrier.filter(|c| known.contains(c));
-                    let usual = usual_carrier_of_supplier(c, r.get(0)?, &known)?;
-                    Ok(json!({
+                    let often = usual.often_of_supplier(c, r.get(0)?)?;
+                    let usual = often.as_ref().map(|o| &o.carrier);
+                    let mut row = json!({
                         "supplier_id": r.get::<_, i64>(0)?,
                         "name": r.get::<_, String>(1)?,
-                        "default_carrier": carrier.or(usual.clone()),
+                        "default_carrier": carrier.as_ref().or(usual),
                         "usual_carrier": usual,
-                    }))
+                    });
+                    if let Some(often) = &often {
+                        row["usual_how"] = json!(often.how);
+                    }
+                    Ok(row)
                 })?
                 .collect::<rusqlite::Result<Vec<Value>>>()?;
             let mut stmt = c.prepare(

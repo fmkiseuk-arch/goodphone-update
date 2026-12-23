@@ -6,7 +6,7 @@ import { askPerson } from './login.js';
 import { carrierFollow, fixFirst, intakeBar } from './app-extra.js';
 import { pasteBusy, pasteSheet, redrawPaste } from './paste.js';
 import {
-  applyPaste, carrierFills, doubtText, fillsText, joinUndo, looseCarrier, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
+  applyPaste, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
 } from './paste-rules.js';
 
 /** 미리 검사 판정의 화면 글(약속 1-7). */
@@ -128,8 +128,8 @@ function defaultCarrier(supplierId) {
 
 /** 통신사 칸 옆의 노란 글: 이 거래처가 지금까지 늘 쓰던 통신사(서버의 usual_carrier)와 다른 것이 있으면 알려요. 막지 않아요. */
 function drawUsual(el, supplierId, carriers) {
-  const { usual_carrier: usual } = (ls().suppliers || []).find((x) => x.supplier_id === supplierId) || {};
-  say(el, carriers.map((c) => usualText('이 거래처는', usual, c)).find(Boolean), '');
+  const { usual_carrier: usual, usual_how: how } = (ls().suppliers || []).find((x) => x.supplier_id === supplierId) || {};
+  say(el, carriers.map((c) => usualText('이 거래처는', usual, c, how)).find(Boolean), '');
   return !!usual;
 }
 
@@ -461,14 +461,14 @@ function decorate() {
     const bad = u && (BLOCKING.has(u.verdict) || u.verdict === 'invalid');
     const model = u && u.model ? [u.model.pet_name || u.model.model_name, u.model.colour, u.model.capacity].filter(Boolean).join(' ') : '';
     // 거래처의 통신사를 알면 위의 노란 글(usual-line2)이 말해요. 상자가 자급제인 폰은 통신사가 달라도 맞아요.
-    const usual = own || boxJageup(dp) ? '' : usualText('이 모델은', u && u.usual_carrier, dp.carrier);
+    const usual = own || boxJageup(dp) ? '' : usualText('이 모델은', u && u.usual_carrier, dp.carrier, u && u.usual_how);
     const doubt = doubtText(dp.phone);
     const note = dp.phone.pasted && dp.phone.pasted.note;
     card.append(h('div', { class: 'inv-extra' },
       h('label', { class: 'pick' }, h('input', { type: 'checkbox', class: 'pick-box', 'data-i': i, checked: picked.has(keyOf(dp)) }), '고르기'),
       h('span', { class: 'carrier' }, `통신사 ${carrierName(dp.carrier)}`),
-      dp.carrier_by === 'model' ? h('span', { class: 'carrier-by small muted' }, '이 모델이 늘 쓰던 통신사예요') : null,
       dp.defect ? h('span', { class: 'defect' }, '불량') : null,
+      dp.carrier_by === 'model' ? h('p', { class: 'notice carrier-by' }, GUESS_CARRIER) : null,
       usual ? h('p', { class: 'notice usual' }, usual) : null,
       doubt ? h('p', { class: 'notice doubt' }, doubt) : null,
       note ? h('div', { class: 'small muted' }, `비고 ${note}`) : null,

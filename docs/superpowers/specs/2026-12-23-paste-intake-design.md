@@ -305,9 +305,10 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 
 ### 3-9. 앱에서 오는 폰 (`/api/v1/batches` · `/api/v1/check`)
 
-폰 한 대에 `via`(`paste`만) · `name_text`(120자까지)를 받아요. 없으면 지금과 같아요. 모델은 3-2로 찾아요. 앱에 가는 답의 모양은 그대로고,
-평소 통신사만 더해요: `check` 답의 폰마다 `usual_carrier`(그 모델의 것, 모델이나 통신사를 모르면 `null`), 앱이 받는 목록(`/api/v1/lists`)의 거래처는
-3-3과 같은 `default_carrier` · `usual_carrier`(`default_auto` · `usual_how`는 없어요). 앞서 나간 앱은 모르는 칸을 무시해요. 다만 앞서 나간 앱은 기본
+폰 한 대에 `via`(`paste`만) · `name_text`(120자까지) · `carrier_guess`(3-7과 같아요)를 받아요. 없으면 지금과 같아요. 모델은 3-2로 찾아요. 앱은
+거래처로 몰라서 모델의 평소 것으로 채운 통신사에만 `carrier_guess`를 붙여요. 앱에 가는 답의 모양은 그대로고, 평소 통신사만 더해요: `check` 답의
+폰마다 `usual_carrier`(그 모델의 것, 모델이나 통신사를 모르면 `null`)와 알면 `usual_how`, 앱이 받는 목록(`/api/v1/lists`)의 거래처는 3-3과 같은
+`default_carrier` · `usual_carrier` · `usual_how`(`default_auto`는 없어요). 앞서 나간 앱은 모르는 칸을 무시해요. 다만 앞서 나간 앱은 기본
 통신사가 있는 거래처에서 없는 거래처로 바꾸면 앞 거래처의 통신사가 남아요. 평소 것이 채워지면 그런 일이 잦아져서, 서버와 새 앱은 같은 날 올려요.
 
 ### 3-10. 화면 파일
