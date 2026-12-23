@@ -2675,7 +2675,7 @@ export function splitCustomer(text) {
   rows.forEach((r, i) => { // 주소의 둘째 줄(101동 202호)
     const f = r.facts[r.facts.length - 1];
     if (!f || f.k !== 'addr' || /[\p{L}\p{N}]/u.test(r.s.slice(f.spans[f.spans.length - 1][1]))) return;
-    for (let j = i + 1; j < i + 3 && rows[j] && !rows[j].other && !rows[j].facts.length && MORE_LINE.test(rows[j].s); j++) { f.v = `${f.v} ${rows[j].s}`.slice(0, 200); (f.lines ||= []).push(rows[j]); }
+    for (let j = i + 1; j < i + 3 && rows[j] && !rows[j].other && !rows[j].facts.length && MORE_LINE.test(rows[j].s); j++) { f.v = `${f.v} ${rows[j].s}`.slice(0, 200); (f.lines = f.lines || []).push(rows[j]); }
   });
   let facts = rows.flatMap((r) => r.facts), { main, agent } = whose(facts);
   // 손님 번호가 따로 있으면 '남편도 번호이동 · 안 쓰는 번호'는 다른 사람(안 쓰는) 번호예요
