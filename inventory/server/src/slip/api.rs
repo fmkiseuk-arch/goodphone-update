@@ -8,6 +8,7 @@ use crate::error::{ApiError, Code};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::limits::{DRAIN_MAX, SLIP_BODY_MAX, SLIP_DUP_DAYS, SLIP_MINE_DAYS};
+use crate::models;
 use crate::numbers;
 use crate::work;
 use crate::St;
@@ -128,7 +129,8 @@ pub(super) fn serial_brand(n: &str) -> Option<&'static str> {
     }
 }
 
-/// 일련번호 보기(약속 2-4): 살아 있는 폰(없으면 마지막으로 나간 폰)과 30일 안 접수.
+/// 일련번호 보기(약속 2-4): 살아 있는 폰(없으면 마지막으로 나간 폰)과 30일 안 접수. 살아 있는 폰이면 어느 폰인지(모델)도
+/// 줘요: 옆 상자의 번호를 넣은 것을 바로 알게요(점검 FLOWALL-4). 직원도 보는 답이라 입고가 · 거래처는 넣지 않아요.
 pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiError> {
     let n = n
         .filter(|s| s.chars().count() <= SERIAL_RAW_MAX)
@@ -144,13 +146,21 @@ pub async fn serial(st: &St, who: &Who, n: Option<&str>) -> Result<Value, ApiErr
         .read(move |c| {
             let brand = serial_brand(&n);
             let stock = match brand {
-                Some(brand) => numbers::find_live(c, brand, &n)?.map(|u| {
-                    json!({
-                        "state": u.state,
-                        "place_name": u.place_name,
-                        "here": here == Some(u.place_id),
-                    })
-                }),
+                Some(brand) => match numbers::find_live(c, brand, &n)? {
+                    Some(u) => {
+                        let model = match u.model_id {
+                            Some(id) => models::by_id(c, id)?,
+                            None => None,
+                        };
+                        Some(json!({
+                            "state": u.state,
+                            "place_name": u.place_name,
+                            "here": here == Some(u.place_id),
+                            "model": model.map(|m| m.to_app_json()),
+                        }))
+                    }
+                    None => None,
+                },
                 None => None,
             };
             // 살아 있는 폰이 없으면 마지막으로 나간 폰(판매·반품·분실 등)의 종류·때(이음새 점검 5).

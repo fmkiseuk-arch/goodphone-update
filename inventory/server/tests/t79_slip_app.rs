@@ -1001,22 +1001,38 @@ fn office_gets_any() {
 #[test]
 fn serial_lookup_stock_and_dup() {
     let ts = server();
+    let a17 = seed::model(
+        &ts,
+        "SM-A175N_128G",
+        "그레이",
+        Some("128GB"),
+        Some("갤럭시 A17"),
+    );
     seed::batch(
         &ts,
         "창동",
         "stock",
-        &[("samsung", "1234567", None)],
+        &[("samsung", "1234567", Some(a17)), ("samsung", "1234568", None)],
         "2026-12-01",
     );
     let kim = staff(&ts, KIM, "창동");
     let lee = staff(&ts, LEE, "다산");
     let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=123-4567"));
     assert_eq!(v["n"], "1234567");
+    // 어느 폰인지도 알려요(셋째 점검 FLOWALL-4: 옆 상자의 번호를 넣어도 '이 매장 재고예요'만 나왔어요). 직원도 보는
+    // 값이라 모델만이고, 입고가 · 거래처는 없어요.
     assert_eq!(
         v["stock"],
-        json!({"state": "stock", "place_name": "창동", "here": true})
+        json!({"state": "stock", "place_name": "창동", "here": true,
+               "model": {"model_name": "SM-A175N_128G", "pet_name": "갤럭시 A17", "colour": "그레이", "capacity": "128GB"}})
     );
     assert_eq!(v["dup"], Value::Null);
+    // 이름을 아직 안 붙인 폰은 모델을 몰라요.
+    let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=1234568"));
+    assert_eq!(
+        v["stock"],
+        json!({"state": "stock", "place_name": "창동", "here": true, "model": null})
+    );
     let v = ok(&get(&ts, &lee, "/api/v1/slips/serial?n=1234567"));
     assert_eq!(v["stock"]["here"], false);
     let v = ok(&get(&ts, &kim, "/api/v1/slips/serial?n=7777777"));

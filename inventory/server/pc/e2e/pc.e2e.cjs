@@ -4096,6 +4096,10 @@ async function main() {
     await sp.locator('#slip-deal-agency').selectOption('AB');
     check((await slip.locator('.slip-fault').count()) === 0 && (await slip.locator('.slip-err').count()) === 0
       && (await sp.locator('#slip-deal-agency').getAttribute('aria-invalid')) === null, '대리점을 골랐는데 문제 글 · 표시가 남았어요');
+    // serial_note_names_the_phone: 그 번호가 어느 폰인지(부르는 이름 · 색)도 알려요. 이름의 나쁜 글은 글자로만 보여요(셋째 점검 FLOWALL-4).
+    await sp.locator('#slip-deal-serial').fill('0000001');
+    await sp.locator('#slip-deal-serial').press('Tab');
+    await slip.locator('.slip-serial-note', { hasText: `이동 중인 폰이에요(창동에서) · ${PET} 그레이` }).waitFor();
     // serial_check_line: 다른 매장 재고 번호를 적고 칸을 벗어나면 칸 아래에 알려 줘요(막지는 않아요).
     await sp.locator('#slip-deal-serial').fill('0000777');
     await sp.locator('#slip-deal-serial').press('Tab');

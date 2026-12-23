@@ -781,6 +781,26 @@ test('serial_text_more: 이동 중·고객분출·나간 폰·개통실이 고�
   assert.equal(F.serialText({ n: 'A', stock: null, out: { kind: 'lost', at: 1 }, dup: null }), '이미 나간 번호예요(분실) · 그대로 접수할 수 있어요');
 });
 
+// 셋째 점검 FLOWALL-4: 옆 상자의 번호를 넣어도 '이 매장 재고예요'(맞다는 말로 읽혀요)만 나왔어요. 그 번호가 어느 폰인지 부르는 이름(없으면
+// 모델명)과 색을 붙여요. 이름을 모르는 폰과 옛 서버의 답(model 칸 없음)은 전과 똑같아요.
+test('serial_text_model: 그 번호가 어느 폰인지 이름과 색을 붙여요(FLOWALL-4)', () => {
+  const A17 = { model_name: 'SM-A175N_128G', pet_name: '갤럭시 A17', colour: '그레이', capacity: '128GB' };
+  const st = (model, state = 'stock', here = true) => ({ n: 'A', stock: { state, place_name: '창동', here, model }, out: null, dup: null });
+  assert.equal(F.serialText(st(A17)), '이 매장 재고예요 · 갤럭시 A17 그레이');
+  assert.equal(F.serialText(st({ ...A17, pet_name: null })), '이 매장 재고예요 · SM-A175N_128G 그레이');
+  assert.equal(F.serialText(st({ ...A17, colour: '' })), '이 매장 재고예요 · 갤럭시 A17');
+  assert.equal(F.serialText(st(A17, 'stock', false)), '다른 매장(창동) 재고예요 · 갤럭시 A17 그레이');
+  assert.equal(F.serialText(st(A17, 'transit', false)), '이동 중인 폰이에요(창동에서) · 갤럭시 A17 그레이');
+  assert.equal(F.serialText(st(A17, 'customer_out')), '창동 고객분출 폰이에요 · 갤럭시 A17 그레이');
+  assert.equal(
+    F.serialText({ ...st(A17), dup: { no: '261210-0003', at: 1, store: '창동' } }),
+    '이 매장 재고예요 · 갤럭시 A17 그레이 · 이미 접수된 번호예요(261210-0003)',
+  );
+  for (const none of [null, undefined, {}, { model_name: '', pet_name: null, colour: '' }]) {
+    assert.equal(F.serialText(st(none)), '이 매장 재고예요', JSON.stringify(none));
+  }
+});
+
 // 전체 점검 2차 FLOWS-4: 번호 꼴로 브랜드를 모르는 번호(워치 · 태블릿 · 갤럭시 긴 S/N · IMEI)는 서버가 재고에서 찾지 않아요
 // (shape: 'unknown'). '재고에 없는 번호예요'(오타 · 입고부터)라고 하지 않고 꼴이 달라 맞춰 보지 못했다고 알려요.
 test('serial_text_unknown_shape: 꼴을 모르는 번호는 재고와 맞춰 보지 못했다고 알려요(FLOWS-4)', () => {

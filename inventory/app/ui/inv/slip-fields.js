@@ -659,8 +659,14 @@ function stockText(st, placeName) {
   return `다른 매장(${place}) 재고예요`;
 }
 
+/** 그 번호가 어느 폰인지: 부르는 이름(없으면 모델명)과 색. 이름을 모르는 폰이면 ''. 옆 상자의 번호를 넣은 것을 바로 알게요(FLOWALL-4). */
+function stockModel(st) {
+  const m = st.model || {};
+  return [str(m.pet_name) || str(m.model_name), str(m.colour)].filter(Boolean).join(' ');
+}
+
 /**
- * 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리(없으면 나간 폰) · 30일 안 겹침. 막지 않아요(설계 5-3). 답이 없으면 ''.
+ * 일련번호 칸 아래 한 줄(약속 2-4의 답): 재고 자리와 어느 폰인지(없으면 나간 폰) · 30일 안 겹침. 막지 않아요(설계 5-3). 답이 없으면 ''.
  * 번호 꼴로 브랜드를 모르면(shape: 'unknown') 서버가 재고에서 찾지 않았으니 '재고에 없는 번호예요'(오타 · 입고부터)라고 하지
  * 않고 꼴이 달라 맞춰 보지 못했다고 해요(전체 점검 2차 FLOWS-4).
  */
@@ -669,7 +675,7 @@ export function serialText(ans, placeName) {
   const st = ans.stock;
   const out = ans.out;
   const parts = st
-    ? [stockText(st, str(placeName))]
+    ? [stockText(st, str(placeName)), stockModel(st)].filter(Boolean)
     : ans.shape === 'unknown'
       ? ['갤럭시 7자리 · 아이폰 10자리가 아니라 재고와 맞춰 보지 못했어요(워치·태블릿이면 그대로 접수해요)']
       : [out ? `이미 나간 번호예요(${OUT_KIND_TEXT[out.kind] || str(out.kind)})` : '재고에 없는 번호예요', '그대로 접수할 수 있어요'];
