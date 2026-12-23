@@ -619,6 +619,50 @@ fn found_marks_missing_numbers_once() {
     assert!(missing[1].get("found").is_none(), "{one}");
 }
 
+/// 셋째 점검 FLOWALL-5: 매장이 없는 것을 나중에 찾았다고 알려도 PC 목록은 계속 '없는 것 2'라서, 조사를 하나씩 열어 봐야
+/// 알았어요. 목록 줄마다 나중에 찾은 수(`found`)를 줘요. 저장된 결과의 수(`counts`)는 그대로예요.
+#[test]
+fn pc_list_counts_what_was_found_later() {
+    let ts = TestServer::start();
+    for n in ["0000001", "0000002", "0000003"] {
+        put(&ts, "창동", "stock", n);
+    }
+    put(&ts, "다산", "stock", "0000004");
+    let kim = at(&ts, "김시험", "0420", "창동");
+    let chang = take(&ts, "창동", &["0000003"]);
+    ok(&post(&ts, &kim, &chang));
+    let lee = at(&ts, "이시험", "1357", "다산");
+    let dasan = take(&ts, "다산", &[]);
+    ok(&post(&ts, &lee, &dasan));
+
+    // 목록에서 그 조사 줄의 (나중에 찾은 수, 없는 것 수).
+    let pc = ts.pc_office("박시험");
+    let row = |take: &Value| {
+        let list = ok(&pc.get(PC_TAKES));
+        let rows = list["stocktakes"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r["stocktake_id"] == take["stocktake_id"])
+            .unwrap_or_else(|| panic!("{list}"));
+        (row["found"].clone(), row["counts"]["missing"].clone())
+    };
+    assert_eq!(row(&chang), (json!(0), json!(2)));
+
+    // 끊겨서 두 번 보내도 한 대예요.
+    let id = chang["stocktake_id"].as_str().unwrap();
+    let found = |n: &str| {
+        let body = found_body(id, &[n]);
+        ok(&ts.http().with_token(&kim).post(FOUND, &body))
+    };
+    found("0000001");
+    found("0000001");
+    assert_eq!(row(&chang), (json!(1), json!(2)));
+    // 다음에 또 찾으면 더해요. 알리지 않은 다른 조사는 그대로예요.
+    found("0000002");
+    assert_eq!(row(&chang), (json!(2), json!(2)));
+    assert_eq!(row(&dasan), (json!(0), json!(1)));
+}
+
 #[test]
 fn found_needs_person_and_shared_key_for_that_stocktake() {
     let ts = TestServer::start();

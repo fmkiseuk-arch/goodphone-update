@@ -5769,3 +5769,26 @@ test('stocktake_extra_lines_show_model', async () => {
     assert.equal(note.textContent, '조사 중에 바뀜이 붙은 폰은 찍은 뒤에 팔리거나 옮겨진 폰이에요. 처리하지 않아도 돼요');
   });
 });
+
+// 셋째 점검 FLOWALL-5: 매장이 나중에 찾았다고 알려도 목록은 계속 '없는 것 2'라서, 어느 매장이 아직 못 찾았는지 알려면 조사를 하나씩 열어야
+// 했어요. 결과 칸의 없는 것 뒤에 찾은 수를 붙여요(찾은 것이 없으면 전과 똑같아요).
+test('stocktake_list_shows_found_later', async () => {
+  const { renderStocktakes } = await import('../view-stocktakes.js');
+  const counts = { expected: 5, seen: 3, missing: 2, extra: 1 };
+  const take = more => ({ stocktake_id: 's-1', place: { place_id: 1, name: '창동' }, supplier: null, actor: '이시험', done_at: 0, counts, test: false, ...more });
+  const stocktakes = [take({ found: 1 }), take({ found: 0 }), take({}), take({ found: 2, counts: { ...counts, missing: 12, manual: 1 } })];
+  const route = (method, path) => {
+    if (method !== 'GET' || path !== '/stocktakes') throw new Error(`부르면 안 되는 주소예요: ${method} ${path}`);
+    return { status: 200, data: { stocktakes, ever: true } };
+  };
+  await withPage(route, async page => {
+    await renderStocktakes(page.root, { ...CTX, session: { role: 'office' } });
+    const rows = page.root.querySelectorAll('tbody tr');
+    assert.deepEqual(rows.map(tr => tr.querySelectorAll('td')[4].textContent), [
+      '기록 5대 중 찍힘 3 · 없는 것 2(찾음 1) · 남는 것 1',
+      '기록 5대 중 찍힘 3 · 없는 것 2 · 남는 것 1',
+      '기록 5대 중 찍힘 3 · 없는 것 2 · 남는 것 1',
+      '기록 5대 중 찍힘 3 · 없는 것 12(찾음 2) · 남는 것 1 · 손으로 넣음 1',
+    ]);
+  });
+});

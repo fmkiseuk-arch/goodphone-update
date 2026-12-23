@@ -7,7 +7,7 @@ use crate::stocktake;
 use crate::St;
 use axum::extract::{Path, State};
 
-/// `GET /pc/api/stocktakes` → `{stocktakes:[{stocktake_id, place, supplier, actor, done_at, counts, test}]}`.
+/// `GET /pc/api/stocktakes` → `{stocktakes:[{stocktake_id, place, supplier, actor, done_at, counts, found, test}], ever}`.
 pub async fn list(_g: OfficeGet, State(st): State<St>) -> ApiResult {
     let now = st.clock.now_ms();
     let v = st.db.read(move |c| stocktake::pc_list(c, now)).await?;

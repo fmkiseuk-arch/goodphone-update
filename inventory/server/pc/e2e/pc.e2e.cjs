@@ -1983,6 +1983,8 @@ async function main() {
       '등록 안 된 남는 것의 모델 칸이 비어 있지 않아요');
     // 화면 U4: 창동 조사의 없는 것 중 나중에 찾은 번호에 '찾음 · 때 · 사람'이 보여요.
     await page.getByRole('link', { name: '재고조사', exact: true }).click();
+    // 목록에서도 나중에 찾은 수가 보여요. 없는 것 수는 조사 때 그대로예요(셋째 점검 FLOWALL-5).
+    await takeOf('창동').locator('td', { hasText: /· 없는 것 [1-9]\d*\(찾음 1\) · 남는 것/ }).waitFor();
     await takeOf('창동').getByRole('button', { name: '보기' }).click();
     await page.locator('.stocktake-group', { hasText: '없는 것' }).locator('td', { hasText: /^찾음 · \d\d-\d\d \d\d:\d\d · .*김시험/ })
       .first().waitFor();

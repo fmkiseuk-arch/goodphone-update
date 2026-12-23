@@ -474,6 +474,28 @@ fn found_marks(
     Ok(out)
 }
 
+/// 조사마다 나중에 찾은 서로 다른 번호 수(PC 목록, 점검 FLOWALL-5). 기록 표에는 종류로 찾는 길(색인)이 없어서, 목록의 줄마다
+/// 찾지 않고 `stocktake_found` 기록을 한 번만 읽어 조사 번호로 묶어요.
+fn found_counts(conn: &Connection) -> Result<HashMap<String, usize>, ApiError> {
+    let mut stmt = conn.prepare("SELECT data FROM events WHERE kind = ?1")?;
+    let rows = stmt.query_map([STOCKTAKE_FOUND], |r| r.get::<_, Option<String>>(0))?;
+    let mut found: HashMap<String, HashSet<(String, String)>> = HashMap::new();
+    for row in rows {
+        let data: Value = row?
+            .as_deref()
+            .and_then(|d| serde_json::from_str(d).ok())
+            .unwrap_or(Value::Null);
+        if let Some(id) = data["stocktake_id"].as_str() {
+            let numbers = data["numbers"].as_array().into_iter().flatten();
+            found
+                .entry(id.to_string())
+                .or_default()
+                .extend(numbers.filter_map(pair_of));
+        }
+    }
+    Ok(found.into_iter().map(|(id, n)| (id, n.len())).collect())
+}
+
 /// `{brand, number}` → 짝.
 fn pair_of(v: &Value) -> Option<(String, String)> {
     Some((
@@ -602,6 +624,7 @@ pub async fn found_post(
 /// 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세기 때문이에요(점검 STOCK-3).
 /// `ever`는 언제든 조사를 한 번이라도 했는지예요(시험 조사는 빼요). 목록이 비었을 때 [오늘] 화면이 '오래 안 함'과
 /// '아직 안 씀'을 이것으로 갈라요(LONGRUN-3).
+/// `found`는 그 조사의 없는 것 가운데 매장이 나중에 찾았다고 알린 수예요. 저장된 `counts`는 그대로예요(점검 FLOWALL-5).
 pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
     let month_start = clock::kst_day_start_ms(&format!("{}01", &clock::kst_date(now)[..8]));
     let since = (now - STOCKTAKE_LIST_MS).min(month_start.unwrap_or(i64::MAX));
@@ -621,6 +644,11 @@ pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
     };
+    let found = if rows.is_empty() {
+        HashMap::new()
+    } else {
+        found_counts(conn)?
+    };
     let mut out = Vec::with_capacity(rows.len());
     for (id, actor, done_at, result, test) in rows {
         let r: Value = serde_json::from_str(&result).map_err(|_| ApiError::of(Code::Internal))?;
@@ -631,6 +659,7 @@ pub fn pc_list(conn: &Connection, now: i64) -> Result<Value, ApiError> {
             "actor": actor,
             "done_at": done_at,
             "counts": r["counts"],
+            "found": found.get(&id).copied().unwrap_or(0),
             "test": test,
         }));
     }

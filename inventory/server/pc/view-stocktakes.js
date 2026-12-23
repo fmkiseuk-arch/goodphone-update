@@ -126,6 +126,12 @@ async function renderOne(root, ctx, id) {
       h('button', { type: 'button', on: { click: () => ctx.go('#stocktakes') } }, '목록으로'))));
 }
 
+/** 목록의 결과 칸: 매장이 나중에 찾았다고 알린 것이 있으면 없는 것 뒤에 '(찾음 1)'을 붙여요. 조사 때 센 수는 그대로예요(점검 FLOWALL-5). */
+function listCountsText(s) {
+  const text = stocktakeCountsText(s.counts);
+  return s.found > 0 ? text.replace(/없는 것 \d+/, m => `${m}(찾음 ${s.found})`) : text;
+}
+
 /** 재고조사 탭(VIEWS.stocktakes). */
 export async function renderStocktakes(root, ctx) {
   if (ctx.sub) {
@@ -157,7 +163,7 @@ export async function renderStocktakes(root, ctx) {
           h('td', {}, s.place?.name ?? ''),
           h('td', {}, s.supplier ? s.supplier.name : '전체'),
           h('td', {}, s.actor ?? ''),
-          h('td', {}, stocktakeCountsText(s.counts), s.test ? h('span', { class: 'tag' }, '시험') : null),
+          h('td', {}, listCountsText(s), s.test ? h('span', { class: 'tag' }, '시험') : null),
           h('td', {}, h('button', {
             type: 'button', on: { click: () => ctx.go(`#stocktakes/${encodeURIComponent(s.stocktake_id)}`) },
           }, '보기')))))))

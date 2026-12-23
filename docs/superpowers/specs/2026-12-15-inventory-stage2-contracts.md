@@ -320,6 +320,7 @@ POST /api/v1/stocktakes/found
 - 없는 조사면 404 `not_found`. 열쇠는 2-7과 같아요(사람 없는 열쇠 403 `need_person`, 다른 조사 번호의 일 열쇠 403 `forbidden`).
 - 조사 줄(2-7의 결과)은 고치지 않아요. 새로 찾은 것이 있을 때만 기록 `stocktake_found`(폰 없음, `data = {stocktake_id, numbers}`)를 하나 남겨요. 같은 본문을 다시 보내도 결과가 같아요(서명 영수증은 없어요).
 - PC 조사 보기(`GET /pc/api/stocktakes/{id}`)의 `missing` 줄에 `found: {at, by, manual}`(처음 찾은 때·사람 표시 이름·손으로 넣은 번호인지)가 붙어요. 안 찾은 줄에는 칸이 없어요.
+- PC 조사 목록(`GET /pc/api/stocktakes`)의 줄마다 `found`(그 조사에서 나중에 찾았다고 알린 서로 다른 번호 수, 없으면 0)가 있어요. 화면은 결과 칸에 '없는 것 2(찾음 1)'로 보여요. 저장된 수(`counts`)는 그대로예요 **[셋째 점검 FLOWALL-5]**.
 - `numbers[i].read`(없어도 돼요)가 `manual`·`corrected`면 기록 `stocktake_found`의 그 번호에 `read: "manual"`을 남기고, PC 조사 보기의 `found.manual`이 참이에요(처음 알린 것이 남아요). 앱에 주는 답의 `found`는 그대로 `{brand, number}`예요.
 - 쓰기예요(쓰기 멈춤 중엔 503).
 
@@ -339,7 +340,7 @@ POST /api/v1/stocktakes/found
 | `POST units/{unit_id}/cancel-send` | [보내기 취소] `{reason}` | 6 |
 | `POST units/{unit_id}/cancel-out` | [나감 취소] `{reason}` (관리자) | 7 |
 | `POST units/{unit_id}/place` | [위치 고치기] `{place_id, reason}` | 7 |
-| `GET stocktakes` | 조사 목록(최근 30일. 이번 달 한국 날짜 1일부터의 조사는 30일이 넘어도 늘 넣어요. 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세요 **[점검 STOCK-3]**) + `ever`(시험 조사 말고 언제든 한 번이라도 조사했는지. 목록이 비어도 이것이 참이면 [오늘]의 재고조사 카드가 남아요 **[설치 전 최종 점검 LONGRUN-3]**) | 8 |
+| `GET stocktakes` | 조사 목록(최근 30일. 이번 달 한국 날짜 1일부터의 조사는 30일이 넘어도 늘 넣어요. 화면의 '이번 달 조사 안 한 매장'이 이 목록으로 세요 **[점검 STOCK-3]**) + 줄마다 나중에 찾은 수 `found`(2-8) + `ever`(시험 조사 말고 언제든 한 번이라도 조사했는지. 목록이 비어도 이것이 참이면 [오늘]의 재고조사 카드가 남아요 **[설치 전 최종 점검 LONGRUN-3]**) | 8 |
 | `GET stocktakes/{stocktake_id}` | 조사 보기(2-7의 답과 같은 모양 + 사람·때, 없는 것 줄에 2-8의 `found`) | 8 |
 
 - 한 대 버튼의 답은 그 폰의 PC 모양(1약속 2-9의 한 대 줄)이에요. 버튼마다 `actions` 줄(출처 `pc`, 서버가 정한 `action_id`)과 기록을 남겨요.
