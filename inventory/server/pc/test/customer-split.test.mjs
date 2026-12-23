@@ -982,6 +982,18 @@ for (const side of ['PC', '앱']) {
     assert.deepEqual(shown(), { kind: '미성년자' }, '안 보이는 대리인 칸이 안 비었어요');
   });
 
+  test(`${side} 접수: 일련번호 칸에 손님 글을 붙이면 주민번호의 뒤 일곱 자리를 안 넣고, 서버에 묻지도 않아요. 진짜 일련번호가 있으면 그것만 넣어요`, async () => {
+    for (const rrn of ['90.01.01 1234567', '90년 1월 1일 1234567', '900101생 1234567', '900101 뒷자리 1234567', '900101\n1234567']) {
+      const text = `이름: 김가상\n주민번호: ${rrn}\n연락처: 010-1234-5678`;
+      await open(side);
+      await pasteIn(side, 'serial', text);
+      assert.deepEqual([box('serial').value, page.calls], ['', []], rrn);
+      assert.ok(page.$('.slip-serial-note').textContent, `${rrn}: 까닭을 안 말해요`);
+      await pasteIn(side, 'serial', `${text}\n일련번호: 7654321`);
+      assert.deepEqual([box('serial').value, page.calls.length], ['7654321', 1], `${rrn} + 일련번호`);
+    }
+  });
+
   test(`${side} 접수: 30분 넘게 둔 접수에서 단추 · 되돌리기를 누르면 지우기만 해요(앞 손님 것이 되살아나지 않아요)`, async () => {
     for (const name of ['미성년자로 바꾸고 넣기', '되돌리기']) {
       await open(side);

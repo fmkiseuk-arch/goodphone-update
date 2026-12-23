@@ -847,7 +847,7 @@ function putSerial(n) {
 
 /** 일련번호 칸에 글을 붙였어요: 번호 하나만 넣어요. 여럿이거나 없으면 칸은 그대로 두고 까닭을 말해요. 그대로 들어갈 글이면 false. */
 function pasteSerial(text) {
-  const got = serialPaste(text);
+  const got = serialPaste(text, Number(todayKst(Date.now()).slice(0, 4)));
   if (!got) return false;
   if (got.value) putSerial(got.value);
   else setSerialNote(got.note);
