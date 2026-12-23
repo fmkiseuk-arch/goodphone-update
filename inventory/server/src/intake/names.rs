@@ -135,10 +135,12 @@ enum Loose {
     Tera,
     /// 세는 말(3대). 앞의 숫자와 함께 버려요.
     Count,
+    /// 갈래가 없다는 말(`S26 일반` · `17기본`).
+    Base,
 }
 
 use Is::{Loose as L, Maker as K, MakerName as KN, Name as N};
-use Loose::{Count, Giga, Light, Tera, Zed};
+use Loose::{Base, Count, Giga, Light, Tera, Zed};
 use Maker::{Apple, Samsung};
 
 /// 이름의 말들.
@@ -263,6 +265,7 @@ const COLOUR_WORDS: &[&[&str]] = &[
     &["제트", "JET"],
     &["어썸", "AWESOME"],
     &["팬텀", "PHANTOM"],
+    &["미스틱", "MYSTIC"],
     &["퍼시픽", "PACIFIC"],
     &["시에라", "SIERRA"],
     &["알파인", "ALPINE"],
@@ -303,6 +306,7 @@ const DRESSING: &[&str] = &[
     "제트",
     "어썸",
     "팬텀",
+    "미스틱",
     "퍼시픽",
     "시에라",
     "알파인",
@@ -333,6 +337,11 @@ const SUFFIXES: &[(&str, Is)] = &[
     ("A", Is::Short(&["AIR"])),
     ("울", Is::Short(&["ULTRA"])),
     ("플", Is::Short(&["PLUS"])),
+    ("프", Is::Short(&["PRO"])),
+    ("일반", L(Base)),
+    ("기본", L(Base)),
+    ("노말", L(Base)),
+    ("노멀", L(Base)),
 ];
 
 /// 갤럭시 코드 → 부르는 이름(앱 `LabelTables`의 이름과 같아요). 이것만으로 고르지는 않아요: 펫네임이 없는 줄의 후보
@@ -468,11 +477,67 @@ fn class_of(c: char) -> Option<Class> {
     }
 }
 
+/// 폴드 · 플립을 줄여 적은 말을 풀어 써요: `폴7` → 폴드7, `Z플7` → Z플립7, `제트 플립7` · `지폴7` → Z 플립7 · Z폴드7. 한 자리 세대
+/// 앞에서만 그렇게 읽어요: 세대 바로 뒤의 플(`16플 2`)은 플러스이고, 제트는 색(제트 블랙)이기도 해요.
+fn unfold(text: String) -> String {
+    let han = |c: char| class_of(c) == Some(Class::Hangul);
+    let number = |c: char| c.is_ascii_digit();
+    let known = |s: &str| cut(s, false, &mut Vec::new(), &mut HashSet::new());
+    let mut out = String::new();
+    let mut from = 0;
+    for (at, word) in text.match_indices(['폴', '플']) {
+        let (front, tail) = (&text[..at], &text[at + word.len()..]);
+        let end = if word == "폴" { "드" } else { "립" };
+        // 앞에 붙은 말. 제트는 띄어 적기도 해요
+        let mut head = &front[front.trim_end_matches(han).len()..];
+        let mut gap = "";
+        if head.is_empty() {
+            let near = front.trim_end_matches(' ');
+            let last = &near[near.trim_end_matches(han).len()..];
+            if last.ends_with("제트") {
+                (head, gap) = (last, &front[near.len()..]);
+            }
+        }
+        let zed = head.strip_suffix("제트");
+        let zed = zed.or_else(|| head.strip_suffix("지").filter(|_| !known(head)));
+
+        let next = tail.trim_start_matches([' ', '-', '_']);
+        let (num, unit) = next.split_at(next.len() - next.trim_start_matches(number).len());
+        // 용량(`1T`) · 통신 방식(`5G`) · 대수(`3대`)가 아니어야 해요
+        let units = ["G", "g", "T", "t", "기가", "테라", "대", "개"];
+        let gen = num.len() == 1 && !units.iter().any(|u| unit.starts_with(u))
+            || gen_and_capacity(num).is_some_and(|(gen, _)| gen.len() == 1);
+        let close = next.len() == tail.len();
+        let plus = word == "플" && head.is_empty() && front.ends_with(number);
+        // 띄어 적은 `S26 256 블랙 플 1`의 플은 무슨 말인지 몰라요
+        let clear = close || word == "폴" || !front.contains(number);
+        let short = gen && clear && !plus;
+
+        let whole = tail.starts_with(end) && zed.is_some();
+        if !(short || whole) || !known(zed.unwrap_or(head)) {
+            continue;
+        }
+        let lead = zed.map_or(0, |lead| head.len() - lead.len() + gap.len());
+        out.push_str(&text[from..at - lead]);
+        if zed.is_some() {
+            out.push('Z');
+            out.push_str(gap);
+        }
+        out.push_str(word);
+        if short {
+            out.push_str(end);
+        }
+        from = at + word.len();
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
 /// 글을 조각으로 나눠요: 빈칸 · 기호에서 끊고, 한글과 영문 · 숫자의 경계에서도 끊어요.
 fn pieces_of(text: &str) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut last = None;
-    for c in tidy(text).chars().flat_map(char::to_uppercase) {
+    for c in unfold(tidy(text)).chars().flat_map(char::to_uppercase) {
         let class = class_of(c);
         if let Some(class) = class {
             match out.last_mut() {
@@ -573,7 +638,11 @@ fn cut(s: &str, after_gen: bool, out: &mut Vec<Word>, dead: &mut HashSet<(usize,
                 out.truncate(at);
             }
         }
-        let suffixes = SUFFIXES.iter().filter(|_| after_gen);
+        // 갤럭시에는 프로가 없어요: `S26프`는 갈래를 잘못 적은 거예요
+        let galaxy = matches!(out.as_slice(), [.., Word::Letter(_), Word::Num(_)]);
+        let bare = matches!(out.last(), Some(Word::Num(_))) && !galaxy;
+        let suffixes = SUFFIXES.iter();
+        let suffixes = suffixes.filter(|(word, _)| after_gen && (bare || *word != "프"));
         let words = vocabulary().get(&first).into_iter().flatten();
         for (word, is) in words.chain(suffixes) {
             if let Some(tail) = s.strip_prefix(word) {
@@ -760,7 +829,7 @@ fn starts_name(words: &[Word]) -> bool {
         [Word::Name(name), Word::Num(n), ..] if NUMBERED.contains(&name.as_str()) => gen(n),
         [Word::Name(name), ..] => is_gen(name),
         [Word::Maker(_) | Word::Letter(_), Word::Num(n), ..] => gen(n),
-        [Word::Num(n), Word::Name(_) | Word::Short(_), ..] => gen(n),
+        [Word::Num(n), Word::Name(_) | Word::Short(_) | Word::Loose(Base, _), ..] => gen(n),
         [Word::Maker(_) | Word::Loose(Zed, _), rest @ ..] => starts_name(rest),
         _ => false,
     }
@@ -768,7 +837,16 @@ fn starts_name(words: &[Word]) -> bool {
 
 /// 앞뒤를 봐야 아는 낱말을 정해요: `S 26` → S26, `256 기가` → 용량, `3대` → 버림, 라이트, 폴드 앞의 Z. `code`는 글에서 먼저 떼어 낸
 /// 코드의 낱말이에요.
-fn settle(words: Vec<Word>, code: &[Word]) -> Vec<Word> {
+fn settle(mut words: Vec<Word>, code: &[Word]) -> Vec<Word> {
+    // 등급(`17 A급`)의 A와 통신사(`S26 U+`)의 U는 갈래의 줄임말이 아니에요
+    for i in 1..words.len() {
+        let letter = match (&words[i - 1], &words[i]) {
+            (Word::Short(["AIR"]), Word::Other(s)) if s == "급" => "A",
+            (Word::Short(["ULTRA"]), Word::Other(s)) if s == "+" => "U",
+            _ => continue,
+        };
+        words[i - 1] = Word::Other(letter.to_string());
+    }
     let foldable = words
         .iter()
         .any(|w| matches!(w, Word::Name(n) if n == "FOLD" || n == "FLIP"));
@@ -839,12 +917,23 @@ fn settle(words: Vec<Word>, code: &[Word]) -> Vec<Word> {
             }
             Word::Loose(Zed, _) if foldable => {}
             Word::Loose(Giga | Tera, _) => {}
+            // 뒤에 갈래를 또 적었으면(`S26 일반 울트라`) 어느 쪽인지 몰라요
+            Word::Loose(Base, _) if !words[i + 1..].iter().any(is_kind) => {}
             Word::Loose(_, said) => out.push(Word::Other(said.clone())),
             w => out.push(w.clone()),
         }
         i += used;
     }
     out
+}
+
+/// 뜻이 하나뿐인 줄임말(`S26울` · `16플`)을 그 뜻의 이름 조각으로 바꿔요. 둘 이상인 것(`17P`)은 그대로 둬요.
+fn spelt(words: Vec<Word>) -> Vec<Word> {
+    let words = words.into_iter().map(|w| match w {
+        Word::Short([one]) => Word::Name((*one).to_string()),
+        w => w,
+    });
+    words.collect()
 }
 
 /// 낱말의 견줄 글(색은 대표 글).
@@ -868,6 +957,12 @@ fn has_digit(s: &str) -> bool {
 /// 세대를 말하는 이름 조각인지(`17` · `S26`).
 fn is_gen(name: &str) -> bool {
     has_digit(name) && name != "5G"
+}
+
+/// 갈래를 말하는 낱말인지(`PRO` · `17P`의 P).
+fn is_kind(w: &Word) -> bool {
+    let kind = |n: &str| !is_gen(n) && n != "5G" && n != "LTE";
+    matches!(w, Word::Short(_)) || matches!(w, Word::Name(n) if kind(n))
 }
 
 /// 모델도 색도 바꾸지 않는 덧말인지: 수량 · 램(`2` · `12GB`), 통신사, 등급(`A급`), 상자 · 상품 상태.
@@ -913,12 +1008,24 @@ struct Gist<'a> {
     rest: Vec<&'a Word>,
     /// 이름 바로 뒤의 모르는 말(`S26 울트러`). 갈래를 잘못 적은 것일 수 있어요.
     odd: Option<&'a Word>,
+    /// 모르는 이름과 바로 뒤의 번호(`엑스커버7` · `레드미 14`). 용량 뒤의 것은 대수예요.
+    numbers: Vec<(&'a str, &'a str)>,
 }
 
 impl<'a> Gist<'a> {
     fn of(words: &'a [Word]) -> Gist<'a> {
         let mut g = Gist::default();
         let mut named = false;
+        for two in words.windows(2) {
+            if let [Word::Cap(_), _] = two {
+                break;
+            }
+            if let [Word::Other(name), Word::Name(n) | Word::Other(n)] = two {
+                if is_misspelt(name) && n.bytes().all(|b| b.is_ascii_digit()) {
+                    g.numbers.push((name, n));
+                }
+            }
+        }
         for w in words {
             if named && matches!(w, Word::Other(s) if is_misspelt(s)) {
                 g.odd = Some(w);
@@ -1060,6 +1167,26 @@ impl Said {
         })
     }
 
+    /// 갤럭시 코드를 부르는 이름으로 바꾼 글(`SM-S942N 256 블랙` → S26 256 블랙). 코드가 없거나 이름을 모르는 코드면 `None`이에요.
+    fn by_name(&self) -> Option<Said> {
+        let mut words: Vec<Word> = Vec::with_capacity(self.words.len());
+        let mut coded = false;
+        for w in &self.words {
+            if let Word::Code { four, .. } = w {
+                let (_, name) = GALAXY_NAMES.iter().find(|(code, _)| code == four)?;
+                words.extend(words_of(&pieces_of(name)));
+                coded = true;
+            } else {
+                words.push(w.clone());
+            }
+        }
+        coded.then_some(Said {
+            key: None,
+            pieces: Vec::new(),
+            words,
+        })
+    }
+
     /// 글이 말하는 만든 곳.
     fn maker(&self) -> Option<Maker> {
         let part = |w: &Word| matches!(w, Word::Other(_)) && is_product_code(w);
@@ -1086,6 +1213,19 @@ fn colour_text(rest: &[&Word]) -> String {
         w => plain(w),
     };
     rest.iter().map(said).collect::<Vec<_>>().join(" ")
+}
+
+/// 새 색으로 권할 수 있는 말: 아는 색의 말과 색의 이름 같은 말(`새벽빛`). 다른 모르는 말은 사람 이름 · 매장 · 일정(`신규`)과 가를 수
+/// 없어요.
+fn is_shade(w: &Word) -> bool {
+    matches!(w, Word::Colour { .. }) || matches!(w, Word::Other(s) if is_shade_like(s))
+}
+
+/// 글의 색 말들로 권할 색. 색 말이 없거나 너무 길면 `None`이에요.
+fn shade_text(words: &[&Word]) -> Option<String> {
+    let shades: Vec<&Word> = words.iter().copied().filter(|w| is_shade(w)).collect();
+    let text = colour_text(&shades);
+    (!text.is_empty() && text.chars().count() <= PART_MAX).then_some(text)
 }
 
 /// 색의 말뿐인지.
@@ -1294,7 +1434,7 @@ fn grip(text: &str, model: &ModelHit) -> Option<bool> {
             (false, _) => coded || odd_name,
             // 이름을 모르는 새 코드예요
             (true, true) => !row.code.is_empty() && !is_known_galaxy(&g),
-            (true, false) => g.calls(&row.names) || g.means(&row.names),
+            (true, false) => g.calls(&row.names) || g.means(&row.names) || row.wrote(&g),
         };
 
     let mut caps = g.caps.clone();
@@ -1373,7 +1513,16 @@ fn is_product_code(w: &Word) -> bool {
 // ───────── 모델 표 ─────────
 
 /// 여러 색에 붙는 말. 이 말만으로는 어느 색인지 몰라요.
-const VAGUE_COLOURS: &[&str] = &["티타늄", "라이트", "딥", "다크", "어썸", "팬텀", "섀도우"];
+const VAGUE_COLOURS: &[&str] = &[
+    "티타늄",
+    "라이트",
+    "딥",
+    "다크",
+    "어썸",
+    "팬텀",
+    "미스틱",
+    "섀도우",
+];
 
 /// 색 자리에 와도 색이 아닌 말: 상품 상태 · 상자 · 통신사 · 등급(`A급`).
 const NOT_COLOURS: &[&str] = &[
@@ -1453,12 +1602,18 @@ struct Row {
     four: Option<String>,
     cap: Option<u32>,
     names: BTreeSet<String>,
+    /// 말로 적힌 이름에 줄임말이 있으면(`S26울` · `아이폰 17P`) 적힌 그대로: 이름 조각과 줄임말.
+    shorts: Vec<(BTreeSet<String>, Vec<&'static [&'static str]>)>,
+    /// 이름에 하나로 못 정하는 줄임말(`17P`)이 있는지. 적힌 그대로인 글만 저절로 골라요.
+    vague: bool,
     /// 이름의 모르는 말(`키즈폰 무너`). 글에도 있어야 해요.
     extras: Vec<String>,
+    /// 그 말 바로 뒤의 번호(`엑스커버 7`). 글의 번호가 다르면 다른 기종이에요.
+    numbers: Vec<(String, String)>,
     /// 이름에 적힌 색 말(`S26 울트라 256 블랙`). 글에도 있어야 하고, 글에서는 그대로 색이기도 해요.
     hues: Vec<String>,
-    /// 이름을 믿고 저절로 고르면 안 되는 줄: 줄임말이라 못 정하거나, 표가 스스로 다른 말을 하거나(코드는 17, 펫네임은
-    /// 17 프로), 표에 이름이 없어 `GALAXY_NAMES`로 짐작한 줄이에요. 코드를 그대로 적은 글에는 상관없어요.
+    /// 이름을 믿고 저절로 고르면 안 되는 줄: 표가 스스로 다른 말을 하거나(코드는 17, 펫네임은 17 프로), 표에 이름이 없어
+    /// `GALAXY_NAMES`로 짐작한 줄이에요. 코드를 그대로 적은 글에는 상관없어요.
     unsure: bool,
     /// 이름이 `GALAXY_NAMES`에서 온 것인지(표에는 코드뿐이에요).
     guessed: bool,
@@ -1568,11 +1723,16 @@ impl Row {
         .into_iter()
         .map(|text| words_of(&pieces_of(text)))
         .collect();
+        let shorts = written.iter().map(|w| Gist::of(w));
+        let shorts = shorts.filter(|g| !g.shorts.is_empty());
+        let shorts = shorts.map(|g| (owned(&g), g.shorts)).collect();
+        let written: Vec<Vec<Word>> = written.into_iter().map(spelt).collect();
         let told: Vec<Gist> = written.iter().map(|w| Gist::of(w)).collect();
         let head_words = coded
             .as_ref()
             .map(|c| words_of(&pieces_of(&c.code)))
             .unwrap_or_default();
+        let head_words = spelt(head_words);
         let head = Gist::of(&head_words);
         let (code, code_cap, mut tail) = match coded {
             Some(c) => (c.code, c.cap, c.tail),
@@ -1582,9 +1742,11 @@ impl Row {
 
         let mut names = BTreeSet::new();
         let mut unsure = false;
+        let mut vague = false;
         let mut guessed = false;
         for g in told.iter().filter(|g| g.named()) {
-            unsure |= !g.shorts.is_empty() || g.uneven();
+            vague |= !g.shorts.is_empty();
+            unsure |= g.uneven();
             if names.is_empty() {
                 names = owned(g);
             } else {
@@ -1602,7 +1764,7 @@ impl Row {
                     .is_some_and(|g| bare_names(g) != bare_names(&names));
         } else if head.named() {
             names = owned(&head);
-            unsure |= !head.shorts.is_empty();
+            vague = !head.shorts.is_empty();
         } else if let Some(guess) = guess {
             names = guess;
             unsure = true;
@@ -1620,6 +1782,8 @@ impl Row {
                 list.push(w);
             }
         }
+        let numbers = told.iter().flat_map(|g| &g.numbers);
+        let numbers = numbers.map(|(name, n)| ((*name).to_string(), (*n).to_string()));
         // 손으로 적는 칸이라 `256기가`도 와요
         let column = words_of(&pieces_of(capacity.unwrap_or("")));
         let column = column.iter().find_map(|w| match w {
@@ -1645,13 +1809,24 @@ impl Row {
             code,
             tail,
             names,
+            shorts,
+            vague,
             extras,
+            numbers: numbers.collect(),
             hues,
             unsure,
             guessed,
             maker,
             shades: Vec::new(),
         }
+    }
+
+    /// 글이 줄임말로 지은 이름을 적힌 그대로 적었는지(`S26울` · `17P`).
+    fn wrote(&self, said: &Gist) -> bool {
+        let same = |(names, shorts): &(BTreeSet<String>, Vec<_>)| {
+            *shorts == said.shorts && *names == owned(said)
+        };
+        self.shorts.iter().any(same)
     }
 
     /// 이름에 적힌 색이 글에도 있는지.
@@ -1674,7 +1849,7 @@ impl Row {
         if !self.has_hues(&rest) {
             rank = rank.max(PART);
         }
-        let same = !left.uneven() && left.same_but_network(&self.names);
+        let same = !left.uneven() && (left.same_but_network(&self.names) || self.wrote(left));
         // 이름을 모르는 새 갤럭시 코드 옆의 이름은 그 코드의 이름이에요(다른 코드의 이름이 아니라면)
         let its_own = self.names.is_empty()
             && self.four.is_some()
@@ -1714,6 +1889,14 @@ impl Row {
             raise(PART);
         }
 
+        let other = |(name, n): &(&str, &str)| {
+            let mut mine = self.numbers.iter();
+            mine.any(|(word, number)| word == name && number != n)
+        };
+        if said.numbers.iter().any(other) {
+            return None;
+        }
+
         let mut rest = said.rest.clone();
         let before = rest.len();
         if !take(&mut rest, &self.extras) {
@@ -1727,10 +1910,11 @@ impl Row {
         if !take(&mut rest, &self.tail) && self.extras.is_empty() {
             raise(PART);
         }
+        let own = self.wrote(said);
         match (said.named(), self.names.is_empty()) {
-            (true, false) if said.same_names(&self.names) => {
+            (true, false) if own || said.same_names(&self.names) => {
                 met = true;
-                if !said.shorts.is_empty() || said.uneven() {
+                if !own && !said.shorts.is_empty() || said.uneven() {
                     raise(LOOSE);
                 }
             }
@@ -1766,7 +1950,7 @@ impl Row {
             raise(APART);
         }
         let guess = rank == FULL && self.guessed;
-        if self.unsure || network {
+        if self.unsure || network || self.vague && !own {
             rank = rank.max(PART);
         }
         Some(Fit { rank, rest, guess })
@@ -1835,17 +2019,18 @@ impl Row {
             Word::Other(s) => hangul(s),
             _ => false,
         };
+        // 모르는 영문 · 숫자(`NP2`)가 있으면 다른 기종일 수 있어요
+        if !rest.iter().all(colour_like) {
+            return None;
+        }
+        rest.retain(|w| is_shade(w));
         let words: BTreeSet<String> = rest.iter().map(|w| plain(w)).collect();
         let part = self.shades.iter().any(|s| covers(&s.words, &words));
         // 있는 색 둘을 같이 적은 글(`실버 딥블루`)이에요
         let whole = self.shades.iter().any(|s| s.words.is_subset(&words));
         let known = |w: &String| self.shades.iter().any(|s| s.words.contains(w));
         let mixed = whole && words.iter().all(known);
-        if rest.is_empty() || part || mixed || !rest.iter().all(colour_like) {
-            return None;
-        }
-        let text = colour_text(&rest);
-        (text.chars().count() <= PART_MAX).then_some(text)
+        shade_text(&rest).filter(|_| !part && !mixed)
     }
 }
 
@@ -2098,7 +2283,7 @@ impl Table {
         for (i, fit) in &fits {
             let row = &self.rows[*i];
             let told = if coded.is_empty() {
-                fit.rank < NEAR && whole.calls(&row.names)
+                fit.rank < NEAR && (whole.calls(&row.names) || row.wrote(&whole))
             } else {
                 coded.contains(i)
             };
@@ -2344,21 +2529,25 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
     let (Some(cap), None) = (caps.next(), caps.next()) else {
         return None;
     };
-    // 모델을 둘 적은 글(`A17 … A18 …` · `S27 아이폰 18 …`)은 이름을 몰라요
+    // 모델을 둘 적은 글(`A17 … A18 …` · `S27 아이폰 18 …` · `17. 키즈폰2 …`)은 이름을 몰라요
     let gens = g.names.keys().filter(|n| is_gen(n)).count();
+    let numbers = numbers_told(&said.words).into_iter();
+    let gens = gens + numbers.filter(|(_, n)| !g.names.contains_key(n)).count();
     let late = |w: &[Word]| matches!(w, [Word::Maker(_), Word::Other(s)] if has_digit(s));
     let unsure = g.odd.is_some() || gens > 1 || said.clipped().is_some();
     if unsure || said.words.windows(2).any(late) || !rememberable(text) {
         return None;
     }
-    let colour = split_name(text).colour?;
+    let colour = shade_text(&said.words.iter().collect::<Vec<_>>())?;
     let size = capacity_words(*cap);
     let size = size.trim_end_matches('B');
-    let clean = tidy(text);
+    let clean = unfold(tidy(text));
     let mut left: Vec<Option<&str>> = chunks(&clean).into_iter().map(Some).collect();
     let whole = names_said(&left);
     let mut name: Vec<&str> = Vec::new();
     let (mut capped, mut sized, mut known) = (false, false, false);
+    // 이름에 세대가 있는지(모르는 말에 든 숫자 `14T`도요). `울트라 256`으로 만들면 다음 세대의 울트라도 그 모델이 돼요
+    let mut dated = gens == 1;
     for i in 0..left.len() {
         let Some(part) = left[i].take() else {
             continue;
@@ -2377,7 +2566,9 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
             return Some(Suggest { model_name, colour });
         }
         let maker = words.iter().any(|w| matches!(w, Word::Maker(_)));
+        // 이어 읽으면 아는 말(`S27 일반`)은 이름에 안 넣어요
         let strange = |w: &Word| matches!(w, Word::Other(s) if !is_idle(s));
+        let strange = |w: &Word| strange(w) && said.words.contains(w);
         let strange = words.iter().any(strange) || is_letter(part);
         let aside = |w: &Word| matches!(w, Word::Cap(_) | Word::Colour { .. });
         let aside = words.iter().all(aside);
@@ -2390,6 +2581,9 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
         if named || strange && !capped {
             name.push(part);
             sized |= has_cap;
+            dated |= words
+                .iter()
+                .any(|w| matches!(w, Word::Other(s) if !is_idle(s) && has_digit(s)));
         }
         if named || strange || has_cap || is_colour(&words) {
             left[i] = Some(part);
@@ -2397,22 +2591,87 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
         known |= named;
         capped |= has_cap;
     }
-    let mut model_name = name.join(" ");
+    let full = full_name(&said.words);
+    sized &= full.is_none();
+    let mut model_name = full.unwrap_or_else(|| name.join(" "));
     if !sized {
         model_name = format!("{model_name} {size}");
     }
     let same = names_said(&[Some(&model_name)]) == whole;
     let short = model_name.chars().count() <= PART_MAX;
-    (same && short && !name.is_empty()).then_some(Suggest { model_name, colour })
+    (same && short && dated).then_some(Suggest { model_name, colour })
 }
 
-/// 토막들을 이은 글이 말하는 이름 조각과 줄임말.
-fn names_said(parts: &[Option<&str>]) -> (Vec<String>, Vec<&'static [&'static str]>) {
+/// 뜻이 하나뿐인 줄임말로 적은 이름을 풀어 쓴 것(`S27울` → S27 울트라). 줄임말 그대로 만들면 다음에 온 `S27 울트라`가 두 번째
+/// 모델이 돼요. 그런 줄임말이 없거나 이름에 모르는 말이 섞였으면(픽셀 9A의 A는 에어가 아니에요) `None`이에요.
+fn full_name(words: &[Word]) -> Option<String> {
+    let mut out: Vec<&str> = Vec::new();
+    let (mut short, mut capped, mut strange) = (false, false, false);
+    let galaxy = Gist::of(words).maker() == Some(Samsung);
+    for w in words {
+        let part = match w {
+            // 갤럭시에는 에어가 없어요
+            Word::Short(["AIR"]) if galaxy => return None,
+            Word::Maker(_) if out.is_empty() && !capped => {
+                strange = false;
+                if *w == Word::Maker(Apple) {
+                    "아이폰"
+                } else {
+                    "갤럭시"
+                }
+            }
+            Word::Name(n) => spoken(n),
+            Word::Short([one]) => {
+                short = true;
+                spoken(one)
+            }
+            Word::Cap(_) => {
+                capped = true;
+                continue;
+            }
+            Word::Other(s) => {
+                strange |= !capped && !is_idle(s);
+                continue;
+            }
+            Word::Maker(_) | Word::Colour { .. } => continue,
+            _ => return None,
+        };
+        if !out.contains(&part) {
+            out.push(part);
+        }
+    }
+    (short && !strange).then(|| out.join(" "))
+}
+
+/// 이름 조각을 부르는 말(`ULTRA` → 울트라).
+fn spoken(name: &str) -> &str {
+    let mut words = NAME_WORDS.iter();
+    let known = words.find(|(_, is)| matches!(is, N(n) if *n == name));
+    known.map_or(name, |(words, _)| words[0])
+}
+
+/// 모르는 이름과 그 번호(`엑스커버7`). 만든 곳 앞의 것(`김가상 1 아이폰 …`)은 이름이 아니에요.
+fn numbers_told(words: &[Word]) -> Vec<(&str, &str)> {
+    let maker = words.iter().position(|w| matches!(w, Word::Maker(_)));
+    Gist::of(&words[maker.unwrap_or(0)..]).numbers
+}
+
+/// 글이 말하는 이름: 이름 조각, 줄임말, 모르는 이름의 번호.
+type Told = (
+    Vec<String>,
+    Vec<&'static [&'static str]>,
+    Vec<(String, String)>,
+);
+
+/// 토막들을 이은 글이 말하는 이름.
+fn names_said(parts: &[Option<&str>]) -> Told {
     let parts: Vec<&str> = parts.iter().flatten().copied().collect();
-    let words = words_of(&pieces_of(&parts.join(" ")));
+    let words = spelt(words_of(&pieces_of(&parts.join(" "))));
     let g = Gist::of(&words);
     let names = g.names.keys().map(|n| (*n).to_string());
-    (names.collect(), g.shorts)
+    let numbers = numbers_told(&words).into_iter();
+    let numbers = numbers.map(|(name, n)| (name.to_string(), n.to_string()));
+    (names.collect(), g.shorts, numbers.collect())
 }
 
 fn maker_of_brand(brand: &str) -> Option<Maker> {
@@ -2516,14 +2775,14 @@ impl Finder {
         let mut reading = table.read(&said, brand, &recent);
         if reading.is_blank() {
             reading.suggest = new_model(text, &said);
-            if let Some(new) = &reading.suggest {
-                // 권하려던 이름이 표에 있으면 새로 만들 것이 아니라 그 모델이 후보예요(`S942 256 블랙 5G`)
-                let name = format!("{} {}", new.model_name, new.colour);
-                let known = table.read(&Said::of(&name), brand, &recent);
-                if !known.is_blank() {
-                    reading.candidates.splice(0..0, known.candidates);
-                    reading.suggest = known.suggest;
-                }
+            // 권하려던 이름이나(`S942 256 블랙 5G`) 코드의 부르는 이름이 표에 있으면 새로 만들 것이 아니라 그 모델이 후보예요
+            let new = reading.suggest.iter();
+            let new = new.map(|s| Said::of(&format!("{} {}", s.model_name, s.colour)));
+            let ways: Vec<Said> = new.chain(said.by_name()).collect();
+            let mut known = ways.iter().map(|said| table.read(said, brand, &recent));
+            if let Some(known) = known.find(|known| !known.is_blank()) {
+                reading.candidates.splice(0..0, known.candidates);
+                reading.suggest = known.suggest;
             }
         }
         let remembered = remembered(conn, text)?;

@@ -4232,3 +4232,97 @@ fn a_rejected_batch_takes_back_names_given_later_too() {
     assert_eq!(reject(&office, &json!({"batch_id": id})).status, 200);
     assert_eq!(memory(&ts), [kept(&gtin, black)]);
 }
+
+// ───────── 줄임말 · 새 모델 권하기 (검토 반영) ─────────
+
+/// 권한 대로 만든 뒤 다음 세대의 글을 넣어요. 세대가 빠진 이름으로 만들면 다음 세대가 저절로 그 모델이 돼요.
+#[test]
+fn a_model_made_as_suggested_is_only_that_generation() {
+    let ts = TestServer::start();
+    let h = ts.pc_office("박시험");
+    let mut number = 1_000_000;
+    for (text, name, next, next_name) in [
+        (
+            "엑스커버7 128 블랙",
+            "엑스커버 7 128G",
+            "엑스커버8 128 블랙",
+            "엑스커버 8 128G",
+        ),
+        ("폴7 256 블랙", "폴드 7 256G", "폴8 256 블랙", "폴드 8 256G"),
+        (
+            "S27울 256 블랙",
+            "S27 울트라 256G",
+            "S28울 256 블랙",
+            "S28 울트라 256G",
+        ),
+    ] {
+        let mut unit = |text: &str| {
+            number += 1;
+            galaxy(&number.to_string(), text)
+        };
+        let make = |unit: Value, name: &str| {
+            let v = ask(&h, &unit);
+            assert_eq!((&v["model"], &v["candidates"]), (&Value::Null, &json!([])));
+            assert_eq!(v["suggest"], json!({"model_name": name, "colour": "블랙"}));
+            let new = with(unit.clone(), "new_model", v["suggest"].clone());
+            let new = with(new, "picked", json!(true));
+            ok(&put(&h, &desk(&ts, vec![new])));
+            model_of(&ts, unit["number"].as_str().unwrap()).unwrap()
+        };
+        let first = make(unit(text), name);
+        let second = make(unit(next), next_name);
+        assert_ne!(first, second);
+        // 둘 다 기억해서 다음부터 저절로예요
+        for (text, id) in [(text, first), (next, second)] {
+            assert_eq!(found(&h, &unit(text)), (Some(id), "text".into()), "{text}");
+        }
+        // 풀어 적은 글도 새 모델이 아니라 그 모델이에요
+        let full = unit(&format!("{name} 블랙"));
+        assert_eq!(found(&h, &full), (Some(first), "name".into()), "{name}");
+    }
+}
+
+/// 매장에서 늘 쓰는 줄임말도 후보가 나오고, 한 번 고르면 다음부터 저절로예요.
+#[test]
+fn a_short_text_is_picked_only_once() {
+    let ts = TestServer::start();
+    let h = ts.pc_office("박시험");
+    let of = |name: &str, colour: &str| seed::model(&ts, name, colour, Some("256G"), None);
+    let fold = of("SM-F966N_256G", "블루 쉐도우");
+    let flip = of("SM-F766N_256G", "블루 쉐도우");
+    let (black, _) = s26(&ts);
+    let (silver, _) = pro(&ts);
+    for (i, (brand, text, want)) in [
+        ("samsung", "폴7 256 블루쉐도우", fold),
+        ("samsung", "Z폴7 256 블루쉐도우", fold),
+        ("samsung", "플7 256 블루쉐도우", flip),
+        ("samsung", "Z플7 256 블루쉐도우", flip),
+        ("samsung", "S26 일반 256 블랙", black),
+        ("samsung", "S26기본 256 블랙", black),
+        ("samsung", "S26 노말 256 블랙", black),
+        ("apple", "17프 256 실버", silver),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let unit = |n: usize| {
+            let number = match brand {
+                "apple" => format!("GPTEST0{n}{i:02}"),
+                _ => format!("{n}0000{i:02}"),
+            };
+            with(line(&number, text), "brand", json!(brand))
+        };
+        let v = ask(&h, &unit(1));
+        assert_eq!(v["model"], Value::Null, "{text}");
+        assert_eq!(v["candidates"][0]["model_id"], want, "{text}");
+        assert_eq!(v["suggest"], Value::Null, "{text}");
+        ok(&put(&h, &desk(&ts, vec![chosen(unit(1), want)])));
+        assert_eq!(found(&h, &unit(2)), (Some(want), "text".into()), "{text}");
+    }
+    // [모델 찾기]에도 줄임말을 그대로 적어요
+    for (q, want) in [("폴7", fold), ("Z플7", flip), ("플7 블루", flip)] {
+        let v = ok(&h.get(&format!("/pc/api/intake/models?q={}", url(q))));
+        assert_eq!(v["models"][0]["model_id"], want, "{q}");
+        assert_eq!(v["models"].as_array().unwrap().len(), 1, "{q}");
+    }
+}
