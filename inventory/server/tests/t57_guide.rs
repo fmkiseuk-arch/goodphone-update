@@ -2078,12 +2078,15 @@ fn sales3_guide_follows_the_second_final_fixes() {
     assert!(pc_has("PICK_STORE: '매장 고르기'") && pc_has("NEED_STORE: '매장을 골라 주세요'"));
     m.want("HANDSELL-6", line_in(print, "매장은 오늘 출근한 매장으로"), &["출근을 찍기 전이거나", "'매장 고르기'", "매장을 골라야 **[인쇄 (○장)]**이 눌려요"]);
     // SAVE: 다른 사람이 먼저 저장한 장은 덮어쓰지 않고 알려요. 서식지 설정은 틀린 칸에 빨간 테두리를 보여요.
-    assert!(pc_has("그 사이 ${theirs.by}님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요${mine}") && pc_has("` · 적던 것: ${"));
+    assert!(pc_has("그 사이 ${theirs.by}님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요${typedText(at, at.saved)}") && pc_has("` · 적던 것: ${"));
     m.want(
         "SAVE",
         line_in(check, "님이 이 장을 저장했어요"),
         &["다른 사람이 먼저 저장했으면", "새 값을 보고 다시 눌러 주세요", "**[맞음]**", "**[고칠 것]**", "'적던 것: …'"],
     );
+    // SEAMPC-8: 저장하지 않고 다른 장으로 가면 묻고, 떠난 뒤 저장이 안 되면 어느 장의 무엇인지 알려요.
+    assert!(pc_has("장에 저장하지 않은 옮긴 양이나 메모가 있어요. 버리고 다른 장을 볼까요?") && pc_has("${doc.n} ${at.page + 1}장: ${why}${typedText(sent, at.saved)}"));
+    m.want("SEAMPC-8", line_in(check, "저장하지 않고 다른 장을 누르면"), &["버리고 갈지 먼저 물어요", "어느 장의 무엇이 저장되지 않았는지", "그 장을 다시 열어"]);
     assert!(pc_has("notSaved(wrongCell(e.field, body));") && pc_has("cell.setAttribute('aria-invalid', 'true');"));
     m.want("SAVE", line_in(first, "**서식지 설정**"), &["저장되지 않으면 틀린 칸에 빨간 테두리가 보여요", "그 칸을 고치고 **[저장]**을 다시 눌러요"]);
     m.done();
