@@ -75,6 +75,7 @@ stdout 첫 줄은 `READY http://127.0.0.1:<포트>`예요. 그 뒤 stdin 한 줄
 cd inventory/server && cargo test --locked
 cd inventory/server && node --test pc/test/logic.test.mjs
 cd inventory/server && node pc/e2e/pc.e2e.cjs
+cd inventory/server && node pc/e2e/barcode.e2e.cjs
 ```
 
 `cargo test`는 CSP 머리글·인라인 금지·`innerHTML` 금지·내장 파일을 정적으로 보고(`t31_pc_files`), `node --test`는 화면 논리를 봐요. 둘 다 CI(리눅스·윈도우)에서 돌아요. 끝에서 끝 시험(`pc.e2e.cjs`)은 시험 서버를 띄우고 이미 깔린 Playwright Chromium으로 로그인부터 [확인]까지 해 봐요(성공 0, 실패 1, Playwright 없음 2). GitHub 러너에는 Chromium이 없어서, CI의 `screens` 작업이 판을 못 박은 Playwright와 그 Chromium을 받아 이 시험과 앱 화면 시험(`ui.e2e.cjs`)을 돌려요. 깨끗한 러너에서 초록을 본 적이 아직 없어서 `package`(서명한 꾸러미)는 `screens`를 기다리지 않아요. 그래서 지금도 **로컬에서 꼭** 돌려요: PC 화면을 고친 뒤에 돌리고(끝 상태가 0이 아니면 2여도 멈춰요), 결과를 커밋 본문에 한 줄로 적어요.

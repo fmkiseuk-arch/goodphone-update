@@ -442,7 +442,7 @@ fn every_node_test_file_is_in_ci() {
     }
 }
 
-/// 점검 TESTS-1: 화면 끝에서 끝 시험 둘(PC · 앱)이 CI의 `screens` 작업에서도 돌아요. 다른 회사 액션·비밀값 없이, 판을
+/// 점검 TESTS-1: 화면 끝에서 끝 시험 셋(PC · 사진 바코드 · 앱)이 CI의 `screens` 작업에서도 돌아요. 다른 회사 액션·비밀값 없이, 판을
 /// 못 박은 Playwright로요. 깨끗한 러너에서 초록을 본 적이 아직 없어서 `package`는 이 작업을 기다리지 않아요
 /// (`package_is_plain_signed_build`의 `needs` 줄. 초록을 본 뒤에 거기에 넣어요).
 #[test]
@@ -467,6 +467,9 @@ fn screens_job_runs_both_e2e() {
     // `|| true` 같은 꼬리 없이 그대로 돌려요(끝 상태 1·2 모두 빨갛게).
     let pc = at("run: node pc/e2e/pc.e2e.cjs");
     in_dir(pc, "inventory/server");
+    // 사진 속 바코드 읽기도 진짜 브라우저에서만 볼 수 있어요(Worker · wasm · 그 파일만의 CSP).
+    let photo = at("run: node pc/e2e/barcode.e2e.cjs");
+    in_dir(photo, "inventory/server");
     let app = at("run: node ui-test/ui.e2e.cjs");
     in_dir(app, "inventory/app");
     // 그 앞에: 판을 못 박은 Playwright와 그 Chromium, 미리 빌드한 시험 서버(PC 시험은 서버를 5분만 기다려요).
@@ -486,10 +489,12 @@ fn screens_job_runs_both_e2e() {
     assert!(has(&screen_steps[install], "install --with-deps chromium"));
     let build = at("run: cargo build --locked --features testkit --example testkit_server");
     in_dir(build, "inventory/server");
-    assert!(install < pc && install < app && build < pc);
-    // 비밀값·건너뛰는 조건·실패 봐주기·다른 회사 액션이 없어요. 조건은 하나뿐이에요: 앱 쪽은 PC 쪽이 떨어져도 돌아요.
+    assert!(install < pc && install < app && build < pc && pc < photo);
+    // 비밀값·건너뛰는 조건·실패 봐주기·다른 회사 액션이 없어요. 조건은 하나뿐이에요: 뒤의 둘은 PC 쪽이 떨어져도 돌아요.
     let keep_going = "if: ${{ !cancelled() }}";
-    assert!(screen_steps[app].iter().any(|l| l.trim() == keep_going));
+    for step in [photo, app] {
+        assert!(screen_steps[step].iter().any(|l| l.trim() == keep_going));
+    }
     for l in &screens {
         let t = l.trim_start().trim_start_matches("- ");
         assert!(!names_key(l) && !l.contains("secrets."), "{l}");

@@ -200,7 +200,7 @@ jobs:
           node --version
           node --test app/ui-test/static.test.mjs app/ui-test/app-extra.test.mjs app/ui-test/price-data.test.mjs
   screens:
-    # 화면 끝에서 끝 시험 둘(PC · 앱)을 깨끗한 러너에서도 돌려요. 깨끗한 러너에서 초록을 본 적이 아직 없어서
+    # 화면 끝에서 끝 시험 셋(PC · 사진 바코드 · 앱)을 깨끗한 러너에서도 돌려요. 깨끗한 러너에서 초록을 본 적이 아직 없어서
     # package 작업은 이 작업을 기다리지 않아요(초록을 본 뒤에 package 의 needs 에 넣어요).
     # Playwright 판은 로컬에서 돌리는 판과 같게 못 박아요. 다른 회사 액션은 쓰지 않아요.
     name: 화면 끝에서 끝 (ubuntu)
@@ -220,6 +220,10 @@ jobs:
       - name: PC 화면 끝에서 끝
         working-directory: inventory/server
         run: node pc/e2e/pc.e2e.cjs
+      - name: 사진 속 바코드를 진짜 브라우저로
+        if: ${{ !cancelled() }}
+        working-directory: inventory/server
+        run: node pc/e2e/barcode.e2e.cjs
       - name: 앱 화면 끝에서 끝
         # PC 쪽이 떨어져도 앱 쪽 결과를 같이 봐요.
         if: ${{ !cancelled() }}
