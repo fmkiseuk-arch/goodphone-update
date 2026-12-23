@@ -1,6 +1,6 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
 import { FAST_MS, HAND_MS, REST_MS, endKey, keyMeter, readLong, shotEnded } from './intake-list.js';
-import { SERIAL_WORD, inSerial, joinIds, serialCols } from './customer-split.js';
+import { SERIAL_WORD, inSerial, joinIds, serialCols, shortName } from './customer-split.js';
 import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
 // ───────── 찍개 알아보기 ─────────
@@ -387,9 +387,38 @@ export function readPaste(text) {
   return { ask: all.filter(isSerial), all, left: leftLines(text, all).length, guest };
 }
 
+/** 손님의 이름 · 전화 앞에 적는 이름표. */
+const GUEST_LABEL = '(?:(?:고객|손님|가입자|명의자|개통자|예약자|신청[자인]|예금주|보호자|(?:법정 ?)?대리인)(?:명|[^\\S\\n\\t]?(?:이름|성함|성명|연락처|전화번호|전화))?|이름|성함|성명|연락처|(?:전화|휴대폰|핸드폰)(?:번호)?|HP)';
+const TEL = '0\\d{1,2}[-. )]{0,2}\\d{3,4}[-. ]?\\d{4}(?!\\d)';
+/** 이름표만 남은 자리: 바로 뒤나 옆 칸이 전화이거나, 쌍점 뒤가 비었어요. 시트의 머리줄은 옆 칸도 이름표라서 그대로예요. */
+const LEFT_LABEL = new RegExp(`(?<![가-힣])${GUEST_LABEL}[^\\S\\n\\t]{0,3}(?::[^\\S\\n\\t]{0,3}(?=[,/\\n]|$)|[:=]?(?=[^\\S\\n]{0,3}${TEL}))`, 'gm');
+
 /**
- * [입고하기]에 바로 붙인 손님 글에서 손님의 숫자를 빼요 → {text: 폰의 번호가 남은 글(없으면 ''), cut: 누구의 것인지 몰라서 뺀 일곱 자리의 수}.
- * 손님 글이 아니거나 거래처의 글일 수 있으면 null이에요(붙인 그대로 읽어요).
+ * 읽개가 못 알아보고 비고에 남기는 손님 · 대리인 · 예금주의 이름(김가상님 · 남궁가상 · 이준)과 그 이름표를 지워요 → [글, 지운 이름의 수]. 거래처 사람(김실장)과
+ * 이름을 닮은 물건 말(정품 · 이관건)은 그대로예요. 칸의 수도 그대로예요.
+ */
+function hideNames(plain) {
+  let count = 0;
+  const all = splitCustomer(plain).values;
+  const text = plain.split('\n').map(line => {
+    const at = line.indexOf(SOME_RRN);
+    const near = at < 0 ? {} : splitCustomer(line.slice(Math.max(0, at - 30), at + SOME_RRN.length + 30)).values;
+    const own = at < 0 && line.search(new RegExp(TEL)) < 0 ? {} : splitCustomer(line).values;
+    const names = new Set([all, near, own].flatMap(v => [v.name, v.agent, v.holder]).filter(name => name && /^[가-힣]{2,5}$/.test(name) && line.includes(name) && !TITLE.test(name)));
+    for (const name of names) {
+      const told = new RegExp(`${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3}${name}|${name} ?(?:님|씨|고객|손님)`).test(line);
+      if (!told && (name.length > 2 ? /[동구건분품용만판형발장중무함군]$/.test(name) : !shortName(name) || /[품]$/.test(name))) continue;
+      const word = new RegExp(`(?<![가-힣])(?:${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3})?${name}(?: ?(?:고객님|손님|고객|님|씨))?(?: ?\\((?:모친?|부친?|엄마|아빠|어머니|아버지|대표|본인)\\))?(?![가-힣])`, 'g');
+      line = line.replace(word, was => { count += 1; return was.replace(/[^\t]/g, ''); });
+    }
+    return line;
+  }).join('\n').replace(LEFT_LABEL, '');
+  return [text, count];
+}
+
+/**
+ * [입고하기]에 바로 붙인 손님 글에서 손님의 숫자와 이름을 빼요 → {text: 폰의 번호가 남은 글(없으면 ''), cut: 누구의 것인지 몰라서 뺀 일곱 자리의 수,
+ * names: 뺀 이름의 수}. 손님 글이 아니거나 거래처의 글일 수 있으면 null이에요(붙인 그대로 읽어요).
  */
 export function stockPart(text) {
   if (guestKind(text) !== 'sure') return null;
@@ -405,7 +434,9 @@ export function stockPart(text) {
     cut += 1;
     return '';
   });
-  return { text: sure.length ? plain : '', cut };
+  if (!sure.length) return { text: '', cut, names: 0 };
+  const [part, names] = hideNames(plain);
+  return { text: part, cut, names };
 }
 
 /** 폰의 글인지: 번호에 모델 이름이 될 말이나 입고가가 붙어 있어요. [번호 찾기]로 가면 그것을 버려요. */
@@ -428,9 +459,9 @@ export const NO_ENTER = '끝에 Enter를 안 보내는 찍개예요. 그대로 �
 export const guestStayText = text => `손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요${guestKind(text) === 'maybe' ? '. 거래처 글이면 [입고하기]를 열고 붙여 주세요' : ''}`;
 
 /** [입고하기]에 바로 붙인 손님 글(stockPart의 답)에 할 말. 뺀 것이 손님의 숫자뿐이면 ''. */
-export function stockPartText({ text, cut }) {
+export function stockPartText({ text, cut, names = 0 }) {
   if (!text) return '손님 정보가 든 글이라 넣지 않았어요. 폰을 넣으려면 일련번호만 붙여 주세요';
-  return cut ? `손님 정보가 든 글이라 폰의 번호인지 모르는 숫자 ${cut}개는 뺐어요` : '';
+  return cut ? `손님 정보가 든 글이라 폰의 번호인지 모르는 숫자 ${cut}개는 뺐어요` : names ? '손님 정보로 보이는 글은 빼고 넣었어요' : '';
 }
 
 /**

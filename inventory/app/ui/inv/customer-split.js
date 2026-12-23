@@ -195,7 +195,7 @@ const SHORT_NAME = new RegExp(`(?<=^|\\n)([^가-힣A-Za-z\\d\\n]{0,4}(?:\\d{1,2}
 /** 두 글자 이름의 흔한 성. 나머지 글자로 시작하는 말(상기 · 인솔 · 동거)은 이름이라고 못 믿어요. */
 const SURNAME = /^[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구나민진지엄채원천방공현함변염여추도소석설마길연류라]/;
 /** 흔한 성으로 시작하지만 이름보다 다른 말일 때가 많은 것(보호자 하단 · 대표 원장). */
-const NOT_NAME = new Set('하단 백부 백모 임석 도보 공단 공사 공장 공방 이별 한부 한모 양육 성년 소년 소녀 유아 신생 고등 유치 강사 원장 원감 전무 고문 전임 현임 신임 함자 연세 연령 하숙 전입 전출 전근 전학 유학 이민 이주 이직 노환 노약 고위 성남 안양 안산 고양 하남 구리 남양 오산 안성 이천 여주 양평 연천 김포 마포 성동 성북 노원 도봉 양천 정품 정각 심부 심사 신상 신뢰 신차 신원 우체 주유 주방 주기 주택 주식 조정 조치 조심 조기 조립 조퇴 최선 강조 강력 임대 임차 임신 임산 임원 임금 임직 한문 한자 한주 한집 오피 오더 서식 서약 권리 권장 권고 황급 안건 안부 송달 전세 홍보 고마 문답 양수 양측 손실 배달 백신 허용 허위 유사 유통 유예 남김 심플 노후 노력 하자 하드 하차 성격 성사 차비 주재 구청 우측 민감 지불 지하 지갑 채권 채무 원하 원룸 원격 천천 방학 공무 변호 변심 염려 여동 여분 추첨 도움 도서 소장 석방 설날 연장 연체 연초 연중 연대'.split(' '));
+const NOT_NAME = new Set('하단 백부 백모 임석 도보 공단 공사 공장 공방 이별 한부 한모 양육 성년 소년 소녀 유아 신생 고등 유치 강사 원장 원감 전무 고문 전임 현임 신임 함자 연세 연령 하숙 전입 전출 전근 전학 유학 이민 이주 이직 노환 노약 고위 성남 안양 안산 고양 하남 구리 남양 오산 안성 이천 여주 양평 연천 김포 마포 성동 성북 노원 도봉 양천 정품 정각 심부 심사 신상 신뢰 신차 신원 우체 주유 주방 주기 주택 주식 조정 조치 조심 조기 조립 조퇴 최선 강조 강력 임대 임차 임신 임산 임원 임금 임직 한문 한자 한주 한집 오피 오더 서식 서약 권리 권장 권고 황급 안건 안부 송달 전세 홍보 고마 문답 양수 양측 손실 배달 백신 허용 허위 유사 유통 유예 남김 심플 노후 노력 하자 하드 하차 성격 성사 차비 주재 구청 우측 민감 지불 지하 지갑 진열 최상 채권 채무 원하 원룸 원격 천천 방학 공무 변호 변심 염려 여동 여분 추첨 도움 도서 소장 석방 설날 연장 연체 연초 연중 연대'.split(' '));
 /** 그 자리에 흔히 적는 말 가운데 splitCustomer가 이름으로 보는 것(보호자 동반 · 대리인 상동). */
 const NOT_SHORT = new Set('동반 동석 상동 위탁 지참 부재 허락 오심 오실 오기 가실 하실 하심 계심 안됨 안옴 안함 나중 신분 사원 한명 한분 두분 여럿 어른 이혼 양해 부부 양친 양부 양모 편부 편모 계부 계모 조부 조모 조손 형제 남매 장남 장녀 유족 노인 노령 고령 장애 배우 주부 차량 우편 구두 구비 송부 사인 지장 명함 전담 조율 신속 민원 고지 공란 공석 공통 빈칸 표기 노출 소지 유고 고인 공인 신용 임박 이중 이외 유효 고민 나이 원함 소통 반차 금일 인지 국적 용건 하기 엄수 권유 소득 배부'.split(' '));
 /** 손님 것이라고 적은 이름표(고객명: · [가입자] · 명의자 김가상). 대화방에서 붙인 글의 '[시험 손님]'처럼 앞에 다른 말이 있으면 아니에요. */
@@ -304,17 +304,20 @@ function birthIds(plain, today) {
 const SIDE_AGENT = '(?:법정 ?)?대리인|보호자|학부모|친권자|부모님?|엄마|아빠|모친|부친|어머[니님]|아버[지님]|대표(?:이사|자|님)?';
 const SIDE_WORD = '이름|성함|성명|고객명?|상호|법인명|업체명|회사명?|(?:법인|사업자) ?(?:등록)? ?번호|주 ?민 ?(?:등 ?록 ?)?번 ?호|생년월일|생일|연락처|(?:휴대)?전화(?: ?번호)?|(?:휴대|핸드)?폰(?: ?번호)?|HP|주소|관계|직책|이메일';
 /** 나란한 양식의 이름표: [1] 대리인이라는 말, [2] 무엇인지. 줄의 맨 앞이거나 탭 · 빈칸 둘 · 빗금 뒤이고, 쌍점이 있으면 빈칸 하나 뒤도 돼요. */
-const SIDE_LABEL = new RegExp(`(?:^|[^\\S\\n]*\\t\\s*|[^\\S\\n]{2,}|[^\\S\\n]*[/|][^\\S\\n]*|[^\\S\\n](?=[가-힣A-Za-z ]{2,14}:))[^가-힣A-Za-z\\d\\s]{0,3}(?=[가-힣H])(${SIDE_AGENT})?의?[^\\S\\n]?(${SIDE_WORD})?(?: ?정보)?(?![가-힣A-Za-z])(?=[^\\S\\n]*(?::|$)|[^\\S\\n])`, 'gi');
+const SIDE_LABEL = new RegExp(`(?<=^|\\t[^\\S\\n]{0,3}|[^\\S\\n]{2}|[/|][^\\S\\n]{0,3}|[^\\S\\n](?=[가-힣A-Za-z ]{2,14}:))[^가-힣A-Za-z\\d\\s]{0,3}(?=[가-힣H])(${SIDE_AGENT})?의?[^\\S\\n]?(${SIDE_WORD})?(?: ?정보)?(?=[\\s:]|$)`, 'gi');
 const SIDE_HEAD = new RegExp(`(고객|손님|가입자|신청인|명의자|개통자|본인|미성년자|자녀|학생|법인|회사)|${SIDE_AGENT}`, 'g');
 
-/** 한 줄에 이름표와 값이 두 벌이면 그 둘({agent, field, text, id}), 아니면 null이에요. */
+/** 한 줄에 이름표와 값이 두 벌이면 그 둘({agent: 대리인이라고 적혔는지, field: 무엇인지, value, text: 이름표와 값}), 아니면 null이에요. */
 function sides(line) {
-  const found = [...line.matchAll(SIDE_LABEL)].filter((m, i, all) => (m[1] || m[2]) && !(i && m[1] && !m[2] && /관계|직책/.test(all[i - 1][2]) && all[i - 1].index + all[i - 1][0].length === m.index)); // '관계 ⇥ 엄마'의 엄마는 값이에요
-  if (found.length !== 2 || found[0].index) return null;
+  const end = m => m.index + m[0].length;
+  const found = [...line.matchAll(SIDE_LABEL)].filter((m, i, all) => (m[1] || m[2])
+    && !(i && m[1] && !m[2] && /관계|직책/.test(all[i - 1][2]) && !line.slice(end(all[i - 1]), m.index).trim())); // '관계 ⇥ 엄마'의 엄마는 값이에요
+  if (found.length !== 2 || line.slice(0, found[0].index).trim()) return null;
   return found.map((m, i) => {
-    const value = line.slice(m.index + m[0].length, i ? line.length : found[1].index).replace(/^[\s:]+|\s+$/g, '');
+    const text = line.slice(m.index, i ? line.length : found[1].index).replace(/[/|]?\s{0,9}$/, '').trim();
+    const value = text.slice(m[0].length).replace(/^[\s:]{1,9}/, '');
     const field = !m[2] || /이름|성[함명]|고객|상호|명$/.test(m[2]) ? 'name' : /연락처|전화|폰|HP/i.test(m[2]) ? 'phone' : /주 ?민|생년|생일/.test(m[2]) ? 'rrn' : '';
-    return { agent: Boolean(m[1]), field, value, text: value && line.slice(m.index, i ? line.length : found[1].index).trim() };
+    return { agent: Boolean(m[1]), field, value, text: value && text };
   });
 }
 
@@ -339,6 +342,8 @@ function sideBySide(plain, today) {
   return [...lines.slice(0, headed ? first - 1 : first), ...mine.filter(Boolean), ...his, ...lines.slice(last + 1)].join('\n');
 }
 
+/** 믿을 만한 두 글자 이름인지(이준). 상기 · 하단 · 동반처럼 다른 말일 때가 많으면 아니에요. */
+export const shortName = name => SURNAME.test(name) && !NOT_NAME.has(name) && !NOT_SHORT.has(name);
 /** 이름표나 숫자로 시작하는, 바로 윗줄 사람의 전화 · 주민번호 줄. [1]은 글머리예요. */
 const HIS_LINE = /^([^가-힣A-Za-z\d]{0,4}(?:\d{1,2}[.)](?!\d)[^\S\n]?)?)(?=연락처|(?:휴대)?전화|휴대폰|핸드폰|모바일|폰|번호|H\.?P|TEL|(01\d)|주\s?민|생년월일|(\d{6}))/i;
 
@@ -350,7 +355,7 @@ function shortNames(plain) {
   const doubt = '\uE000';
   const lines = plain.replace(/(?<![가-힣])전번(?=[^가-힣\d\n]{0,5}\d)/g, '전화').replace(SHORT_NAME, (all, head, who, said, mine, name, tie, tie2) => {
     if (NOT_SHORT.has(name) || splitCustomer(`${name} 010-0000-0000`).values.name !== name) return all;
-    if (!mine && (!SURNAME.test(name) || NOT_NAME.has(name))) return all + doubt;
+    if (!mine && !shortName(name)) return all + doubt;
     const rel = (said || '').slice(1, -1) || tie || tie2;
     return `${head}${who || mine}: ${name}${rel ? `(${rel})` : ''}`;
   }).split('\n');
