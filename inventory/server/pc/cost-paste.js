@@ -630,7 +630,10 @@ function planOf(text) {
     const less = isLess(p.note) && !(p.head && p.head.why) ? { why: LESS_WON, odd: true } : null;
     p.rows.forEach((r, i) => {
       const g = less || (p.got[i].sent && over.has(p) ? { why: sumOver(over.get(p)), odd: true } : p.got[i]);
-      const again = () => (near.has(r.line) ? sumOff(near.get(r.line)) : (mends(r, lines) || {}).says ? MENDS : g.why);
+      const again = () => {
+        const told = mends(r, lines) || {};
+        return near.has(r.line) ? sumOff(near.get(r.line)) : told.says && (g.why === NO_NUMBER || told.only) ? MENDS : g.why;
+      };
       if (g.why) bad.push({ line: r.line, why: [NO_NUMBER, NO_WON, WHICH_CELL, WHICH_WON].includes(g.why) || (g.why === NOT_DIGITS && CUT_SAID.test(r.said)) ? again() : g.why, ...(g.turned && { turned: g.turned }), same: g.same, odd: Boolean(g.odd), row: Boolean(g.row) });
       else sent[r.line - 1] = g.sent;
       if (!g.why && g.look) look.set(r.line, g.look);
