@@ -1,7 +1,7 @@
 //! 입고 초안(한 폰에 하나): 라운드마다 고른 통신사, 화면이 정한 보이는 이름, 약속 2-3의 한 대.
 
-use crate::scan::{brand_code, read_code, ScanPhone, ScanResult};
-use crate::text::{clean_raw, clean_text, FIELD_MAX, NUMBER_MAX, RAW_MAX};
+use crate::scan::{brand_code, read_code, Pasted, ScanPhone, ScanResult, PASTED};
+use crate::text::{clean_raw, clean_text, FIELD_MAX, NUMBER_MAX, RAW_MAX, TEXT_MAX};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -33,6 +33,20 @@ pub struct DraftPhone {
     pub retyped: Option<String>,
     /// 화면이 `gp0.nameOf`로 정해 둔 보이는 이름([이름 고치기] 뒤의 이름).
     pub shown: Option<AppModel>,
+    /// 통신사를 무엇이 정했나요: `hand`(사람) · `text`(붙인 글) · `label`(상자의 자가유통) · `supplier`(거래처) · `model`(그 모델이 늘 쓰던 것) ·
+    /// `guess`(붙인 글의 폰이 모두 그 통신사라 뒤의 폰에도 채운 것).
+    /// 뒤의 셋은 거래처를 고르면 다시 정해요. 없으면(예전 초안) 아는 통신사는 사람이 고른 것으로 봐요.
+    pub carrier_by: Option<String>,
+}
+
+impl DraftPhone {
+    /// 통신사를 저절로 바꿔도 되나요(아직 모르거나, 저절로 채운 것).
+    fn carrier_is_loose(&self) -> bool {
+        match self.carrier_by.as_deref() {
+            None => self.carrier == "unknown",
+            Some(by) => matches!(by, "supplier" | "model" | "guess"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -50,6 +64,10 @@ pub struct Draft {
     pub place_reason: Option<String>,
     /// 이번 라운드([더 찍기])에 고른 통신사.
     pub carrier: String,
+    /// 위의 통신사를 무엇이 정했나요(`DraftPhone::carrier_by`와 같아요).
+    pub carrier_by: Option<String>,
+    /// 온 대수를 [붙여넣기]가 글에 적힌 대수(안 적혔으면 읽은 대수)로 채웠나요. 글을 더 붙이면 늘고, 사람이 고쳐 적으면 꺼져요.
+    pub count_auto: bool,
     pub phones: Vec<DraftPhone>,
     pub label_keys: Map<String, Value>,
     pub label_blocked: Vec<String>,
@@ -87,7 +105,8 @@ impl Draft {
     }
 
     /// 스캔 결과를 붙여요. 이미 있는 폰은 건너뛰어요(먼저 찍은 라운드의 통신사가 남아요). 다만 그 폰에 라벨 사진이 없으면(손으로 넣은 번호를
-    /// 고쳤을 때, 오래돼 지워졌을 때) 이번 라운드의 사진만 붙여요. 더한 대수를 돌려줘요.
+    /// 고쳤을 때, 오래돼 지워졌을 때) 이번 라운드의 사진만 붙여요. 붙여 넣은 번호를 박스에서 찍었으면 찍은 것이 더 확실해서 읽은 것을 바꿔요.
+    /// 더한 대수를 돌려줘요.
     pub fn attach(&mut self, scan: &ScanResult, carriers: &[String]) -> usize {
         let jageup = carriers.iter().any(|c| c == "자급제");
         let mut added = 0;
@@ -101,10 +120,23 @@ impl Draft {
                 if !has_photo && p.photo.is_some() {
                     old.phone.photo = p.photo.clone();
                 }
+                if old.phone.source == PASTED && matches!(read_code(&p.source), Some("auto" | "photo")) {
+                    let was = std::mem::take(&mut old.phone);
+                    let pasted = was.pasted.map(|t| Pasted { doubts: Vec::new(), ..t });
+                    old.phone = ScanPhone { photo: was.photo, gtin: p.gtin.clone().or(was.gtin), pasted, ..p.clone() };
+                    if p.self_dist == Some(true) && jageup && old.carrier_is_loose() {
+                        old.carrier = "자급제".into();
+                        old.carrier_by = Some("label".into());
+                    }
+                }
                 continue;
             }
-            let carrier = if p.self_dist == Some(true) && jageup { "자급제".to_string() } else { self.carrier.clone() };
-            self.phones.push(DraftPhone { phone: p.clone(), carrier, defect: false, retyped: None, shown: None });
+            let (carrier, carrier_by) = if p.self_dist == Some(true) && jageup {
+                ("자급제".to_string(), Some("label".to_string()))
+            } else {
+                (self.carrier.clone(), self.carrier_by.clone())
+            };
+            self.phones.push(DraftPhone { phone: p.clone(), carrier, carrier_by, ..DraftPhone::default() });
             added += 1;
         }
         if let Some(keys) = &scan.label_keys {
@@ -180,7 +212,7 @@ pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
     let original = if read == "corrected" { s.original.as_deref().and_then(|o| clean_text(o, NUMBER_MAX)) } else { None };
     let gtin = s.gtin.clone().filter(|g| g.len() == 13 && g.bytes().all(|c| c.is_ascii_digit()));
     let label_key = s.label.as_ref().and_then(|l| l.key.as_deref()).and_then(|k| clean_text(k, FIELD_MAX));
-    json!({
+    let mut unit = json!({
         "brand": brand_code(&s.brand),
         "number": number,
         "read": read,
@@ -198,5 +230,14 @@ pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
         "code_name": s.code_name.clone().unwrap_or(Value::Null),
         "app_model": app_model_of(p),
         "photos": photos,
-    })
+    });
+    // 붙인 글이 있는 폰에만 더해요: 다른 폰은 예전 모양 그대로 가요.
+    if let Some(t) = &s.pasted {
+        unit["name_text"] = opt(t.name_text.as_deref().and_then(|n| clean_text(n, FIELD_MAX)));
+        unit["note"] = opt(t.note.as_deref().and_then(|n| clean_text(n, TEXT_MAX)));
+    }
+    if s.source == PASTED {
+        unit["via"] = json!("paste");
+    }
+    unit
 }

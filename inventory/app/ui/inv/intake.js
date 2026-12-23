@@ -4,6 +4,10 @@ import { call, lostScan, scanner } from './api.js';
 import { $, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
 import { askPerson } from './login.js';
 import { carrierFollow, fixFirst, intakeBar } from './app-extra.js';
+import { pasteBusy, pasteSheet, redrawPaste } from './paste.js';
+import {
+  applyPaste, carrierFills, doubtText, fillsText, joinUndo, looseCarrier, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
+} from './paste-rules.js';
 
 /** 미리 검사 판정의 화면 글(약속 1-7). */
 const VERDICT = {
@@ -18,6 +22,7 @@ const BLOCKING = new Set(['blocked', 'blocked_other_model']);
 /** 손으로 넣은 번호(한 번 더 쳐야 해요). */
 const MANUAL = new Set(['직접', '고침']);
 const NO_LISTS = { suppliers: [], carriers: [], places: [] };
+const DONE = '이 입고는 끝났어요. [처음]을 누르고 [입고]를 다시 눌러 주세요';
 /** 1/3·2/3에서 거래처·위치·통신사 목록의 답을 기다리는 동안의 글. */
 const LISTS_WAIT = '목록을 받는 중이에요…';
 const PLACE_WAIT = '고른 위치(이름을 아직 못 받았어요)';
@@ -40,8 +45,14 @@ let checked = null;
 let checkGen = 0;
 /** 위치 칸: office(늘 고름) · work(근무 위치, [매장이 달라요]면 고름) · unmapped(늘 고름) · unknown(보이지만 안 골라도 돼요: 서버가 소속으로 정해요). */
 let placeNeed = 'work';
-/** 1/3을 열 때의 통신사: 초안 값(stored, 찍은 폰이 받은 값)과 칸에 보인 값(shown, 바꿨는지 보려고요). */
+/**
+ * 1/3을 열 때의 통신사: 초안 값(stored, 찍은 폰이 받은 값)과 칸에 보인 값(shown, 바꿨는지 보려고요). `by`는 지금 칸의 값을 무엇이 정했는지예요
+ * (초안의 carrier_by: 사람이 고른 것은 거래처를 바꿔도 그대로예요, PA-통신사).
+ */
 let carrierFrom = null;
+/** 마지막 [붙여넣기]가 넣은 것(되돌리기)과, 글에 있던 목록에 없는 거래처 이름([목록에 없어요]의 칸). 묶음 번호를 같이 둬서 다음 입고에는 안 써요. */
+let lastPaste = null;
+let saidSupplier = null;
 /** 고른 폰(brand|number). */
 const picked = new Set();
 /** 2/3 카드 차례(카드 data-i → 초안 phones 번호): 고칠 카드(막힘·번호 규칙·모델 모름)가 앞이에요(화면 U4). */
@@ -86,6 +97,7 @@ async function loadLists() {
     return `목록을 받지 못했어요: ${e.message}`;
   }
   redrawStep3(); // 3/3으로 간 뒤에 왔으면 거래처·위치 이름이 이제 보여요
+  redrawPaste(); // [붙여넣기] 창을 먼저 열었으면 글의 거래처·통신사를 이제 맞춰 봐요
   return null;
 }
 
@@ -112,6 +124,13 @@ async function save(msgEl) {
 function defaultCarrier(supplierId) {
   const s = (ls().suppliers || []).find((x) => x.supplier_id === supplierId);
   return s && s.default_carrier && (ls().carriers || []).includes(s.default_carrier) ? s.default_carrier : null;
+}
+
+/** 통신사 칸 옆의 노란 글: 이 거래처가 지금까지 늘 쓰던 통신사(서버의 usual_carrier)와 다른 것이 있으면 알려요. 막지 않아요. */
+function drawUsual(el, supplierId, carriers) {
+  const { usual_carrier: usual } = (ls().suppliers || []).find((x) => x.supplier_id === supplierId) || {};
+  say(el, carriers.map((c) => usualText('이 거래처는', usual, c)).find(Boolean), '');
+  return !!usual;
 }
 
 /** 번호로 고르는 칸(거래처·위치)을 목록으로 채우고 `chosen`을 골라요. 목록을 아직 못 받았으면 고른 것을 한 줄로 둬요(빈 칸이 초안에 옮겨져 지워지지 않게). */
@@ -183,7 +202,8 @@ function fillPlace() {
   }
 }
 
-function fillStep1() {
+/** 1/3의 칸을 초안으로 채워요. `samePlace`는 보고 있던 위치 칸을 그대로 둬요: [매장이 달라요]를 눌러 고르던 매장과 사유가 접혀 사라지지 않게요. */
+function fillStep1(samePlace = false) {
   const d = draft;
   fillSuppliers(d.supplier_id);
   $('supplier-name-box').hidden = !(d.supplier_name && d.supplier_id == null);
@@ -192,30 +212,52 @@ function fillStep1() {
   $('in-tracking').value = d.tracking_no || '';
   $('in-declared').value = d.declared_count != null ? String(d.declared_count) : '';
   $('in-note').value = d.note || '';
-  fillCarriers($('in-carrier'), d.carrier || defaultCarrier(d.supplier_id) || 'unknown');
-  fillPlace();
+  fillCarriers($('in-carrier'), d.carrier || 'unknown');
+  if (!samePlace) fillPlace();
   filledFor = d.batch_id;
-  carrierFrom = { stored: d.carrier, shown: $('in-carrier').value };
+  carrierFrom = { stored: d.carrier, shown: $('in-carrier').value, by: d.carrier_by ?? null };
+  supplierCarrier();
   // 찍은 폰이 있으면(2/3에서 돌아왔으면) 다시 찍지 않고 2/3으로 갈 수 있어요.
   $('btn-to-2').hidden = !d.phones.length;
+  drawUndo();
+}
+
+/**
+ * 1/3의 통신사: 사람이 고르지 않았으면 거래처의 것으로 채우고, 노란 글을 새로 써요. 거래처의 것을 모르면 지금 값 그대로인데, 그것이 앞에서 고른
+ * 거래처의 것이면 맞는지 봐 달라고 말해요(말없이 두면 앞 거래처의 통신사로 들어가요).
+ */
+function supplierCarrier() {
+  const sel = $('in-carrier');
+  const id = Number($('in-supplier').value) || null;
+  const own = defaultCarrier(id);
+  if (own && looseCarrier({ carrier: sel.value, carrier_by: carrierFrom.by })) {
+    sel.value = own;
+    carrierFrom.by = 'supplier';
+  }
+  const left = !own && gotLists() && carrierFrom.by === 'supplier' && sel.value !== 'unknown';
+  if (!drawUsual($('usual-line1'), id, [sel.value]) && left) say($('usual-line1'), `통신사는 앞 거래처의 ${sel.value} 그대로예요. 맞는지 봐 주세요`, '');
 }
 
 /**
  * 1/3의 통신사를 초안에 옮겨요. 바꿨으면, 전 통신사로 찍은 폰도 바꿀지 한 번 물어요(점검 MFLOWAPP-2).
  * 폰마다 찍을 때 통신사를 받으니 1/3 칸만 바꾸면 찍은 폰은 그대로예요. [바꾸기]면 초안만 고치고 저장은 부른 쪽이 해요.
  * 칸이 빠져 다시 눌러도, 물은 뒤 저장이 안 돼 다시 눌러도 같은 바뀜은 한 번만 물어요.
+ * 거래처의 통신사로 바뀐 것이면, 아직 모르는 폰과 모델로 채운 폰은 묻지 않고 따라가요(PA-통신사).
  * 답 없이 닫았으면(뒤로 가기) 거짓: 아무것도 바꾸지 않고 부른 쪽도 멈춰요. 다음에 다시 물어요(APPSTOCK-8).
  */
 async function followCarrier() {
   const from = carrierFrom;
   const to = $('in-carrier').value;
-  const changed = !!from && to !== from.shown;
-  const f = changed ? carrierFollow(draft.phones, from.stored, to) : null;
+  const changed = to !== from.shown;
+  const fills = from.by === 'supplier' ? carrierFills(draft.phones, to, () => null, ls().carriers) : [];
+  const f = changed ? carrierFollow(draft.phones.filter((dp) => !fills.some((x) => x.dp === dp)), from.stored, to) : null;
   const yes = f ? await choose(f.question, '바꾸기', '그대로 두기') : true;
   if (yes === null) return false;
-  draft.carrier = to;
-  if (changed) carrierFrom = { stored: to, shown: to };
-  if (f && yes) for (const dp of f.phones) dp.carrier = to;
+  Object.assign(draft, { carrier: to, carrier_by: from.by });
+  if (changed) carrierFrom = { stored: to, shown: to, by: from.by };
+  for (const { dp, ...x } of fills) Object.assign(dp, x);
+  // [그대로 두기]도 사람이 정한 것이라, 그 폰은 뒤에 저절로 바꾸지 않아요.
+  if (f) for (const dp of f.phones) Object.assign(dp, yes ? { carrier: to, carrier_by: from.by } : { carrier_by: 'hand' });
   return true;
 }
 
@@ -231,7 +273,10 @@ function copyStep1(d, id) {
   if (on('in-method')) d.receive_method = $('in-method').value;
   if (on('in-tracking')) d.tracking_no = $('in-tracking').value.trim() || null;
   // 9999가 넘는 대수는 옮기지 않아요(앞의 대수 그대로 두고 collect1이 알려요).
-  if (on('in-declared') && !(declaredNow() > 9999)) d.declared_count = declaredNow() > 0 ? declaredNow() : null;
+  if (on('in-declared') && !(declaredNow() > 9999)) {
+    const n = declaredNow() > 0 ? declaredNow() : null;
+    if (n !== (d.declared_count ?? null)) Object.assign(d, { declared_count: n, count_auto: false }); // 사람이 적은 대수는 글을 더 붙여도 안 바뀌어요
+  }
   if (on('in-note')) d.note = $('in-note').value.trim() || null;
   if (on('in-place', 'in-place-reason')) {
     d.place_id = !$('place-pick').hidden && $('in-place').value ? Number($('in-place').value) : null;
@@ -249,7 +294,7 @@ const declaredNow = () => parseInt($('in-declared').value, 10);
 async function keepStep1(id) {
   const d = draft;
   if (!d || d.batch_id !== filledFor) return;
-  if (!d.phones.length) d.carrier = $('in-carrier').value;
+  if (!d.phones.length) Object.assign(d, { carrier: $('in-carrier').value, carrier_by: carrierFrom.by });
   else if (id === 'in-carrier') return;
   copyStep1(d, id);
   redrawPlaceLine(); // 다른 위치를 골랐거나 도로 비웠을 수 있어요
@@ -257,9 +302,9 @@ async function keepStep1(id) {
 }
 
 /** 1/3의 글을 화면 가운데에 보여요: 칸 맨 아래 줄이라, 작은 폰에서는 아래 띠에 가려 [찍기]가 고장 난 것처럼 보였어요(HANDAPP-2). */
-function say1(text) {
+function say1(text, kind = 'error') {
   const msg = $('intake1-msg');
-  say(msg, text);
+  say(msg, text, kind);
   msg.scrollIntoView({ block: 'center' });
 }
 
@@ -278,21 +323,39 @@ function cutOff() {
   return true;
 }
 
+const NEED_SUPPLIER = '거래처를 골라 주세요(목록에 없으면 [목록에 없어요]를 누르고 이름을 넣어 주세요)';
+const NEED_COUNT = '몇 대 왔는지 넣어 주세요';
+const NEED_PLACE = '위치를 골라 주세요';
+const NEED_REASON = '매장이 다른 사유를 넣어 주세요';
+
 /** 1/3의 칸을 초안에 옮겨요. 빠진 것이 있으면 그 글. */
 function collect1() {
   const d = draft;
-  if (!d) return '이 입고는 끝났어요. [처음]을 누르고 [입고]를 다시 눌러 주세요';
+  if (!d) return DONE;
   copyStep1(d);
   const cut = cutOff();
   const picking = !$('place-pick').hidden;
   const reasoning = !$('place-reason-box').hidden;
-  if (d.supplier_id == null && !d.supplier_name) return '거래처를 골라 주세요(목록에 없으면 [목록에 없어요]를 누르고 이름을 넣어 주세요)';
+  if (d.supplier_id == null && !d.supplier_name) return NEED_SUPPLIER;
   // [등록]이 받는 대수는 1~9999예요(Rust register와 같은 범위·같은 글).
   if (declaredNow() > 9999) return '몇 대 왔는지는 1~9999로 넣어 주세요';
-  if (!d.declared_count) return '몇 대 왔는지 넣어 주세요';
-  if (picking && d.place_id == null && placeNeed !== 'unknown') return cut ? placeText() : '위치를 골라 주세요';
-  if (reasoning && d.place_id != null && !d.place_reason) return '매장이 다른 사유를 넣어 주세요';
+  if (!d.declared_count) return NEED_COUNT;
+  if (picking && d.place_id == null && placeNeed !== 'unknown') return cut ? placeText() : NEED_PLACE;
+  if (reasoning && d.place_id != null && !d.place_reason) return NEED_REASON;
   return null;
+}
+
+/**
+ * 초안에 빠진 것이 있어 1/3부터 열어야 하면 그 글(없으면 null). 2/3에는 거래처 · 대수 · 위치 칸이 없어서, 그대로 열면 [등록]에서 막혀요.
+ * collect1과 같은 차례이고, 화면의 칸이 아니라 초안과 근무를 봐요(1/3을 열기 전이라).
+ */
+function missing1() {
+  const { person, work } = meNow();
+  const office = !!person && person.role === 'office';
+  if (draft.supplier_id == null && !draft.supplier_name) return NEED_SUPPLIER;
+  if (!draft.declared_count) return NEED_COUNT;
+  if (draft.place_id == null) return office || (work && !work.place_id && work.unmapped) ? NEED_PLACE : null;
+  return office || draft.place_reason ? null : NEED_REASON;
 }
 
 /** 새로 온 목록으로 고르는 칸의 목록만 바꿔요. 그 사이에 고른 것과 적은 글은 그대로예요(APPSTOCK-4). */
@@ -302,29 +365,30 @@ function refillLists() {
   const same = now === carrierFrom.shown;
   fillSuppliers($('in-supplier').value);
   fillPlaces($('in-place').value);
-  fillCarriers(sel, same ? draft.carrier || defaultCarrier(Number($('in-supplier').value)) || 'unknown' : now);
+  fillCarriers(sel, same ? draft.carrier || 'unknown' : now);
   // 통신사를 안 바꿨을 때만 보인 값을 새로 적어 둬요. 바꿨으면 처음 값 그대로여야 찍은 폰도 바꿀지 물어요(followCarrier).
   if (same) carrierFrom.shown = sel.value;
+  supplierCarrier();
 }
 
 /**
  * 1/3을 열어요: 앞에서 받은 목록으로 칸부터 채우고(앞 입고의 값이 남지 않게), 새 목록이 오면 고르는 목록만 바꿔요.
  * `note`(찍다가 꺼진 목록의 알림)는 화면과 같이 보여요: 목록을 기다렸다 보이면 단추가 먼저 눌려서 못 보고 지나가요(APPSTOCK-4).
  */
-async function openStep1(note = null) {
+async function openStep1(note = null, kind = 'error') {
   const msg = $('intake1-msg');
   const mine = ++step1Gen;
   const id = draft.batch_id;
   show('inv-intake1');
   fillStep1();
-  if (note) say1(note);
+  if (note) say1(note, kind);
   else say(msg, gotLists() ? '' : LISTS_WAIT, 'wait');
   const had = JSON.stringify(ls());
   const err = await loadLists();
   // 답이 늦는 사이에 다른 화면으로 갔거나 다음 입고를 시작했으면 그 화면은 그대로 둬요.
   if (mine !== step1Gen || showing() !== 'inv-intake1' || !draft || draft.batch_id !== id) return;
   if (err) {
-    say(msg, note && msg.textContent === note ? `${note} · ${err}` : err); // 아직 보이는 알림을 가리지 않게
+    say(msg, [msg.textContent === LISTS_WAIT ? '' : msg.textContent, err].filter(Boolean).join(' · ')); // 아직 보이는 알림을 가리지 않게
     return;
   }
   if (msg.textContent === LISTS_WAIT) say(msg, '');
@@ -386,6 +450,7 @@ function backToRetyping(at) {
 function decorate() {
   const typing = retyping();
   const units = checkedUnits();
+  const own = drawUsual2();
   for (const card of $('intake-phones').querySelectorAll('article.card[data-i]')) {
     const i = order[Number(card.dataset.i)] ?? Number(card.dataset.i);
     const dp = draft.phones[i];
@@ -395,10 +460,18 @@ function decorate() {
     const u = units.get(unitKey(dp));
     const bad = u && (BLOCKING.has(u.verdict) || u.verdict === 'invalid');
     const model = u && u.model ? [u.model.pet_name || u.model.model_name, u.model.colour, u.model.capacity].filter(Boolean).join(' ') : '';
+    // 거래처의 통신사를 알면 위의 노란 글(usual-line2)이 말해요. 상자가 자급제인 폰은 통신사가 달라도 맞아요.
+    const usual = own || boxJageup(dp) ? '' : usualText('이 모델은', u && u.usual_carrier, dp.carrier);
+    const doubt = doubtText(dp.phone);
+    const note = dp.phone.pasted && dp.phone.pasted.note;
     card.append(h('div', { class: 'inv-extra' },
       h('label', { class: 'pick' }, h('input', { type: 'checkbox', class: 'pick-box', 'data-i': i, checked: picked.has(keyOf(dp)) }), '고르기'),
       h('span', { class: 'carrier' }, `통신사 ${carrierName(dp.carrier)}`),
+      dp.carrier_by === 'model' ? h('span', { class: 'carrier-by small muted' }, '이 모델이 늘 쓰던 통신사예요') : null,
       dp.defect ? h('span', { class: 'defect' }, '불량') : null,
+      usual ? h('p', { class: 'notice usual' }, usual) : null,
+      doubt ? h('p', { class: 'notice doubt' }, doubt) : null,
+      note ? h('div', { class: 'small muted' }, `비고 ${note}`) : null,
       u ? h('div', { class: bad ? 'verdict bad' : 'verdict' }, `${VERDICT[u.verdict] || u.verdict}${u.message ? ` · ${u.message}` : ''}`) : null,
       model ? h('div', { class: 'server small muted' }, `서버: ${model}`) : null,
       MANUAL.has(dp.phone.source)
@@ -411,16 +484,25 @@ function decorate() {
   backToRetyping(typing);
 }
 
+/** 상자에 자가유통이라고 적혀 자급제가 된 폰인가요. */
+const boxJageup = (dp) => dp.phone.self_dist === true && dp.carrier === '자급제';
+
+/** 2/3의 통신사 칸 옆 노란 글: 칸의 값이나 폰의 통신사가 이 거래처가 늘 쓰던 것과 다르면 보여요. 늘 쓰던 것을 알면 참이에요. */
+function drawUsual2() {
+  return drawUsual($('usual-line2'), draft.supplier_id, [$('in-carrier2').value, ...draft.phones.filter((dp) => !boxJageup(dp)).map((dp) => dp.carrier)]);
+}
+
 function counts() {
   const by = new Map();
   for (const dp of draft.phones) {
     const c = carrierName(dp.carrier);
     by.set(c, (by.get(c) || 0) + 1);
   }
+  drawUndo();
   $('carrier-line').textContent = draft.phones.length ? `통신사별 · ${[...by].map(([c, n]) => `${c} ${n}대`).join(' · ')}` : '';
   const n = draft.phones.length;
   const m = draft.declared_count;
-  $('count-line').textContent = `찍은 ${n} / 넣은 ${m != null ? m : '-'}`;
+  $('count-line').textContent = [`찍은 ${n} / 넣은 ${m != null ? m : '-'}`, unscannedText(draft.phones)].filter(Boolean).join(' · ');
   const units = checkedUnits();
   const blocked = draft.phones.filter((dp) => { const u = units.get(unitKey(dp)); return !!u && BLOCKING.has(u.verdict); }).length;
   $('count-bar').textContent = intakeBar({ scanned: n, put: m, blocked });
@@ -435,7 +517,7 @@ function renderList() {
   order = fixFirst(draft.phones.map((dp, i) => ({
     i,
     blocked: badVerdict(units.get(unitKey(dp))),
-    unnamed: gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).state !== 'NAMED',
+    unnamed: gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).state !== 'NAMED' || !!doubtText(dp.phone),
   }))).map((x) => x.i);
   gp0().renderPhones($('intake-phones'), { phones: order.map((i) => draft.phones[i].phone), label_keys: draft.label_keys, marks: draft.label_marks, fold: true }, onMarks);
   decorate();
@@ -466,6 +548,7 @@ async function runCheck() {
   // (폰을 뺐거나 더 찍었으면) 이 답은 옛 목록의 것이라 버려요.
   if (!draft || mine !== checkGen) return;
   checked = got;
+  const filled = fillByCheck();
   const c = checked.counts || {};
   const parts = [`새로 들어옴 ${c.new || 0}대`];
   if (c.blocked) parts.push(`막힘 ${c.blocked}대`);
@@ -480,6 +563,19 @@ async function runCheck() {
   if ($('intake-phones').querySelector('.fix-form') || retyping()) decorate();
   else renderList(); // 막힌 카드를 맨 위로
   counts();
+  if (filled) await save();
+}
+
+/**
+ * 검사 답이 오면 아직 통신사를 모르는 폰을 채워요: 거래처의 것, 그것도 모르면 그 모델이 늘 쓰던 것(서버의 usual_carrier, PA-통신사).
+ * 채웠으면 참이에요. 3/3으로 간 뒤에는 안 채워요: 거기서 본 통신사와 다르게 등록되지 않게요.
+ */
+function fillByCheck() {
+  if (showing() !== 'inv-intake2') return false;
+  const units = checkedUnits();
+  const fills = carrierFills(draft.phones, defaultCarrier(draft.supplier_id), (dp) => (units.get(unitKey(dp)) || {}).usual_carrier, ls().carriers);
+  for (const { dp, ...x } of fills) Object.assign(dp, x);
+  return fills.length > 0;
 }
 
 /** 2/3에서 목록을 받아요: 오면 통신사 칸의 목록만 바꿔요. 고른 통신사와 그 사이에 나온 다른 글은 그대로예요(APPSTOCK-4). */
@@ -492,7 +588,10 @@ async function listsAt2(note) {
   // 답이 늦는 사이에 다른 화면으로 갔거나 다음 입고를 시작했으면 그 화면은 그대로 둬요.
   if (showing() !== 'inv-intake2' || !draft || draft.batch_id !== id) return;
   // 이 답은 못 받았어도 1/3이 물은 목록이 와 있으면 그것으로 채워요.
-  if (gotLists()) fillCarriers(sel, sel.value);
+  if (gotLists()) {
+    fillCarriers(sel, sel.value);
+    decorate(); // 이 거래처가 늘 쓰던 통신사를 이제 알아요
+  }
   if (msg.hidden || msg.textContent === LISTS_WAIT) say(msg, gotLists() ? '' : err);
   else if (note && msg.textContent === note && !gotLists()) say(msg, `${note} · ${err}`); // 아직 보이는 알림을 가리지 않게
 }
@@ -511,16 +610,16 @@ function show2(always = false) {
 }
 
 /** 2/3을 열어요([d]가 있으면 그 초안으로). `note`(찍다가 꺼진 목록의 알림)는 1/3처럼 화면과 같이 보여요: 서버 검사를 기다리지 않아요(LEFT-6). */
-export async function openStep2(d, note = null) {
+export async function openStep2(d, note = null, kind = 'error') {
   if (d) draft = d;
   if (!who && app.status && app.status.me && app.status.me.person) who = app.status.me;
+  if (showing() !== 'inv-intake2') picked.clear(); // 2/3을 보던 중에 붙이거나 되돌린 것이면 고른 폰은 그대로예요
   show('inv-intake2');
-  say($('intake2-msg'), note);
+  say($('intake2-msg'), note, kind);
   // 목록을 기다리지 않고 통신사 칸과 폰 카드부터 그려요: 빈 칸으로 [더 찍기]를 하면 빈 통신사가 붙어 서버가 등록을 받지 않아요(APPSTOCK-4).
   fillCarriers($('in-carrier2'), draft.carrier || 'unknown');
   if (!gotLists()) listsAt2(note);
   checked = null;
-  picked.clear();
   await drawPhones();
   if (note) show2(true); // 사유 칸이 그려진 뒤라야 자리가 맞아요
   await runCheck();
@@ -537,7 +636,9 @@ async function setCarrier() {
     show2();
     return;
   }
-  for (const dp of sel) dp.carrier = $('in-carrier2').value;
+  const box = $('in-carrier2');
+  for (const dp of sel) Object.assign(dp, { carrier: box.value, carrier_by: 'hand' });
+  fillCarriers(box, draft.carrier || 'unknown'); // 칸을 되돌려요: 그대로 두면 뒤에 찍거나 붙인 폰까지 이 통신사가 돼요(roundCarrier)
   say($('intake2-msg'), '');
   if (!(await save())) show2();
   decorate();
@@ -601,6 +702,7 @@ async function scanMore() {
   const btn = $('btn-more');
   btn.disabled = true;
   say($('intake2-msg'), ''); // 1/3의 [찍기]처럼 앞 알림은 지우고 찍어요
+  roundCarrier();
   try {
     if (await scanRound($('in-carrier2').value, $('intake2-msg'))) {
       await drawPhones();
@@ -611,6 +713,153 @@ async function scanMore() {
     show2();
   } finally {
     btn.disabled = false;
+  }
+}
+
+/** 2/3의 통신사 칸을 바꿔 뒀으면 이번에 넣는 폰의 통신사예요([더 찍기] · [붙여넣기]). 사람이 고른 것이에요. */
+function roundCarrier() {
+  const c = $('in-carrier2').value;
+  if (c !== (draft.carrier || 'unknown')) Object.assign(draft, { carrier: c, carrier_by: 'hand' });
+}
+
+// ---- [붙여넣기](PA-2) ----
+
+/** 지금 등록하면 들어갈 위치의 번호: 고른 위치, 아니면 오늘 받은 근무 위치(placeName과 같아요). 개통실은 고른 것만이에요. 모르면 null. */
+function hereNow() {
+  const { person, work } = meNow();
+  if (draft.place_id != null || (person && person.role === 'office')) return draft.place_id;
+  return work && isToday(work.as_of) ? work.place_id : null;
+}
+
+/** 붙인 글로 이 입고에 넣을 것(paste.js의 look). */
+function lookAt(text, pasted) {
+  const plan = pastePlan(text, draft, { lists: gotLists() ? lists : null, defaultOf: defaultCarrier, here: hereNow(), pasted });
+  return { ...plan, infos: [fillsText(plan, ls()), ...plan.infos].filter(Boolean), rows: planRows(plan) };
+}
+
+/**
+ * [붙여넣기] 창에서 [넣기]를 누르면 초안에 넣고 저장해요. 넣었으면 그 셈을, 아니면 null(저장이 안 됐으면 뺀 다음 까닭을 `msgEl`에).
+ * `given`은 다른 앱이 [공유]로 준 글, `look`은 창에 보일 것이에요.
+ */
+async function pasteInto(msgEl, given = null, look = lookAt) {
+  const id = draft.batch_id;
+  const plan = await pasteSheet(look, given);
+  if (!plan || !draft || draft.batch_id !== id) return null;
+  const undo = applyPaste(draft, plan, Date.now());
+  if (!(await save(msgEl))) {
+    undoPaste(draft, undo, true);
+    return null;
+  }
+  lastPaste = joinUndo(lastPaste, undo);
+  if (plan.supplier) saidSupplier = { batch: id, name: plan.supplier };
+  return plan;
+}
+
+/** 붙인 다음: 빠진 칸이 없으면 바로 2/3으로 가요. 빠졌으면 1/3에서 무엇이 빠졌는지 말해요(`tell`은 say1, 다른 화면에서 왔으면 openStep1). */
+async function pasted1(plan, tell) {
+  fillStep1(tell === say1);
+  const err = collect1();
+  const n = draft.phones.length;
+  if (err || !n) return tell([pastedText(plan), n ? err : ''].filter(Boolean).join(' · '), n ? 'error' : '');
+  await followCarrier(); // 거래처를 이제 알았으면 앞에서 찍은 모르는 폰도 그 통신사예요(물을 것은 없어요)
+  return openStep2(null, pastedText(plan), '');
+}
+
+/** 1/3의 [붙여넣기]. 창을 열지 못했으면(통신사 물음을 답 없이 닫음) false예요. */
+async function paste1(given = null) {
+  const msg = $('intake1-msg');
+  if (!draft) return say1(DONE);
+  say(msg, '');
+  copyStep1(draft); // 적던 칸을 먼저 초안에 옮겨요: 적은 것은 붙인 글로 덮지 않아요
+  if (!(await followCarrier())) return false;
+  await save(msg); // [바꾸기]로 바꾼 폰을 지금 남겨요: 창을 [취소]하고 나가도 그대로예요
+  if (!draft || showing() !== 'inv-intake1') return false; // 저장하는 사이에 나갔어요
+  const plan = await pasteInto(msg, given);
+  if (!plan) return msg.hidden ? undefined : say1(msg.textContent);
+  return pasted1(plan, say1);
+}
+
+/** 2/3의 [붙여넣기]. */
+async function paste2(given = null) {
+  say($('intake2-msg'), '');
+  roundCarrier();
+  const plan = await pasteInto($('intake2-msg'), given);
+  if (plan) await openStep2(null, pastedText(plan), '');
+  else show2();
+}
+
+/** 찍거나 등록하는 중이거나 다른 창이 떠 있어요: 이때 [공유]로 온 글을 열면 하던 것과 엇갈려요(share-in.js). */
+export const intakeBusy = () => registering !== null || $('btn-scan').disabled || $('btn-more').disabled || pasteBusy();
+
+/** [공유]로 온 글은 목록을 이만큼까지 기다렸다 열어요: 목록이 없으면 글의 거래처를 못 알아봐요. */
+const LISTS_MS = 1500;
+
+/** 다른 화면에서 여는 창: 만들던 입고가 있으면 어디에 더하는지 맨 앞에 말해요(그 화면에서는 안 보여요). */
+function lookFromAway(text, pasted) {
+  const plan = lookAt(text, pasted);
+  const had = [supplierText(), draft.phones.length ? `${draft.phones.length}대` : ''].filter(Boolean).join(' · ');
+  return had ? { ...plan, warns: [`만들던 입고(${had})에 더해요`, ...plan.warns] } : plan;
+}
+
+/**
+ * 다른 앱이 [공유]로 준 글(share-in.js): 보던 화면 위에 [붙여넣기] 창을 열어요. [취소]면 보던 화면 그대로고, [넣기]면 만들던 입고(없으면 새 입고)에
+ * 넣고 그 화면으로 가요. 창을 열지 못했으면 false예요(부른 쪽이 글을 들고 있다가 다시 열어요). 넣지 못했으면 까닭을 던져요.
+ */
+export async function pasteShared(text) {
+  if (!gotLists()) await Promise.race([loadLists(), new Promise((ok) => setTimeout(ok, LISTS_MS))]);
+  if (intakeBusy() || !app.signedIn()) return false; // 기다리는 사이에 다른 창이 떴거나 찍기 시작했거나 로그인이 끝났어요
+  const at = showing();
+  if (draft && at === 'inv-intake1') return paste1(text);
+  if (draft && at === 'inv-intake2') return paste2(text);
+  await saving;
+  draft = await call('inv_draft_new');
+  if (intakeBusy() || showing() !== at) return false;
+  const msg = $('intake1-msg');
+  say(msg, '');
+  const plan = await pasteInto(msg, text, lookFromAway);
+  if (!plan && msg.hidden) return undefined;
+  if (!plan) throw new Error(msg.textContent);
+  if (showing() === 'result' || !app.signedIn() || !(await askWho())) return app.homeSay(`${pastedText(plan)}. [입고]에서 이어서 해요`, '');
+  return pasted1(plan, openStep1);
+}
+
+/** 되돌리기 단추: 마지막에 붙인 폰이 붙인 그대로 남아 있을 때만 보여요. */
+function drawUndo() {
+  const n = pastedLeft(draft, lastPaste).length;
+  for (const id of ['btn-paste-undo1', 'btn-paste-undo2']) {
+    $(id).hidden = !n;
+    $(id).textContent = `방금 붙인 ${n}대 되돌리기`;
+  }
+}
+
+/** 방금 붙인 폰을 빼고, 다른 폰이 없으면 같이 채운 칸도 앞의 값으로 돌려요(있으면 그대로 두고 말해요). 그 뒤에 찍은 폰과 고친 칸은 그대로예요. */
+async function undoLast() {
+  if (!draft) return;
+  const at1 = showing() === 'inv-intake1';
+  const hand = at1 && carrierFrom.by === 'hand' ? $('in-carrier').value : null; // 1/3에서 고르고 아직 안 옮긴 통신사
+  const left = pastedLeft(draft, lastPaste);
+  const gone = new Set(left.map((dp) => dp.phone.number));
+  for (const dp of left) picked.delete(keyOf(dp));
+  const { gone: n, kept } = undoPaste(draft, lastPaste);
+  const note = [`방금 붙인 ${n}대를 뺐어요`, fillsText({ fills: kept, phones: [] }, ls(), '글로 채운 칸은 그대로예요')].filter(Boolean).join(' · ');
+  const marks = draft.label_marks || { dropped: [], rejected: [] };
+  draft.label_marks = { dropped: marks.dropped.filter((n) => !gone.has(n)), rejected: marks.rejected.filter((n) => !gone.has(n)) };
+  lastPaste = null;
+  if (draft.phones.length && !at1) {
+    await openStep2(null, note, '');
+    return;
+  }
+  if (hand && !draft.phones.length) Object.assign(draft, { carrier: hand, carrier_by: 'hand' });
+  const saved = await save($('intake1-msg'));
+  const told = [saved ? note : $('intake1-msg').textContent, saved ? '' : 'error'];
+  if (at1) {
+    fillStep1(true);
+    say1(...told);
+  } else await openStep1(...told);
+  if (hand) {
+    $('in-carrier').value = hand;
+    carrierFrom.by = 'hand';
+    supplierCarrier();
   }
 }
 
@@ -642,11 +891,14 @@ function openStep3() {
   drawSummary();
 }
 
+/** 이 입고의 거래처 이름(없으면 빈 글이나 null). */
+const supplierText = () => (draft.supplier_id != null
+  ? ((ls().suppliers || []).find((s) => s.supplier_id === draft.supplier_id) || {}).name || (gotLists() ? '' : SUPPLIER_WAIT)
+  : draft.supplier_name);
+
 /** 3/3의 요약: 거래처 · 대수 · 위치 · 불량 · 찍기 시작한 날. */
 function drawSummary() {
-  const supplier = draft.supplier_id != null
-    ? ((ls().suppliers || []).find((s) => s.supplier_id === draft.supplier_id) || {}).name || (gotLists() ? '' : SUPPLIER_WAIT)
-    : draft.supplier_name;
+  const supplier = supplierText();
   const by = new Map();
   for (const dp of draft.phones) by.set(carrierName(dp.carrier), (by.get(carrierName(dp.carrier)) || 0) + 1);
   const defects = draft.phones.filter((dp) => dp.defect).length;
@@ -789,7 +1041,18 @@ async function kakao() {
 
 // ---- 시작 ----
 
-/** 첫 화면의 [입고]: 초안(없으면 새로) → 공용 폰이면 이름·비밀번호 시트 → 찍은 폰이 있으면 2/3, 없으면 1/3. */
+/** 이 입고를 등록할 사람: 공용 폰이면 이름 · 비밀번호를 물어요. 답 없이 닫았으면 거짓이에요. */
+async function askWho() {
+  const me = app.status && app.status.me;
+  who = me && me.person ? me : null;
+  if (!who) who = await askPerson(draft.batch_id);
+  return !!who;
+}
+
+/**
+ * 첫 화면의 [입고]: 초안(없으면 새로) → 공용 폰이면 이름·비밀번호 시트 → 찍은 폰이 있으면 2/3, 없으면 1/3.
+ * 붙여 넣은 폰만 있고 거래처 · 대수 · 위치가 빠졌으면 1/3에서 무엇이 빠졌는지 말해요.
+ */
 export async function startIntake() {
   say($('home-msg'), '');
   try {
@@ -805,15 +1068,10 @@ export async function startIntake() {
     redrawStep3();
     return;
   }
-  const me = app.status && app.status.me;
-  who = me && me.person ? me : null;
-  if (!who) {
-    const got = await askPerson(draft.batch_id);
-    if (!got) return;
-    who = got;
-  }
-  if (draft.phones.length) await openStep2();
-  else await openStep1();
+  if (!(await askWho())) return;
+  const need = missing1();
+  if (draft.phones.length && !need) await openStep2();
+  else await openStep1(draft.phones.length ? need : null);
 }
 
 /**
@@ -856,12 +1114,18 @@ export function initIntake(a) {
   $('in-supplier').addEventListener('change', () => {
     const id = $('in-supplier').value ? Number($('in-supplier').value) : null;
     if (id != null) $('supplier-name-box').hidden = true;
-    const c = defaultCarrier(id);
-    if (c) $('in-carrier').value = c;
+    supplierCarrier();
+  });
+  // 사람이 고른 통신사예요: 거래처를 바꿔도 그대로예요. 화면 전체의 change(keepStep1)보다 먼저 와요.
+  $('in-carrier').addEventListener('change', () => {
+    carrierFrom.by = 'hand';
+    supplierCarrier();
   });
   $('btn-supplier-other').addEventListener('click', () => {
     $('in-supplier').value = '';
     $('supplier-name-box').hidden = false;
+    if (!$('in-supplier-name').value && saidSupplier && draft && saidSupplier.batch === draft.batch_id) $('in-supplier-name').value = saidSupplier.name;
+    supplierCarrier();
     $('in-supplier-name').focus();
     keepStep1('in-supplier');
   });
@@ -953,6 +1217,12 @@ export function initIntake(a) {
     const dp = draft && draft.phones[Number(t.dataset.i)];
     if (dp && t.classList.contains('retype-box')) dp.retyped = t.value.trim() || null;
   });
+  $('in-carrier2').addEventListener('change', () => {
+    if (draft) drawUsual2();
+  });
+  $('btn-paste1').addEventListener('click', () => paste1());
+  $('btn-paste2').addEventListener('click', () => paste2());
+  for (const id of ['btn-paste-undo1', 'btn-paste-undo2']) $(id).addEventListener('click', undoLast);
   $('btn-carrier-set').addEventListener('click', setCarrier);
   $('btn-defect').addEventListener('click', toggleDefect);
   $('btn-drop-blocked').addEventListener('click', dropBlocked);

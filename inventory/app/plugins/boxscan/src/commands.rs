@@ -42,6 +42,18 @@ pub(crate) async fn share<R: Runtime>(
   app.boxscan().share(ShareRequest { text, paths, title: title.unwrap_or_default(), copy: copy.unwrap_or(false) }).await
 }
 
+/// [붙여넣기]를 누른 그때만 불러요. 켤 때나 뒤에서 읽지 않아요(안드로이드가 읽을 때마다 알려요).
+#[command]
+pub(crate) async fn read_clipboard<R: Runtime>(app: AppHandle<R>) -> Result<Clipboard> {
+  app.boxscan().read_clipboard().await
+}
+
+/// 다른 앱이 [공유]로 준 글(카톡 등). 한 번 건네면 폰에서 지워져요. 없으면 빈 글이에요.
+#[command]
+pub(crate) async fn take_shared_text<R: Runtime>(app: AppHandle<R>) -> Result<Clipboard> {
+  app.boxscan().take_shared_text().await
+}
+
 #[command]
 pub(crate) async fn thumb<R: Runtime>(app: AppHandle<R>, path: String, side: Option<u32>) -> Result<Thumb> {
   app.boxscan().thumb(ThumbRequest { path, side: side.unwrap_or(360) }).await

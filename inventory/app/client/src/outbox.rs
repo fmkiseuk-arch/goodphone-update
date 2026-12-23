@@ -837,6 +837,7 @@ impl AppCore {
                     defect: u.get("defect").and_then(Value::as_bool).unwrap_or(false),
                     retyped: None,
                     shown,
+                    carrier_by: None,
                 }
             })
             .collect();

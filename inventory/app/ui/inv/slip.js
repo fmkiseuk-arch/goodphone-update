@@ -6,6 +6,8 @@
 import { call, scanner } from './api.js';
 import { h, fill, choose, brandCode } from './dom.js';
 import * as F from './slip-fields.js';
+import { PASTE_MAX } from './paste-rules.js';
+import { SPLIT_AT, serialPaste, splitPlan, splitUndo } from './slip-paste.js';
 import { todayKst } from './sales-text.js';
 import { sumLines, paidOf } from './price-box.js';
 
@@ -80,8 +82,9 @@ const SL = {
   // wextra: 확인 한 장을 만들 때의 유선 추가판매 글(body.sale에 없는 값이라 따로 둬요, 설치 전 점검 PCSLIP-2).
   // said: 확인 한 장을 만들 때 상담에 있던 약속 글(변경판매 · 유선 추가판매, 판매구분을 바꿔 안 보이는 칸도). words: 접수가 들어간 손님의
   // 그 글(없으면 null). wordsNote: 그 글을 상담에서 지웠다는 알림 줄(없으면 '').
+  // split: 붙인 손님 글을 나눠 넣은 알림과 [되돌리기]에 쓸 것({at, puts, kind, text}, 없으면 null). 손님 글이라 메모리에만 있고 지울 때 같이 지워요.
   errAt: '', idleNote: 0, idleUnsure: false, checking: false, listsCode: '', agencyAuto: '', agencyOff: '',
-  wextra: '', said: null, words: null, wordsNote: '',
+  wextra: '', said: null, words: null, wordsNote: '', split: null,
 };
 /** 지금 그린 접수 칸: {el, getSale, hooks, saleKey, act, serialNote}. */
 let cur = null;
@@ -142,6 +145,7 @@ export function slipClear(what) {
   SL.words = null;
   SL.wordsNote = '';
   SL.serialNote = '';
+  SL.split = null;
   SL.unsure = false;
   SL.psum = null;
   SL.priceDrop = false;
@@ -525,8 +529,8 @@ function asBox() {
 }
 
 /** 이 칸을 지금 보일지(설계 5-2): 대리인은 미성년자·법인, 일련번호·유심은 유선이 아닐 때, 전 통신사는 이동일 때. */
-function shown(fid, sale) {
-  if (AGENT.includes(fid)) return SL.cust.kind === '미성년자' || SL.cust.kind === '법인';
+function shown(fid, sale, kind = SL.cust.kind) {
+  if (AGENT.includes(fid)) return kind === '미성년자' || kind === '법인';
   if (MOBILE_ONLY.includes(fid)) return !wiredOf(sale);
   if (fid === 'deal.prev_car') return !!sale && !wiredOf(sale) && sale.typ === '이동';
   return true;
@@ -661,10 +665,18 @@ function field(f, sale) {
     if (v !== ev.target.value) obj[key] = ev.target.value = v;
   };
   if (key === 'serial') attrs.onchange = (ev) => serialCheck(F.cleanField(key, ev.target.value));
+  // 붙인 글은 칸의 길이에 잘리기 전에 봐요: 손님 글은 칸마다 나누고, 일련번호 칸에는 번호만 넣어요(설계 4-4 · 5장).
+  if (key === 'serial' || SPLIT_AT.includes(f.id)) {
+    attrs.onbeforeinput = (ev) => {
+      const text = pastedIn(ev);
+      if (text && (text.length > PASTE_MAX ? pasteTooLong(f.id) : key === 'serial' ? pasteSerial(text) : pasteSplit(f.id, text))) ev.preventDefault();
+    };
+  }
   const input = h(f.kind === 'area' ? 'textarea' : 'input', attrs);
   input.value = obj[key] == null ? '' : String(obj[key]);
   wrap.append(input);
   if (tNote) wrap.append(tNote);
+  if (SL.split && SL.split.at === f.id) wrap.append(splitBox());
   const chips = key === 'route' ? (SL.lists && SL.lists.routes) || [] : key === 'usim' ? F.USIM_KINDS : [];
   if (chips.length) {
     wrap.append(h('div', { class: 'chips slip-chips' }, chips.map((text) => btn(String(text), 'chip', () => {
@@ -681,6 +693,66 @@ function field(f, sale) {
     wrap.append(cur.serialNote);
   }
   return wrap;
+}
+
+/** 칸에 들어가려는 글이 붙인 글이면 그 글(줄바꿈 그대로). 자판의 클립보드는 '친 글'로 와서, 한 번에 여러 글자면 붙인 것으로 봐요. */
+function pastedIn(ev) {
+  if (!ev.cancelable || ev.isComposing || !['insertFromPaste', 'insertText'].includes(ev.inputType)) return '';
+  const text = ev.data ?? (ev.dataTransfer ? ev.dataTransfer.getData('text/plain') : '');
+  return text && text.length > 1 ? text : '';
+}
+
+/**
+ * 손님 글을 칸마다 나눠 넣어요. 나눴으면 true(글이 그 칸에 그대로 들어가지 않게 막아요), 한 가지뿐인 글이면 false(지금처럼 그 칸에).
+ * 붙인 글과 넣은 값은 SL(메모리)에만 있어요.
+ */
+function pasteSplit(at, text) {
+  const sale = cur.getSale();
+  const can = (fid, kind) => shown(fid, sale, kind) && !(fid === 'deal.serial' && (SL.deal.serial_later || SL.deal.usim_only));
+  const plan = splitPlan(text, SL, can, todayKst(Date.now()));
+  if (!plan) return false;
+  if (touched()) return true;
+  for (const { fid, value } of plan.puts) {
+    const [group, key] = fid.split('.');
+    SL[group][key] = value;
+  }
+  if (plan.kind) SL.cust.kind = plan.kind;
+  SL.split = { at, ...plan };
+  renderKeepFocus();
+  if (plan.puts.some((p) => p.fid === 'deal.serial')) serialAgain();
+  return true;
+}
+
+const TOO_LONG = '글이 너무 길어요. 필요한 곳만 복사해서 붙여 주세요';
+/** 아주 긴 글은 안 넣고 말해요(다 읽으면 폰이 멈춰요). 앞에서 나눠 넣은 것의 알림과 [되돌리기]는 그대로 둬요. */
+function pasteTooLong(at) {
+  if (touched()) return true;
+  if (at === 'deal.serial') {
+    setSerialNote(TOO_LONG);
+    return true;
+  }
+  const had = SL.split || { puts: [], kind: null, text: [] };
+  SL.split = { ...had, at, text: [TOO_LONG, ...had.text.filter((t) => t !== TOO_LONG)] };
+  renderKeepFocus();
+  return true;
+}
+
+/** 나눠 넣은 뒤의 알림 하나와 [되돌리기]. 붙인 칸 바로 아래에 보여요(폰에서는 화면 맨 위가 안 보여요). */
+function splitBox() {
+  const { text, puts } = SL.split;
+  return h('div', { class: 'notice slip-split', role: 'status' }, text.map((t) => h('p', null, t)),
+    puts.length ? btn('되돌리기', null, undoSplit) : null);
+}
+
+function undoSplit() {
+  const s = SL.split;
+  if (!s || SL.busy || touched()) return;
+  splitUndo(SL, s);
+  SL.split = null;
+  if (s.puts.some((p) => p.fid === 'deal.serial')) setSerialNote('');
+  render();
+  const el = document.getElementById(idOf(s.at)) || document.getElementById(idOf('cust.name'));
+  if (el) el.focus();
 }
 
 function agencies(sale) {
@@ -719,6 +791,25 @@ function scannedSerials(phones) {
   return out;
 }
 
+/** 찍거나 붙인 번호를 칸에 넣고 재고 · 겹침을 물어요. */
+function putSerial(n) {
+  SL.deal.serial = n;
+  const el = document.getElementById(idOf('deal.serial'));
+  if (el) el.value = n;
+  if (touched()) return;
+  setSerialNote('');
+  serialCheck(n);
+}
+
+/** 일련번호 칸에 글을 붙였어요: 번호 하나만 넣어요. 여럿이거나 없으면 칸은 그대로 두고 까닭을 말해요. 그대로 들어갈 글이면 false. */
+function pasteSerial(text) {
+  const got = serialPaste(text);
+  if (!got) return false;
+  if (got.value) putSerial(got.value);
+  else setSerialNote(got.note);
+  return true;
+}
+
 /** [일련번호 찍기]가 찍기 화면을 연 중(두 번 톡 해도 한 번만, 전체 다시 점검 A5). */
 let scanning = false;
 
@@ -752,12 +843,7 @@ async function scanSerial() {
     setSerialNote(NOT_SERIAL);
     return;
   }
-  SL.deal.serial = n;
-  const el = document.getElementById(idOf('deal.serial'));
-  if (el) el.value = n;
-  if (touched()) return;
-  setSerialNote('');
-  serialCheck(n);
+  putSerial(n);
 }
 
 /** 일련번호를 넣으면 재고·30일 겹침을 한 줄로 알려요(막기는 서버가 해요). 못 물으면 조용히 넘어가요. */

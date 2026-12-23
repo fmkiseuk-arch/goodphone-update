@@ -3,7 +3,8 @@
 import { call, scanner } from './api.js';
 import { $, carrierName, fill, h, say, show, when } from './dom.js';
 import { openAct } from './act.js';
-import { eventLine, stateLine, typedNumbers } from './app-extra.js';
+import { eventLine, stateLine } from './app-extra.js';
+import { askNumbers } from './paste-rules.js';
 
 /** 묶음 상태(약속 1-4). */
 const BATCH_STATE = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
@@ -38,12 +39,13 @@ function answerBlock(a) {
 /** 찾은 차례: 마지막에 찾은 번호의 답만 그려요(늦게 온 앞 답이 새 번호의 카드를 덮지 않게, HANDAPP-11). */
 let gen = 0;
 
-async function find(inputs) {
+/** `dropped`: 칸에 적혔지만 번호가 아니라서 서버에 안 묻는 글의 수(손님 이름 · 전화 등). */
+async function find(inputs, dropped = 0) {
   const msg = $('lookup-msg');
   const mine = ++gen;
   const list = inputs.map((s) => s.trim()).filter(Boolean);
   if (!list.length) {
-    say(msg, '찾을 번호를 넣어 주세요');
+    say(msg, dropped ? `폰 번호가 없어요(번호가 아닌 글 ${dropped}개는 뺐어요)` : '찾을 번호를 넣어 주세요');
     return;
   }
   say(msg, '찾는 중이에요…', 'wait');
@@ -51,7 +53,7 @@ async function find(inputs) {
   try {
     const answers = await call('inv_lookup', { inputs: list });
     if (mine !== gen) return;
-    say(msg, '');
+    say(msg, dropped ? `번호가 아닌 글 ${dropped}개는 뺐어요` : '', '');
     fill($('lookup-results'), answers.map(answerBlock));
   } catch (e) {
     if (mine === gen) say(msg, e.message);
@@ -116,6 +118,9 @@ export async function openRecent() {
 }
 
 export function initLookup() {
-  $('btn-lookup-go').addEventListener('click', () => find(typedNumbers($('lookup-text').value)));
+  $('btn-lookup-go').addEventListener('click', () => {
+    const { numbers, dropped } = askNumbers($('lookup-text').value);
+    find(numbers, dropped);
+  });
   $('btn-lookup-scan').addEventListener('click', scanFind);
 }

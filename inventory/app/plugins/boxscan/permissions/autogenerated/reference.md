@@ -1,6 +1,6 @@
 ## Default Permission
 
-박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기
+박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 복사한 글 · 공유로 받은 글 읽기, 모델 이름표 읽기·고치기·넣기
 
 #### This default permission set includes the following:
 
@@ -10,6 +10,8 @@
 - `allow-ack-result`
 - `allow-import-photos`
 - `allow-share`
+- `allow-read-clipboard`
+- `allow-take-shared-text`
 - `allow-thumb`
 - `allow-models`
 - `allow-set-model`
@@ -210,6 +212,32 @@ Denies the ping command without any pre-configured scope.
 <tr>
 <td>
 
+`boxscan:allow-read-clipboard`
+
+</td>
+<td>
+
+Enables the read_clipboard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-read-clipboard`
+
+</td>
+<td>
+
+Denies the read_clipboard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `boxscan:allow-scan-live`
 
 </td>
@@ -307,6 +335,32 @@ Enables the share command without any pre-configured scope.
 <td>
 
 Denies the share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:allow-take-shared-text`
+
+</td>
+<td>
+
+Enables the take_shared_text command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`boxscan:deny-take-shared-text`
+
+</td>
+<td>
+
+Denies the take_shared_text command without any pre-configured scope.
 
 </td>
 </tr>

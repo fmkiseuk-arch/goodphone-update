@@ -3,6 +3,7 @@
 use crate::address::address_ok;
 use crate::http::{shown, Api, Key, Shown};
 use crate::outbox::{source_of, RowKind, State};
+use crate::scan::PASTED;
 use crate::session::{batch_ended, hello_ok, kst_date, kst_md_hm, AppCore, Work};
 use crate::text::normalize_number;
 use crate::{build_domain, APP_VERSION, BUILD_URL};
@@ -75,7 +76,7 @@ pub fn kakao_header(answer: &Value, body: &Value, lists: &Value) -> String {
     format!("[입고] {place} · {label} · {at}\n{supplier} · {how} · {}대({})", units.len(), parts.join(" · "))
 }
 
-/// 본문의 폰 한 대 → core의 `Listed`(이름은 화면에 보인 이름 `app_model`).
+/// 본문의 폰 한 대 → core의 `Listed`(이름은 화면에 보인 이름 `app_model`, 없으면 붙여 넣은 글의 모델).
 fn listed_of(u: &Value) -> Listed {
     let s = |k: &str| u.get(k).and_then(Value::as_str).map(str::to_string);
     let name = u.get("app_model").filter(|m| m.is_object()).map(|m| {
@@ -89,9 +90,10 @@ fn listed_of(u: &Value) -> Listed {
     Listed {
         brand: if s("brand").as_deref() == Some("apple") { "아이폰" } else { "갤럭시" }.into(),
         number: s("number").unwrap_or_default(),
-        source: source_of(s("read").as_deref().unwrap_or("")).into(),
+        // 붙여 넣은 번호는 손으로 친 것이 아니에요: 줄마다 '(직접 넣음)'이 붙지 않게요.
+        source: if s("via").as_deref() == Some("paste") { PASTED } else { source_of(s("read").as_deref().unwrap_or("")) }.into(),
         original: s("original_number"),
-        name: name.filter(|n| !n.is_empty()),
+        name: name.filter(|n| !n.is_empty()).or_else(|| s("name_text")),
         code: s("code"),
         doubt: u.get("gtin_doubt").and_then(Value::as_bool),
     }

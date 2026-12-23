@@ -27,6 +27,18 @@ pub struct ScanPhone {
     pub matrix_name: Option<Value>,
     /// 자기 라벨의 갤럭시 색 줄에 `자가유통`이 있음(Task 11이 스캐너에 더해요).
     pub self_dist: Option<bool>,
+    /// [붙여넣기]로 넣은 폰에만 있어요(스캐너는 안 줘요).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<Pasted>,
+}
+
+/// 붙인 글에서 읽은 것: 모델 글(서버가 상품 표에서 찾아요) · 이 폰의 비고 · 노란 글의 까닭(`zero`·`money`·`above`·`ask`, 화면만 써요).
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Pasted {
+    pub name_text: Option<String>,
+    pub note: Option<String>,
+    pub doubts: Vec<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
@@ -61,12 +73,16 @@ pub fn brand_code(scanner: &str) -> Option<&'static str> {
     }
 }
 
+/// [붙여넣기]로 넣은 폰의 `source`.
+pub const PASTED: &str = "붙임";
+
 /// 스캐너의 `source` → 약속의 `read`.
 pub fn read_code(source: &str) -> Option<&'static str> {
     match source {
         "자동" => Some("auto"),
         "사진" => Some("photo"),
-        "직접" => Some("manual"),
+        // 붙여 넣은 번호도 박스를 찍은 것은 아니에요. 붙인 것인지는 `via`가 따로 말해요.
+        "직접" | PASTED => Some("manual"),
         "고침" => Some("corrected"),
         _ => None,
     }

@@ -894,6 +894,49 @@ test('scanner_args_match_plugin: 시험 표시는 0단계 [찍기 시작]만 싣
   assert.ok(work >= 6, `일하는 찍기 부름이 너무 적어요: ${work}`);
 });
 
+// 붙여넣기: 화면이 부르는 플러그인 명령은 빌드 목록 · 권한 · 등록 · 러스트가 부르는 코틀린 함수까지 다 이어져 있어야 폰에서 돼요. 플러그인은
+// CI에서 빌드하지 않아서 한 곳만 빠져도 폰에서 단추가 조용히 안 돼요. APK 검사(check-apk.py)도 그 함수가 남았는지 봐요.
+test('plugin_commands_are_wired: 화면이 부르는 플러그인 명령이 권한 · 등록 · 코틀린 · APK 검사까지 이어져 있어요', () => {
+  const read = (rel) => readFileSync(join(APP, rel), 'utf8');
+  const used = new Set();
+  for (const f of readdirSync(INV).filter((x) => x.endsWith('.js'))) {
+    for (const m of readFileSync(join(INV, f), 'utf8').matchAll(/scanner\('([a-z_]+)'/g)) used.add(m[1]);
+  }
+  assert.ok(used.has('read_clipboard'), '화면이 클립보드를 읽는 명령을 부르지 않아요');
+  const inv = new Set(used); // 0단계 첫 화면(app.js)만 부르는 명령은 가짜 타우리에 없어도 돼요
+  for (const m of read('ui/app.js').matchAll(/plugin:boxscan\|([a-z_]+)'/g)) used.add(m[1]);
+  const commands = /const COMMANDS: &\[&str\] = &\[([^\]]*)\]/.exec(read('plugins/boxscan/build.rs'))[1];
+  const allowed = read('plugins/boxscan/permissions/default.toml');
+  const lib = read('plugins/boxscan/src/lib.rs');
+  const mobile = read('plugins/boxscan/src/mobile.rs');
+  const desktop = read('plugins/boxscan/src/desktop.rs');
+  const kt = read('plugins/boxscan/android/src/main/java/BoxScanPlugin.kt');
+  const apk = readFileSync(join(APP, '..', 'scripts/check-apk.py'), 'utf8');
+  const fake = read('ui-test/fake-tauri.js');
+  for (const name of used) {
+    const camel = name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+    assert.ok(commands.includes(`"${name}"`), `${name}: build.rs의 COMMANDS`);
+    assert.ok(allowed.includes(`"allow-${name.replaceAll('_', '-')}"`), `${name}: permissions/default.toml`);
+    assert.ok(lib.includes(`commands::${name}`), `${name}: lib.rs의 generate_handler`);
+    assert.ok(mobile.includes(`"${camel}"`), `${name}: mobile.rs가 코틀린 ${camel}을 부르지 않아요`);
+    assert.ok(desktop.includes(`pub async fn ${name}(`), `${name}: desktop.rs`);
+    assert.match(kt, new RegExp(`@Command\\s+fun ${camel}\\(`), `${name}: 코틀린 ${camel}`);
+    assert.ok(apk.includes(`"${camel}"`), `${name}: check-apk.py의 PLUGIN_METHODS`);
+    if (inv.has(name)) assert.ok(fake.includes(`'plugin:boxscan|${name}'`), `${name}: 가짜 타우리`);
+  }
+});
+
+test('shared_text_reaches_the_paste_sheet: 카톡의 [공유]는 글만 받고, 앱이 켜진 다음에 묻고, 자르는 길이는 코틀린과 화면이 같아요', () => {
+  const read = (rel) => readFileSync(join(APP, rel), 'utf8');
+  const activity = /<activity\s+android:name="kr\.goodphone\.boxscan\.TextShareActivity"[\s\S]*?<\/activity>/.exec(read('plugins/boxscan/android/src/main/AndroidManifest.xml'))[0];
+  assert.deepEqual([...activity.matchAll(/mimeType="([^"]+)"/g)].map((m) => m[1]), ['text/plain']);
+  // 화면 없는 창이 최근 앱 목록에 남거나, 기록에 글이 적히지 않게요.
+  for (const want of ['android:excludeFromRecents="true"', 'android:noHistory="true"', 'android:taskAffinity=""', 'Theme.NoDisplay']) assert.ok(activity.includes(want), want);
+  assert.match(read('ui/inv/main.js'), /\.finally\(\(\) => \{[\s\S]*initShareIn\(app\);\s*\}\);\s*$/, '되살리기보다 먼저 물으면 창이 첫 화면으로 가며 닫혀요');
+  const max = (text) => /PASTE_MAX = ([\d_]+)/.exec(text)[1];
+  assert.equal(max(read('plugins/boxscan/android/src/main/java/BoxScanPlugin.kt')), max(read('ui/inv/paste-rules.js')));
+});
+
 // 2차 점검 SCAN-3: 찍다가 앱이 꺼진 일을 이어 받는 네 곳(입고·찍어서 처리·재고조사·다시 찾기)만 resume을 실어요(찍던 목록을
 // 12시간이 넘었어도 7일까지 꺼내요). 0단계 첫 화면(app.js)은 그대로 12시간이에요. 못 꺼냈으면 네 곳 모두 다시 찍으라고 알려요(lostScan).
 test('resume_args_match_plugin: 이어 받기 네 곳만 resume을 싣고, 못 꺼낸 목록을 알려요', () => {

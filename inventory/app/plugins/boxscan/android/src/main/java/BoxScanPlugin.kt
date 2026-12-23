@@ -25,6 +25,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
 
+/**
+ * 붙여 넣는 글은 이만큼까지예요. 잘린 글은 꼭 이 길이라야 화면이 '뒤가 잘렸을 수 있어요'라고 알려요: 줄바꿈 두 글자(\r\n)는 화면의 칸처럼
+ * 한 글자로 바꾸고 자르고, 반쪽 글자(그림 글자 한가운데서 잘린 것. 러스트로 못 건너가요)는 빼지 않고 '?'로 바꿔요.
+ */
+internal const val PASTE_MAX = 40_000
+internal fun pasteText(s: String): String = String(s.replace("\r\n", "\n").take(PASTE_MAX).toByteArray())
+
 @InvokeArg
 class ShareArgs {
     var text: String = ""
@@ -239,8 +246,8 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val chooser = Intent.createChooser(send, args.title.ifBlank { "결과 보내기" })
-            // 보낼 곳 목록에 이 앱의 '사진에서 번호 읽기'가 뜨지 않게 해요(자기 자신에게 보내지 않게).
-            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(activity, PhotoImportActivity::class.java)))
+            // 보낼 곳 목록에 이 앱의 '사진에서 번호 읽기' · '붙여넣기로 입고'가 뜨지 않게 해요(자기 자신에게 보내지 않게).
+            chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(activity, PhotoImportActivity::class.java), ComponentName(activity, TextShareActivity::class.java)))
             activity.runOnUiThread {
                 try {
                     if (args.copy && args.text.isNotBlank()) {
@@ -261,6 +268,27 @@ class BoxScanPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("보내지 못했어요: ${e.message}")
         }
     }
+
+    /**
+     * [붙여넣기]를 누른 그때 한 번, 복사해 둔 글을 건네요(안드로이드가 읽을 때마다 사람에게 알려요). 글이 없거나 못 읽으면 빈 글이에요.
+     * 복사한 것이 파일 · 사진 주소면 그 속은 열지 않아요.
+     */
+    @Command
+    fun readClipboard(invoke: Invoke) {
+        activity.runOnUiThread {
+            val text = try {
+                val clip = (activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.primaryClip
+                if (clip == null) "" else (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).text }.joinToString("\n")
+            } catch (e: Exception) {
+                ""
+            }
+            invoke.resolve(JSObject().put("text", pasteText(text)))
+        }
+    }
+
+    /** 다른 앱이 [공유]로 준 글([TextShareActivity]). 한 번 건네면 지워요. 없으면 빈 글이에요. */
+    @Command
+    fun takeSharedText(invoke: Invoke) = invoke.resolve(JSObject().put("text", SharedText.take()))
 
     private val thumbWorker = Executors.newSingleThreadExecutor()
 

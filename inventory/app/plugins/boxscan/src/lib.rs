@@ -42,6 +42,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
       commands::ack_result,
       commands::import_photos,
       commands::share,
+      commands::read_clipboard,
+      commands::take_shared_text,
       commands::thumb,
       commands::models,
       commands::set_model,

@@ -204,6 +204,7 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 .work-line { margin: 0 0 16px; font-size: 18px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .row-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 12px; }
 .row-buttons button { padding: 12px 6px; word-break: keep-all; }
+.row-buttons > button[hidden] + #btn-paste2 { grid-column: 1 / -1; } /* 되돌릴 것이 없으면 줄을 다 써요 */
 /* 승인 기다림: 안내와 [다른 이름으로 로그인](화면 U4) */
 #login-approve { margin: 0 0 12px; }
 #login-approve button.link { margin: 0; }
@@ -221,6 +222,8 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 .inv-extra .verdict { margin-top: 4px; word-break: keep-all; overflow-wrap: anywhere; }
 .inv-extra .verdict.bad { color: var(--error); }
 .inv-extra .field { margin: 8px 0 0; }
+.inv-extra .notice, #paste-rows .notice { margin: 6px 0 0; padding: 6px 10px; font-size: 14px; }
+.inv-extra .carrier-by { margin-left: 6px; }
 .inv-extra button.link { margin: 6px 0 0; }
 /* 보내기 대기 · 번호 찾기 · 최근 입고의 줄 */
 .row-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; word-break: keep-all; overflow-wrap: anywhere; }
@@ -242,6 +245,17 @@ main > button.link.back, #btn-back-1, #btn-back-2, #btn-inv-back { margin: 0 0 4
 #person-sheet .sheet-box > :not(.field) { grid-column: 1 / -1; }
 #person-sheet .field { margin-bottom: 10px; }
 #person-sheet .row-buttons { margin-top: 0; }
+/* [붙여넣기] 시트도 위에서 떠요(칸에 붙일 때 자판이 [넣기]를 가리지 않게). 폰이 많으면 목록만 굴리고 단추는 그 자리예요. */
+#paste-sheet { align-items: flex-start; }
+#paste-sheet .sheet-box { display: flex; flex-direction: column; max-height: 100%; overflow-y: auto; border-radius: 0 0 16px 16px; padding-top: max(36px, env(safe-area-inset-top)); }
+#paste-sheet .sheet-box > :not(#paste-list) { flex: none; }
+#paste-warns .notice, #paste-infos p { margin: 0 0 8px; }
+#paste-sheet .field { margin-bottom: 0; }
+#paste-sheet button.link { align-self: flex-start; }
+#paste-list { flex: 0 1 auto; min-height: 90px; overflow-y: auto; overflow-wrap: anywhere; }
+#paste-bad p { margin: 0 0 4px; }
+#paste-rows { margin: 0; padding-left: 28px; font-size: 15px; }
+#paste-rows li { padding: 4px 0; }
 .sheet-text { margin: 0 0 12px; font-weight: 600; word-break: keep-all; white-space: pre-line; }
 /* 2단계 [찍어서 처리]의 줄 묶음 · 보내기 대기의 넘긴 일 */
 .act-row .act-head-row { display: flex; align-items: baseline; gap: 8px; }
@@ -531,6 +545,8 @@ button.slip-scan { display: block; width: 100%; margin-top: 6px; }
 /* 문제가 있는 칸은 테두리로도 보여요(글만으로는 어느 칸인지 놓쳐요, 전체 점검 UX-4 · APPSALES-1). */
 .slip .slip-f [aria-invalid="true"] { border-color: var(--error); outline: 2px solid var(--error); }
 .slip .notice { margin: 0; }
+.slip .slip-split { display: grid; gap: 6px; margin-top: 6px; overflow-wrap: anywhere; }
+.slip-split p { margin: 0; }
 .slip .notice.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
 .slip .notice.bad { background: var(--bad-bg); border-color: var(--bad); color: var(--bad); }
 .slip-sum { display: grid; gap: 10px; }

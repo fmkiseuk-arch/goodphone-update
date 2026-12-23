@@ -14,7 +14,9 @@ import { initMoves, openMoves } from './moves.js';
 import { initStock, openStock } from './stock.js';
 import { initStocktake, openStocktake, resumeRefindScan, resumeStocktakeScan } from './stocktake.js';
 import { initOutbox, openOutbox } from './outbox.js';
+import { initPaste } from './paste.js';
 import { initSettings, openSettings } from './settings.js';
+import { initShareIn, keepShared } from './share-in.js';
 import { slipClear, slipOutNote } from './slip.js';
 import { closeMySlips, initMySlips, openMySlips } from './myslips.js';
 
@@ -61,6 +63,22 @@ const app = {
     say($('home-msg'), '');
     renderHome(app.status);
     app.refresh().catch(() => {});
+  },
+  /**
+   * 첫 화면으로 가서 알려요. 화면을 바꾸며 걷는 기록(popstate → goHome)이 글을 지우지 않게, 걷힌 다음에 써요.
+   * 0단계 결과를 보는 중이면 나가지 않고 그 화면의 맨 위 줄에 알려요: 나가면 다시 못 봐요.
+   */
+  async homeSay(text, kind) {
+    if (showing() === 'result') {
+      say($('recovered'), text, kind);
+      $('recovered').scrollIntoView({ block: 'center' });
+      return;
+    }
+    const back = !!history.state;
+    app.goHome();
+    // 1초 안에 안 오면 그냥 써요: 여기서 멈추면 share-in.js가 다음 글을 영영 안 열어요.
+    if (back) await Promise.race([new Promise((ok) => window.addEventListener('popstate', ok, { once: true })), new Promise((ok) => setTimeout(ok, 1000))]);
+    if (showing() === 'inv-home') say($('home-msg'), text, kind);
   },
   async loggedIn() {
     outNote = '';
@@ -120,6 +138,7 @@ const app = {
 function closeSheets() {
   if (!$('person-sheet').hidden) $('btn-person-cancel').click();
   if (!$('confirm-sheet').hidden) dismissAsk();
+  if (!$('paste-sheet').hidden) $('btn-paste-cancel').click();
 }
 
 /**
@@ -152,6 +171,7 @@ function wire() {
   initLogin(app);
   initHome(app);
   initIntake(app);
+  initPaste();
   initAct(app);
   initMoves(app);
   initStock();
@@ -201,6 +221,8 @@ function wire() {
       closeMySlips();
     }
     if (signedOutHere(app.status)) {
+      if (!$('paste-sheet').hidden) keepShared();
+      closeSheets(); // 떠 있던 창이 로그인 화면 위에 남으면 그 [넣기]가 눌려요
       showLogin(outNote);
       return;
     }
@@ -246,4 +268,5 @@ boot()
   })
   .finally(() => {
     document.body.dataset.invReady = '1';
+    initShareIn(app);
   });

@@ -4,6 +4,8 @@ import { call, lostScan, scanner } from './api.js';
 import { REASONS, confirmDetail, expectLeft, expectProgress, moreLabel, openCount } from './app-extra.js';
 import { $, choose, confirmOnce, fill, h, say, show } from './dom.js';
 import { askPerson } from './login.js';
+import { pasteSheet } from './paste.js';
+import { pastedText, pastedUnits } from './paste-rules.js';
 
 const gp0 = () => window.gp0;
 
@@ -129,6 +131,15 @@ async function scanRound(since) {
   }
   gp0().ack(s.ack);
   await dropHeld(since);
+}
+
+/** 복사한 글의 번호를 찍은 것처럼 초안에 붙여요(PA-3). 넣은 뒤의 글을 돌려줘요(창을 그냥 닫았으면 ''). */
+async function pasteRound(since) {
+  const got = await pasteSheet((text, pasted) => pastedUnits(text, scanned(), pasted));
+  if (!got) return '';
+  draft = await call('inv_act_attach', { scan: { phones: got.phones } });
+  await dropHeld(since);
+  return pastedText(got);
 }
 
 function renderHead() {
@@ -674,11 +685,13 @@ export async function resumeActScan() {
 
 export function initAct(a) {
   app = a;
-  $('btn-act-more').addEventListener('click', async () => {
+  const more = async (one) => {
     const btn = $('btn-act-more');
+    if (btn.disabled) return;
     const since = ++tick;
     btn.disabled = true;
     let err = null;
+    let note = '';
     try {
       // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요). 받을 이동에 남은 폰이 있으면([남은 폰 찍기])
       // 그 이동은 새 초안에 이어 둬요(나눠 받기, 전체 점검 U4-4).
@@ -686,13 +699,16 @@ export function initAct(a) {
         draft = { ...emptyDraft(), expect: expectLeft(draft.expect) ? draft.expect : null };
         await saveDraft();
       }
-      await scanRound(since);
+      note = await one(since);
     } catch (e) {
       err = e;
     }
     await refreshLook(since, err ? err.message : '');
+    if (!err && note && $('act-msg').hidden) say($('act-msg'), note, ''); // 알아보지 못한 까닭이 보이면 가리지 않아요
     btn.disabled = false;
-  });
+  };
+  $('btn-act-more').addEventListener('click', () => more(scanRound));
+  $('btn-act-paste').addEventListener('click', () => more(pasteRound));
   $('btn-act-place').addEventListener('click', choosePlace);
   $('btn-act-relook').addEventListener('click', () => refreshLook());
   // [처음]·폰 뒤로 가기는 초안을 지우지 않아요(첫 화면 '하던 일'에 남아요, 화면 U4). 첫 화면으로 가는 일은 main.js가 해요.

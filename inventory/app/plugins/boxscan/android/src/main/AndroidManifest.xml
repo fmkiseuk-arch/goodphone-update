@@ -44,6 +44,22 @@
             </intent-filter>
         </activity>
 
+        <!-- 카톡의 [공유]에서 글을 받아 [붙여넣기] 창으로 열어요. 화면이 없는 창이고, 앱의 화면 묶음(최근 앱)에 끼지 않아요. -->
+        <activity
+            android:name="kr.goodphone.boxscan.TextShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="굳폰 재고: 붙여넣기로 입고"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <provider
             android:name="kr.goodphone.boxscan.BoxScanFileProvider"
             android:authorities="${applicationId}.boxscan.fileprovider"

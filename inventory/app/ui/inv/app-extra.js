@@ -226,7 +226,7 @@ export function fixFirst(phones) {
 }
 
 /** 이름 뒤 '로'/'으로'(받침이 없거나 ㄹ이면 '로'). 한글이 아니면 읽는 소리로: M·N·0·3·6으로 끝나면 '으로'. */
-function roParticle(word) {
+export function roParticle(word) {
   const last = String(word).slice(-1);
   const c = last.charCodeAt(0);
   if (c >= 0xac00 && c <= 0xd7a3) {

@@ -1,0 +1,136 @@
+// [붙여넣기] 창(설계 5장): 누른 그때 클립보드를 한 번 읽어 무엇을 넣을지 보여 주고, [넣기]를 눌러야 넣어요. 읽을 글이 없으면 붙이는 칸이 떠요.
+// 입고 · 재고조사 · 찍어서 처리가 같이 써요: 글을 어떻게 읽는지는 부른 쪽의 look이 정해요.
+// 붙인 글은 이 창이 떠 있는 동안 창에만 있어요. 닫으면 지우고, 저장소 · 기록 · 오류 글에 남기지 않아요(손님 글을 잘못 붙일 수 있어요).
+import { scanner } from './api.js';
+import { $, fill, h, sheetStep, showing } from './dom.js';
+
+const NONE = '복사한 글이 없어요. 카톡이나 시트에서 먼저 복사한 다음 [다시 붙여넣기]를 누르거나, 아래 칸에 붙여 주세요';
+const FAILED = '복사한 글을 못 읽었어요. 아래 칸을 길게 눌러 붙여 주세요';
+/** 칸의 글이 이만큼 그대로면 다시 읽어요(글자마다 읽지 않게요). */
+const REDO_MS = 200;
+
+/** 떠 있는 창: { look, done, shown(지금 보이는 셈), why(클립보드를 못 읽은 까닭), timer, pasted(칸에 붙인 글: 나머지는 손으로 친 글이에요) }. 없으면 null. */
+let now = null;
+/** 클립보드를 읽는 중: 두 번 눌러도 한 번만 읽어요. */
+let reading = false;
+
+/** 복사해 둔 글을 한 번 읽어요: { text, why }. */
+async function readClip() {
+  reading = true;
+  try {
+    const { text } = await scanner('read_clipboard');
+    return text.trim() ? { text, why: '' } : { text: '', why: NONE };
+  } catch {
+    return { text: '', why: FAILED };
+  } finally {
+    reading = false;
+  }
+}
+
+/** 창이 떠 있거나(이름 · 물음 창도) 클립보드를 읽는 중이에요. */
+export const pasteBusy = () => reading || !!document.querySelector('.sheet:not([hidden])');
+
+const lines = (el, list, cls) => fill(el, list.map((t) => h('p', { class: cls }, t)));
+
+/** 칸의 글을 읽어 창을 그려요. */
+function draw() {
+  clearTimeout(now.timer);
+  const text = $('in-paste').value;
+  const got = text.trim() ? now.look(text, now.pasted) : null;
+  now.shown = got;
+  $('paste-title').textContent = got ? got.title : '복사한 글을 붙여 주세요';
+  lines($('paste-warns'), got ? got.warns : now.why ? [now.why] : [], 'notice');
+  lines($('paste-infos'), got ? got.infos : [], 'small');
+  $('btn-paste-ok').hidden = !(got && got.canPut);
+  $('btn-paste-ok').disabled = false;
+  $('btn-paste-again').hidden = !$('btn-paste-ok').hidden;
+  const bad = got ? got.bad : [];
+  fill($('paste-bad'), bad.length ? h('p', { class: 'error small' }, `못 읽은 줄 ${bad.length}개`) : null,
+    bad.map((b) => h('p', { class: 'small' }, `${b.text} · ${b.why}`)));
+  const rows = got ? got.rows : [];
+  fill($('paste-rows'), rows.map((r) => h('li', {}, h('b', {}, r.number), ` ${r.text}`, r.warn ? h('p', { class: 'notice' }, r.warn) : null)));
+  const doubts = rows.filter((r) => r.warn).length;
+  $('btn-paste-check').hidden = !doubts;
+  $('btn-paste-check').textContent = `확인할 줄 ${doubts}개 보기`;
+}
+
+/** 붙이는 칸을 보여요. 글이 있으면 골라 둬서, 새로 붙이면 앞의 글과 바뀌어요. */
+function showBox(on) {
+  $('paste-box').hidden = !on;
+  $('btn-paste-edit').hidden = on;
+  if (on) {
+    $('in-paste').focus();
+    $('in-paste').select();
+  }
+}
+
+function put({ text, why }) {
+  $('in-paste').value = text;
+  now.pasted = $('in-paste').value;
+  now.why = why;
+  draw();
+  showBox(!(now.shown && now.shown.found));
+}
+
+function close(v) {
+  if (!now) return;
+  const { done, timer } = now;
+  clearTimeout(timer);
+  now = null;
+  $('paste-sheet').hidden = true;
+  $('in-paste').value = '';
+  for (const id of ['paste-title', 'paste-warns', 'paste-infos', 'paste-bad', 'paste-rows']) fill($(id));
+  done(v);
+}
+
+/** 창이 떠 있으면 다시 읽어요(그 사이에 거래처 목록이 왔을 때). */
+export function redrawPaste() {
+  if (now) draw();
+}
+
+/**
+ * [붙여넣기] 창. `look(글, 붙인 글)`은 보여 줄 것이에요: { title, warns, infos, bad: [{text, why}], rows: [{number, text, warn}], found(번호를 읽었나요), canPut }.
+ * [넣기]를 누르면 그때 보이던 look의 답을, 닫으면 null을 돌려줘요. `given`(다른 앱이 [공유]로 준 글)이 있으면 클립보드를 읽지 않아요.
+ */
+export async function pasteSheet(look, given = null) {
+  if (reading) return null;
+  const at = showing();
+  const got = given == null ? await readClip() : { text: given, why: '' };
+  if (showing() !== at) return null; // 읽는 사이에 다른 화면으로 갔어요
+  if (now) close(null);
+  if (given != null && document.activeElement) document.activeElement.blur(); // 저절로 뜬 창이라, 뒤의 칸에 이어 쳐지지 않게요
+  return new Promise((done) => {
+    now = { look, done, shown: null, why: '', timer: 0, pasted: '' };
+    $('paste-sheet').hidden = false;
+    sheetStep();
+    put(got);
+    $('paste-list').scrollTop = 0;
+  });
+}
+
+export function initPaste() {
+  $('btn-paste-ok').addEventListener('click', () => close(now && now.shown));
+  $('btn-paste-cancel').addEventListener('click', () => close(null));
+  $('btn-paste-edit').addEventListener('click', () => showBox(true));
+  $('btn-paste-check').addEventListener('click', () => $('paste-rows').querySelector('.notice').parentElement.scrollIntoView({ block: 'nearest' }));
+  $('btn-paste-again').addEventListener('click', async () => {
+    if (reading) return;
+    const mine = now;
+    const got = await readClip();
+    if (now && now === mine) put(got);
+  });
+  // 붙인 글과 손으로 친 글을 갈라요(친 번호는 한 번 더 치고 라벨 사진이 있어야 해요). 자판의 클립보드는 붙이기라고 안 알려 줘서, 한 번에 두 글자가 넘게
+  // 들어오면 붙인 것으로 봐요: 치는 글은 한 글자씩 늘어요.
+  let was = { from: 0, rest: 0 };
+  $('in-paste').addEventListener('beforeinput', ({ target: t }) => {
+    was = { from: t.selectionStart, rest: t.value.length - t.selectionEnd };
+  });
+  $('in-paste').addEventListener('input', ({ target: t }) => {
+    if (!now) return;
+    const got = t.value.slice(was.from, t.value.length - was.rest);
+    if (got.length > 1) now.pasted += `\n${got}`;
+    $('btn-paste-ok').disabled = true; // 다시 읽기 전의 셈을 넣지 않게요
+    clearTimeout(now.timer);
+    now.timer = setTimeout(draw, REDO_MS);
+  });
+}

@@ -7,10 +7,14 @@ import { $, choose, confirmOnce, confirmTwice, fill, h, say, show, showing } fro
 import { openAct } from './act.js';
 import { askPerson } from './login.js';
 import { byModel, missingSorted, openCount, roundText } from './app-extra.js';
+import { pasteSheet } from './paste.js';
+import { pastedText, pastedUnits } from './paste-rules.js';
 
 const gp0 = () => window.gp0;
 const PERSON_TEXT = '재고조사를 끝낼 사람의 이름과 비밀번호를 넣어 주세요';
 const FOUND_PERSON_TEXT = '찾은 폰을 알릴 사람의 이름과 비밀번호를 넣어 주세요';
+/** 한 조사의 대수(client/src/stocktake.rs의 UNITS_MAX와 같아요). */
+const UNITS_MAX = 2000;
 
 let app = null;
 /** 하던 조사 `{stocktake_id, place_id, supplier_id, started_at, units:[{brand, number, name?, manual?}]}` 또는 null. */
@@ -294,6 +298,15 @@ async function scanRound() {
   gp0().ack(s.ack);
 }
 
+/** 복사한 글의 번호를 조사 초안에 붙여요(PA-3). 박스를 찍지 않은 번호라 목록에 '손입력'이 붙어요. 창을 그냥 닫으면 그대로예요. */
+async function pasteRound() {
+  const got = await pasteSheet((text, pasted) => pastedUnits(text, draft.units || [], pasted, UNITS_MAX));
+  if (!got) return;
+  draft = await call('inv_stocktake_attach', { scan: { phones: got.phones } });
+  round = null;
+  say($('stocktake-msg'), pastedText(got), '');
+}
+
 /**
  * 새 조사를 시작하기 전에: 지난 조사에서 찾았지만 알리지 않은 폰이 있으면 물어요. 새 조사를 끝내면 그 '찾음' 표시가 지워져요
  * (전체 점검 U4-2). [먼저 알리기]면 true. 없거나 못 읽었거나 [새로 시작]이면 false.
@@ -306,8 +319,8 @@ async function tellFirst() {
     '새로 시작', '먼저 알리기'));
 }
 
-/** [찍기]/[더 찍기]: 조사가 없으면 고른 위치·거래처로 새로 만들고 찍어요(알리지 않은 '찾음'이 있으면 먼저 물어요). */
-async function scan() {
+/** [찍기]/[더 찍기] · [번호 붙여넣기](`one`): 조사가 없으면 고른 위치·거래처로 새로 만들고 찍어요(알리지 않은 '찾음'이 있으면 먼저 물어요). */
+async function scan(one = scanRound) {
   if (busy) return;
   if (!draft) {
     busy = true;
@@ -338,7 +351,7 @@ async function scan() {
       draft = await call('inv_stocktake_new', { placeId: place, supplierId: sv ? Number(sv) : null });
       renderDraft();
     }
-    await scanRound();
+    await one();
   } catch (e) {
     if (e.code === 'stocktake_exists') draft = await call('inv_stocktake_get').catch(() => draft);
     say(msg, e.message);
@@ -508,7 +521,8 @@ export async function resumeRefindScan() {
 
 export function initStocktake(a) {
   app = a;
-  $('btn-stocktake-scan').addEventListener('click', scan);
+  $('btn-stocktake-scan').addEventListener('click', () => scan());
+  $('btn-stocktake-paste').addEventListener('click', () => scan(pasteRound));
   $('btn-stocktake-finish').addEventListener('click', finish);
   $('btn-stocktake-drop').addEventListener('click', drop);
   $('stocktake-place').addEventListener('change', setPlace);

@@ -192,7 +192,7 @@ async function importPhotos() {
   }
 }
 
-const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음', 직접: '직접 넣음', 고침: '고침' };
+const SOURCE_TAG = { 자동: '자동으로 읽음', 사진: '사진으로 읽음', 직접: '직접 넣음', 고침: '고침', 붙임: '붙여 넣음' };
 
 // ---- 모델·색상·용량 (0.0.13) ----
 // 바코드에는 모델 이름 글자가 없어요. 폰마다 열쇠가 있어요: 갤럭시 번호 바코드 앞부분의 모델 코드(code)와,
@@ -362,7 +362,7 @@ function modelLine(k) {
 // 이름표의 순서를 따라요(설계 점검 1.2: 사장님이 고친 뒤에도 같은 규칙).
 
 /** 이름 옆의 작은 출처 글(찍는 화면과 같아요). */
-const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표', CODE: '모델 코드', MATRIX: '네모 코드' };
+const FROM = { LABEL: '라벨 글씨', SAME: '같은 모델 박스', BOOK: '이름표', CODE: '모델 코드', MATRIX: '네모 코드', PASTE: '붙인 글' };
 /** 열쇠 종류의 이름(이름표 목록·고치는 창). */
 const KEY_NAME = { code: '갤럭시 모델 코드', gtin: '상품 바코드', label: '라벨 열쇠' };
 
@@ -439,6 +439,9 @@ function nameInfo(p, ctx = current) {
   if (labelled(p) && k.code && p.code_name && p.code_name.model) return named(p.code_name, FROM.CODE, 'code', k.code);
   // ⑦ 모델만 아는 이름이에요. 네모 코드 앞 3자는 열쇠가 아니라서 [이름 고치기]가 없어요(모델 코드가 있으면 이름 붙이기 칸에서 그 코드로 적어요)
   if (labelled(p) && p.matrix_name && p.matrix_name.model) return named(p.matrix_name, FROM.MATRIX, 'matrix', null);
+  // [붙여넣기]로 넣은 폰: 이름은 서버가 정해서(name은 null이에요) 그때까지 붙인 글의 모델을 그대로 보여요
+  const said = p.pasted && p.pasted.name_text;
+  if (said) return { text: said, state: 'NAMED', name: null, source: FROM.PASTE, from: 'paste', fixKey: null, labelKey: null };
   return { ...modelLine(k), name: null, source: null, from: null, fixKey: null, labelKey: null };
 }
 

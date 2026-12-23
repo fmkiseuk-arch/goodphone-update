@@ -38,6 +38,14 @@ impl<R: Runtime> Boxscan<R> {
     Err(crate::Error::AndroidOnly)
   }
 
+  pub async fn read_clipboard(&self) -> crate::Result<Clipboard> {
+    Err(crate::Error::AndroidOnly)
+  }
+
+  pub async fn take_shared_text(&self) -> crate::Result<Clipboard> {
+    Ok(Clipboard::default())
+  }
+
   pub async fn thumb(&self, _req: ThumbRequest) -> crate::Result<Thumb> {
     Err(crate::Error::AndroidOnly)
   }

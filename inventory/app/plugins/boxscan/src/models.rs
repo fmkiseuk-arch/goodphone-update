@@ -229,6 +229,13 @@ pub struct Shared {
   pub files: u32,
 }
 
+/// [붙여넣기]를 누른 때 복사돼 있던 글(40,000자까지). 글이 아니거나 못 읽었으면 비어 있어요. [공유]로 받은 글도 이 모양이에요.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Clipboard {
+  #[serde(default)]
+  pub text: String,
+}
+
 /// 결과 화면에 보여 줄 작은 그림 요청. 앱이 만든 사진 폴더 안의 파일만 돼요. `side` = 긴 변이 이 픽셀쯤 되게.
 /// 칸 이름은 코틀린(`ThumbArgs`)·화면(JS)과 똑같이 한 낱말로 둬요: 이름을 바꾸는 규칙(camelCase)에 기대면 한쪽만 바뀌어도 조용히 어긋나요.
 #[derive(Debug, Clone, Deserialize, Serialize)]

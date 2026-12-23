@@ -183,6 +183,20 @@ fn kakao_uses_the_shown_name() {
     assert!(core.kakao("없는-묶음").is_none());
 }
 
+/// 붙여 넣은 폰은 앱이 정한 이름이 없어서, 카톡 글에도 붙인 글의 모델이 그대로 나와요('모델 모름'이 아니에요). '(직접 넣음)'은 안 붙어요.
+#[test]
+fn kakao_shows_the_pasted_model_text() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let pasted = json!({"brand":"갤럭시","number":"1234567","source":"붙임","pasted":{"name_text":"SM-S942N_256G 블랙"}});
+    let id = draft_with(&core, "SKT", vec![pasted], Some(7));
+    s.push(Reply::json(200, received(&id)));
+    core.register(&none()).ok().unwrap();
+    let text = core.kakao(&id).unwrap();
+    assert!(text.ends_with("\n\n1. 갤럭시 SM-S942N_256G 블랙\n\n1234567\n\n모델별 대수\n· SM-S942N_256G 블랙 1대"), "{text}");
+}
+
 #[test]
 fn status_counts_unreadable() {
     let t = TempDir::new();

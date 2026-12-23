@@ -84,6 +84,7 @@
     priceRegion: '서울',
     // 판매 ④ 접수: price가 붙은 접수에 서버가 다시 계산해 남길 값(시험이 넣어요, 없으면 null).
     slipPrice: null,
+    shared: new URLSearchParams(location.search).get('shared') || '',
   };
   window.__fakeState = state;
 
@@ -158,8 +159,12 @@
   const attach = (s) => {
     const d = state.draft || draft();
     for (const p of s.phones || []) {
-      if (d.phones.some((q) => q.phone.number === p.number)) continue;
-      d.phones.push({ phone: clone(p), carrier: d.carrier || 'unknown', defect: false, retyped: null, shown: null });
+      const old = d.phones.find((q) => q.phone.number === p.number);
+      // Rust attach처럼: 붙인 번호를 박스에서 찍었으면 찍은 것으로 바꾸고 붙인 글은 남겨요.
+      if (old && old.phone.source === '붙임' && ['자동', '사진'].includes(p.source)) old.phone = { ...clone(p), pasted: { ...old.phone.pasted, doubts: [] } };
+      if (old) continue;
+      const own = p.self_dist === true && lists.carriers.includes('자급제');
+      d.phones.push({ phone: clone(p), carrier: own ? '자급제' : d.carrier || 'unknown', carrier_by: own ? 'label' : d.carrier_by || null, defect: false, retyped: null, shown: null });
     }
     d.label_keys = { ...d.label_keys, ...(s.label_keys || {}) };
     d.scanning = false;
@@ -340,7 +345,7 @@
     },
     inv_stocktake_attach: ({ scan: s }) => {
       state.scanFor = null;
-      const st = state.stocktake;
+      const st = clone(state.stocktake);
       for (const p of s.phones || []) {
         const u = { brand: brandCode(p.brand), number: p.number };
         const name = typeof p.shown_text === 'string' && p.shown_text.trim() ? p.shown_text.trim() : null;
@@ -353,6 +358,9 @@
           if (!typed) delete had.manual;
         }
       }
+      // Rust(stocktake.rs의 UNITS_MAX)처럼 합이 2,000을 넘으면 초안은 그대로예요.
+      if (st.units.length > 2000) return reject({ code: 'too_many', message: '한 번에 2,000대까지예요', retry_after_s: null });
+      state.stocktake = st;
       return st;
     },
     inv_stocktake_remove: ({ brand, number }) => {
@@ -470,12 +478,16 @@
       state.scanFor = 'act';
       return null;
     },
+    // Rust(act.rs의 UNITS_MAX)처럼 합이 500을 넘으면 초안은 그대로예요.
     inv_act_attach: ({ scan: s }) => {
+      const units = [...state.act.units];
       for (const p of s.phones || []) {
         const u = { brand: brandCode(p.brand), number: String(p.number).trim().toUpperCase() };
-        if (!state.act.units.some((x) => x.brand === u.brand && x.number === u.number)) state.act.units.push(u);
+        if (!units.some((x) => x.brand === u.brand && x.number === u.number)) units.push(u);
       }
       state.scanFor = null;
+      if (units.length > 500) return reject({ code: 'too_many', message: '한 번에 500대까지예요', retry_after_s: null });
+      state.act.units = units;
       return actDraftView();
     },
     inv_lookup: ({ inputs }) => inputs.map((q) => ({
@@ -506,6 +518,14 @@
       return { entries: clone(state.book), learned: 0, bad: false, locked: false, text: '' };
     },
     'plugin:boxscan|share': () => ({ files: 0 }),
+    // 복사해 둔 글(e2e가 window.__fakeState.clip에 넣어요). 없으면 플러그인처럼 빈 글이에요.
+    'plugin:boxscan|read_clipboard': () => ({ text: state.clip || '' }),
+    // 카톡의 [공유]로 온 글(e2e가 state.shared나 주소의 shared=에 넣어요). 플러그인처럼 한 번만 줘요.
+    'plugin:boxscan|take_shared_text': () => {
+      const text = state.shared;
+      state.shared = '';
+      return { text };
+    },
     'plugin:boxscan|thumb': () => reject('사진 없음'),
   };
 

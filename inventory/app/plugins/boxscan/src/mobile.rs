@@ -50,6 +50,14 @@ impl<R: Runtime> Boxscan<R> {
     Ok(self.0.run_mobile_plugin_async("share", req).await?)
   }
 
+  pub async fn read_clipboard(&self) -> crate::Result<Clipboard> {
+    Ok(self.0.run_mobile_plugin_async("readClipboard", ()).await?)
+  }
+
+  pub async fn take_shared_text(&self) -> crate::Result<Clipboard> {
+    Ok(self.0.run_mobile_plugin_async("takeSharedText", ()).await?)
+  }
+
   pub async fn thumb(&self, req: ThumbRequest) -> crate::Result<Thumb> {
     Ok(self.0.run_mobile_plugin_async("thumb", req).await?)
   }

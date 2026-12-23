@@ -121,7 +121,7 @@ fn draft_is_saved_before_the_scanner_opens() {
 fn unit_mapping_matches_contract() {
     let one = |p: Value| -> Value {
         let phone: ScanPhone = serde_json::from_value(p).unwrap();
-        unit_of(&DraftPhone { phone, carrier: "SKT".into(), defect: false, retyped: None, shown: None }, vec![])
+        unit_of(&DraftPhone { phone, carrier: "SKT".into(), defect: false, retyped: None, shown: None, ..DraftPhone::default() }, vec![])
     };
     let u = one(json!({"brand":"갤럭시","number":"0000001","source":"자동","raw":galaxy_raw("0000001") + "\u{1d}",
                        "format":"CODE_128","photo":"/x/label-1.jpg","gtin":"8800000000015","doubt":false,
@@ -176,6 +176,126 @@ fn unit_mapping_matches_contract() {
     assert_eq!(u["format"], Value::Null);
     let u = one(json!({"brand":"갤럭시","number":"0000008","source":"자동","raw":galaxy_raw("0000008"),"format":"X".repeat(41)}));
     assert_eq!(u["format"], Value::Null);
+}
+
+/// [붙여넣기]로 넣은 폰(PA-2): 손으로 넣은 번호의 모양(`read` · 원문 없음)에 `via` · 모델 글 · 비고를 더해 가요. 찍은 폰에는 새 칸이 없어요
+/// (예전 모양 그대로라 옛 서버에도 똑같이 가요).
+#[test]
+fn pasted_unit_says_so_and_carries_the_model_text() {
+    let one = |p: Value| -> Value {
+        let phone: ScanPhone = serde_json::from_value(p).unwrap();
+        unit_of(&DraftPhone { phone, carrier: "SKT".into(), ..DraftPhone::default() }, vec![])
+    };
+    let u = one(json!({"brand":"아이폰","number":"qw3rt5yu8p","source":"붙임","raw":apple_raw("QW3RT5YU8P"),"format":"CODE_128",
+                       "gtin":"8806097679431","doubt":false,"label_doubt":false,
+                       "pasted":{"name_text":" UIP17PR-256\n(아이폰 17 프로 256G) 실버 ","note":"박스 찌그러짐","doubts":["zero"]}}));
+    assert_eq!((&u["brand"], &u["number"], &u["read"], &u["via"]), (&json!("apple"), &json!("QW3RT5YU8P"), &json!("manual"), &json!("paste")));
+    assert_eq!(u["name_text"], "UIP17PR-256 (아이폰 17 프로 256G) 실버");
+    assert_eq!(u["note"], "박스 찌그러짐");
+    // 서버는 손으로 넣은 번호에 원문이 있으면 받지 않아요(400). 상품 바코드는 글에 있던 것이라 그대로 가요.
+    assert_eq!((&u["raw"], &u["format"], &u["gtin"]), (&Value::Null, &Value::Null, &json!("8806097679431")));
+    // 이름을 고르는 일은 서버가 해요: 보이는 글을 앱이 정한 이름으로 보내지 않아요. 화면만 쓰는 표시는 안 가요.
+    assert_eq!(u["app_model"], Value::Null);
+    assert!(u.get("pasted").is_none() && u.get("doubts").is_none(), "{u}");
+
+    let long = one(json!({"brand":"갤럭시","number":"1234567","source":"붙임","pasted":{"name_text":"가".repeat(70)}}));
+    assert_eq!(long["name_text"].as_str().unwrap().chars().count(), 60);
+    let bare = one(json!({"brand":"갤럭시","number":"1234567","source":"붙임","pasted":{"name_text":"","note":" "}}));
+    assert_eq!((&bare["via"], &bare["name_text"], &bare["note"]), (&json!("paste"), &Value::Null, &Value::Null));
+
+    let scanned = one(galaxy("0000001"));
+    assert!(scanned.get("via").is_none() && scanned.get("name_text").is_none(), "{scanned}");
+    assert_eq!(scanned["note"], Value::Null);
+}
+
+/// 붙여 넣은 번호를 박스에서 찍으면: 찍은 것이 더 확실해서 읽은 것을 바꿔요(더 찍은 대수는 0). 붙인 글의 모델 · 비고와 통신사 · 불량은 그대로고,
+/// '앞의 0을 채웠어요' 같은 노란 표시는 없어져요. 손으로 다시 넣은 것은 더 확실한 것이 아니라 그대로예요.
+#[test]
+fn scanning_a_pasted_phone_upgrades_what_was_read() {
+    let pasted = |number: &str| {
+        json!({"brand":"갤럭시","number":number,"source":"붙임","pasted":{"name_text":"SM-S942N_256G 블랙","note":"급함","doubts":["zero"]}})
+    };
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    d.begin_scan("KT");
+    assert_eq!(d.attach(&scan(vec![pasted("0234567"), pasted("1234567")]), &carriers()), 2);
+    d.phones[0].defect = true;
+    d.begin_scan("SKT");
+    let mut typed = pasted("1234567");
+    typed["source"] = json!("직접");
+    assert_eq!(d.attach(&scan(vec![galaxy("0234567"), typed]), &carriers()), 0);
+    let p = &d.phones[0];
+    assert_eq!((p.phone.source.as_str(), p.phone.raw.clone()), ("자동", Some(galaxy_raw("0234567"))));
+    assert_eq!((p.carrier.as_str(), p.defect), ("KT", true));
+    let left = p.phone.pasted.clone().unwrap();
+    assert_eq!((left.name_text.as_deref(), left.note.as_deref(), left.doubts.len()), (Some("SM-S942N_256G 블랙"), Some("급함"), 0));
+    let u = unit_of(p, vec![]);
+    assert_eq!((&u["read"], &u["name_text"], &u["note"]), (&json!("auto"), &json!("SM-S942N_256G 블랙"), &json!("급함")));
+    assert!(u.get("via").is_none(), "찍은 번호예요: {u}");
+    assert_eq!(d.phones[1].phone.source, "붙임");
+}
+
+/// 붙인 폰의 박스가 자가유통이면: 통신사를 저절로 채운 폰만 자급제가 돼요(글로 채운 위 칸의 통신사 `guess`도 저절로 채운 것이에요, PA-통신사).
+#[test]
+fn self_distributed_box_wins_only_over_auto_filled_carriers() {
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    let by = [None, Some("supplier"), Some("model"), Some("guess"), Some("text"), Some("hand")];
+    let number = |i: usize| format!("000000{}", i + 1);
+    for (i, who) in by.iter().enumerate() {
+        d.phones.push(DraftPhone {
+            phone: serde_json::from_value(json!({"brand":"갤럭시","number":number(i),"source":"붙임"})).unwrap(),
+            carrier: if who.is_some() { "KT" } else { "unknown" }.into(),
+            carrier_by: who.map(str::to_string),
+            ..DraftPhone::default()
+        });
+    }
+    let boxes = (0..by.len()).map(|i| {
+        let mut p = galaxy(&number(i));
+        p["self_dist"] = json!(true);
+        p
+    });
+    d.attach(&scan(boxes.collect()), &carriers());
+    let now: Vec<_> = d.phones.iter().map(|p| p.carrier.as_str()).collect();
+    assert_eq!(now, ["자급제", "자급제", "자급제", "자급제", "KT", "KT"]);
+}
+
+/// 통신사를 누가 정했는지(PA-통신사)도 폰에 남아요: 1/3에서 사람이 골랐으면 그 라운드의 폰도 사람이 고른 것이고, 상자가 자급제면 상자가 정한 것이에요.
+#[test]
+fn attached_phones_remember_who_picked_the_carrier() {
+    let mut own = galaxy("0000002");
+    own["self_dist"] = json!(true);
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    d.begin_scan("unknown");
+    d.attach(&scan(vec![galaxy("0000001")]), &carriers());
+    d.carrier_by = Some("hand".into());
+    d.begin_scan("KT");
+    d.attach(&scan(vec![own, galaxy("0000003")]), &carriers());
+    let by: Vec<_> = d.phones.iter().map(|p| (p.carrier.as_str(), p.carrier_by.as_deref())).collect();
+    assert_eq!(by, [("unknown", None), ("자급제", Some("label")), ("KT", Some("hand"))]);
+}
+
+/// 새 칸이 있는 초안은 저장했다 읽어도 그대로고(앱이 꺼졌다 켜져도), 새 칸이 없는 예전 초안도 읽혀요.
+#[test]
+fn pasted_draft_survives_a_restart() {
+    let t = TempDir::new();
+    let c = core(t.path());
+    let mut d = c.draft_new();
+    let phone = json!({"brand":"갤럭시","number":"1234567","source":"붙임","pasted":{"name_text":"SM-S942N_256G","note":null,"doubts":["money"]}});
+    d.phones.push(DraftPhone {
+        phone: serde_json::from_value(phone).unwrap(),
+        carrier: "KT".into(),
+        carrier_by: Some("text".into()),
+        ..DraftPhone::default()
+    });
+    (d.declared_count, d.count_auto, d.carrier_by) = (Some(1), true, Some("hand".into()));
+    c.draft_save(&d).unwrap();
+    drop(c);
+    let back = core(t.path()).draft().unwrap();
+    assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&d).unwrap());
+    assert_eq!((back.count_auto, back.phones[0].phone.pasted.as_ref().unwrap().doubts.clone()), (true, vec!["money".to_string()]));
+    // 찍은 폰의 저장 모양은 예전 그대로예요(새 칸을 적지 않아요).
+    assert!(serde_json::to_value(ScanPhone::default()).unwrap().get("pasted").is_none());
+    let old: Draft = serde_json::from_value(json!({"batch_id":"x","phones":[{"phone":galaxy("0000001"),"carrier":"SKT"}]})).unwrap();
+    assert_eq!((old.count_auto, old.carrier_by, old.phones[0].carrier_by.clone()), (false, None, None));
 }
 
 #[test]

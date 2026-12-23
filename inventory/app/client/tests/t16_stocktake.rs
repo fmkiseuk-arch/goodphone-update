@@ -169,6 +169,19 @@ fn typed_numbers_carry_manual_mark() {
     );
 }
 
+/// PA-3: [번호 붙여넣기]로 넣은 번호도 박스를 찍은 것이 아니라서 손으로 넣은 번호로 세요. 나중에 찍으면 찍힌 것이 돼요.
+#[test]
+fn pasted_numbers_count_as_typed() {
+    let s = Stub::start(vec![]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    core.stocktake_new(3, None).unwrap();
+    let d = core.stocktake_attach(json!({"phones":[phone("0000001", "붙임"), phone("0000002", "붙임")]})).unwrap();
+    assert!(d.units.iter().all(|u| u["manual"] == json!(true)), "{:?}", d.units);
+    let d = core.stocktake_attach(json!({"phones":[phone("0000001", "자동")]})).unwrap();
+    assert_eq!(d.units, vec![json!({"brand":"samsung","number":"0000001"}), json!({"brand":"samsung","number":"0000002","manual":true})]);
+}
+
 /// 점검 MFLOWSTOCK-4: 서버가 예전 앱(손입력 여부 모름)과 모두 찍은 조사를 가를 수 있게, 이 앱은 번호마다 `read`를 늘 보내요
 /// (찍음 `scan`, 손으로 넣음 `manual`). 예전 앱이 폰에 남긴 초안(손으로 넣은 표시가 없어요)은 찍었는지 몰라서 `read` 없이 보내요.
 #[test]

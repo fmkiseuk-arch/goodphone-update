@@ -379,6 +379,18 @@
           "markdownDescription": "Denies the ping command without any pre-configured scope."
         },
         {
+          "description": "Enables the read_clipboard command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-read-clipboard",
+          "markdownDescription": "Enables the read_clipboard command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the read_clipboard command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-read-clipboard",
+          "markdownDescription": "Denies the read_clipboard command without any pre-configured scope."
+        },
+        {
           "description": "Enables the scan_live command without any pre-configured scope.",
           "type": "string",
           "const": "allow-scan-live",
@@ -427,6 +439,18 @@
           "markdownDescription": "Denies the share command without any pre-configured scope."
         },
         {
+          "description": "Enables the take_shared_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-take-shared-text",
+          "markdownDescription": "Enables the take_shared_text command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the take_shared_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-take-shared-text",
+          "markdownDescription": "Denies the take_shared_text command without any pre-configured scope."
+        },
+        {
           "description": "Enables the thumb command without any pre-configured scope.",
           "type": "string",
           "const": "allow-thumb",
@@ -439,10 +463,10 @@
           "markdownDescription": "Denies the thumb command without any pre-configured scope."
         },
         {
-          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`\n- `allow-forget-learned`",
+          "description": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 복사한 글 · 공유로 받은 글 읽기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-read-clipboard`\n- `allow-take-shared-text`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`\n- `allow-forget-learned`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`\n- `allow-forget-learned`"
+          "markdownDescription": "박스 라벨 찍기, 사진 파일에서 읽기, 결과·번호와 사진 보내기, 복사한 글 · 공유로 받은 글 읽기, 모델 이름표 읽기·고치기·넣기\n#### This default permission set includes:\n\n- `allow-scan-photo`\n- `allow-scan-live`\n- `allow-pending-result`\n- `allow-ack-result`\n- `allow-import-photos`\n- `allow-share`\n- `allow-read-clipboard`\n- `allow-take-shared-text`\n- `allow-thumb`\n- `allow-models`\n- `allow-set-model`\n- `allow-import-models`\n- `allow-forget-learned`"
         }
       ]
     }

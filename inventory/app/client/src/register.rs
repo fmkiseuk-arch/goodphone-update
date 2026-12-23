@@ -4,7 +4,7 @@
 use crate::draft::{unit_of, Draft, DraftPhone};
 use crate::http::{shown, Shown};
 use crate::outbox::{item_name, HeldPhoto, Item, State};
-use crate::scan::{photo_kind, read_code};
+use crate::scan::{photo_kind, read_code, PASTED};
 use crate::session::{kst_date, AppCore, Me, Work};
 use crate::text::{clean_text, normalize_number, NAME_MAX, TEXT_MAX, TRACKING_MAX};
 use serde::Serialize;
@@ -38,8 +38,9 @@ const STORAGE: &str = "폰에 저장하지 못했어요. 저장 공간을 확인
 /// 라벨 사진이 없는 손으로 넣은 번호: 같은 번호를 사진과 같이 한 번 더 넣으면 그 사진이 붙어요(`Draft::attach`).
 const MANUAL_PHOTO: &str = "손으로 넣은 번호는 라벨 사진이 있어야 해요. [← 2/3으로] → [더 찍기] → 라벨을 네모에 맞추고 [직접 넣기]로 같은 번호를 한 번 더 넣어 주세요";
 
+/// 한 번 더 넣기와 라벨 사진이 있어야 하는 폰(손으로 친 번호). 붙여 넣은 번호는 보낸 쪽의 글이라 잘못 칠 일이 없어요.
 fn is_manual(source: &str) -> bool {
-    matches!(read_code(source), Some("manual") | Some("corrected") | None)
+    source != PASTED && matches!(read_code(source), Some("manual") | Some("corrected") | None)
 }
 
 impl AppCore {

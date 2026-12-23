@@ -331,6 +331,63 @@ fn typed_phone_registers_after_a_round_with_its_photo() {
     assert_eq!((units.len(), units[0]["photos"].as_array().unwrap().len()), (1, 1));
 }
 
+/// [붙여넣기]로 넣은 폰(PA-2)은 한 번 더 치기도 라벨 사진도 없이 등록돼요(진짜 서버). 같이 있는 손으로 넣은 번호는 전처럼 막혀요.
+/// 서버가 막아서 [고치기 → 초안으로] 되돌려도 붙인 폰이에요: 다시 등록할 때도 사진을 달라고 하지 않아요.
+#[test]
+fn pasted_phones_register_without_retype_or_photo() {
+    let mut kit = Kit::start(&[]);
+    let t = TempDir::new();
+    let (core, _c, sid) = logged_in(&mut kit, t.path(), true);
+    let pasted = |brand: &str, number: &str, name: &str| {
+        json!({"brand":brand,"number":number,"source":"붙임","doubt":false,"label_doubt":false,"pasted":{"name_text":name,"note":null,"doubts":[]}})
+    };
+    let typed = json!({"brand":"아이폰","number":"TESTSN0071","source":"직접"});
+    let phones = vec![
+        pasted("갤럭시", "1234567", "SM-S942N_256G 블랙"),
+        pasted("아이폰", "QW3RT5YU8P", "UIP17PR-256 (아이폰 17 프로 256G) 실버"),
+        pasted("갤럭시", "7654321", ""),
+        galaxy("0000071"),
+        typed,
+    ];
+    draft_with(&core, phones, Some(sid));
+    let retyped: BTreeMap<String, String> = [("TESTSN0071".to_string(), "TESTSN0071".to_string())].into();
+    assert_eq!(core.register(&none()).expect_err("막혀야 해요").numbers, vec!["TESTSN0071".to_string()]);
+    let e = core.register(&retyped).expect_err("막혀야 해요");
+    assert_eq!((e.code.as_str(), e.numbers), ("manual_photo", vec!["TESTSN0071".to_string()]));
+
+    let mut d = core.draft().unwrap();
+    d.drop_phone("apple", "TESTSN0071");
+    d.declared_count = Some(4);
+    core.draft_save(&d).unwrap();
+    assert_eq!(core.check().unwrap()["counts"]["new"], 4);
+    let item = core.register(&none()).expect("등록");
+    assert_eq!((item.state, item.photos_lost), (State::Received, 0), "fix: {:?}", item.fix);
+    let units = item.body["units"].as_array().unwrap();
+    let sent: Vec<_> = units.iter().map(|u| (u["read"].as_str().unwrap(), u["via"].as_str(), u["name_text"].as_str())).collect();
+    assert_eq!(
+        sent,
+        [
+            ("manual", Some("paste"), Some("SM-S942N_256G 블랙")),
+            ("manual", Some("paste"), Some("UIP17PR-256 (아이폰 17 프로 256G) 실버")),
+            ("manual", Some("paste"), None),
+            ("auto", None, None),
+        ]
+    );
+
+    // 이미 들어온 번호를 또 붙이면 서버가 막아요 → 초안으로 되돌려 빼고 다시 등록해요.
+    let phones = vec![pasted("갤럭시", "1234567", "SM-S942N_256G 블랙"), pasted("갤럭시", "2345678", "SM-S942N_256G 블랙")];
+    draft_with(&core, phones, Some(sid));
+    let item = core.register(&none()).expect("보내기 대기");
+    assert_eq!(item.state, State::NeedsFix);
+    core.fix(&item.batch_id, FixAction::BackToDraft).unwrap();
+    let mut d = core.draft().unwrap();
+    assert!(d.phones.iter().all(|p| p.phone.source == "붙임" && p.phone.pasted.is_some()));
+    d.drop_phone("samsung", "1234567");
+    d.declared_count = Some(1);
+    core.draft_save(&d).unwrap();
+    assert_eq!(core.register(&none()).expect("등록").state, State::Received);
+}
+
 /// NEWEYE-4: 저장 공간이 모자라 라벨 사진을 못 베꼈을 때. 손으로 넣은 번호는 맞춰 볼 것이 그 사진뿐이라 등록을 멈추고 초안을 그대로 둬요.
 /// 찍은 번호는 사진 없이 등록하고 사진이 빠진 폰 수를 화면에 줘요. 전에는 둘 다 말없이 사진 없이 등록됐어요.
 #[test]

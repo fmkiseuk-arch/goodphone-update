@@ -98,8 +98,8 @@ def has_default_constructor(dump: str, cls: str) -> bool | None:
 PLUGIN = "kr.goodphone.boxscan.BoxScanPlugin"
 # 명령(@Command), 화면이 닫힐 때 불리는 함수(@ActivityCallback), 권한 답을 받는 함수(@PermissionCallback)
 PLUGIN_METHODS = (
-    "scanPhoto", "scanLive", "pendingResult", "ackResult", "importPhotos", "share", "thumb",
-    "models", "setModel", "importModels", "forgetLearned",
+    "scanPhoto", "scanLive", "pendingResult", "ackResult", "importPhotos", "share", "readClipboard",
+    "takeSharedText", "thumb", "models", "setModel", "importModels", "forgetLearned",
     "photoDone", "liveDone", "importDone", "photoPermission", "livePermission",
 )
 ARG_SETTERS = {

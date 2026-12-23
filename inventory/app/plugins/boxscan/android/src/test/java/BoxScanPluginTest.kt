@@ -1,6 +1,7 @@
 package kr.goodphone.boxscan
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
@@ -127,9 +128,9 @@ class BoxScanPluginTest {
         assertTrue(send.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
         assertEquals(2, send.clipData!!.itemCount)
         assertEquals(uris[1], send.clipData!!.getItemAt(1).uri)
-        // 보낼 곳 목록에서 이 앱의 '사진에서 번호 읽기'는 빼요
+        // 보낼 곳 목록에서 이 앱의 '사진에서 번호 읽기' · '붙여넣기로 입고'는 빼요
         val excluded = chooser.getParcelableArrayExtra(Intent.EXTRA_EXCLUDE_COMPONENTS)!!
-        assertEquals(ComponentName(activity, PhotoImportActivity::class.java), excluded.single())
+        assertEquals(listOf(ComponentName(activity, PhotoImportActivity::class.java), ComponentName(activity, TextShareActivity::class.java)), excluded.toList())
         // 카톡이 글을 빼도 붙여 넣을 수 있게 복사해 둬요
         assertEquals(text, clipboardText())
         assertEquals(2, JSONObject(reply.ok!!).getInt("files"))
@@ -175,6 +176,61 @@ class BoxScanPluginTest {
         assertEquals("*/*", send.type)
         assertNull(clipboardText())
         assertEquals(2, JSONObject(reply.ok!!).getInt("files"))
+    }
+
+    /** [붙여넣기]를 누른 것처럼 클립보드를 읽어요. 못 읽어도 오류가 아니라 빈 글이에요. */
+    private fun pasted(from: BoxScanPlugin = plugin): String {
+        val reply = Reply()
+        from.readClipboard(call("readClipboard", JSONObject(), reply))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(reply.error)
+        return JSONObject(reply.ok!!).getString("text")
+    }
+
+    // [붙여넣기]: 복사해 둔 글을 그대로 돌려줘요. 글이 아니면(비었음 · 사진 주소뿐) 빈 글이라 화면이 붙이는 칸을 열어요.
+    @Test fun the_copied_text_comes_back_and_a_clip_without_text_is_empty() {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        assertEquals("", pasted())
+        val sheet = "UIP17PR-256 (아이폰 17 프로 256G)\tQW3RT5YU8P\n1234567"
+        clipboard.setPrimaryClip(ClipData.newPlainText("", sheet))
+        assertEquals(sheet, pasted())
+        // 읽어도 복사해 둔 글은 그대로 있어요
+        assertEquals(sheet, clipboardText())
+        clipboard.setPrimaryClip(ClipData.newHtmlText("", "1234567", "<b>1234567</b>"))
+        assertEquals("1234567", pasted())
+        clipboard.setPrimaryClip(ClipData.newRawUri("", Uri.parse("content://kr.test.photos/a.jpg")))
+        assertEquals("", pasted())
+        // 여러 조각으로 복사하는 앱: 글만 줄로 이어요
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "1234567").apply {
+            addItem(ClipData.Item(Uri.parse("content://kr.test.photos/a.jpg")))
+            addItem(ClipData.Item("QW3RT5YU8P"))
+        })
+        assertEquals("1234567\nQW3RT5YU8P", pasted())
+    }
+
+    // 40,000자까지만 건네요. 잘린 글은 꼭 그 길이예요: 화면이 길이를 보고 '뒤가 잘렸을 수 있어요'라고 알려요.
+    @Test fun a_very_long_clip_is_cut_to_the_exact_length() {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "1".repeat(PASTE_MAX + 5)))
+        assertEquals(40_000, pasted().length)
+        // 줄바꿈이 두 글자인 글: 화면의 칸은 한 글자로 세요
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "1234567\r\n".repeat(PASTE_MAX / 8 + 1)))
+        assertEquals("1234567\n".repeat(PASTE_MAX / 8), pasted())
+        // 그림 글자 한가운데서 잘렸거나 처음부터 반쪽인 글자는 러스트로 못 건너가요
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "1".repeat(PASTE_MAX - 1) + "\uD83D\uDCF1"))
+        assertEquals("1".repeat(39_999) + "?", pasted())
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "\uD83D\uDCF1 1234567 \uDCF1"))
+        assertEquals("\uD83D\uDCF1 1234567 ?", pasted())
+    }
+
+    /** 클립보드를 못 읽게 막은 폰. */
+    class ClipboardDenied : Activity() {
+        override fun getSystemService(name: String): Any? =
+            if (name == Context.CLIPBOARD_SERVICE) throw SecurityException("가짜: 읽지 못해요") else super.getSystemService(name)
+    }
+
+    @Test fun a_phone_that_refuses_the_clipboard_gives_an_empty_text() {
+        assertEquals("", pasted(BoxScanPlugin(Robolectric.buildActivity(ClipboardDenied::class.java).setup().get())))
     }
 
     // 찍는 화면·사진 화면의 결과는 파일로 건네받아요. 폰이 수백 대면 화면 사이로 직접 건네기에는 너무 커서(안드로이드 한도 약 1MB)
