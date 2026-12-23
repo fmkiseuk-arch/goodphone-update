@@ -5980,9 +5980,10 @@ test('done: 넣는 사이에 붙인 고친 글은 그 폰에 안 들어가요. �
 
 test('filled: 확인 대기에 넣는 사이에 붙인 글이 채운 칸과 취소 이야기도 그 폰에는 안 들어가서, 알림으로 남겨요', () => {
   // scan: 글보다 먼저 상품 바코드로 모델을 알던 폰. seen: 그사이 붙인 글로 다시 물은 답이 먼저 와서, 그 폰의 칸이 벌써 찼어요
-  const run = (first, then, scan = false, seen = false) => {
+  const run = (first, then, scan = false, seen = false, top = null) => {
     const list = L.newList();
     L.defaults(list, ENV);
+    if (top) L.setHead(list, 'carrier', top, ENV);
     L.addRead(list, L.readLong(first, OPT), 'paste', ENV);
     look(list, r => ({ ...(scan ? { model: SILVER, how: 'gtin' } : hued(r)), ...waits(11, ALL, { supplier_id: 2 }) }));
     const [{ puts: sent }] = L.startFill(list, ENV);
@@ -5996,7 +5997,11 @@ test('filled: 확인 대기에 넣는 사이에 붙인 글이 채운 칸과 취�
   assert.deepEqual(run(`${NAME} ${X}`, `${NAME} ${X} SKT`), [1, 1, 'cost', `통신사(새로 붙인 글은 SKT): ${X}`]);
   assert.deepEqual(run(`${X} KT`, `${NAME} ${X} KT`), [1, 1, 'cost', `모델(새로 붙인 글은 ${NAME}): ${X}`]);
   assert.deepEqual(run(`${NAME} ${X} KT`, `${NAME} ${X} KT 취소`), [1, 1, 'cost', `취소 · 반품 이야기: ${X}`]);
-  for (const seen of [false, true]) assert.deepEqual(run(`${X} KT`, `17프로 256 코스믹 오렌지 ${X} KT`, true, seen), [1, 1, 'cost', `모델(새로 붙인 글은 17프로 256 코스믹 오렌지): ${X}`]);
+  for (const seen of [false, true]) {
+    assert.deepEqual(run(`${X} KT`, `17프로 256 코스믹 오렌지 ${X} KT`, true, seen), [1, 1, 'cost', `모델(새로 붙인 글은 17프로 256 코스믹 오렌지): ${X}`]);
+    // 위에서 고른 통신사로 넣은 폰의 통신사를 적은 글
+    assert.deepEqual(run(`${NAME} ${X}`, `${NAME} ${X} SKT`, false, seen, 'KT'), [1, 1, 'cost', `통신사(새로 붙인 글은 SKT): ${X}`]);
+  }
   // 넣은 것과 같은 말이면 조용해요
   assert.deepEqual(run(`${X} KT`, `17 Pro 256 실버 ${X} KT`, true), [1, 0, 'cost', '']);
   assert.deepEqual(run(`${NAME} ${X} KT`, `${NAME} ${X} KT`), [1, 0, 'cost', '']);
@@ -6161,6 +6166,15 @@ test('there: 모델이 다르게 적힌 글의 입고가 · 통신사는 그 폰
   look(list, seen);
   assert.match(texts(list, APPLE1), /그 폰의 통신사는 KT예요\. 글과 다르니 묶음에서 봐 주세요 \/ 그 폰의 입고가는 1,170,000원이에요\. 글\(1,500,000원\)과 다르니 묶음에서 봐 주세요/);
   assert.deepEqual(put(list), [`통신사(글은 SKT): ${APPLE1} / 입고가(글은 1,500,000원): ${APPLE1}`]);
+  // 통신사만 고쳐 보낸 글도 그 폰의 것과 다르면 말해요. 그 폰의 것과 같으면 물을 것이 없어요
+  for (const [first, then, text] of [['KT', 'SKT', `${APPLE1}이(가) 새로 붙인 글과 달라요: 통신사`], ['SKT', 'KT', '']]) {
+    list = L.newList();
+    paste(list, `17프로 256 실버 ${APPLE1} ${first}`);
+    look(list, seen);
+    paste(list, `17프로 256 실버 ${APPLE1} ${then}`);
+    assert.equal(L.changedText(list), text, `${first} → ${then}`);
+    assert.deepEqual(put(list), [`통신사(${text ? '새로 붙인 글은 SKT' : '글은 SKT'}): ${APPLE1}`]);
+  }
   // 안 누르고 넣어도 남고, 앞의 값 그대로 두면 입고가를 안 넣었다고 해요
   assert.deepEqual(put(start()), [`모델(새로 붙인 글은 17프로 256 코스믹 오렌지): ${APPLE1} / 통신사(새로 붙인 글은 SKT): ${APPLE1} / 입고가(새로 붙인 글은 1,500,000원): ${APPLE1}`]);
   assert.equal(L.keepChanged(start()), 1);

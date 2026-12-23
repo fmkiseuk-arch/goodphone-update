@@ -1075,14 +1075,14 @@ const fromBox = row => row.paired || Boolean(row.gtin && !row.gtin_doubt && row.
 /**
  * 새로 붙인 글의 이 칸이 다르면 새 값으로 바꿀지 물을지. 확인 대기에 있는 폰은 모델(글 · 상품 바코드)과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는
  * 폰도 모델을 고치면 같이 넣어요. 그 폰의 비고는 묶음에서 적으라고 하는 것이라 옛것이면 안 돼요. 상자에서 직접 찍은 상품 바코드는 글로 못 바꿔서 안 물어요(pairNotes가 말해요).
- * 그 폰에 벌써 있는 입고가는 돈이라, 통신사는 모델이 같이 다를 때만 말해요: 새 글의 것으로 바꾸면 그 폰의 것과 다르다는 글과 넣은 뒤의 알림이 나와요.
+ * 그 폰에 벌써 있는 통신사 · 입고가는 새 글이 그 폰의 것과 다를 때 말해요: 새 글의 것으로 바꾸면 그 폰의 것과 다르다는 글과 넣은 뒤의 알림이 나와요.
  */
 function tells(row, k) {
   const at = thereOf(row);
   // 사진을 다시 올린 것이면 그것도 상자의 것이라 물어요
   if (k === 'gtin') return !fromBox(row) || Boolean(!row.paired && row.next.boxed);
   if (!at || ['name', 'note'].includes(k) || at.left.includes(k)) return true;
-  return (k === 'cost' || (k === 'carrier' && Boolean(row.next.name || row.next.hue))) && row.next[k] !== at[k];
+  return (k === 'cost' || (k === 'carrier' && Boolean(at.carrier))) && row.next[k] !== at[k];
 }
 /** 새로 붙인 글(next)이 다르게 적은 칸들. */
 const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next)) : []);
