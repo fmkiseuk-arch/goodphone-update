@@ -326,6 +326,15 @@ test('상태 · 구분 칸의 NEW와 글머리의 [NEW]는 새 폰이라는 말�
   only('[NEW] S26 NEW 256 블랙 1234567', ['S26 NEW 256 블랙', 'NEW']);
 });
 
+test('갈래(울트라 · 플러스 · 프로 …)를 품었거나 한 글쇠만 다른 말만 이름에 이어요. 나머지 모르는 말(외상 · 부천 · 와이프꺼)은 비고로만 가요', () => {
+  const S = 'S26 256 블랙', both = (w) => [`${S} ${w} 1234567`, `1234567 ${S} ${w}`].map((text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note]; });
+  const words = (list) => list.trim().split(/\s+/);
+  for (const w of words(`외상 직영 부천 의정부 증정 공시지원 와이프 와이프꺼 완납 약정 확정기변 위탁 사입 대납 후불 미수 긴급 수원 대구 울산 울릉 용인 지사 영업 총무 대표 엄마 아빠 친구 VIP
+    개통전 개통후 파손보험 포장 쇼핑백 풀구성 무상 유상 출장 직접 화물 착불 미리 미나 지니 에러 에이 프리 프리미엄 프로모션 프로그램 에어컨 홈플러스 팩스 택스 플래시 플러그 플라스틱 프린트 오지 이지
+    오프라인 네이버 카톡 보조금 데이터 군인 특판 추첨 월말 다음달 수수료 환수 상계 분리 낱개 내수 수출 회선유지 유예 연체 인수 등록 취급 불가 급구 렌탈 대여 외상폰 약정폰`)) assert.deepEqual(both(w), [[S, w], [S, w]], w);
+  for (const w of words('울트러 올트라 울트 울투라 플라스 프라스 풀러스 푸로 프로멕스 멕스 막스 에지 앳지 엣찌 팬에디션 에디션 애디션 플러스급 프맥급 PM PRM 에프이 슬림 LTE폰 ULTAR PULS EGDE EDITION')) assert.deepEqual(both(w), [[`${S} ${w}`, w], [`${S} ${w}`, w]], w);
+});
+
 test('색 뒤의 말이어도 상태 · 때 · 사람 · 자리의 말과 번호 뒤에 적은 말은 비고로만 가요. 폰클의 코드를 적은 글도요', () => {
   const one = (text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note]; };
   const S = 'S26 256 블랙';

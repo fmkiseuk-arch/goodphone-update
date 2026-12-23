@@ -1224,8 +1224,21 @@ const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE, NOT_PHONE
 /** 처음 보는 색일 수 있는 모르는 말(체리 · 노을)인지. */
 const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(w.text) && !hueless(w.text);
 
-// 다른 폰이라는 말일 수 없는 덧말: 자리(A2 · 3번박스) · 줄인 글자(U는 유플러스이기도 해요) · 때 · 보낸 일 · 맺음말 · 기본 모델
-const SIDE = /^(?:창고|상자|매장|택배|퀵|오전|오후|오늘|내일|어제|금일|명일|당일|아침|저녁|기변|번이|번호이동|신규|보상|법인|개인|매입|풀박|화면|액정|잔상|담당|노박|추가|포함|제외|기본|일반|노[멀말]|[가-힣A-Z]$)|(?:도착|입고|출고|발송|배송|예정|완료|대기|예약|요청|고객|손님|님|용|분|건|것|거|번째?|차|당은?|[요다죠까임함됨음])$|\d/i;
+// 갈래를 품은 말(플러스급 · 팬에디션 · LTE폰)과 갈래의 다른 이름(PM · 슬림), 흔히 잘못 적는 말. 홈플러스 · 프로모션 · 에어팟 · 플러그는 갈래가 아니에요
+const KIND_PART = /울트|(?<!홈)플러스|프로(?!모(?!델)|그램|필|젝트)|프맥|맥스|에어(?!팟|컨|백|캡)|엣지|에디션|미니(?!멈|멀)|^(?:ULT|PLUS|PRO(?!MO|DU|GR|F|J)|MAX|EDGE|MINI|LTE|EDITION)|^(?:P[MLR]|PRM|에[프스]이|엘티이|슬림|SLIM|프라스|푸라스|뿌라스|푸로|프러|애어|에여)$/i;
+const KIND_KEYS = ['울트라', '플러스', '맥스', '엣지', '에디션', 'ULTRA', 'PLUS', 'EDGE'].map((w) => unHangul(w));
+
+/** 갈래를 품었거나, 갈래를 글쇠 하나만 잘못 친(빠뜨림 · 더 누름 · 다른 글쇠 · 앞뒤 바뀜) 말인지: 울트러 · 멕스 · ULTAR. 첫 글쇠까지 다르면(팩스) 아니에요. */
+function likeKind(text) {
+  if (KIND_PART.test(text)) return true;
+  const a = unHangul(text).toUpperCase();
+  return text !== '플러그' && KIND_KEYS.some((b) => {
+    let i = 0, x = a.length, y = b.length;
+    while (i < x && i < y && a[i] === b[i]) i += 1;
+    while (x > i && y > i && a[x - 1] === b[y - 1]) { x -= 1; y -= 1; }
+    return i > 0 && (Math.max(x, y) - i < 2 || (x - i === 2 && y - i === 2 && a[i] === b[i + 1] && a[i + 1] === b[i]));
+  });
+}
 // 폰클 이름을 가르는 말(-NEW · -NP · LTE · 2026)
 const NAME_TAIL = /^(?:NEW|NP|LTE|20[23]\d)$/i;
 // 그 가운데 NEW는 '새 폰'이라는 말이기도 해요. 상태를 적는 칸(상품상태 · 신품여부 · 등급)과 글머리의 [NEW]는 이름이 아니에요(`aside`)
@@ -1265,10 +1278,10 @@ function finish({ words, units, sheet, under, titled }) {
   const fresh = (x, i, all) => !(x.c === 'C' || hasCap(x)) || !all.slice(0, i).some((y) => y.c === x.c && plainOf(y) === plainOf(x));
   const name = (model ? xs.slice(from, to + 1).filter((x) => x.c !== 'N') : part ? known : []).filter(fresh);
   const note = textOf(xs.filter((x) => !name.includes(x) && !((maker || name.length) && known.includes(x))), NOTE_MAX);
-  // 색 뒤에 따로 적은 모르는 말(울트러 · NEW)은 다른 폰이라는 말일 수 있어요. 비고로만 보내면 남은 글의 폰이 저절로 붙어서 이름에도 이어요.
-  // 번호 뒤의 말과, 폰클의 코드를 적은 글의 말은 비고예요
+  // 색 뒤에 따로 적은 갈래 같은 말(울트러 · NEW)은 다른 폰이라는 말일 수 있어요. 비고로만 보내면 남은 글의 폰이 저절로 붙어서 이름에도 이어요.
+  // 나머지 모르는 말(외상 · 부천)과 번호 뒤의 말, 폰클의 코드를 적은 글의 말은 비고예요
   const coded = xs.some((x) => x.c === 'M' && CODED.test(x.text)), e = (x) => /^E$/i.test(x.text) && APPLISH.test(textOf(name)); // 아이폰17 256 블랙 e
-  const kind = (x) => x.c === 'O' && !x.late && !coded && (e(x) || !(SIDE.test(x.text) || hueless(x.text) || isGuest(x.text)));
+  const kind = (x) => x.c === 'O' && !x.late && !coded && (e(x) || likeKind(x.text));
   if (model) name.push(...xs.filter((x, i) => !name.includes(x) && ((NAME_TAIL.test(x.text) && !x.aside) || (i > to && kind(x)))));
   const text = textOf(name);
   const apple = APPLISH.test(text || maker), samsung = !apple && SAMSUNGISH.test(text || maker);
