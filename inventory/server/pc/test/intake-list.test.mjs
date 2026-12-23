@@ -492,6 +492,32 @@ test('sender: 거래처가 빈 다른 폰에는 번지지 않아요(다른 사�
   assert.deepEqual(suppliersOf(c), [{ id: 2 }, { id: 2 }]);
 });
 
+test('sender: 보낸 사람 이름으로 거래처를 못 찾으면, 지난번 거래처로 말없이 넣지 않고 확인하라고 해요. 고르면 알림이 없어져요', () => {
+  const LOST = '보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 확인해 주세요', last = { ...ENV, last: { supplier_id: 2, carrier: 'KT', method: 'parcel' } };
+  const tips = list => L.tipsOf(list, ENV).map(t => t.text);
+  const list = L.newList();
+  L.defaults(list, last);
+  assert.deepEqual([paste(list, talk('이가상', 'S26 256 블랙 1234567')).warn, tips(list), suppliersOf(list)], [[LOST], [LOST], [{ id: 2 }]]);
+  // 또 붙여도 알림은 하나고, 거래처를 고르면 없어져요. 고른 뒤에 붙인 것에는 말하지 않아요
+  paste(list, talk('이가상', 'S26 256 블랙 1234568'));
+  assert.deepEqual(tips(list), [LOST]);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  assert.deepEqual([tips(list), paste(list, talk('이가상', 'S26 256 블랙 1234569')).warn, tips(list)], [[], [], []]);
+  // 지난번 것이 없어도, 앞의 글에서 찾은 거래처가 남아 있어도 말해요
+  assert.deepEqual(paste(L.newList(), talk('이가상', 'S26 256 블랙 1234567')).warn, [LOST]);
+  const text = L.newList();
+  paste(text, '거래처: 시험도매\nS26 256 블랙 1234567');
+  assert.deepEqual([paste(text, talk('이가상', 'S26 256 블랙 1234568')).warn, suppliersOf(text)], [[LOST], [{ id: 2 }, { id: 2 }]]);
+  // 거래처를 아는 사람과 섞였으면, 모르는 폰이 지난번 거래처로 갈 때만요. 갈 데가 없으면 화면이 거래처를 고르라고 해요
+  const both = `${talk('시험 도매 김가상', 'S26 256 블랙 1234567')}\n${talk('이가상', 'S26 256 블랙 1234568')}`, mixed = L.newList();
+  L.defaults(mixed, last);
+  assert.deepEqual([paste(mixed, both).warn, paste(L.newList(), both).warn], [['카톡 보낸 사람: 시험 도매', LOST], ['카톡 보낸 사람: 시험 도매']]);
+  // 대화가 아닌 글에는 말하지 않아요
+  const plain = L.newList();
+  L.defaults(plain, last);
+  assert.deepEqual([paste(plain, 'S26 256 블랙 1234567').warn, tips(plain)], [[], []]);
+});
+
 test('sender: 사람이 고른 거래처는 바뀌지 않고, 다르면 물어요. 보낸 사람의 거래처로는 그 폰만 바꿔요', () => {
   const picks = { 고르기: [list => L.setHead(list, 'supplier', { id: 1 }, ENV), { id: 1 }], '직접 적기': [list => { L.setHead(list, 'supplier', { name: '' }, ENV); L.renameSupplier(list, '새가게', ENV); }, { name: '새가게' }] };
   for (const [name, [pick, mine]] of Object.entries(picks)) {
@@ -3312,7 +3338,7 @@ test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에
   // 목록에 있던 폰을 취소한다는 글이 뒤에 와도 노란 글이 붙고 물어요
   assert.equal(texts(open, APPLE1), '');
   long(open, `${APPLE1} 취소요`);
-  assert.match(texts(open, APPLE1), /^원래 글을 한 번 더 봐 주세요\. 취소 · 반품 같은 말이/);
+  assert.match(texts(open, APPLE1), /^원래 글을 한 번 더 봐 주세요\. 취소 · 반품이나 /);
   assert.deepEqual(ask(open), [[APPLE1], true]);
   // 다른 까닭(번호의 이름표를 몰라요)이면 취소 · 반품 같은 말이 있다고 하지 않아요
   const other = L.newList();

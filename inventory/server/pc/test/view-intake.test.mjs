@@ -923,6 +923,40 @@ test('paste: 두 거래처가 보낸 대화는 줄마다 자기 거래처예요.
   });
 });
 
+test('paste: 카톡 보낸 사람 이름에 (주)가 빠졌어도 그 거래처로 넣고, 거래처를 못 찾으면 지난번 거래처로 말없이 넣지 않고 확인하라고 해요', async () => {
+  const st = stores();
+  const lists = { ...LISTS, suppliers: [{ supplier_id: 5, name: '(주)가상통신', default_carrier: null }, { supplier_id: 2, name: '시험도매', default_carrier: null }] };
+  await withPage(server({ see: byName, lists }), async page => {
+    // 지난번에 시험도매로 넣은 PC예요
+    await page.choose(page.$('#intake-supplier'), '2');
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT`);
+    await page.click(page.go());
+    await page.paste(TALKS.PC('가상통신 김과장', `UIP17PR-256 실버 ${APPLE2} KT`));
+    assert.equal(page.status(), '1대를 읽었어요 · 카톡 보낸 사람: (주)가상통신');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.supplier_id), [2, 5]);
+  }, { stores: st });
+  await withPage(server({ see: byName, lists }), async page => {
+    assert.equal(page.$('#intake-supplier').value, '5', '지난번 거래처가 안 보여요');
+    await page.paste(TALKS.PC('이가상', `UIP17PR-256 실버 ${APPLE3} KT`));
+    assert.equal(page.status(), '1대를 읽었어요 · 보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 확인해 주세요');
+    assert.match(page.text('#intake-bad'), /거래처를 못 찾았어요/);
+    await page.choose(page.$('#intake-supplier'), '2');
+    assert.ok(page.$('#intake-bad').hidden, '거래처를 골랐는데 알림이 남았어요');
+  }, { stores: st });
+});
+
+test('paste: 우리 직원이 다른 거래처를 지나가며 말해도 보낸 사람의 거래처로 넣고, 이 폰들의 것이라는 말이면 노란 글로 물어요', async () => {
+  for (const [said, note] of [['시험도매 도착했어요', ''], ['시험도매 물건이에요', '입고할 폰이 맞나요? 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나 다른 번호일 수 있어요']]) {
+    await withPage(server({ see: byName }), async page => {
+      await page.paste(`${TALKS.PC('이가상', said)}\n${TALKS.PC('가상거래처 김과장', `UIP17PR-256 실버 ${APPLE1} KT`)}`);
+      assert.deepEqual([page.$('#intake-supplier').value, page.rows().map(r => r.note)], ['1', [note]], said);
+      await page.click(page.go());
+      assert.deepEqual(page.posts('/intake').map(c => c.body.supplier_id), [1], said);
+    });
+  }
+});
+
 test('paste: 먼저 고른 거래처 · 적은 운송장은 카톡 대화를 붙여도 그대로예요. 보낸 사람이 다르면 물어서 그 폰만 바꿔요', async () => {
   await withPage(server({ see: byName }), async page => {
     const supplier = () => page.$('#intake-supplier').value;

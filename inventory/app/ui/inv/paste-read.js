@@ -437,6 +437,7 @@ const LINKS = /(?:https?:\/\/|www\.)\S+|(?<!\S)\S{1,120}\.(?:jpe?g|png|gif|heic|
 const MAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){0,5}\.[A-Za-z]{2,}/g;
 // 지운 자리 · 끊는 자리 표시(글에 쓰이지 않는 글자)
 const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009', PLUS = '\uE00B';
+const KNOWN_MARK = new RegExp(`${KNOWN}\\d+[ft]?${KNOWN}`, 'g'); // 아는 이름의 자리(knownIn의 mark)
 
 const BESIDE_ID = new RegExp(`(?<![가-힣])([가-힣]{2,4})?( {0,3})((?:주민(?:등록)?\\s?(?:번호)?\\s?:?\\s?)?)((?<!\\d)(?:19(?=\\d{6}\\D))?\\d{6}(?:${ID_GAP})[1-8]\\d{6}(?!\\d))`, 'g');
 
@@ -1266,9 +1267,10 @@ const DOUBTS = ['zero', 'money', 'above', 'ask'];
 /**
  * 붙여 넣은 글 → `{rows, bad, dup, cut, tracking, said}`. dup: 겹친 번호 수, cut: 한도를 넘어 못 넣은 수, tracking: 처음 찾은 운송장 번호, said: 글에 적힌 모두 몇 대.
  * rows: `{line, brand, number, raw, format, code, gtin, name, carrier, defect, cost, supplier, place, note, doubt}`(나온 차례, 같은 번호는 한 번).
- *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요. 거래처를 카톡의 보낸 사람 이름에서 찾은 줄에는 `sender: true`가 더 있어요.
+ *   name은 모델·색으로 보이는 말만이고, 나머지 말은 note예요. 거래처를 카톡의 보낸 사람 이름에서 찾은 줄에는 `sender: true`가, 카톡 대화인데 보낸 사람으로 거래처를 못
+ *   정한 줄에는 `stranger: true`가 더 있어요(지난번 거래처로 말없이 넣지 말고 물어 주세요).
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
- *   'ask'(취소 · 정정 · 문의 같은 말이 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
+ *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
  * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
  *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 몇 번째 줄인지만이에요).
  * opt.names: 서버가 아는 모델명들(모양이 일련번호 같아도 모델명이면 번호로 세지 않아요). opt.suppliers · opt.places: 아는 입고처 · 매장
@@ -1911,7 +1913,7 @@ function readAll(text, opt, box) {
     if (words.length === 1 && words[0].k === 'name' && /^\d{3,4}$/.test(words[0].text) && !hasCap(words[0]) && !/^20[2-4]\d$/.test(words[0].text)) { seq.push({ t: 'short', ...at, text: line }); return; }
     // 묻거나 고치는 말 속의 이름은 아래 폰의 것이 아니에요. 매장은 대화에 자주 나와서, 다른 말이 없거나 받는 곳이라고 적혔을 때만요
     const head = !ASKING.test(line) && (g.model || !/말고|제외|아니|빼|취소|없(?:어|습|네|다|는|고)/.test(line)), sent = words.some((w) => w.k === 'known' && w.key === 'place' && w.way === 'to') || words.some((w) => w.k === 'cut' && w.arrow);
-    for (const k of ['supplier', 'place']) if (g[k] && head && (k === 'supplier' || !odd || g.model || sent)) labels.push({ line: no, key: k, value: g[k], told: g.told });
+    for (const k of ['supplier', 'place']) if (g[k] && head && (k === 'supplier' || !odd || g.model || sent)) labels.push({ line: no, key: k, value: g[k], told: g.told, talk: true });
     const carriers = new Set(words.filter((w) => w.k === 'carrier').map((w) => w.carrier));
     if (head && carriers.size === 1 && !g.name.length && (!odd || g.told || g.supplier)) labels.push({ line: no, key: 'carrier', value: g.carrier, told: g.told });
     // S26 256 블랙 3대 (SKT 2, KT 1)
@@ -2044,36 +2046,66 @@ function isNick(name, level, sure, names, known) {
 const SENDER_END = '()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:과장|차장|부장|팀장|실장|본부장|지사장|소장|점장|대리|주임|사원|직원|이사|상무|전무|대표|사장|매니저|담당자?|영업|본사)님?(?![가-힣]))';
 // 거래처라고 적은 말과 그 뒤의 말(거래처는 새업체입니다 · 매입처 새업체)
 const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입|도매)처|업체명)(?:명|이름)?(?:\s?(?:[:=→]|-+>?)\s?|[은는]? )([^\n\t,|]{1,60})/g;
-/** 거래처가 안 적힌 폰은 카톡에서 그 줄을 보낸 사람의 거래처예요(`sender`). 글에 적힌 것이 먼저라서, 그 사람이나 대화 밖의 글이 다른 거래처를 말했으면
- *  (둘이거나 묻는 말) 비워 둬요. 다른 거래처 사람만 말한 이름이 위아래로 이어져 붙은 것은 이 사람 것으로 바꿔요. */
+// 회사 이름의 앞뒤에 붙는 말. 등록한 이름과 카톡 이름의 한쪽에만 적기도 해요
+const FIRM = /\(\s?[주유]\s?\)|[㈜㈲]|(?:주식|유한)\s?(?:책임\s?)?회사/g;
+const bareFirm = (s) => s.replace(FIRM, ' ').replace(/\([^()]*\)\s*$/, ' ').trim();
+// '시험도매 물건이에요'처럼 다른 말 없이 이 폰들이 그 거래처 것이라고만 적은 글(거래처 이름을 빼고 남은 말)과, 폰 이야기일 수도 있는 말
+const ITS_OWN = /^(?:[이그저요](?:거|건|것)들?|여기|위|아래|밑|오늘|금일|전부|모두|다|는|은|도|의|에|에서|한테서?|온|받은|산|보낸|가져온|물건|물량|물품|폰|핸드폰|휴대폰|단말기?|기기|제품|상품|꺼|거|것|건|껍니다|겁니다|입고|매입|분|들|\d{1,3}대|총|합계|으?로|입니다|이에요|예요|에요|이요|이고요?|임|요|부탁|드립니다|드려요|합니다|해요?|주세요|할게요|잡아|넣어|올려)*$/;
+const MAYBE_OWN = /물건|물량|물품|폰|단말|기기|제품|상품|[꺼껀껍]|(?<![가-힣])[거건것](?![가-힣])|입고|매입|출고|\d\s?대(?![가-힣])|로\s?(?:잡|넣|올|해|처리)/;
+/** 거래처가 안 적힌 폰은 카톡에서 그 줄을 보낸 사람의 거래처예요(`sender`). 글에 적힌 것이 먼저라서, 그 사람이나 대화 밖의 글이 다른 거래처를 물었거나 모르는 이름을
+ *  거래처라고 적었으면 비워 둬요. 위아래로 이어져 붙은 다른 거래처는 이름표를 붙였거나(거래처: 시험도매) 그 폰의 줄에 적었거나, 그 사람이나 대화 밖의 글이
+ *  '시험도매 물건이에요'라고 적은 것만 그대로 둬요. 지나가는 말(시험도매 도착했어요)이나 다른 거래처 사람의 말이면 보낸 사람 것이고, 이 폰들의 것이라는 말일 수 있으면 물어요.
+ *  보낸 사람으로 거래처를 못 정한 폰에는 `stranger`를 달아요. */
 function fromSenders(rows, lines, whos, labels, known, names, opt) {
   const ours = new Set((opt.places || []).map(squeeze));
-  const find = knownIn({ supplier: (opt.suppliers || []).filter((s) => squeeze(s).length > 2 && !ours.has(squeeze(s))), place: opt.places }, SENDER_END, true);
+  // 등록한 이름과 회사 말을 뗀 이름 → 등록한 이름들. 뗀 이름이 같은 곳이 둘이면 어디인지 몰라요
+  const firms = new Map(), nicks = [];
+  for (const s of (opt.suppliers || []).map(String)) for (const n of new Set([s, bareFirm(s)])) {
+    const k = squeeze(n);
+    if (k.length > 2 && !ours.has(squeeze(s)) && !ours.has(k)) { firms.set(k, (firms.get(k) || new Set()).add(s)); nicks.push(n); }
+  }
+  const real = (v) => { const s = firms.get(v); return s && s.size === 1 ? squeeze([...s][0]) : v; };
+  const find = knownIn({ supplier: nicks, place: opt.places }, SENDER_END, true);
+  const shopOf = (who) => {
+    const [hits] = [who, who.replace(FIRM, ' ')].map((w) => new Set(find.all(w).filter((x) => x.key === 'supplier').flatMap((x) => [...firms.get(squeeze(x.name))]))).filter((x) => x.size);
+    return hits && hits.size === 1 ? [...hits][0] : '';
+  };
   // 보낸 사람 → 거래처. 모르는 사람은 '', 대화 밖의 줄(null)과 대화 제목(undefined)은 그대로예요
   const shops = new Map([[null, null], [undefined, undefined]]);
-  for (const who of new Set(whos)) if (!shops.has(who)) { const hit = find ? find.all(who).filter((x) => x.key === 'supplier') : []; shops.set(who, hit.length === 1 ? hit[0].name : ''); }
-  const shopAt = (line) => shops.get(whos[line - 1]);
-  if (!whos.includes(undefined) && !rows.some((r) => shopAt(r.line))) return;
-  // 그 사람들이 말한 거래처들
-  const texts = new Map([[null, []], ['', []]]);
-  lines.forEach((l, i) => { const shop = shopAt(i + 1); if (!texts.has(shop)) texts.set(shop, []); texts.get(shop).push(l); });
-  const said = new Map([...texts].map(([shop, ls]) => [shop, new Set(known.all(ls.join('\n')).filter((x) => x.key === 'supplier').map((x) => squeeze(x.name)))]));
+  for (const who of new Set(whos)) if (!shops.has(who)) shops.set(who, find ? shopOf(who) : '');
+  const shopAt = (line) => shops.get(whos[line - 1]), lost = (r) => { if (!r.supplier && whos[r.line - 1]) r.stranger = true; };
+  if (!whos.includes(undefined) && !rows.some((r) => shopAt(r.line))) { rows.forEach(lost); return; }
+  // 그 사람들이 말한 거래처들. how: 그 말이 이 폰들의 것이라는 말인지(3 이름표 · 2 그 말뿐 · 1 그럴 수도 · 0 지나가는 말)
+  const said = new Map([null, '', ...shops.values()].map((shop) => [shop, new Set()])), how = new Map(), texts = new Map([...said.keys()].map((shop) => [shop, []]));
+  const hear = (shop, v, n) => { said.get(shop).add(v); how.set(`${shop}|${v}`, Math.max(n, how.get(`${shop}|${v}`) || 0)); };
   const alone = (text) => unmark(hide(text).replace(SHIP, ' ')); // 전화 · 송장을 뺀 글
   // 등록되지 않은 이름을 거래처라고 적었으면 어디인지 몰라요('?'). '거래처는 내일 연락드릴게요' 같은 말은 아니고요
-  const strange = (text) => {
-    const x = alone(text.split(' / ')[0]).replace(/(?:입니다|이에요|예요|이요|임)[.!~]*$/, ''), ws = known.all(x).length ? [] : wordsOf(x, names);
+  const strange = (x) => {
+    const ws = known.all(x).length ? [] : wordsOf(x, names);
     return ws.length > 0 && ws.every((w) => w.k === 'name' && w.c === 'O') && !NOTHING.test(x) && !headKey(x.split(' ')[0]) && !/^(?:공지|안내|단가|정책|명단|목록|코드|주문|발주|정산|입금|결제|여러|전체|모든)|(?:[요다죠까네]|완료|부탁|확인|문의)[.!?~\s]*$/.test(x);
   };
-  for (const [shop, ls] of texts) if ([...ls.join('\n').matchAll(SHOP_SAID)].some((m) => strange(m[1]))) said.get(shop).add('?');
-  for (const l of labels) if (l.key === 'supplier' && squeeze(l.value) && !NOTHING.test(l.value)) said.get(shopAt(l.line)).add(squeeze(l.value));
-  for (const r of rows) if (r.supplier && [(l) => l, alone].some((f) => squeeze(f(lines[r.line - 1])).includes(squeeze(r.supplier)))) said.get(shopAt(r.line)).add(squeeze(r.supplier));
+  lines.forEach((l, i) => {
+    const shop = shopAt(i + 1), hits = known.all(l).filter((x) => x.key === 'supplier'), rest = hits.length ? squeeze(alone(known.mark(l).replace(KNOWN_MARK, ' '))) : '';
+    for (const x of hits) hear(shop, squeeze(x.name), ITS_OWN.test(rest) ? 2 : MAYBE_OWN.test(rest) ? 1 : 0);
+    texts.get(shop).push(l);
+  });
+  for (const [shop, ls] of texts) for (const m of ls.join('\n').matchAll(SHOP_SAID)) {
+    const x = alone(m[1].split(' / ')[0]).replace(/(?:입니다|이에요|예요|이요|임)[.!~]*$/, ''), v = squeeze(x);
+    if (firms.has(v) || known.all(x).some((k) => k.key === 'supplier' && squeeze(k.name) === v)) hear(shop, real(v), 3); else if (strange(x)) said.get(shop).add('?');
+  }
+  for (const l of labels) if (l.key === 'supplier' && squeeze(l.value) && !NOTHING.test(l.value)) hear(shopAt(l.line), real(squeeze(l.value)), l.talk ? 0 : 3);
+  for (const r of rows) if (r.supplier && [(l) => l, alone].some((f) => squeeze(f(lines[r.line - 1])).includes(squeeze(r.supplier)))) hear(shopAt(r.line), real(squeeze(r.supplier)), 2);
   const titled = (v) => said.has(undefined) && said.get(undefined).has(v) && ![...said].some(([shop, s]) => shop !== undefined && s.has(v)); // 대화 제목에만 있는 이름
   for (const r of rows) {
-    const shop = shopAt(r.line), v = squeeze(r.supplier), mine = [said.get(shop), said.get(null)];
+    const shop = shopAt(r.line), v = real(squeeze(r.supplier)), mine = [said.get(shop), said.get(null)], at = (who) => (how.has(`${who}|${v}`) ? how.get(`${who}|${v}`) : -1);
     if (titled(v)) Object.assign(r, mine.some((s) => s.has('?')) ? { supplier: '' } : { sender: true });
-    if (!shop || v === squeeze(shop)) continue;
-    if (v ? [...mine, said.get('')].some((s) => s.has(v)) : mine.some((s) => [...s].some((x) => x !== squeeze(shop)))) continue;
-    Object.assign(r, { supplier: shop, sender: true });
+    if (shop && v === squeeze(shop)) r.supplier = shop;
+    // 아무도 말로 적지 않은 거래처는 그 폰의 칸(칸마다 한 줄씩 붙은 표)에 적힌 것이에요
+    else if (shop && (v ? at(shop) < 2 && at(null) < 2 && at('') < 3 && [...said.values()].some((x) => x.has(v)) : !mine.some((s) => [...s].some((x) => x !== squeeze(shop))))) {
+      const ask = v && (at(shop) >= 0 || at(null) >= 0 || at('') > 0) && !r.doubt.includes('ask');
+      Object.assign(r, { supplier: shop, sender: true, doubt: ask ? [...r.doubt, 'ask'] : r.doubt });
+    }
+    lost(r);
   }
 }
 

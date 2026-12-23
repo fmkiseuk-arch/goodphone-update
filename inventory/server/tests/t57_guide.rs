@@ -2795,7 +2795,7 @@ fn guides_explain_red_and_yellow_notes() {
         ("다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?", &["모델 이름을 눌러", "통신사 칸도"]),
         ("위 줄의 모델을 못 읽었어요. 모델을 골라 주세요", &["보고 골라요"]),
         ("직접 친 번호예요. 한 번 더 봐 주세요", &["같은지"]),
-        ("원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요", &["**[빼기]**", "비어 있으면 골라요"]),
+        ("원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요", &["**[빼기]**", "비어 있으면 골라요"]),
         ("어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요", &["상자를 보고"]),
     ] {
         assert!(pc_has(&format!("'{what}'")), "{what}");
@@ -3069,7 +3069,7 @@ fn paste_design_follows_the_code() {
     let intake = part_of(&design, "4-1. ");
     assert!(pc_has("button('사진으로 입고', ") && pc_has("button('모델 고정', ") && pc_has("button('비우기', ") && pc_has("button('고치기', "));
     m.want("4-1", intake, &["[사진으로 입고] · [모델 고정] · [비우기]", "[고치기] · [지우기]"]);
-    let ask = "원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요";
+    let ask = "원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요";
     assert!(pc_has(&format!("ask: '{ask}',")) && repo_has("inventory/app/ui/inv/paste-rules.js", &format!("ask: '{ask}',")));
     m.want("4-1", intake, &[&format!("물어볼 것(`ask`) \"{ask}\"")]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("export const MAX_UNITS = LINE_MAX;") && pc_has("export const LINE_MAX = 500;"));

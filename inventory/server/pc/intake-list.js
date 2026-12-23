@@ -965,10 +965,10 @@ const tell = (list, where, item) => {
 /** 알려 줄 글 하나. file은 그 글이 말하는 파일의 이름이에요. stay: 앞의 것을 넣은 뒤에도 남겨 둘 때 짧게 한 말(안 들어간 것이 있어요). */
 export const addTip = (list, text, file, stay) => tell(list, 'tips', { text, file, stay });
 const placeText = (said, to) => `글에 적힌 매장: ${said}. ${to ? `${to}(으)로` : '오늘 근무 매장으로'} 넣어요`;
-/** 보일 알림들. 글에 적힌 매장(place)의 말은 직원이 매장을 바꾸면 따라 바뀌고, 그 매장으로 바꿨으면 없어져요. */
+/** 보일 알림들. 글에 적힌 매장(place)의 말은 직원이 매장을 바꾸면 따라 바뀌고, 그 매장으로 바꿨으면 없어져요. 거래처를 확인하라는 말(who)은 고르면 없어져요. */
 export function tipsOf(list, env) {
-  const { place } = list.head;
-  const shut = t => t.place && place !== null && placeIn(env, t.place) === place;
+  const { place, supplierHand, supplierSure } = list.head;
+  const shut = t => (t.place && place !== null && placeIn(env, t.place) === place) || (t.who && supplierHand && supplierSure);
   return list.tips.filter(t => !shut(t)).map(t => (t.place && place !== null ? { ...t, text: placeText(t.place, placeName(env, place)) } : t));
 }
 /** 못 넣은 글 하나. */
@@ -994,6 +994,12 @@ export function addRead(list, read, via, env) {
   const known = new Set(likeSuppliers(list, env).map(x => x.name));
   const open = opens(list, env);
   if (names.length === 1 && !spread) found(list, 'supplier', supplierIn(env, names[0]), told('supplier'));
+  // 보낸 사람으로 거래처를 못 정한 폰은 지난번 거래처로 들어갈 수 있어서 말해요. 다른 사람 것은 찾았는데 위 칸이 비었으면, 넣을 때 거래처를 고르라고 해요
+  if (!hand && read.rows.some(r => r.stranger) && (!senders.length || decided(list.head.supplier))) {
+    const text = '보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 확인해 주세요';
+    tell(list, 'tips', { text, who: true });
+    warn.push(text);
+  }
   const places = uniq(read.rows.map(r => r.place).filter(p => squeeze(p)));
   if (env.role === 'staff') {
     const today = placeOf(list, null, env);
@@ -1695,7 +1701,7 @@ const DOUBT_TEXT = {
   money: '금액일 수도 있어요. 번호가 맞나요?',
   above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
   typed: '직접 친 번호예요. 한 번 더 봐 주세요',
-  ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요',
+  ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요',
 };
 
 /** 한 줄의 알림 [{tone: 'bad' | 'warn' | 'info', text}]. of는 carriersOf가 준 것이에요. */
