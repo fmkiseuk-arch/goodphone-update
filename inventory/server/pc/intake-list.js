@@ -1015,19 +1015,38 @@ function setValue(list, row, key) {
 const SIZES = /(?<![\dA-Z])(?:(?:32|64|128|256|512|1024)\s?(?:GB?|기가)?|[12]\s?(?:TB?|테라))(?![\dA-Z])/gi;
 const sizesOf = text => (text.match(SIZES) || []).map(modelKey);
 const MAKERS = /아이폰|애플|갤럭시|삼성|IPHONE|APPLE|GALAXY|SAMSUNG/gi;
+// 같은 폰을 부르는 영어와 우리말(서버의 names.rs도 같은 말로 봐요). 카톡으로 온 폰의 단가표는 이름 · 색을 영어로 적기도 해요
+const KIN = Object.fromEntries(`PRO 프로 MAX 맥스 PLUS 플러스 ULTRA 울트라 AIR 에어 MINI 미니 FLIP 플립 FOLD 폴드 EDGE 엣지 BLACK 블랙 WHITE 화이트 SILVER 실버 GOLD 골드 GRAY 그레이 GREY 그레이 GRAPHITE 그래파이트
+  BLUE 블루 NAVY 네이비 PURPLE 퍼플 VIOLET 바이올렛 PINK 핑크 GREEN 그린 MINT 민트 RED 레드 ORANGE 오렌지 YELLOW 옐로우 CREAM 크림 BEIGE 베이지 LAVENDER 라벤더 LILAC 라일락 TITANIUM 티타늄 NATURAL 내추럴 DESERT 데저트
+  COBALT 코발트 MIDNIGHT 미드나이트 STARLIGHT 스타라이트 ULTRAMARINE 울트라마린 SAGE 세이지 CORAL 코랄 SHADOW 섀도우 DEEP 딥 DARK 다크 LIGHT 라이트 TEAL 틸 ROSE 로즈 SKY 스카이 SPACE 스페이스 CLOUD 클라우드 COSMIC 코스믹
+  MIST 미스트 ICY 아이시 ICE 아이스 JET 제트 AWESOME 어썸 PHANTOM 팬텀`.split(/\s+/).flatMap((w, i, all) => (i % 2 ? [] : [[w, all[i + 1]]])));
+const KIN_WORDS = new RegExp(Object.keys(KIN).sort((a, b) => b.length - a.length).join('|'), 'g');
+/**
+ * 견줄 모델 글: 줄이거나 영어로 적은 말을 한 말로 바꿔요(17PM · 17 PRO MAX → 17프로맥스, S26+ → S26플러스, Z Flip7 → 플립7). 14 · 15 · 16의 P는 플러스인지 프로인지
+ * 몰라서 그대로예요. 5G는 5G로만 나온 S · 폴드 · 플립에서만 빼요: A16은 5G와 LTE가 다른 폰이에요.
+ */
+function kin(text) {
+  const t = String(text ?? '').toUpperCase().replace(/SM-?(?=[A-Z]\d{3})/g, '').replace(/([A-Z]\d{3})N(?![A-Z])/g, '$1')
+    .replace(/(1\d\s?)(?:PR?M|프맥)(?![A-Z])/g, '$1프로맥스').replace(/(1\d\s?)PR(?![A-Z])|(?<!\d)(1[1-37-9]\s?)P(?![A-Z])/g, '$1$2프로')
+    .replace(/(S2\d\s?)U(?![A-Z])/g, '$1울트라').replace(/(S2\d\s?)P(?![A-Z])|(\d\s?)\+/g, '$1$2플러스')
+    .replace(KIN_WORDS, w => KIN[w]).replace(/Z\s?(?=플립|폴드)/g, '');
+  return /S2\d|플립|폴드/.test(t) ? t.replace(/5G/g, '') : t;
+}
 /** 글(said)이 이 모델을 적은 것인지: 다른 표기여도, 용량 · 색을 덜 적었어도요. 견주는 글에서는 A16 5G와 A165(LTE)가 같은 글이 될 수 있어서 5G는 따로 봐요. */
-function speltAs(said, m) {
-  if (!m || /5G/i.test(said) !== /5G/i.test(modelLine(m))) return false;
+function speltAs(said, model) {
+  if (!model) return false;
+  const text = kin(said), m = { ...model, ...Object.fromEntries(['model_name', 'pet_name', 'colour'].map(k => [k, kin(model[k])])) };
+  if (/5G/.test(text) !== /5G/.test(modelLine(m))) return false;
   const [all, cap] = [spellings(m), capacityOf(m)];
-  return ['', m.colour, cap, `${cap} ${m.colour}`].some(rest => all.has(modelKey(`${said} ${rest}`)));
+  return ['', m.colour, cap, `${cap} ${m.colour}`].some(rest => all.has(modelKey(`${text} ${rest}`)));
 }
 /**
- * 모델 글 둘(앞의 것 name · 새 것 said)이 같은 폰을 말하는지: 띄어쓰기 · 제조사 이름만 다르거나, 용량 · 색을 덜 적었거나, 이 줄의 모델(m)을 다르게 적은
- * 것이에요. 빠지면 다른 폰이 되는 말(프로맥스 → 프로 · S26 울트라 → S26)을 덜 적은 것은 고친 글일 수 있어서 아니에요. 색은 서버가 앞의 글에서 찾은 것이에요.
+ * 모델 글 둘(앞의 것 name · 새 것 said)이 같은 폰을 말하는지: 띄어쓰기 · 제조사 이름 · 줄이거나 영어로 적은 말만 다르거나, 용량 · 색을 덜 적었거나, 이 줄의 모델(m)을
+ * 다르게 적은 것이에요. 빠지면 다른 폰이 되는 말(프로맥스 → 프로 · S26 울트라 → S26)을 덜 적은 것은 고친 글일 수 있어서 아니에요. 색은 서버가 앞의 글에서 찾은 것이에요.
  */
 function samePhone(name, said, colour, m) {
-  const hues = colour.split(' ').filter(Boolean);
-  const bare = text => squeeze(hues.reduce((t, w) => t.split(w).join(' '), text.replace(SIZES, ' ').replace(MAKERS, ' ')));
+  const hues = kin(colour).split(' ').map(squeeze).filter(Boolean);
+  const bare = text => hues.reduce((t, w) => t.split(w).join(''), squeeze(kin(text).replace(SIZES, ' ').replace(MAKERS, ' ')));
   const had = sizesOf(name);
   return (['', bare(name)].includes(bare(said)) && sizesOf(said).every(x => had.includes(x))) || speltAs(said, m);
 }
@@ -1049,8 +1068,14 @@ const agreed = (list, row, key, from) => (key === 'name' ? sameName(list, row, f
 /**
  * 새로 붙인 글의 이 칸이 다르면 새 값으로 바꿀지 물을지. 확인 대기에 있는 폰은 모델(글 · 상품 바코드)과, 비어 있어서 넣을 칸만이에요: 글이 다른 폰이라고 해서 못 넣고 있는
  * 폰도 모델을 고치면 같이 넣어요. 그 폰의 비고는 묶음에서 적으라고 하는 것이라 옛것이면 안 돼요. 상자에서 직접 찍은 상품 바코드는 글로 못 바꿔서 안 물어요(pairNotes가 말해요).
+ * 그 폰에 벌써 있는 입고가는 돈이라, 통신사는 모델이 같이 다를 때만 말해요: 새 글의 것으로 바꾸면 그 폰의 것과 다르다는 글과 넣은 뒤의 알림이 나와요.
  */
-const tells = (row, k) => (k === 'gtin' ? !row.paired : !thereOf(row) || ['name', 'note'].includes(k) || thereOf(row).left.includes(k));
+function tells(row, k) {
+  const at = thereOf(row);
+  if (k === 'gtin') return !row.paired;
+  if (!at || ['name', 'note'].includes(k) || at.left.includes(k)) return true;
+  return (k === 'cost' || (k === 'carrier' && Boolean(row.next.name || row.next.hue))) && row.next[k] !== at[k];
+}
 /** 새로 붙인 글(next)이 다르게 적은 칸들. */
 const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && tells(row, k) && !agreed(list, row, k, row.next)) : []);
 const changedRows = list => loose(list).filter(r => (canSend(r) || thereOf(r)) && changedOf(list, r).length);
@@ -1072,7 +1097,7 @@ export function takeChanged(list, open = () => true) {
     const { from, held } = modelOf(list, row) || {};
     for (const k of keys) row[k] = next[k];
     if (keys.includes('note')) row.noted = next.noted;
-    row.next = null;
+    row.next = unasked(next);
     // 찍은 상품 바코드를 보고 사람이 고른 모델은 새 글이 못 이겨요: 그대로 두고 다르다고 말해요
     if (keys.includes('name')) Object.assign(row, { unlike: row.paired && from === 'group' && !held });
     if (keys.includes('name')) renamed(row, next.why); else if (keys.includes('gtin')) recoded(row);
@@ -1105,8 +1130,15 @@ function unsee(row) {
 }
 /** 새 글이 모델에 대해 말한 나머지: 의심한 까닭과 상품 바코드 · 모델 코드(renamed가 써요). */
 const whyOf = ({ doubt, asks, gtin, gtin_doubt, code, code_one_colour }) => ({ doubt: doubt.filter(d => ['above', 'ask'].includes(d)), asks, gtin, gtin_doubt, code, code_one_colour });
+/** 물은 칸들을 답한 뒤에 남는 것: 어느 색인지 몰라 노란 글로만 말한 색(hue)은 안 물은 것이라, 모델을 고를 때까지 둬요. */
+const unasked = next => (next && next.hue ? { hue: next.hue } : null);
+/** 새로 붙인 글의 입고가가 있는데 이 줄의 입고가는 빈 채인지. */
+const unpaid = (list, row) => blank(row.cost) && changedOf(list, row).includes('cost');
+/** 앞의 값 그대로 둬요. 새 글의 입고가가 있었는데 빈 채로 둔 대수를 돌려줘요. */
 export function keepChanged(list) {
-  for (const row of loose(list)) row.next = null;
+  const { length } = changedRows(list).filter(r => unpaid(list, r));
+  for (const row of loose(list)) row.next = unasked(row.next);
+  return length;
 }
 
 /** 이 줄의 모델 글에서 색만 to로 바꾼 글. 어느 말이 색인지 모르면 ''. 모르는 색 이름(새벽빛)은 서버가 가려 줘요(split). */
@@ -1162,8 +1194,8 @@ function fill(list, row, u, via, env) {
     for (const k of [key, { supplier: 'sender', name: 'why', note: 'noted' }[key]]) delete next[k];
     // 빈 입고가에 적어 둔 것은 다른 모델로 적힌 글의 것이에요
     if (key === 'name' && row.cost === null) delete next.cost;
-    // 입고가는 모델의 값이에요. 모델이 다르게 적힌 글의 것은, 앞의 모델에 붙지 않게 비어 있어도 안 채우고 같이 물어요
-    if (own === null ? key === 'cost' && other : !agreed(list, row, key, more)) Object.assign(next, { [key]: more[key] }, { name: { why: whyOf(more) }, note: { noted: more.noted } }[key]);
+    // 입고가는 모델의 값이에요. 모델이 다르게 적혔거나 어느 색인지 모르는 글의 것은, 앞의 모델에 붙지 않게 비어 있어도 안 채우고 물어요
+    if (own === null ? key === 'cost' && (other || Boolean(hue && !more.name)) : !agreed(list, row, key, more)) Object.assign(next, { [key]: more[key] }, { name: { why: whyOf(more) }, note: { noted: more.noted } }[key]);
     else if (blank(row[key])) { row[key] = more[key]; any = true; }
   }
   row.next = Object.keys(next).length ? next : null;
@@ -2533,9 +2565,14 @@ export function refuseSend(list, id, e, env = {}) {
   }
 }
 
-/** 들어간 묶음: 그 줄만 목록에서 빼요. 다 비었으면 다음 묶음을 받을 수 있게 이번 것(운송장 · 비고 · 고른 것)을 비워요. 넣는 사이에 붙인 고친 글(late)은 알림으로 남겨요. */
+/**
+ * 들어간 묶음: 그 줄만 목록에서 빼요. 다 비었으면 다음 묶음을 받을 수 있게 이번 것(운송장 · 비고 · 고른 것)을 비워요. 답하지 않고 넣어서 빈 채로 들어간 입고가와, 넣는 사이에
+ * 붙인 고친 글(late)은 알림으로 남겨요.
+ */
 export function doneSend(list, id, env = {}) {
-  noteAside(list, list.rows.filter(r => r.send === id).map(r => [id, r]), env, true, r => lateLost(list, r, env), '넣는 사이에 붙인 글의 값은 안 들어갔어요');
+  const gone = list.rows.filter(r => r.send === id).map(r => [id, r]);
+  noteAside(list, gone, env, true, r => (unpaid(list, r) && !(r.late && ('next' in r.late || 'cost' in r.late)) ? newLost(list, r, env) : []), '새로 붙인 글의 입고가는 안 넣었어요');
+  noteAside(list, gone, env, true, r => lateLost(list, r, env), '넣는 사이에 붙인 글의 값은 안 들어갔어요');
   list.sends = list.sends.filter(s => s.batch_id !== id);
   list.rows = list.rows.filter(r => r.send !== id);
   if (!list.rows.length) rest(list, list.was); else ended(list, env);

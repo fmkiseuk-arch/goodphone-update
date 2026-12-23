@@ -689,6 +689,31 @@ test('paste: 고친 시트를 다시 붙이면 달라진 값을 말하고, 눌�
   });
 });
 
+test('paste: 카톡으로 붙인 폰의 단가표를 뒤에 붙이면 모델을 영어로 적었어도 입고가가 들어가요. 다른 모델로 적힌 글의 입고가는 안 넣었다고 말해요', async () => {
+  const start = async (page, name) => {
+    await page.paste(`거래처: 가상거래처\n17프로 256 실버 ${APPLE1} SKT`);
+    await page.paste(`모델\t일련번호\t입고가\n${name}\t${APPLE1}\t1,170,000`);
+  };
+  const costs = page => page.posts('/intake').map(({ body }) => body.units.map(u => u.cost ?? null));
+  const see = () => ({ model: M.silver, how: 'name' });
+  await withPage(server({ see }), async page => {
+    await start(page, '아이폰 17 PRO 256GB 실버');
+    assert.ok(page.$('#intake-bad').hidden, '같은 폰인데 다르다고 했어요');
+    await page.click(page.go());
+    assert.deepEqual([costs(page), page.status()], [[[1170000]], '1대를 넣었어요']);
+  });
+  for (const keep of [true, false]) {
+    await withPage(server({ see }), async page => {
+      await start(page, '17프로맥스 256 실버');
+      if (keep) await page.click(page.button('앞의 값 그대로'));
+      if (keep) assert.equal(page.status(), '앞의 값을 그대로 뒀어요. 새 글의 입고가는 안 넣었어요');
+      await page.click(page.go());
+      assert.deepEqual([costs(page), page.status()], [[[null]], keep ? '1대를 넣었어요' : '1대를 넣었어요. 새로 붙인 글의 입고가는 안 넣었어요']);
+      assert.equal(/입고가\(새로 붙인 글은 1,170,000원\): QW3RT5YU8P/.test(page.text('#intake-bad')), !keep);
+    });
+  }
+});
+
 test('paste: 못 바꾸는 줄(재고에 있는 폰)이 다르게 적혔으면 [새 값으로 바꾸기]를 안 보여 줘요. 답이 늦게 와서 못 바꾸게 돼도요', async () => {
   const see = r => ({ ...byName(r), ...(r.number === APPLE1 ? { verdict: 'blocked', message: '본점 재고에 이미 있어요', where: { state: 'stock', place_name: '본점', in_date: '2026-12-01' } } : {}) });
   const [first, fixed] = ['실버', '코스믹 오렌지'].map(colour => `거래처: 가상거래처\nUIP17PR-256 ${colour} ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT`);

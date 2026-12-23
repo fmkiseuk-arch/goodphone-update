@@ -189,6 +189,9 @@ test('fill: 같은 폰을 띄어쓰기만 다르게 적었거나 용량 · 색�
     // 이 줄의 모델을 다 적은 다른 표기
     ['UIP17PR-256 실버', '17프로 256 실버'], ['17프로 256 실버', 'UIP17PR-256 실버'], ['17프로 256 실버', '아이폰17프로 실버 256G'],
     ['UIP17PR-256 실버', '17프로 256'], ['UIP17PR-256 실버', '17프로 실버'], ['UIP17PR-256 실버', '아이폰 17 프로'],
+    // 단가표처럼 영어로 적었거나 줄여 적은 글
+    ['17프로 256 실버', '아이폰 17 PRO 256GB 실버'], ['17프로 256 실버', '17P 256 실버'], ['17P 256 실버', '17프로 256'], ['17프로 256 실버', 'iPhone 17 Pro 256GB Silver'], ['UIP17PR-256 실버', '17 Pro 256 SILVER'],
+    ['17프로맥스 256 실버', '17 PRO MAX 256 실버'], ['17프로맥스 256 실버', '17PM 256 실버'], ['17프맥 256 실버', '아이폰 17 프로 맥스 256'], ['17 256 화이트', '아이폰17 256G WHITE'], ['17프로 256 딥블루', '17 Pro 256GB Deep Blue'],
     // 번호만 다시 붙인 글
     ['UIP17PR-256 실버', ''],
   ]) assert.equal(told(was, now), false, `${was} → ${now}`);
@@ -196,9 +199,18 @@ test('fill: 같은 폰을 띄어쓰기만 다르게 적었거나 용량 · 색�
     ['17프로맥스 256 실버', '17프로 256 실버'], ['17프로 256 실버', '17 256 실버'], ['17프로 256 실버', '17프로맥스 256 실버'], ['UIP17PR-256 실버', '17 256 실버'],
     ['UIP17PR-256 실버', '17 256'], ['UIP17PR-256 실버', '17프로 512'], ['UIP17PR-256 실버', '17프로맥스'], ['UIP17PR-256 실버', '17프로 딥블루'],
     ['17프로 256 실버', '17프로 512 실버'], ['17프로 256 실버', '17프로 256 딥블루'], ['17프로 256 딥블루', '17프로 256 블루'], ['17프로 실버', '17프로 512 실버'],
+    ['17프로 256 실버', '17 PRO MAX 256 실버'], ['17프로 256 실버', '17PM 256 실버'], ['17프로맥스 256 실버', '17P 256 실버'], ['17프로 256 실버', '17 Pro 512 실버'], ['17프로 256 실버', '17 Pro 256 DEEP BLUE'], ['17프로 256 실버', '17 256 SILVER'],
+    // 16P는 플러스인지 프로인지 몰라요
+    ['16프로 256 화이트', '16P 256 화이트'],
   ]) assert.equal(told(was, now), true, `${was} → ${now}`);
-  assert.equal(told('A16 5G 128기가 블랙', '갤럭시 A16 5G 128 블랙', '7700101'), false);
-  for (const [was, now] of [['S26 울트라 256 블랙', 'S26 256 블랙'], ['S26 256 블랙', 'S26 플러스 256 블랙'], ['A16 5G 128 블랙', 'A16 128 블랙'], ['A16 5G 128 블랙', 'A165 128 블랙']]) assert.equal(told(was, now, '7700101'), true, `${was} → ${now}`);
+  for (const [was, now] of [
+    ['A16 5G 128기가 블랙', '갤럭시 A16 5G 128 블랙'], ['S26 256 블랙', 'S26 5G 256 블랙'], ['S26 256 블랙', '갤럭시 S26 5G 256GB BLACK'], ['S26 울트라 256 블랙', 'S26 Ultra 256 블랙'], ['S26 울트라 256 블랙', 'S26U 256 블랙'],
+    ['S26 플러스 256 블랙', 'S26+ 256 블랙'], ['플립7 256 블루', '갤럭시 Z Flip7 5G 256GB 블루'], ['폴드7 512 블루', 'Z폴드7 512 블루'],
+  ]) assert.equal(told(was, now, '7700101'), false, `${was} → ${now}`);
+  for (const [was, now] of [
+    ['S26 울트라 256 블랙', 'S26 256 블랙'], ['S26 256 블랙', 'S26 플러스 256 블랙'], ['A16 5G 128 블랙', 'A16 128 블랙'], ['A16 5G 128 블랙', 'A165 128 블랙'], ['A17 128 블랙', 'A17 5G 128 블랙'],
+    ['S26 울트라 256 블랙', 'S26 5G 256 블랙'], ['S26 256 블랙', 'S26+ 256 블랙'], ['S26 256 블랙', 'S26U 256 블랙'], ['S26 256 블랙', 'S25 5G 256 블랙'], ['플립7 256 블루', '플립6 5G 256 블루'], ['플립7 256 블루', '폴드7 256 블루'],
+  ]) assert.equal(told(was, now, '7700101'), true, `${was} → ${now}`);
   // 견준 답을 기억해 둬요: 글이 같아도 그 줄의 모델 · 색 · 앞의 글이 다르면 다른 답이에요
   const ask = (was, now, colour, model) => {
     const list = L.newList();
@@ -437,6 +449,70 @@ test('fill: 모델이 다르게 적힌 글의 입고가는 그 모델의 값이�
   assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', null], '']);
   L.addRead(list, L.readLong(`17프로 256 실버 ${APPLE1} SKT 입고가 117만`, OPT), 'paste', ENV);
   assert.deepEqual([said(list), L.changedText(list)], [['17프로 256 실버', 1170000], '']);
+});
+
+test('fill: 카톡으로 온 폰의 단가표를 뒤에 붙이면, 모델을 다르게 적었어도 같은 폰이라 입고가를 바로 채워요', () => {
+  const sheet = name => `모델\t일련번호\t입고가\n${name}\t${APPLE1}\t1,170,000`;
+  for (const name of ['아이폰 17 PRO 256GB 실버', '17P 256 실버', 'iPhone 17 Pro 256GB Silver', 'UIP17PR-256']) {
+    const list = L.newList();
+    paste(list, `17프로 256 실버 ${APPLE1} SKT`);
+    look(list, hued);
+    const r = L.addRead(list, L.readLong(sheet(name), OPT), 'paste', ENV);
+    assert.deepEqual([r.filled.length, r.differ, row(list, APPLE1).cost, row(list, APPLE1).name, row(list, APPLE1).next], [1, [], 1170000, '17프로 256 실버', null], name);
+  }
+});
+
+test('done: 새로 붙인 글의 입고가를 비워 둔 채 넣었으면 어느 폰의 얼마인지 알림으로 남겨요. 앞의 값 그대로 두면 몇 대의 입고가를 안 넣었는지 알려 줘요', () => {
+  const sheet = (...lines) => ['모델\t일련번호\t통신사\t입고가', ...lines.map(x => x.join('\t'))].join('\n');
+  const start = () => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    for (const text of [
+      sheet(['17프로 256 실버', APPLE1, 'SKT', ''], ['17프로 256 실버', APPLE2, 'SKT', ''], ['17프로 256 실버', APPLE3, 'SKT', '1,170,000']),
+      sheet(['17프로맥스 256 실버', APPLE1, 'SKT', '1,350,000'], ['17 Pro 256 실버', APPLE2, 'SKT', '1,170,000'], ['17프로맥스 256 실버', APPLE3, 'SKT', '1,350,000']),
+    ]) { L.addRead(list, L.readLong(text, OPT), 'paste', ENV); look(list, hued); }
+    return list;
+  };
+  const costs = list => list.rows.map(r => r.cost);
+  const list = start();
+  assert.deepEqual([costs(list), L.changedText(list)], [[null, 1170000, 1170000], '이미 있는 2대가 새로 붙인 글과 달라요: 모델 · 입고가']);
+  const [s] = L.startSends(list, ENV, uuid);
+  L.doneSend(list, s.batch_id, ENV);
+  assert.deepEqual(list.tips.map(t => [t.batch, t.text, t.stay]), [[s.batch_id, `글에 적힌 것 가운데 안 넣은 것이 있어요. 묶음에서 봐 주세요. 모델(새로 붙인 글은 17프로맥스 256 실버): ${APPLE1} / 입고가(새로 붙인 글은 1,350,000원): ${APPLE1}`, '새로 붙인 글의 입고가는 안 넣었어요']]);
+  const kept = start();
+  assert.equal(L.keepChanged(kept), 1, '입고가가 이미 있는 폰은 안 세요');
+  assert.deepEqual([costs(kept), L.changedText(kept)], [[null, 1170000, 1170000], '']);
+  L.doneSend(kept, L.startSends(kept, ENV, uuid)[0].batch_id, ENV);
+  assert.deepEqual(kept.tips, [], '그대로 두기로 답했는데 또 말했어요');
+});
+
+test('fill: 어느 색인지 모르는 노란 글은 같이 온 다른 칸을 답해도 남아요. 그 글의 입고가도 앞의 모델에 말없이 안 붙어요', () => {
+  const HUE = '새로 붙인 글: 512 딥블루. 색이 바뀐 것이면 모델을 눌러 고쳐 주세요';
+  const start = more => {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    paste(list, `17프로 256 실버 ${APPLE2} SKT`);
+    look(list, hued);
+    L.addRead(list, L.readLong(`${APPLE2} 512 딥블루 ${more}`, OPT), 'paste', ENV);
+    return list;
+  };
+  const now = list => { const { name, carrier, cost } = row(list, APPLE2); return [name, carrier, cost, L.changedText(list), texts(list, APPLE2).includes(HUE)]; };
+  for (const [more, what, taken] of [['KT', '통신사', ['KT', null]], ['입고가 150만', '입고가', ['SKT', 1500000]]]) {
+    for (const take of [true, false]) {
+      const list = start(more);
+      assert.deepEqual(now(list), ['17프로 256 실버', 'SKT', null, `${APPLE2}이(가) 새로 붙인 글과 달라요: ${what}`, true]);
+      if (take) L.takeChanged(list); else L.keepChanged(list);
+      assert.deepEqual(now(list), ['17프로 256 실버', ...(take ? taken : ['SKT', null]), '', true], `${what} ${take}`);
+      L.pickRow(list, row(list, APPLE2).id, { model: ORANGE }, 'row');
+      assert.equal(texts(list, APPLE2).includes('새로 붙인 글'), false, '모델을 골랐는데 색 이야기가 남았어요');
+    }
+  }
+  // 안 누르고 넣었으면 그 입고가도 알림으로 남아요
+  const list = start('입고가 150만');
+  const [s] = L.startSends(list, ENV, uuid);
+  L.doneSend(list, s.batch_id, ENV);
+  assert.deepEqual(list.tips.map(t => t.text), [`글에 적힌 것 가운데 안 넣은 것이 있어요. 묶음에서 봐 주세요. 입고가(새로 붙인 글은 1,500,000원): ${APPLE2} / 색(새로 붙인 글은 512 딥블루): ${APPLE2}`]);
 });
 
 test('fill: 비고만 고쳐 보낸 표도 다르다고 말하고, 누르면 비고만 바뀌어요. 카톡 줄에 덧붙인 말은 다르다고 하지 않아요', () => {
@@ -5890,6 +5966,36 @@ test('there: 고친 글을 다시 붙이면 확인 대기의 폰에 넣을 입�
   assert.deepEqual(puts(list)[0][1].cost, 950000);
   assert.equal(L.takeChanged(list), 1);
   assert.deepEqual([puts(list)[0][1].cost, L.changedText(list)], [930000, '']);
+});
+
+test('there: 모델이 다르게 적힌 글의 입고가 · 통신사는 그 폰에 벌써 있어도 말해요. 새 값으로 바꾸면 그 폰의 것과 다르다고 하고, 넣은 뒤에도 남아요', () => {
+  const seen = r => ({ ...hued(r), ...waits(11, ['model'], { carrier: 'KT', cost: 1170000 }) });
+  const start = (text = '17프로 256 코스믹 오렌지', cost = '입고가 150만') => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    paste(list, `17프로 256 실버 ${APPLE1} KT`);
+    look(list, seen);
+    L.addRead(list, L.readLong(`${text} ${APPLE1} SKT ${cost}`, OPT), 'paste', ENV);
+    return list;
+  };
+  const put = list => { L.putFilled(list, L.startFill(list, ENV)[0].puts, { filled: [{ unit_id: 11, model: true }], batches: ['b1'] }, ENV); return list.tips.map(t => t.text.replace(/^.*봐 주세요\. /, '')); };
+  let list = start();
+  assert.equal(L.changedText(list), `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델 · 통신사 · 입고가`);
+  assert.match(texts(list, APPLE1), /새로 붙인 글: 모델 17프로 256 코스믹 오렌지 · 통신사 SKT · 입고가 1,500,000원/);
+  L.takeChanged(list);
+  look(list, seen);
+  assert.match(texts(list, APPLE1), /그 폰의 통신사는 KT예요\. 글과 다르니 묶음에서 봐 주세요 \/ 그 폰의 입고가는 1,170,000원이에요\. 글\(1,500,000원\)과 다르니 묶음에서 봐 주세요/);
+  assert.deepEqual(put(list), [`통신사(글은 SKT): ${APPLE1} / 입고가(글은 1,500,000원): ${APPLE1}`]);
+  // 안 누르고 넣어도 남고, 앞의 값 그대로 두면 입고가를 안 넣었다고 해요
+  assert.deepEqual(put(start()), [`모델(새로 붙인 글은 17프로 256 코스믹 오렌지): ${APPLE1} / 통신사(새로 붙인 글은 SKT): ${APPLE1} / 입고가(새로 붙인 글은 1,500,000원): ${APPLE1}`]);
+  assert.equal(L.keepChanged(start()), 1);
+  // 어느 색인지 모르는 글의 것도요. 모델을 골라도 입고가는 답할 때까지 남아요
+  list = start('512 딥블루');
+  assert.equal(L.changedText(list), `${APPLE1}이(가) 새로 붙인 글과 달라요: 통신사 · 입고가`);
+  L.pickRow(list, row(list, APPLE1).id, { model: ORANGE }, 'row');
+  assert.match(L.changedText(list), /입고가$/);
+  // 그 폰의 것과 같으면 다르다고 하지 않아요
+  assert.equal(L.changedText(start('17프로 256 코스믹 오렌지', '입고가 117만')), `${APPLE1}이(가) 새로 붙인 글과 달라요: 모델 · 통신사`);
 });
 
 test('filled: 넣은 줄은 목록에서 빠지고, 안 들어간 까닭마다 몇 대인지 알려 줘요', () => {

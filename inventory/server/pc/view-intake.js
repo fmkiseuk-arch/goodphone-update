@@ -1204,7 +1204,7 @@ function openAsks() {
   const { list } = S;
   const asks = pairAsks();
   const differ = L.changedText(list);
-  if (differ) asks.push({ text: `${differ}. 앞의 값을 그대로 뒀어요`, acts: [TAKE_NEW, ['앞의 값 그대로', () => { doBack('그대로 둔 값', () => L.keepChanged(list), () => '앞의 값을 그대로 뒀어요'); cur.box.focus(); }]] });
+  if (differ) asks.push({ text: `${differ}. 앞의 값을 그대로 뒀어요`, acts: [TAKE_NEW, ['앞의 값 그대로', () => { doBack('그대로 둔 값', () => L.keepChanged(list), n => `앞의 값을 그대로 뒀어요${n ? '. 새 글의 입고가는 안 넣었어요' : ''}`); cur.box.focus(); }]] });
   // 이름을 적는 중에는 안 물어요: 한 글자 칠 때마다 물음이 나왔다 없어져요
   if (document.activeElement !== cur.supplierName) asks.push(...supplierAsks());
   const lost = L.trackingLost(list, env());
