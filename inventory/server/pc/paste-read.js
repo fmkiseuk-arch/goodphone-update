@@ -545,16 +545,16 @@ function wordsOf(line, names, known = null) {
   if (/^(?!128$|256$|512$)\d{1,3}$/.test(list[0]) && /^(?:[A-Z]{0,2}IP(?:HONE)?-?\d|SM-?[A-Z]\d|[SAFM]\d{2}|아이폰|갤럭시|IPHONE|GALAXY)/i.test(list[1] || '')) list = list.slice(1);
   const alone = list.length === 1;
   const out = [];
-  let depth = 0, box = 0, about = ''; // box: 몇 번째 괄호인지
-  const push = (t) => out.push(depth > 0 ? { ...t, in: box } : t);
+  let box = null, about = ''; // box: 지금 열려 있는 괄호(up: 그 바깥 괄호)
+  const push = (t) => out.push(box ? { ...t, in: box } : t);
   for (let i = 0; i < list.length; i++) {
     const w = list[i];
     const label = about;
     about = '';
     if (w === ARROW && out.length && out[out.length - 1].k === 'known') out[out.length - 1].way = 'from';
     if (w === CUT || w === SPLIT || w === ARROW) { push({ k: 'cut', arrow: w === ARROW, comma: w === CUT }); continue; }
-    if (w === OPEN) { if (!depth) box += 1; depth += 1; continue; }
-    if (w === SHUT) { depth = Math.max(0, depth - 1); continue; }
+    if (w === OPEN) { box = { up: box }; continue; }
+    if (w === SHUT) { box = box && box.up; continue; }
     // 보낸 곳(가상1호점에서 · 보내는 매장)인지 받는 곳(시험점으로)인지도 적어 둬요
     if (w[0] === KNOWN) { push({ k: 'known', ...known.items[parseInt(w.slice(1), 10)], way: w.includes('t') ? 'to' : w.includes('f') || SENDER.test(line) ? 'from' : /받는|받을|도착/.test(line) ? 'to' : '' }); continue; }
     if (w.includes(OTHER)) { push({ k: 'other' }); continue; }
@@ -709,12 +709,20 @@ function huesOf(xs) {
   return hues;
 }
 
+// 괄호는 한 덩이예요. i가 괄호 속이면 그 괄호가 시작하는 자리 · 끝나는 자리
+const openAt = (xs, i) => { while (xs[i] && xs[i].in && xs[i - 1] && xs[i - 1].in === xs[i].in) i -= 1; return i; };
+const shutAt = (xs, i) => { while (xs[i] && xs[i].in && xs[i + 1] && xs[i + 1].in === xs[i].in) i += 1; return i; };
+
 /** 낱말들 → 이름과 번호의 짝들. 한 줄에 여러 대면 말마다 자기 번호를 찾아 줘요: 쉼표 · 빗금이 끊는 자리고, 괄호 속 말은 바로 앞 번호의 것이에요(괄호를 번호 앞에 적는 글이면 뒤 번호의 것). */
 function groupsOf(ws, watch) {
   ws = fillZeros(trimCounts(ws, watch));
+  // 번호까지 든 괄호는 묶어 적은 것일 뿐이에요. 번호가 없는 괄호는 한 덩이라 그 속의 쉼표가 두 폰을 가르지 않아요
+  const wide = new Set();
+  for (const w of ws) if (w.k === 'unit') for (let b = w.in; b && !wide.has(b); b = b.up) wide.add(b);
+  const flat = ws.filter((w) => w.k !== 'cut' || !w.in || wide.has(w.in)).map((w) => (wide.has(w.in) ? { ...w, in: null } : w));
   const runs = []; // 이어진 번호들(사이에 끊는 자리만 있어도)
   const gaps = [[]]; // gaps[i]: runs[i] 앞의 말, 맨 끝은 마지막 번호 뒤의 말
-  for (const w of ws) {
+  for (const w of flat) {
     const gap = gaps[gaps.length - 1];
     if (w.k !== 'unit') { gap.push(w); continue; }
     if (runs.length && gap.every((x) => x.k === 'cut' && !x.arrow)) { runs[runs.length - 1].push(...gap, gap.some((x) => x.comma) ? { ...w, listed: true } : w); gap.length = 0; } else { runs.push([w]); gaps.push([]); }
@@ -727,7 +735,10 @@ function groupsOf(ws, watch) {
     const of = (xs) => xs.filter((x) => (many ? kind(x) : sort(x)) === k).map((x) => (isName(x) ? plainOf(x) : x.k)), had = of(a);
     return had.length > 0 && of(b).some((x) => !had.includes(x));
   });
-  if (runs.length < 2 && !(runs.length && unitsIn(runs[0]).length > 1 && huesOf(gaps[1].filter(isName)).length > 1)) return [{ words: words(gaps.flat()), units: runs.length ? askOn(unitsIn(runs[0]), clash(...gaps, unitsIn(runs[0]).length > 1)) : [] }];
+  // 번호가 한 묶음뿐이면 줄의 말이 모두 그 번호들의 것이에요. 여러 번호 뒤에 색을 여럿 적었거나 (불량)을 적었을 때만 갈라요
+  const alone = runs.length ? unitsIn(runs[0]) : [], several = alone.length > 1, behindAll = gaps[1] || [];
+  const split = several && (huesOf(behindAll.filter(isName)).length > 1 || (behindAll.some((x) => x.k === 'defect' && x.in) && !behindAll.some((x) => x.k === 'count')));
+  if (runs.length < 2 && !split) return [{ words: words(gaps.flat()), units: askOn(alone, clash(gaps[0], behindAll, several)) }];
 
   const names = (xs) => xs.filter(isName), known = (xs) => xs.filter((x) => x.c !== 'O' && x.c !== 'N' && x.c !== 'W');
   const has = (xs, c) => xs.some((x) => x.c === c);
@@ -740,15 +751,17 @@ function groupsOf(ws, watch) {
   const toNext = (k) => sided(k) && first.has(k) && !last.has(k), toPrev = (k) => sided(k) && !first.has(k) && lastish.has(k);
   // 아는 색과 처음 보는 색을 섞어 적으면(실버 번호 체리 번호 · 번호 실버 번호 체리) 그 말이 색인지 비고인지 몰라서, 색으로 보고 물어요
   const newHues = (xs) => { // 뒤 번호의 처음 보는 색과, 그 뒤에 이어 적은 용량 · 비고
-    const list = names(xs); let from = list.length;
-    while (from > 0 && !maybeHue(list[from - 1])) from -= 1;
-    if (!from || has(xs, 'C') || (list[from] && HAS_OR_NOT.test(list[from].text) && list[from].text.length < 3)) return []; // 충전기 없음
-    while (from > 0 && maybeHue(list[from - 1])) from -= 1;
-    return list.slice(from);
+    const list = has(xs, 'C') ? [] : names(xs); let from = list.length;
+    for (let i = from - 1; i >= 0; i -= 1) {
+      if (!maybeHue(list[i])) continue;
+      if (list[i + 1] && /^(?:없음|훼손|교체|포함|부착|누락|손상|(?:고객|손)님?|님|씨)$/.test(list[i + 1].text)) break; // 충전기 없음 · 김가상 고객
+      from = i;
+    }
+    return list.slice(openAt(list, from));
   };
   const hueLast = toPrev('C') && !has(tail, 'C') && gaps.slice(1, -1).some((g) => has(g, 'C'));
   // 괄호를 번호 앞에 적는 글(17프로 256 (실버) 번호 (블랙) 번호): 맨 앞 괄호와 같은 갈래(색 · 통신사 · 모델)를 적은 괄호는 뒤 번호의 것이에요
-  const boxFirst = new Set(head.filter((x) => x.in && x.k !== 'cut').map(kind));
+  const boxFirst = new Set(head.filter((x) => x.in).map(kind));
   for (const x of tail) if (x.in) boxFirst.delete(sort(x));
   // 매장 · 거래처를 맨 앞 · 번호 사이 · 맨 뒤에 다 적었으면 어느 것인지 몰라서 모두에게 줘요(이름이 여럿이면 비워요)
   const between = new Set(gaps.slice(1, -1).flat().map(sort)), mixedUp = ['supplier', 'place'].filter((key) => first.has(key) && between.has(key) && last.has(key));
@@ -764,17 +777,16 @@ function groupsOf(ws, watch) {
     // 두 번호의 말 사이를 끊어 적었으면(… 실버, 17프로 …) 거기서 갈라요
     const isCut = xs.map((x) => x.k === 'cut'), cutAt = isCut.indexOf(true), cutEnd = isCut.lastIndexOf(true);
     if (cutAt > 0 && cutEnd < xs.length - 1 && !words(xs.slice(cutAt, cutEnd)).length) return [words(xs.slice(0, cutAt)), words(xs.slice(cutEnd))];
-    const fresh = toNext('C') ? newHues(xs) : [];
-    if (fresh.length) { const [a, b] = share(xs.filter((x) => !fresh.includes(x))); return [a, [...b, ...fresh]]; }
-    let n = 0;
+    let n = 0; // 번호 바로 뒤의 괄호들
     while (n < xs.length && xs[n].in) n += 1;
-    const box = xs.slice(0, n).find((x) => boxFirst.has(sort(x)));
-    if (box && !xs.slice(n).some((x) => x.k === 'cut')) { const from = xs.findIndex((x) => x.in === box.in); return [words(xs.slice(0, from)), words(xs.slice(from))]; }
+    const [sure, maybe] = [sort, kind].map((of) => xs.slice(0, n).findIndex((x) => boxFirst.has(of(x)))), box = openAt(xs, sure < 0 ? maybe : sure);
+    if (box >= 0 && !xs.slice(n).some((x) => x.k === 'cut')) return [words(xs.slice(0, box)), words(xs.slice(box))];
     let rest = xs.slice(n);
-    const left = xs.slice(0, n), right = [];
+    const left = xs.slice(0, n), right = [], fresh = toNext('C') ? newHues(rest) : [];
+    if (fresh.length) { let keep = names(xs).length - fresh.length; const [a, b] = share(xs.filter((x) => !isName(x) || keep-- > 0)); return [a, [...b, ...fresh]]; }
     if (left.some((x) => toNext(sort(x)))) unsure = true; // 색을 번호보다 먼저 적는 줄의 번호 뒤 괄호 색(실버 번호 (블랙) 번호)
     // 갈래로 가를 수 있는 자리까지 먼저 갈라요. 남은 말(비고)은 끊는 자리를 보고요
-    const from = rest.findIndex((x) => toNext(sort(x))), upto = rest.map((x) => toPrev(kind(x))).lastIndexOf(true), far = from > upto ? words(rest.slice(from)) : [];
+    const from = openAt(rest, rest.findIndex((x) => toNext(sort(x)))), upto = shutAt(rest, rest.map((x) => toPrev((has(rest, 'C') ? sort : kind)(x))).lastIndexOf(true)), far = from > upto ? words(rest.slice(from)) : [];
     if (from < 0 || from > upto) { left.push(...words(rest.slice(0, upto + 1))); rest = rest.slice(upto + 1, from < 0 ? rest.length : from); }
     const cuts = rest.map((x, i) => (x.k === 'cut' ? i : -1)).filter((i) => i >= 0);
     let loose = rest;
@@ -786,7 +798,7 @@ function groupsOf(ws, watch) {
     if (mid.some((x) => (isName(x) || x.k === 'carrier') && sided(sort(x)) && !left.some((y) => sort(y) === sort(x)))) unsure = true;
     if (!cuts.length) right.push(...mid.filter((x) => x.k === 'ask'));
     // 남은 말은 갈래로 못 가른 것이에요. 모델부터는 뒤 번호에, 모델이 없으면 색 · 용량만 뒤 번호에 줘요
-    const at = numberFirst ? -1 : mid.findIndex((x) => sort(x) === 'M'), own = !numberFirst && (isPart(names(mid)) || (odd && !names(tail).length && names(mid).every(strange)));
+    const at = numberFirst ? -1 : openAt(mid, mid.findIndex((x) => sort(x) === 'M')), own = !numberFirst && (isPart(names(mid)) || (odd && !names(tail).length && names(mid).every(strange)));
     left.push(...mid.filter((x, i) => !(at < 0 ? own && isName(x) : i >= at)));
     right.unshift(...mid.filter((x, i) => (at < 0 ? own && isName(x) : i >= at)));
     return [left, [...right, ...far]];
@@ -806,7 +818,7 @@ function groupsOf(ws, watch) {
     const units = askOn(unitsIn(run), hued || hueLast || clash(before, behind, unitsIn(run).length > 1) || mixed(before) || mixed(behind));
     const mine = isModel(own) || !base.length ? own : isPart(known(own)) ? [...recolour(from, known(own)), ...own.filter((x) => !known([x]).length)] : [...from, ...own];
     if (isModel(names(before))) base = names(before);
-    else if (isPart(names(before))) base = recolour(base, names(before));
+    else if (isPart(known(names(before)))) base = recolour(base, known(names(before)));
     else if (!base.length && isModel(names(after)) && !numberFirst) base = names(after);
     const other = [...before, ...after].filter((x) => !isName(x));
     const extra = mixedUp.length ? ws.filter((x) => x.k === 'known' && mixedUp.includes(x.key)) : [];
@@ -844,10 +856,10 @@ const STATE = /^(?:(?:단순|박스)?개봉|전시|진열|리퍼|중고|가개�
 // 모델 · 색 줄에 흔히 덧붙이는 말. 처음 보는 색도 모델도 아니에요(화이트 한대 더 추가 · 이건 512)
 const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|급함|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
 
-// 색이 아니라 딸린 것을 적은 말(충전기없음 · 필름부착). 띄어 쓰면(충전기 없음) 앞말도 색이 아니에요
+// 색이 아니라 딸린 것을 적은 말(충전기없음 · 필름부착)
 const HAS_OR_NOT = /(?:없음|훼손|교체|포함|부착|누락|손상)$/;
-// 폰에 딸린 것 · 파는 조건 · 일을 적은 흔한 말(충전기 · 선입금 · 검수중). 처음 보는 색이 아니에요
-const SIDE_NOTE = /^(?:완납|미납|요금제|충전기|케이[스블]|어댑터|이어폰|이어버드|필름|유심|액정|화면|카메라|스피커|잔상|대기|검수|점검|수리|보관|창고|개인|해외|통관|직구|단가|마진|급처|출하|발송|반[출입]|실사|대조|보증|보험|영수증|별도|포함가|할인|쿠폰|적립|회신|답장|참[고조]|메모|특이사항|불?합격|테스트|미사용|한정판?|스페셜|에디션|일반|저장|노트북|시계|풀박|생활기스)$|(?:용|[정교신본제리체]품|중|케어|계산서|지원금|입금|이동|결합|약정|기변|드림|박스)$/;
+// 폰에 딸린 것 · 파는 조건 · 일 · 사람을 적은 흔한 말(충전기 · 선입금 · 검수중 · 김가상님). 처음 보는 색이 아니에요
+const SIDE_NOTE = /^(?:완납|미납|요금제|충전기|케이[스블]|어댑터|이어폰|이어버드|필름|유심|액정|화면|카메라|스피커|잔상|대기|검수|점검|수리|보관|창고|개인|해외|통관|직구|단가|마진|급처|출하|발송|반[출입]|실사|대조|보증|보험|영수증|별도|포함가|할인|쿠폰|적립|회신|답장|참[고조]|메모|특이사항|불?합격|테스트|미사용|한정판?|스페셜|에디션|일반|저장|노트북|시계|풀박|생활기스)$|(?:용|[정교신본제리체]품|중|케어|계산서|지원금|입금|이동|결합|약정|기변|드림|박스|님|씨)$/;
 
 /** 상태 · 상호 · 덧붙이는 말 · 사람을 부르는 말처럼 색일 수 없는 말인지. */
 const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE].some((r) => r.test(text)) || NOT_NAME.has(text);
