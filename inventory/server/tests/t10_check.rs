@@ -220,6 +220,38 @@ fn model_lookup_order() {
     assert_eq!(model_of(json!({ "gtin": "8800000000099" })), Value::Null);
 }
 
+/// 카메라로 여러 상자를 같이 비추면 옆 상자의 상품 바코드가 붙어 올 수 있어요. 갤럭시는 번호 바코드(`SMA175AA`)와 라벨(`SM-A175NZKA`)에 기종이 적혀
+/// 있어서, 상품 바코드가 말하는 기종이 그것과 다르면 의심으로 보고 다음 열쇠를 봐요.
+#[test]
+fn a_product_barcode_of_another_galaxy_does_not_name_the_phone() {
+    let ts = TestServer::start();
+    let t = ts.login("김시험", "0420");
+    let mine = seed::model(&ts, "SM-A175N_128G", "블랙", None, None);
+    let other = seed::model(&ts, "SM-S942N_256G", "화이트", None, None);
+    seed::model_key(&ts, "gtin", GTIN_B, other);
+    seed::model_key(&ts, "label_key", "SM-A175NZKA", mine);
+    seed::model_key(&ts, "code", "SMA175AB", mine);
+    let named = |extra: Value| {
+        let mut u = with(unit("samsung", "0000001"), "gtin", json!(GTIN_B));
+        for (k, v) in extra.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        let model = check(&ts, &t, vec![u])["units"][0]["model"].clone();
+        model["model_name"].as_str().map(str::to_string)
+    };
+    let (mine, other) = (Some("SM-A175N_128G".into()), Some("SM-S942N_256G".into()));
+    // 같은 기종이거나, 번호 바코드에 기종이 없으면(자가유통 `CT85M`) 그대로예요
+    assert_eq!(named(json!({})), other);
+    assert_eq!(named(json!({ "code": "SMS942NB" })), other);
+    assert_eq!(named(json!({ "code": "CT85M" })), other);
+    assert_eq!(named(json!({ "label_key": "SM-S942NZWE" })), other);
+    // 다른 기종이면 그 이름을 안 붙여요. 라벨이나 번호 바코드로 아는 이름이 있으면 그것이에요
+    assert_eq!(named(json!({ "code": "SMA175AA" })), None);
+    assert_eq!(named(json!({ "code": "SMA175AA", "label_key": "SM-A175NZKA" })), mine);
+    assert_eq!(named(json!({ "code": "SMA175AB", "code_one_colour": true })), mine);
+    assert_eq!(named(json!({ "code": "CT85M", "label_key": "SM-A175NZKA" })), mine);
+}
+
 #[test]
 fn other_model_is_observed_once() {
     let ts = TestServer::start();

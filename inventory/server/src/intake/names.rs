@@ -3594,6 +3594,14 @@ fn other_code(hit: &ModelHit, code: &str) -> Option<[String; 2]> {
     (number != model).then(|| [number.to_string(), model])
 }
 
+/// 상품 바코드로 찾은 모델이 그 상자에 적힌 기종과 달라서 옆 상자의 바코드로 보이는지. 갤럭시는 번호 바코드의 코드(`SMA175AA`)에, 거기에 없으면
+/// (자가유통 `CT85M`) 라벨의 제품 코드(`SM-A175NZKA`)에 기종이 있어요.
+pub fn of_next_box(hit: &ModelHit, keys: &Keys) -> bool {
+    let mut told = [keys.code, keys.label_key].into_iter().flatten().filter_map(key_of);
+    let told = told.find(|key| galaxy_code(key).is_some());
+    told.is_some_and(|key| other_code(hit, &key).is_some())
+}
+
 fn settled(hit: ModelHit) -> Found {
     Found {
         how: Some(hit.matched_kind),

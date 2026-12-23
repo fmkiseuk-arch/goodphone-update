@@ -461,7 +461,7 @@ fn write_rows(
                 j.model.as_ref().map(|m| m.model_id),
                 app_model_of(u),
                 u.gtin,
-                u.gtin_doubt,
+                j.gtin_doubt,
                 u.label_key,
                 u.code,
                 u.code_one_colour,

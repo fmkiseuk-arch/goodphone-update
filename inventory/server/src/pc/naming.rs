@@ -1082,8 +1082,11 @@ fn name_in(
         params![batch_id, unit_id],
     )?;
     for other in others {
+        // 옆 상자의 상품 바코드가 붙어 온 폰은 번호 바코드에 적힌 기종이 달라요: 그 바코드로는 안 따라가요
+        let next_box = model.as_ref();
+        let next_box = next_box.is_some_and(|m| names::of_next_box(m, &other.barcodes()));
         let mut same = other.unit_keys();
-        same.retain(|k| like.contains(k));
+        same.retain(|k| like.contains(k) && !(next_box && k.0 == "gtin"));
         let coded = same.iter().any(|(kind, _)| kind != TEXT);
         let had = other.model_id;
         // 아직 모델이 없거나 이 폰과 같은 모델로 맞았던 폰이에요

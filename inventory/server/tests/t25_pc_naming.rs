@@ -195,6 +195,33 @@ fn doubtful_gtin_and_many_colour_code_are_not_keys() {
     assert_eq!(key_model(&ts, "code", "SMA175AA"), None);
 }
 
+/// 아무도 모르던 상품 바코드가 옆 상자의 폰에도 붙어 왔어요. 이름을 붙이면 같은 상품 바코드의 폰들이 따라 바뀌는데, 번호 바코드(`SMA175AA`)에 다른
+/// 기종이 적힌 폰은 안 따라가요.
+#[test]
+fn a_shared_product_barcode_does_not_name_another_galaxy() {
+    let ts = TestServer::start();
+    let s26 = seed::model(&ts, "SM-S942N_256G", "화이트", None, None);
+    let unit = |number: &str, code: Value| {
+        json!({ "brand": "samsung", "number": number, "read": "manual", "carrier": "SKT",
+                "gtin": GTIN, "code": code })
+    };
+    let units = vec![
+        unit("0000001", json!("SMS942NB")),
+        unit("0000002", json!("SMS942NB")),
+        unit("0000003", json!("SMA175AA")),
+        unit("0000004", json!("CT85M")),
+        unit("0000005", Value::Null),
+    ];
+    ts.app_batch("김시험", "0420", units);
+    let [one, two, a17, short, none] =
+        ["0000001", "0000002", "0000003", "0000004", "0000005"].map(|n| unit_id(&ts, n));
+    let r = name(&ts.pc_office("박시험"), one, &json!({ "model_id": s26 }));
+    assert_eq!(r.status, 200, "{}", r.code());
+    // 짧은 코드(자가유통)는 기종을 말하지 않아서 지금처럼 따라가요
+    assert_eq!(r.json()["applied_unit_ids"], json!([one, two, short, none]));
+    assert_eq!(model_of(&ts, a17), None);
+}
+
 #[test]
 fn key_bound_asks_first() {
     let ts = TestServer::start();

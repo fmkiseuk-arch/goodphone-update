@@ -826,6 +826,28 @@ fn model_is_bound_from_table_keys() {
     assert_eq!(model_of("0000002"), None);
 }
 
+/// 옆 상자의 상품 바코드가 붙어 온 갤럭시는 모델 없이 들어가고, 그 상품 바코드는 의심으로 남아요: 개통실이 맞는 이름을 붙일 때 그 바코드를 이 모델의
+/// 것으로 배우지 않게요(배우면 진짜 그 바코드의 폰이 다음부터 이 모델로 들어가요).
+#[test]
+fn a_product_barcode_of_another_galaxy_is_kept_as_a_doubt() {
+    let (ts, t) = start();
+    let other = seed::model(&ts, "SM-S942N_256G", "화이트", None, None);
+    seed::model_key(&ts, "gtin", GTIN_B, other);
+    let unit = |number: &str, code: &str| {
+        let u = json!({ "brand": "samsung", "number": number, "read": "manual", "carrier": "SKT" });
+        with(with(u, "gtin", json!(GTIN_B)), "code", json!(code))
+    };
+    let units = vec![unit("0000001", "SMA175AA"), unit("0000002", "SMS942NB")];
+    ok(&ts, &t, &batch(BATCH_1, supplier(&ts), units));
+    let row = |number: &str| -> (Option<i64>, String, bool) {
+        let sql = "SELECT model_id, gtin, gtin_doubt FROM units WHERE number = ?1";
+        ts.read(|c| c.query_row(sql, [number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+            .unwrap()
+    };
+    assert_eq!(row("0000001"), (None, GTIN_B.to_string(), true));
+    assert_eq!(row("0000002"), (Some(other), GTIN_B.to_string(), false));
+}
+
 #[test]
 fn test_person_makes_a_test_batch() {
     let ts = TestServer::start();
