@@ -1059,6 +1059,13 @@ function huesOf(xs) {
   return hues;
 }
 
+/** 짧은 글 속의 색들(적힌 그대로)과 나머지 말: '실버 딥 블루 번' → {hues: ['실버', '딥 블루'], rest: ['번']}. 이미 읽은 비고 · 모델 글에서 색만 가려요. */
+export function huesIn(text) {
+  const xs = tidy(text).split(/[\s,/·()[\]]+/).filter(Boolean).flatMap((w) => bitsOf(w, new Set()));
+  const said = (hue) => hue.map((x, i) => (i ? (x.at ? x.pre : ' ') : '') + x.text).join('');
+  return { hues: huesOf(xs).map(said), rest: xs.filter((x) => x.c !== 'C').map((x) => x.text || x.carrier || '') };
+}
+
 // 괄호는 한 덩이예요. i가 괄호 속이면 그 괄호가 시작하는 자리 · 끝나는 자리
 const openAt = (xs, i) => { while (xs[i] && xs[i].in && xs[i - 1] && xs[i - 1].in === xs[i].in) i -= 1; return i; };
 const shutAt = (xs, i) => { while (xs[i] && xs[i].in && xs[i + 1] && xs[i + 1].in === xs[i].in) i += 1; return i; };

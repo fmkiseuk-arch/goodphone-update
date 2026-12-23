@@ -1,7 +1,7 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
 import { MANY_WON, costsSaid } from './cost-paste.js';
-import { LINE_MAX, carrierOf, pair, readStock, scan, tableText, tidy, whysOf } from './paste-read.js';
+import { LINE_MAX, carrierOf, huesIn, pair, readStock, scan, tableText, tidy, whysOf } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
 /** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
@@ -822,12 +822,52 @@ function noted(note) {
   return ['1234567', 'ABCDE12345'].some(number => readStock(`${number}\n${line}`).rows.some(r => r.doubt.includes('ask')));
 }
 
+// 그 색이 아니라는 말(색 바로 뒤에 와요): 실버 아니고 · 실버 말고 · 실버 대신 · 실버 → · 실버에서 · 실버 X · 실버로 잘못 적었어요
+const NOT_THIS = /^\s?(?:색상?)?\s?[은는이가도]?\s?(?:아[니닌님닙]|말고|대신|에서|→|➡|[-=]+>|\(?[x×❌]\)?(?![a-z\d])|(?:으?로\s?)?(?:잘못|적[었혔혀힌]))/i;
+// 폰이 아니라 딸린 것의 색(블루 케이스)
+const PARTS = /케이스|필름|박스|상자|커버|스트랩|충전|이어폰|유심|스티커|파우치|봉투|가방/;
+// 고쳐 달라는 글에서 비고로 남길 것이 아닌 말
+const MEND = /^(?:번|[이그저]|이거|이건|폰[은이도]?|[xo×❌⭕]|대신|(?:색|정정|수정|변경|교체|확인|재확인|죄송|맞|아[니닌님닙]|바[꿔뀌꾸]|고[쳐침치]|적|잘못|보[내냈]|나갔|입고)\S*)$/i;
+const HUE_TAIL = /^(?:에서|인데|네|였|이었|이?라|폰|[이가은는도]?$)/;
+/** 토씨를 붙여 적어서 읽개가 색으로 안 본 말의 색('실버에서' · '딥블루인데' → 실버 · 딥블루). '블루투스'처럼 다른 말이면 ''. */
+function hueOf(word) {
+  for (let n = word.length; n > 1; n -= 1) {
+    const { hues, rest } = huesIn(word.slice(0, n));
+    if (hues.length === 1 && !rest.length) return HUE_TAIL.test(word.slice(n)) ? hues[0] : '';
+  }
+  return '';
+}
+const huesSaid = note => { const { hues, rest } = huesIn(note); return uniq([...hues, ...rest.map(hueOf)].filter(Boolean)); };
+/** 모델 말 없이 색이 적힌 폰마다 그 줄에서 아니라고 한 색들(off)을 적어 둬요: 읽개의 비고에는 '실버 아니고 딥블루'가 '실버 딥블루'로만 남아요. */
+function denied(read, text) {
+  const lines = linesOf(text), upper = lines.map(t => t.toUpperCase());
+  // 500대가 넘는 글은 뒤를 다시 읽어서 줄 번호(line)가 안 맞아요. 앞의 0이 빠진 번호는 글에 그대로 없어서 읽은 줄을 봐요
+  const own = ({ number, line }) => lines[(upper[line - 1] || '').includes(number) ? line - 1 : upper.findIndex(t => t.includes(number))] || lines[line - 1] || '';
+  const not = (hue, line) => line.split(hue).some((after, i, all) => i > 0 && !/[가-힣a-z]$/i.test(all[i - 1]) && NOT_THIS.test(after));
+  return { ...read, rows: read.rows.map(r => {
+    const off = r.name || !r.note ? [] : huesSaid(r.note).filter(hue => not(hue, own(r)));
+    return off.length ? { ...r, off } : r;
+  }) };
+}
+/**
+ * 모델 말 없이 색이 적힌 글(note)이 말하는 이 폰의 색 {to: 색 하나, 어느 색인지 모르면 '', said: 적힌 색들, note: 색과 고쳐 달라는 말을 뺀 비고}. 폰의 색 이야기가 아니면
+ * null. 용량도 같이 적었으면(512 딥블루) 색만 바꿀 글이 아니라 to가 ''이에요.
+ */
+function hueSaid(note, off = []) {
+  const all = huesSaid(note);
+  if (!all.length || PARTS.test(note)) return null;
+  const to = all.filter(hue => !off.includes(hue));
+  const more = huesIn(note).rest.filter(w => !hueOf(w) && !MEND.test(w));
+  const sized = more.some(w => sizesOf(w).length);
+  return { to: to.length === 1 && !sized ? to[0] : '', said: sized ? note : all.join(' '), note: sized ? '' : more.join(' ') };
+}
+
 /**
  * 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). 물을 폰(ask)에는 cancel: 글에 취소 · 반품 같은 말이 있어요 · said: 그 말이
  * 그 폰의 줄이나 비고에 있어요(안내나 다른 폰의 말일 수도 있어서 따로예요).
  */
 export function readLong(text, opt) {
-  const read = price(hear(readOn(text, opt), text, opt), text, opt);
+  const read = denied(price(hear(readOn(text, opt), text, opt), text, opt), text);
   if (!CANCEL_SAID.test(text)) return read;
   const lines = linesOf(text);
   const told = lines.filter(t => CANCEL_SAID.test(t)).map(squeeze).join('\n');
@@ -964,6 +1004,7 @@ function setValue(list, row, key) {
 }
 // 모델 글에 적은 용량(256 · 256GB · 256기가 · 1TB)과, 번호의 갈래로 이미 아는 제조사 이름
 const SIZES = /(?<![\dA-Z])(?:(?:32|64|128|256|512|1024)\s?(?:GB?|기가)?|[12]\s?(?:TB?|테라))(?![\dA-Z])/gi;
+const sizesOf = text => (text.match(SIZES) || []).map(modelKey);
 const MAKERS = /아이폰|애플|갤럭시|삼성|IPHONE|APPLE|GALAXY|SAMSUNG/gi;
 /** 글(said)이 이 모델을 적은 것인지: 다른 표기여도, 용량 · 색을 덜 적었어도요. 견주는 글에서는 A16 5G와 A165(LTE)가 같은 글이 될 수 있어서 5G는 따로 봐요. */
 function speltAs(said, m) {
@@ -978,9 +1019,8 @@ function speltAs(said, m) {
 function samePhone(name, said, colour, m) {
   const hues = colour.split(' ').filter(Boolean);
   const bare = text => squeeze(hues.reduce((t, w) => t.split(w).join(' '), text.replace(SIZES, ' ').replace(MAKERS, ' ')));
-  const sizes = text => (text.match(SIZES) || []).map(modelKey);
-  const had = sizes(name);
-  return (['', bare(name)].includes(bare(said)) && sizes(said).every(x => had.includes(x))) || speltAs(said, m);
+  const had = sizesOf(name);
+  return (['', bare(name)].includes(bare(said)) && sizesOf(said).every(x => had.includes(x))) || speltAs(said, m);
 }
 // 견준 답. 표는 같은 글 몇 가지가 되풀이돼요: 1000대를 고쳐 보낸 표를 그릴 때마다 줄마다 다시 견주면 찍기가 밀려요
 const judged = new Map();
@@ -1058,9 +1098,23 @@ export function keepChanged(list) {
   for (const row of loose(list)) row.next = null;
 }
 
+/** 이 줄의 모델 글에서 색만 to로 바꾼 글. 어느 말이 색인지 모르면 ''. 모르는 색 이름(새벽빛)은 서버가 가려 줘요(split). */
+function recoloured({ name, seen }, to) {
+  const { colour = null } = (seen && seen.split) || { colour: '?' };
+  const hues = uniq(huesIn(name).hues);
+  const own = hues.length || !colour || !name.includes(colour) ? hues : [colour];
+  if (own.length !== 1) return own.length || colour ? '' : `${name} ${to}`;
+  return squeeze(own[0]) === squeeze(to) ? name : name.split(own[0]).join(to);
+}
+/** 어느 색인지 몰라서 노란 글로만 말한 것(next.hue)은 모델을 고르면 다 본 것이에요. */
+const hueDone = row => { if (row.next) delete row.next.hue; };
+
 /** 이미 있는 줄의 빈 칸만 채워요. 다르게 적힌 것은 안 바꾸고 next에 적어 둬요. 채운 것이 있으면 true. */
 function fill(list, row, u, via, env) {
   const more = rowOf({ seq: 0, pin: null }, u, via, env);
+  // 모델 글이 있는 줄에 색만 적힌 글이 왔으면 비고가 아니라 고친 색이에요. '원래 글을 봐 달라'는 의심(정정 · 아니고)도 그 말이라, 취소 이야기가 아니면 안 물어요
+  const hue = row.name && !more.name && more.note ? hueSaid(more.note, u.off) : null;
+  if (hue) Object.assign(more, { name: hue.to && recoloured(row, hue.to), note: hue.note }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
   let any = false;
   let again = false;
   if (!row.raw && more.raw) {
@@ -1088,6 +1142,7 @@ function fill(list, row, u, via, env) {
   if (more.tracking && !tracksOf(row).includes(more.tracking)) { addTo(row, more.tracking); any = true; }
   const next = { ...row.next };
   if (other) delete next.gtin; // 새 글의 상품 바코드는 모델과 같이 적어 둬요(why)
+  if (more.name) delete next.hue; else if (hue) next.hue = hue.said;
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]) && !(k === 'gtin' && (other || more.gtin_doubt)))) {
     const own = setValue(list, row, key);
     for (const k of [key, { supplier: 'sender', name: 'why' }[key]]) delete next[k];
@@ -1915,6 +1970,7 @@ export function openGroups(list, env = {}) {
 export function pickGroup(list, key, choice, bind = true) {
   const mine = loose(list).filter(r => groupOf(r) === key);
   const odd = mine.filter(r => !modelOf(list, r) && boxModel(r));
+  mine.forEach(hueDone);
   for (const r of odd) r.pick = choice;
   if (odd.length) return false;
   list.picks[key] = { ...choice, bind };
@@ -1976,6 +2032,7 @@ export function pickRow(list, id, choice, scope) {
   const row = byId(list, id);
   if (!row || row.send) return;
   const g = groupOf(row);
+  hueDone(row);
   if (scope === 'row' || !g) {
     // 잊은 뒤에 두기만 한 모델이 맞다고 해도, 잊은 바코드까지 그 모델이라는 뜻은 아니에요
     const { forgot: was } = sameModel(row.pick, choice) ? row.pick : {};
@@ -2078,6 +2135,9 @@ const pairNotes = (list, row, m) => [
 /** 새로 붙인 글이 다르게 적은 것들 ['모델 17프로 256 딥블루', '입고가 1,170,000원']. */
 const newWords = (list, row, env) => changedOf(list, row).map(k => `${CHANGED[k]} ${({ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v) }[k] || ((_, v) => v))(env, row.next[k])}`);
 
+/** 새로 붙인 글에 색이 적혔는데 어느 색으로 고친 것인지 모른다는 글. 모델이 벌써 붙은 확인 대기의 폰은 여기서 모델을 못 골라요. */
+const hueWords = row => `새로 붙인 글: ${row.next.hue}. 색이 바뀐 것이면 ${thereOf(row) && !lacks(row, 'model') ? '묶음에서' : '모델을 눌러'} 고쳐 주세요`;
+
 /** 한 줄의 알림 [{tone: 'bad' | 'warn' | 'info', text}]. of는 carriersOf가 준 것이에요. */
 export function notesOf(list, row, env, of = carriersOf(list, env)) {
   const send = row.send && list.sends.find(s => s.batch_id === row.send);
@@ -2107,6 +2167,7 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   if (strange) warn.push(strange);
   const next = newWords(list, row, env);
   if (next.length) warn.push(`새로 붙인 글: ${next.join(' · ')}`);
+  if (row.next && row.next.hue) warn.push(hueWords(row));
   if (row.defect) info.push('불량');
   if (row.note) info.push(`비고: ${row.note}`);
   if (row.cost !== null && env.role !== 'staff') info.push(`입고가 ${fmtWon(row.cost)}`);
@@ -2333,7 +2394,7 @@ export function ended(list) {
 export function sweep(list, env = {}) {
   if (list.rows.some(r => r.send || canSend(r))) return [];
   const of = carriersOf(list, env);
-  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(list, r, env) || Boolean(fillOf(list, r, of)) || Boolean(thereOf(r) && changedOf(list, r).length);
+  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(list, r, env) || Boolean(fillOf(list, r, of)) || Boolean(thereOf(r) && r.next && (r.next.hue || changedOf(list, r).length));
   const gone = list.rows.filter(r => !stay(r));
   list.rows = list.rows.filter(r => !gone.includes(r));
   // 치운 확인 대기의 폰에 글의 불량 · 비고가 있으면 번호를 남겨요: 안 그러면 그대로 [확인]해요
@@ -2496,7 +2557,8 @@ function fillNotes(list, row, env, of) {
   if (!at || row.look !== 'ok') return [];
   const next = newWords(list, row, env);
   const fresh = next.length > 0 && `새로 붙인 글: ${next.join(' · ')}`;
-  if (at.warn) return [at.warn, fresh].filter(Boolean).map(text => ({ tone: 'warn', text }));
+  const hue = row.next && row.next.hue && hueWords(row);
+  if (at.warn) return [at.warn, fresh, hue].filter(Boolean).map(text => ({ tone: 'warn', text }));
   const put = fillOf(list, row, of);
   const m = lacks(row, 'model') ? modelOf(list, row) : null;
   const other = row.brand === 'apple' ? 'samsung' : 'apple';
@@ -2520,6 +2582,7 @@ function fillNotes(list, row, env, of) {
     has && `그 폰의 통신사는 ${has}${iga(has) === '이' ? '이에요' : '예요'}. 글과 다르니 묶음에서 봐 주세요`,
     paid !== null && `그 폰의 입고가는 ${fmtWon(paid)}이에요. 글(${fmtWon(row.cost)})과 다르니 묶음에서 봐 주세요`,
     fresh,
+    hue,
     rest.length > 0 && `${rest.join(' · ')}${rest.at(-1).startsWith('비고') ? '는' : '은'} 묶음에서 따로 적어 주세요`,
     empty && `${empty}${iga(empty)} 비어 있어요${row.via === 'paste' ? '. 글에 없거나 확실하지 않아요' : ''}`,
   ];

@@ -4215,6 +4215,13 @@ test('S52 비고에 줄여 적은 원가(원가 95 · 단가 117 · 원가 백�
   }
 });
 
+test('huesIn: 비고 · 모델 글에서 색을 적힌 그대로 골라요. 두 낱말인 색은 하나예요', () => {
+  for (const [text, hues, rest] of [
+    ['딥블루', ['딥블루'], []], ['실버 딥 블루 번', ['실버', '딥 블루'], ['번']], ['코스믹 오렌지 아님', ['코스믹 오렌지'], ['아님']], ['메탈릭실버', ['메탈릭실버'], []], ['deep blue', ['deep blue'], []],
+    ['17프로256실버', ['실버'], ['17', '프로', '256']], ['UIP17PR-256 SILVER', ['SILVER'], ['UIP17PR-256']], ['블루투스 안됨', [], ['블루투스', '안됨']], ['17프로 256 새벽빛', [], ['17', '프로', '256', '새벽빛']], ['', [], []],
+  ]) assert.deepEqual(P.huesIn(text), { hues, rest }, text);
+});
+
 test('S53 통신사 이름표에 통신사를 둘 적은 글(통신사: SKT 3대, KT 2대)은 한쪽으로 몰지 않아요', () => {
   const nets = (t) => P.readStock(t).rows.map((u) => [u.carrier, u.doubt.includes('ask') || u.doubt.includes('above')]);
   for (const head of ['통신사: SKT 3대, KT 2대', '통신사: SKT 1대, KT 1대', '통신사: SKT 1대 / KT 1대', '개통 통신사: SKT 1대, LGU+ 1대']) {
