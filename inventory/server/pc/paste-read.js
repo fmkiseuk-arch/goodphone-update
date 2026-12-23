@@ -1945,7 +1945,7 @@ function readAll(text, opt, box) {
       heard = null;
       for (const own of modelsIn(words, g)) seq.push({ t: 'name', ...at, own, carrier: g.carrier, defect: g.defect, state: own.state, told: own.told, weak, asked: (g.asked && !idle) || g.some || (carriers.size > 1 && !split), away: AWAY.test(line), text: line });
     } else if (g.alien) seq.push({ t: 'name', ...at, own: [], maker: '?', lost: true, carrier: g.carrier, text: line });
-    else if (g.part) seq.push({ t: 'name', part: true, novel, ...at, own: g.name, carrier: g.carrier, defect: g.defect, state: g.state, asked: g.some, vague: huesOf(g.name).length > 1 });
+    else if (g.part) seq.push({ t: 'name', part: true, novel, ...at, own: g.name, told: g.told, carrier: g.carrier, defect: g.defect, state: g.state, asked: g.some, vague: huesOf(g.name).length > 1 });
     else if (g.defect || g.some) { if (flaw) seq.push(flaw); }
     else if (/^\W*(?:정상|양품)/.test(line)) seq.push({ t: 'flaw', ...at, off: true });
   }
@@ -1963,6 +1963,8 @@ function readAll(text, opt, box) {
     const segs = [[]];
     for (const w of words) if (w.k === 'cut') segs.push([]); else segs[segs.length - 1].push(w);
     const done = segs.map((s) => finish({ words: trimCounts(s), units: [] })).filter((g) => g.name.length);
+    // 블랙 2대, 화이트 1대: 뒤에는 색이나 용량만 적었어요
+    if (done.length > 1 && done[0].model && done.every((g, i) => g.told && huesOf(g.name).length < 2 && (!i || g.part))) for (const g of done.slice(1)) { g.name = recolour(done[0].name, g.name); g.model = true; }
     const list = done.filter((g) => g.model).length > 1 && done.every((g) => g.model) ? done : [finish({ words: trimCounts(words.filter((w) => w.k !== 'cut')), units: [] })];
     return list.map((g) => Object.assign(g.name, { told: g.told, state: g.state }));
   }
@@ -2155,7 +2157,8 @@ function settle(seq, miss, labels, box, forms, gapped) {
   const doubt = (u, d) => { if (!u.doubt.includes(d)) u.doubt.push(d); };
   const hue = (m) => m.own.some((w) => w.c === 'C');
   // 모르는 말이 섞였으면 그 말이 색일 수 있어서, 위의 색은 물려주지 않아요
-  const onto = (base, x) => recolour(x.novel ? base.own.filter((w) => w.c !== 'C') : base.own, x.vague ? x.own.filter((w) => w.c !== 'C') : x.own);
+  const noHue = (own) => own.filter((w) => w.c !== 'C');
+  const onto = (base, x) => recolour(x.novel ? noHue(base.own) : base.own, x.vague ? noHue(x.own) : x.own);
   const merge = (base, x) => ({ ...base, t: 'name', own: onto(base, x), novel: x.novel, carrier: x.carrier || base.carrier, defect: x.defect || base.defect, asked: x.asked || base.asked, faded: false, lent: !hue(x) && base.lent, toned: hue(x) || !!base.toned, sub: x.state, vague: x.vague || base.vague, src: [...(base.src || [base]).filter((m) => !m.part), x] });
   const give = (u, tag, unsure) => {
     for (const m of tag.src || [tag]) m.used = true;
@@ -2186,21 +2189,36 @@ function settle(seq, miss, labels, box, forms, gapped) {
     }
   } else {
     let from = null, count = 0;
+    /** 몰아 적은 이름들과 그 아래의 번호들 → 이름마다의 대수(적은 대수의 합이나 이름의 수가 번호 수와 맞을 때만). */
+    const split = (list, units) => { const counts = list.map((m) => m.told || 0), sum = counts.reduce((a, b) => a + b, 0); return sum === units.length && counts.every(Boolean) ? counts : list.length === units.length ? list.map(() => 1) : null; };
+    const deal = (list, units, each) => each.reduce((k, n, m) => { for (const u of units.slice(k, k + n)) give(u, list[m], true); return k + n; }, 0);
+    const opens = (k) => { const units = []; for (; k < seq.length && open(seq[k]); k++) units.push(seq[k]); return units; };
     for (let i = 0; i < seq.length; i++) {
       const x = seq[i];
       if (x.t === 'name') {
+        // 색이나 용량만 적은 줄이 번호 없이 잇따라요(블랙 2대 ⏎ 화이트 1대). 짝을 못 지으면 그 색 · 용량을 비우고 물어요
+        let last = i;
+        const hued = x.part && hue(x), sized = x.part && x.own.some(hasCap);
+        for (let y = seq[i + 1]; y && y.part && y.t === 'name' && ((hued && hue(y)) || (sized && y.own.some(hasCap))); y = seq[last + 1]) last += 1;
+        if (last > i && from && !from.maker) {
+          const parts = seq.slice(i, last + 1), units = opens(last + 1), each = split(parts, units);
+          if (each) deal(parts.map((y) => merge(from, y)), units, each);
+          from = { ...from, own: from.own.filter((w) => !(hued && w.c === 'C') && !(sized && w.c === 'D' && hasCap(w))), faded: true };
+          count = 0;
+          i = last + (each ? units.length : 0);
+          continue;
+        }
         if (x.part) { from = from && !from.maker ? merge(from, x) : from || { ...x }; count = 0; continue; }
         // 모델을 몰아 적고 번호를 몰아 적은 글
         const list = [x];
         let j = i + 1;
         while (j < seq.length && isModelLine(seq[j]) && seq[j].turn === x.turn) list.push(seq[j++]);
         const real = list.filter((m, k) => !m.maker && (k === list.length - 1 || m.own.some((w) => w.c === 'C' || hasCap(w)) || /\d{3}/.test(textOf(m.own))));
-        const units = [];
-        for (let k = j; k < seq.length && open(seq[k]) && real.length > 1; k++) units.push(seq[k]);
-        const counts = real.map((m) => m.told || 0), sum = counts.reduce((a, b) => a + b, 0);
-        if (units.length && real.length > 1) {
-          const each = sum === units.length && counts.every(Boolean) ? counts : real.length === units.length ? real.map(() => 1) : null;
-          if (each) each.reduce((k, n, m) => { for (const u of units.slice(k, k + n)) give(u, real[m], true); return k + n; }, 0);
+        const units = real.length > 1 ? opens(j) : [];
+        if (units.length) {
+          const each = split(real, units);
+          if (each) deal(real, units, each);
+          else if (real.every((m) => textOf(noHue(m.own)) === textOf(noHue(x.own)))) for (const u of units) give(u, { ...x, own: noHue(x.own), faded: true }); // 모델은 하나이고 색마다의 대수가 안 맞아요
           for (const m of list) m.used = true;
           i = j + units.length - 1;
           from = null;
@@ -2240,7 +2258,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
         // 색을 새로 적은 번호 아래의 번호만 있는 줄은 그 색으로 보고 물어요
         if (own) from = { ...from, own: x.own, lent: true };
         // 아래에 모르는 말이 낀 번호 다음부터는 물어요. 색을 한 줄씩 적는 글이면 앞의 색도 물려주지 않아요
-        if (x.hued) from = from.toned ? { ...from, own: from.own.filter((w) => w.c !== 'C'), faded: true } : { ...from, lent: true };
+        if (x.hued) from = from.toned ? { ...from, own: noHue(from.own), faded: true } : { ...from, lent: true };
       } else if (isUnit(x)) { from = x; count = 0; }
     }
   }
