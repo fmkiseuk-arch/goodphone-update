@@ -69,7 +69,9 @@ const supplierName = (env, s) => (s ? s.name || ((env.suppliers || []).find(x =>
 const placeName = (env, id) => ((env.places || []).find(x => x.place_id === id) || {}).name
   || (env.work && env.work.place_id === id ? env.work.place_name : '') || '';
 
-export const supplierOf = (list, row) => row.supplier || list.head.supplier;
+/** 줄에 적힌 거래처의 값. guess는 아직 맞는지 묻고 있는 지난번 거래처라는 표예요(guessRows). */
+const settled = s => (s && s.guess ? { id: s.id } : s);
+export const supplierOf = (list, row) => settled(row.supplier) || list.head.supplier;
 /** 넣을 때의 거래처: 직접 적은 이름이 목록에 있는 거래처면 그 거래처예요. */
 function realSupplier(list, row, env) {
   const own = supplierOf(list, row);
@@ -229,7 +231,7 @@ export function defaults(list, env) {
 /**
  * 위 줄에서 손으로 고른 값(supplier · carrier · place)을 목록에 써요. 비어 있던 줄이 있으면 그것을 채우려고 고른 것이라 정해져 있던 줄은 그대로 두고,
  * 없으면 모두 바꿔요. 통신사는 글에 적혔거나 사람 · 거래처로 정해진 것만 정해져 있던 것이에요: 모델로 짐작했거나 지난번 것으로 보이던 줄은 고른 것을 따라요.
- * 맞는지 묻고 있는 지난번 거래처(guessedSupplier)도 짐작이에요: 고른 것이 그 답이라 그 줄들을 채워요.
+ * 맞는지 묻고 있는 지난번 거래처(guessRows)도 짐작이에요: 고른 것이 그 답이라 그 줄들을 채워요.
  * filled: 채운 대수(모두 바꿨으면 0). guessed: 그 가운데 짐작이던 것. had: 그대로 둔(모두 바꿨으면 바뀐) 줄들 [번호, 앞 값](되돌릴 때 putBack).
  * 지난번 것 · 거래처의 기본으로 보이던 것도 세요: 사람은 보이는 대로 믿고 찍어요. carriers: 거래처를 따라 바뀐 통신사들(비게 됐으면 '').
  */
@@ -244,9 +246,11 @@ export function setHead(list, field, value, env) {
   // 그 거래처의 다른 줄이 비어 있으면, 거기에 지난번에 넣은 것도 짐작이에요
   const asked = new Set(open.map(r => of(r).own.key));
   const soft = r => field === 'carrier' && (of(r).by === 'last' ? asked.has(of(r).own.key) : ['model', 'guess'].includes(of(r).by));
-  const guess = field === 'supplier' && guessedSupplier(list, env) ? live(list).filter(r => !r.supplier) : [];
-  const firm = open.length + guess.length ? own.filter(r => !soft(r) && !guess.includes(r)) : [];
-  const guessed = firm.length ? guess.length + own.filter(r => canSend(r) && soft(r)).length : 0;
+  // 못 넣는 번호도 지난번 것이던 줄이면 같이 따라가요. 대수에는 안 세요
+  const guess = field === 'supplier' ? guessRows(list, rows) : [];
+  const asks = guess.filter(canSend).length;
+  const firm = open.length + asks ? own.filter(r => !soft(r) && !guess.includes(r)) : [];
+  const guessed = firm.length ? asks + own.filter(r => canSend(r) && soft(r)).length : 0;
   const filled = firm.length ? open.length + guessed : 0;
   const had = (filled ? firm : own).map(r => [r.id, now(r)]);
   if (filled) putBack(list, field, had);
@@ -254,7 +258,7 @@ export function setHead(list, field, value, env) {
   if (field !== 'carrier') list.head[`${field}Sure`] = decided(value);
   // 빈 줄만 채우려고 고른 것은 다음 대화의 것까지 고른 것이 아니에요
   if (field === 'supplier') list.head.supplierHand = !filled;
-  if (!filled) for (const row of rows) row[field] = field === 'carrier' ? '' : null;
+  for (const row of filled ? guess : rows) row[field] = field === 'carrier' ? '' : null;
   const later = carriersOf(list, env);
   const after = rows.map(r => later(r).carrier);
   return { had, filled, guessed, carriers: field === 'carrier' ? [] : uniq(after.filter((c, i) => before[i] && before[i] !== c)) };
@@ -277,6 +281,9 @@ export function putBack(list, field, had) {
 
 const keyOf = u => `${u.brand}:${u.number}`;
 
+/** 위 칸이 바뀌어도 앞의 줄에 남길 값. 맞는지 묻고 있는 지난번 거래처면 그 표도 남겨요: 안 그러면 답을 못 들은 채 정해진 것이 돼요. */
+const stays = ({ head }, field) => (field === 'supplier' && !head.supplierSure ? { ...head.supplier, guess: true } : head[field]);
+
 /**
  * 글에서 찾은 거래처 · 매장이 하나면 뒤에 넣을 번호도 그것이에요. 앞의 줄은 위 칸을 보고 넣은 것이라 그 값을 지켜요. 이 글에 든 번호(told)만은,
  * 지난번 것이나 기본으로 보이던 것이면 글을 따라요.
@@ -287,7 +294,7 @@ function found(list, field, value, told) {
   // 사람이 고른 거래처가 글에도 적혀 있으면 그대로 사람이 고른 것이에요
   if (field === 'supplier' && !(head[sure] && same(head[field], value))) head.supplierHand = false;
   if (!same(head[field], value)) {
-    if (decided(head[field])) for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = head[field];
+    if (decided(head[field])) for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = stays(list, field);
     head[field] = value;
   }
   head[sure] = true;
@@ -313,10 +320,19 @@ export function shown(list, field, env) {
 }
 
 /**
- * 지난번 거래처로 넣고 있으면 그 이름, 아니면 ''. 글에도 없고 고르지도 않아서 맞는지 물어요. 글에 적힌 제 거래처(row.supplier)가 있는 줄은 정해진
- * 것이라 안 세요.
+ * 지난번 거래처로 넣고 있는 줄들. 글에도 없고 고르지도 않아서 맞는지 물어요: 위 칸의 지난번 것을 따르는 줄과, 그러다가 뒤의 글이나 [○○ 것으로]가 위 칸을
+ * 바꿔서 줄에 남은 것(guess)이에요. 제 거래처가 적힌 줄은 정해진 것이라 안 세요.
  */
-export const guessedSupplier = (list, env) => (!list.head.supplierSure && live(list).some(r => r.supplier === null) ? supplierName(env, list.head.supplier) : '');
+export const guessRows = (list, rows = live(list)) => rows.filter(r => (r.supplier ? r.supplier.guess : !list.head.supplierSure && decided(list.head.supplier)));
+/** 그 거래처의 이름. 물을 줄이 없으면 ''. */
+export const guessedSupplier = (list, env) => uniq(guessRows(list).map(r => supplierOf(list, r).id)).map(id => supplierName(env, { id })).filter(Boolean).join(' · ');
+/** 그 줄들의 거래처가 맞아요. 위 칸이 지난번 것이던 줄이 있으면 뒤에 넣는 번호도 그 거래처라 다시 안 물어요. */
+export function sureSupplier(list) {
+  for (const row of guessRows(list)) {
+    if (row.supplier) row.supplier = settled(row.supplier);
+    else list.head.supplierSure = true;
+  }
+}
 
 /** 직접 적는 이름 칸에 보일 이름: 넣을 번호가 모두 그 이름이거나, 위에서 [목록에 없어요]를 고른 것을 따르는 번호가 있으면 그 이름. 없으면 null. */
 export function freeName(list, env) {
@@ -352,7 +368,7 @@ export function nextTo(list, { supplier, place }, env, ids = []) {
   const moved = rows.filter(r => ids.includes(r.id));
   // 직원의 매장은 위 줄 하나뿐이에요
   for (const [field, value] of Object.entries({ supplier, ...(env.role === 'staff' ? {} : { place }) })) {
-    if (decided(head[field])) for (const row of rows) row[field] ??= head[field];
+    if (decided(head[field])) for (const row of rows) row[field] ??= stays(list, field);
     for (const row of moved) row[field] = null;
     Object.assign(head, { [field]: value, [`${field}Sure`]: decided(value) });
   }
@@ -822,12 +838,13 @@ const lookAgain = row => Object.assign(row, { look: 'wait', ask: 0 });
 
 /** 다시 붙인 글과 견줄 칸들. */
 const CHANGED = { supplier: '거래처', carrier: '통신사', place: '매장', cost: '입고가' };
-const blank = v => v === null || v === '';
+/** 빈 칸. 맞는지 묻고 있는 지난번 거래처(guess)도 아직 안 정해진 것이라, 새 글이 답이에요. */
+const blank = v => v === null || v === '' || Boolean(v && v.guess);
 /** 정해진 값: 줄의 것, 없으면 위 칸에서 고른 것. 지난번 것이나 기본으로 보이던 것은 null이에요(글이 먼저예요). */
 function setValue(list, row, key) {
   const { head } = list;
   if (!blank(row[key])) return row[key];
-  return key === 'carrier' ? head.carrier || null : key !== 'cost' && head[`${key}Sure`] ? head[key] : null;
+  return key === 'carrier' ? head.carrier || null : key !== 'cost' && !row[key] && head[`${key}Sure`] ? head[key] : null;
 }
 /** 새로 붙인 글(next)이 다르게 적은 칸들. */
 const changedOf = (list, row) => (row.next ? Object.keys(CHANGED).filter(k => k in row.next && !same(setValue(list, row, k), row.next[k])) : []);
@@ -1717,7 +1734,7 @@ export function takeDoubted(list) {
 }
 
 /** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸과, 보이는 거래처가 맞다고 한 답은 안 들어 있어요. */
-export const madeUp = list => JSON.stringify([{ ...list.head, supplierSure: null }, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
+export const madeUp = list => JSON.stringify([{ ...list.head, supplierSure: null }, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, { ...cellsOf(r), supplier: settled(r.supplier) }, r.pick])]);
 
 /** 대수: 모두 · 넣을 것 · 보는 중 · 보낸 것과, 빼는 번호의 글. */
 export function tally(list) {

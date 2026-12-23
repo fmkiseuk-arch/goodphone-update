@@ -534,11 +534,11 @@ function drawHead() {
   if (free !== null && cur.supplierName.value !== free) cur.supplierName.value = free;
   // 글에서 거래처를 못 찾은 폰은 지난번 것으로 들어가요. 고르기 칸에서 같은 것을 다시 골라서는 답이 안 돼서 단추가 있어요
   const last = L.guessedSupplier(list, e);
-  const own = list.rows.filter(r => !r.send && L.canSend(r) && !r.supplier).length;
+  const own = L.guessRows(list).length;
   const ask = last && (sup.mixed ? `${own}대는 지난번 거래처(${last})예요. 맞나요?` : '지난번 거래처예요. 맞나요?');
   cur.guess.hidden = !ask;
   patch(cur.guess, ask, el => {
-    if (ask) el.append(ask, ' ', button('맞아요', { class: 'link', 'data-act': 'guess' }, () => { S.list.head.supplierSure = true; draw(); cur.box.focus(); }));
+    if (ask) el.append(ask, ' ', button('맞아요', { class: 'link', 'data-act': 'guess' }, () => { L.sureSupplier(S.list); draw(); cur.box.focus(); }));
   });
   const [car, cars] = mix('carrier', '여러 통신사', [PICK, ...e.carriers.map(c => [c, c]), ['unknown', '모름']]);
   options(cur.carrier, cars, now(cur.carrier, car.mixed ? 'mixed' : car.value || ''));
@@ -1467,7 +1467,7 @@ function followedRows(followed, e) {
 /** 이번에 붙인 폰 가운데 거래처를 못 정해서 지난번 것으로 넣은 것이 있으면 그 말. 글에 여럿이 적혀서 못 정했으면 그것도요. */
 function guessedText({ added, suppliers }, e) {
   const last = L.guessedSupplier(S.list, e);
-  const n = added.filter(id => !rowOf(id).supplier).length;
+  const n = L.guessRows(S.list, added.map(rowOf)).length;
   if (!last || !n) return [];
   const some = `${suppliers.slice(0, 3).join(' · ')}${suppliers.length > 3 ? ' 등' : ''}`;
   return [

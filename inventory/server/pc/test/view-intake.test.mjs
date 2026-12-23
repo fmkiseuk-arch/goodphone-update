@@ -3365,6 +3365,54 @@ test('head: 글에 거래처가 적혀 있으면 지난번 거래처를 안 물�
   }, { stores: lastTime() });
 });
 
+test('head: 지난번 거래처로 찍던 폰은 뒤에 붙인 글에 다른 거래처가 적혀 있어도 몇 대인지 계속 물어요. [맞아요]나 고른 거래처가 답이에요', async () => {
+  const lists = { ...LISTS, suppliers: [...LISTS.suppliers, { supplier_id: 3, name: '마루시험', default_carrier: null }] };
+  const at = page => page.rows().map(r => r.tr.querySelector('.it-own-supplier').value);
+  const answers = [
+    [async page => { await page.click(page.button('맞아요')); assert.equal(page.active(), page.box()); }, '2'],
+    [page => page.choose(page.$('#intake-supplier'), '3'), '3'],
+  ];
+  for (const [answer, to] of answers) {
+    await withPage(server({ see: byName, lists }), async page => {
+      for (const number of [APPLE1, APPLE2]) page.scan(number);
+      await page.settle();
+      assert.equal(guessLine(page), '지난번 거래처예요. 맞나요? 맞아요');
+      await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE3}`);
+      assert.deepEqual([page.status(), guessLine(page), at(page)], ['1대를 읽었어요', '2대는 지난번 거래처(시험도매)예요. 맞나요? 맞아요', ['2', '2', '1']]);
+      // 글 뒤에 찍은 것은 글의 거래처라 물을 것이 없어요
+      page.scan('1234567');
+      await page.settle();
+      assert.equal(guessLine(page), '2대는 지난번 거래처(시험도매)예요. 맞나요? 맞아요');
+      await answer(page);
+      assert.deepEqual([guessLine(page), at(page)], ['', [to, to, '1', '1']]);
+      if (to === '3') assert.equal(page.status(), '비어 있거나 짐작했던 2대만 마루시험(으)로 넣었어요. 정해져 있던 2대는 그대로예요');
+      await page.choose(page.$('#intake-carrier'), 'KT');
+      await page.click(page.go());
+      assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.units.map(u => u.number)]), [[Number(to), [APPLE1, APPLE2]], [1, [APPLE3, '1234567']]]);
+    }, { stores: lastTime() });
+  }
+  // 앞의 폰을 아직 묻고 있어도, 앞 글의 거래처로 들어가는 새 폰을 지난번 거래처로 넣었다고 하지 않아요
+  await withPage(server({ see: byName, lists }), async page => {
+    page.scan(APPLE1);
+    await page.settle();
+    await page.paste(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE2}`);
+    await page.paste(`UIP17PR-256 실버 ${APPLE3}`);
+    assert.deepEqual([page.status(), guessLine(page), at(page)], ['1대를 읽었어요', '1대는 지난번 거래처(시험도매)예요. 맞나요? 맞아요', ['2', '1', '1']]);
+  }, { stores: lastTime() });
+});
+
+test('head: 지난번 거래처로 보이던 목록에 못 넣는 번호가 섞여 있어도, 거래처를 고르면 모두 바꿨다고 해요', async () => {
+  const see = r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ see }), async page => {
+    for (const number of [APPLE1, APPLE2, APPLE3]) page.scan(number);
+    await page.settle();
+    await page.choose(page.$('#intake-supplier'), '1');
+    assert.equal(page.status(), '목록의 3대도 가상거래처(으)로 바꿨어요');
+    page.box().focus();
+    assert.deepEqual([page.$('#intake-supplier').value, guessLine(page)], ['1', '']);
+  }, { stores: lastTime() });
+});
+
 test('head: 찍개로 이어 찍는 사람에게는 지난번 거래처라는 노란 줄 하나뿐이고, 한 대마다 말하지 않아요. 사진으로 넣어도 그래요', async () => {
   const rows = [{ brand: 'samsung', number: '7654321', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
   await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows, skipped: { imei: 0, other: 0 } } }) }), async page => {

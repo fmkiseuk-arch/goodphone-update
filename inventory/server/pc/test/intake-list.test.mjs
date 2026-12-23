@@ -325,6 +325,69 @@ test('supplier: 지난번 거래처로 넣고 있으면 그 이름을 알려 줘
   assert.equal(L.guessedSupplier(first, ENV), '');
 });
 
+test('supplier: 지난번 거래처로 넣던 폰은 뒤에 붙인 글이 다른 거래처를 말해도, 맞다고 하거나 고를 때까지 물어요', () => {
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: 'parcel' } };
+  const open = () => {
+    const list = L.newList();
+    L.defaults(list, env);
+    for (const number of [APPLE1, APPLE2]) shoot(list, number, env);
+    paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE3}`, env);
+    shoot(list, '1234567', env);
+    return list;
+  };
+  const at = l => l.rows.map(r => L.supplierOf(l, r));
+  const ask = l => [L.guessRows(l).map(r => r.number), L.guessedSupplier(l, env)];
+  const both = [[APPLE1, APPLE2], '시험 도매'];
+  const list = open();
+  assert.deepEqual([at(list), ...ask(list)], [[{ id: 2 }, { id: 2 }, { id: 1 }, { id: 1 }], ...both]);
+  assert.deepEqual(ask(L.unpack(L.pack(list, '김가상'), '김가상')), both, '새로 열면 안 물어요');
+  // 맞다고 하면 그 줄들만 정해져요: 다음 번호는 글의 거래처 그대로이고, 바꾼 것이 아니에요
+  const made = L.madeUp(list);
+  L.sureSupplier(list);
+  assert.deepEqual([at(list), ...ask(list), L.madeUp(list) === made, L.nextOf(list, env).supplier], [[{ id: 2 }, { id: 2 }, { id: 1 }, { id: 1 }], [], '', true, { id: 1 }]);
+  // 고르면 물은 줄에만 들어가고 글에 적힌 것은 그대로예요. 고쳐 골라도 그래요
+  const picked = open();
+  const was = L.headNow(picked, 'supplier');
+  for (const name of ['처음거래처', '새가게']) {
+    L.headBack(picked, 'supplier', was);
+    assert.deepEqual(ask(picked), both);
+    const { filled, guessed, had } = L.setHead(picked, 'supplier', { name }, env);
+    assert.deepEqual([at(picked), filled, guessed, had.length, ...ask(picked)], [[{ name }, { name }, { id: 1 }, { id: 1 }], 2, 2, 2, [], '']);
+  }
+  // 줄에서 고른 것은 답한 것이고, 못 넣는 번호의 것은 안 물어요
+  const one = open();
+  L.setRow(one, one.rows[0].id, 'supplier', { id: 2 });
+  assert.deepEqual(ask(one), [[APPLE2], '시험 도매']);
+  look(one, r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : {}));
+  assert.deepEqual(ask(one), [[], '']);
+  // 그 번호가 뒤의 글에 적혀 있으면 글이 답이에요. 지난번 것과 같은 거래처여도 달라졌다고 하지 않아요
+  const told = open();
+  paste(told, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}`, env);
+  assert.deepEqual([at(told).slice(0, 2), ...ask(told), L.changedText(told)], [[{ id: 1 }, { id: 2 }], [APPLE2], '시험 도매', '']);
+  paste(told, `거래처: 시험 도매\nUIP17PR-256 실버 ${APPLE2}`, env);
+  assert.deepEqual([at(told).slice(0, 2), ...ask(told), L.changedText(told)], [[{ id: 1 }, { id: 2 }], [], '', '']);
+  const sheet = open();
+  paste(sheet, `입고처\t일련번호\n마루시험\t${APPLE1}\n시험 도매\t${APPLE2}`, env);
+  assert.deepEqual([at(sheet).slice(0, 2), ...ask(sheet), L.changedText(sheet)], [[{ name: '마루시험' }, { id: 2 }], [], '', '']);
+  // 다음 번호가 갈 곳만 바꿔도 앞의 것은 아직 지난번 것이에요. 그쪽으로 같이 옮긴 것은 정한 것이에요
+  const next = L.newList();
+  L.defaults(next, env);
+  for (const number of [APPLE1, APPLE2, APPLE3]) shoot(next, number, env);
+  L.nextTo(next, { supplier: { id: 1 }, place: 1 }, env, [next.rows[2].id]);
+  assert.deepEqual([at(next), ...ask(next)], [[{ id: 2 }, { id: 2 }, { id: 1 }], ...both]);
+  // 줄에 남은 것만 맞다고 한 것이라, 아직 안 정한 위 칸은 그대로예요
+  L.nextTo(next, { supplier: null, place: 1 }, env);
+  L.sureSupplier(next);
+  assert.deepEqual([ask(next)[0], next.head.supplierSure], [[], false]);
+  // 넣을 때는 글에 적힌 그 거래처의 폰과 한 묶음이에요. 안 들어가서 돌아와도 보고 넣은 것이라 다시 안 물어요
+  const last = open();
+  paste(last, `시험도매\nUIP17PR-256 실버 GPTEST0009`, env);
+  const sends = L.startSends(last, env, uuid);
+  assert.deepEqual(sends.map(s => [s.body.supplier_id, s.count]), [[2, 3], [1, 2]]);
+  L.releaseSend(last, sends[0].batch_id);
+  assert.deepEqual(ask(last), [[], '']);
+});
+
 test('supplier: 먼저 찍은 번호가 글에도 있으면, 지난번 것으로 보이던 거래처 · 매장은 글을 따르고 고른 것은 그대로예요', () => {
   const env = { ...ENV, last: { supplier_id: 2, carrier: null, method: null } };
   const text = `거래처: 가상거래처\n매장: 가상2호점\nUIP17PR-256 실버 ${APPLE1}`;
@@ -656,6 +719,28 @@ test('setHead: 글에 거래처가 여럿이고 나머지만 지난번 거래처
   const out = open();
   look(out, u => (u.number === out.rows[0].number ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : { verdict: 'ok' }));
   assert.deepEqual([L.setHead(out, 'supplier', { id: 1 }, env).filled, at(out)], [0, [{ id: 1 }, { id: 1 }, { id: 1 }]]);
+});
+
+test('setHead: 지난번 거래처로 보이던 줄에 못 넣는 번호가 섞여 있어도, 그 줄을 정해져 있던 것으로 세거나 지난번 것으로 굳히지 않아요', () => {
+  const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: 'parcel' } };
+  const open = text => {
+    const list = L.newList();
+    L.defaults(list, env);
+    if (text) paste(list, text, env);
+    for (const number of [APPLE1, APPLE2, APPLE3]) shoot(list, number, env);
+    look(list, r => (r.number === APPLE2 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : {}));
+    return list;
+  };
+  const at = l => l.rows.map(r => L.supplierOf(l, r).id);
+  // 모두 지난번 것이던 목록이라 모두 바꾼 것이에요
+  const list = open();
+  const all = L.setHead(list, 'supplier', { id: 1 }, env);
+  assert.deepEqual([all.filled, all.had.length, at(list), list.rows.map(r => r.supplier)], [0, 3, [1, 1, 1], [null, null, null]]);
+  // 글에 적힌 폰이 섞였으면 그것만 그대로예요. 넣을 수 있는 것만 세요
+  const mixed = open(`입고처\t일련번호\n가상거래처\tGPTEST0008\n마루시험\tGPTEST0009`);
+  const some = L.setHead(mixed, 'supplier', { name: '새가게' }, env);
+  assert.deepEqual([some.filled, some.guessed, some.had.map(([, v]) => v), at(mixed).slice(2)], [2, 2, [{ id: 1 }, { name: '마루시험' }], [undefined, undefined, undefined]]);
+  assert.deepEqual(mixed.rows.slice(2).map(r => r.supplier), [null, null, null]);
 });
 
 test('carrier: 줄에 적힌 것 → 고른 것 → 거래처의 기본 → 지난번 것', () => {
