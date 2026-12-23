@@ -4275,12 +4275,19 @@ async function main() {
     check((await page.locator('#act-msg').textContent()) === '', `늦은 답 뒤 알림 글: ${await page.locator('#act-msg').textContent()}`);
     await clean(step);
     // 보내기 뒤 [카톡으로 보내기](설계 4-4): 받은 보내기만 단추가 나와요
-    const sendTo = async (sending) => {
+    const sendTo = async (sending, one = false) => {
       await open('act');
       await visible('inv-home');
       if (sending) await page.evaluate(() => { window.__fakeState.actSending = true; });
+      if (one) {
+        await page.evaluate(() => {
+          const all = window.__fake.inv_look();
+          window.__fakeState.nextScan = [{ number: '0000001' }];
+          window.__fake.inv_look = ({ units }) => ({ ...all, rows: all.rows.filter((r) => r.units.some((u) => units.some((x) => x.number === u.number))) });
+        });
+      }
       await button('찍어서 처리').click();
-      await actRows.nth(10).waitFor();
+      await actRows.nth(one ? 0 : 10).waitFor();
       const row = page.locator('#act-rows article.act-row[data-group="stock_here"]');
       await row.getByRole('button', { name: '다른 매장으로 보내기', exact: true }).click();
       await row.locator('select').selectOption({ label: '본점' });
@@ -4301,6 +4308,36 @@ async function main() {
     check(moveKakao.length === 1 && moveKakao[0].args.actionId === sendAct.args.req.action_id, `inv_kakao_move 부름: ${JSON.stringify(moveKakao)}`);
     const shares = (await calls()).filter((c) => c.name === 'plugin:boxscan|share');
     check(shares.length === 1 && String(shares[0].args.text).startsWith('[이동]') && shares[0].args.copy === true, `이동 카톡 글: ${JSON.stringify(shares)}`);
+    // 붙여넣기 창이나 찍는 화면을 열었다가 그냥 돌아오면, 끝난 줄과 [카톡으로 보내기]가 그대로예요(APX4-3). 남은 폰이 있을 때도, 다 처리했을 때도요.
+    const stillThere = async (when) => {
+      check((await actRows.filter({ hasText: '다른 매장으로 보내기 1대 했어요' }).count()) === 1, `${when}: 끝난 줄이 없어졌어요`);
+      check((await actRows.getByRole('button', { name: '카톡으로 보내기', exact: true }).count()) === 1, `${when}: [카톡으로 보내기]가 없어졌어요`);
+      check(await page.locator('#btn-act-more').isEnabled(), `${when}: 찍기 단추가 막혀 있어요`);
+    };
+    const openAndBack = async (when) => {
+      await page.evaluate(() => {
+        window.__fakeState.clip = '안녕하세요';
+        window.__fake['plugin:boxscan|scan_live'] = () => { throw { code: 'canceled', message: '찍기를 그만뒀어요' }; };
+      });
+      const sets = await count('inv_act_set');
+      await page.locator('#btn-act-paste').click();
+      await visible('paste-sheet');
+      await page.locator('#btn-paste-cancel').click();
+      await page.locator('#paste-sheet').waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => !document.querySelector('#btn-act-more').disabled);
+      await stillThere(`${when} 붙이기 [취소]`);
+      check((await count('inv_act_set')) === sets, `${when} 붙이기 [취소]인데 초안을 고쳐 적었어요`);
+      await page.locator('#btn-act-more').click();
+      await page.locator('#act-msg').getByText('찍기를 그만뒀어요').waitFor();
+      await page.waitForFunction(() => !document.querySelector('#btn-act-more').disabled);
+      await stillThere(`${when} 찍다가 뒤로`);
+    };
+    await openAndBack('남은 폰이 있을 때');
+    await clean(step);
+    sendRow = await sendTo(false, true);
+    await sendRow.getByText('다른 매장으로 보내기 1대 했어요').waitFor();
+    check((await page.locator('#btn-act-more').textContent()) === '다음 손님 찍기', '한 대를 다 처리했는데 [다음 손님 찍기]가 아니에요');
+    await openAndBack('다 처리했을 때');
     await clean(step);
     // 보내는 중이면 단추 없이 직접 알리라는 글
     sendRow = await sendTo(true);
@@ -6177,6 +6214,28 @@ async function main() {
       await page.getByText('찍은 수 2000').waitFor({ timeout: 5000 }).catch(() => {});
       check((await stMsg()) === `1997대를 넣었어요 · 한 번에 2,000대까지라 8대는 못 넣었어요(${many[1996]} 다음 줄부터)`, `2,005대를 붙인 뒤 글: ${await stMsg()}`);
       check((await overflow()).side <= 0, `재고조사 화면이 옆으로 넘쳐요: ${(await overflow()).side}px`);
+      // 네 대가 넘어 접힌 묶음을 펴서 [빼기]해도 도로 접히지 않아요(APX4-4). 손으로 접은 묶음도 그대로예요.
+      const add = async (text, n) => {
+        await copy(text);
+        await button('번호 붙여넣기').click();
+        await sheet.waitFor({ state: 'visible' });
+        await page.locator('#btn-paste-ok').click();
+        await page.getByText(`찍은 수 ${n}`).waitFor();
+      };
+      const fold = page.locator('#stocktake-list details').first();
+      const isOpen = () => fold.evaluate((d) => d.open);
+      await add('0000011\n0000012\n0000013', 6);
+      check((await page.locator('#stocktake-list details').count()) === 1 && !(await isOpen()), '네 대가 넘는데 묶음이 안 접혔어요');
+      await fold.locator('summary').click();
+      check(await isOpen(), '묶음이 안 펴졌어요');
+      await fold.locator('li', { hasText: '0000012' }).getByRole('button', { name: '빼기' }).click();
+      await page.getByText('찍은 수 5').waitFor();
+      check(await isOpen(), '펴서 한 대를 뺐더니 묶음이 도로 접혔어요');
+      await add('0000014', 6);
+      check(await isOpen(), '펴 둔 묶음이 더 붙인 뒤에 접혔어요');
+      await fold.locator('summary').click();
+      await add('0000015', 7);
+      check(!(await isOpen()), '접어 둔 묶음이 저절로 펴졌어요');
       await clean(step);
     }
 

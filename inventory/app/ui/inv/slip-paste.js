@@ -52,7 +52,7 @@ export function splitPlan(text, now, can, today) {
     const room = can(fid, kindNow);
     if (room && valueOf(now, fid)) kept.push(name);
     else if (room && value.length <= maxOf(fid)) { puts.push({ fid, value }); put.push(name); }
-    else { out.push(`${name} ${value}`); hidden ||= !room && AGENT.includes(fid); }
+    else { out.push(`${name} ${value}`); if (!room && AGENT.includes(fid)) hidden = true; }
   }
   const left = [...out, ...rest].join(' / ').replace(/[\ue000-\uf8ff]/g, ' ');
   return {

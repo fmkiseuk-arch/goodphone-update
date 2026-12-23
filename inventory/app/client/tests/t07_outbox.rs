@@ -1,6 +1,7 @@
 //! Task 7: 보내기 펌프 · 고칠 것 있음 · 등록한 사람의 열쇠 · 영수증 14일.
 mod support;
 
+use goodphone_client::draft::Draft;
 use goodphone_client::http::Timeouts;
 use goodphone_client::outbox::{item_name, FixAction, Hold, State, RECEIPT_KEEP_MS};
 use goodphone_client::session::{AppCore, LoginOutcome};
@@ -706,6 +707,48 @@ fn discard_needs_two_confirms() {
     assert_eq!(core.fix(&id, FixAction::BackToDraft).err().unwrap().message, "만들던 입고를 먼저 [등록]하거나 버려 주세요");
     core.fix(&id, FixAction::Discard { confirms: 2 }).unwrap();
     assert!(core.item(&id).is_none());
+}
+
+#[test]
+fn back_to_draft_passes_an_empty_draft() {
+    // [입고]만 열었다 나오거나 [공유]한 글을 [취소]하면 폰 0대짜리 빈 초안이 남아요. 첫 화면은 그것을 안 보여 줘서, 막으면 무엇을 버려야 하는지 알 수 없어요.
+    let s = Stub::start(vec![err(409, "batch_blocked", json!({})), err(409, "batch_blocked", json!({}))]);
+    let t = TempDir::new();
+    let core = stub_core(&s.base(), t.path(), TestClock::at(T0));
+    let id = draft_with(&core, "SKT", vec![galaxy("0000171")], Some(7));
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::NeedsFix);
+    // 통신사 · 받은 방법은 저절로 채워지는 칸이라 빈 초안이에요
+    let mut empty = core.draft_new();
+    empty.carrier = "SKT".into();
+    empty.carrier_by = Some("supplier".into());
+    empty.receive_method = "quick".into();
+    core.draft_save(&empty).unwrap();
+    core.fix(&id, FixAction::BackToDraft).unwrap();
+    let back = core.draft().unwrap();
+    assert_eq!((back.batch_id.as_str(), back.phones.len()), (id.as_str(), 1));
+    assert!(core.item(&id).is_none());
+
+    // 하나라도 적힌 초안은 전처럼 지켜요
+    assert_eq!(core.register(&none()).ok().unwrap().state, State::NeedsFix);
+    let words: [(&str, fn(&mut Draft)); 10] = [
+        ("찍는 중", |d| d.scanning = true),
+        ("거래처", |d| d.supplier_id = Some(7)),
+        ("거래처 이름", |d| d.supplier_name = Some("가상거래처".into())),
+        ("송장", |d| d.tracking_no = Some("1234".into())),
+        ("온 대수", |d| d.declared_count = Some(3)),
+        ("대수 까닭", |d| d.count_reason = Some("하나 빠짐".into())),
+        ("비고", |d| d.note = Some("급함".into())),
+        ("매장", |d| d.place_id = Some(2)),
+        ("매장 까닭", |d| d.place_reason = Some("대신 받음".into())),
+        ("막힌 라벨", |d| d.label_blocked.push("a".into())),
+    ];
+    for (what, set) in words {
+        let mut d = Draft::new(core.draft_new().batch_id, T0);
+        set(&mut d);
+        core.draft_save(&d).unwrap();
+        assert_eq!(core.fix(&id, FixAction::BackToDraft).err().map(|e| e.message), Some("만들던 입고를 먼저 [등록]하거나 버려 주세요".into()), "{what}");
+        assert!(core.item(&id).is_some());
+    }
 }
 
 #[test]

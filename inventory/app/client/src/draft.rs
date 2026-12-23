@@ -94,6 +94,43 @@ impl Draft {
         }
     }
 
+    /// 아무것도 안 적은 초안인가요([입고]만 열었다 나오거나 [공유]한 글을 [취소]한 뒤). 첫 화면은 이런 초안을 보여 주지 않아요.
+    /// 통신사 · 받은 방법은 저절로 채워지는 칸이라 안 봐요. 칸을 더하면 컴파일러가 여기로 데려오게 모두 적어 뒀어요.
+    pub fn is_blank(&self) -> bool {
+        let Draft {
+            batch_id: _,
+            supplier_id,
+            supplier_name,
+            receive_method: _,
+            tracking_no,
+            declared_count,
+            count_reason,
+            note,
+            place_id,
+            place_reason,
+            carrier: _,
+            carrier_by: _,
+            count_auto: _,
+            phones,
+            label_keys,
+            label_blocked,
+            label_marks: _,
+            scanning,
+            created_at: _,
+            photo_kinds,
+        } = self;
+        let empty = |t: &Option<String>| t.as_deref().is_none_or(|t| t.trim().is_empty());
+        !scanning
+            && phones.is_empty()
+            && supplier_id.is_none()
+            && declared_count.is_none()
+            && place_id.is_none()
+            && [supplier_name, tracking_no, count_reason, note, place_reason].into_iter().all(empty)
+            && label_keys.is_empty()
+            && label_blocked.is_empty()
+            && photo_kinds.is_empty()
+    }
+
     /// 스캐너를 열기 전: 이번 라운드의 통신사를 적어요.
     pub fn begin_scan(&mut self, carrier: &str) {
         self.carrier = carrier.to_string();

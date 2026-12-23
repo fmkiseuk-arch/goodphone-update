@@ -39,11 +39,16 @@ const sameUnit = (a, b) => !!a && !!b && a.brand === b.brand && String(a.number)
 /** 찍기 결과의 번호 수(같은 번호는 한 번). */
 const scannedCount = (s) => new Set((s.phones || []).filter((p) => p.number).map((p) => `${p.brand}|${String(p.number).trim().toUpperCase()}`)).size;
 
+/** 사람이 손으로 펴거나 접은 묶음(모델 이름 → 펴 뒀나). 한 대씩 뺄 때마다 목록을 새로 그려도 그대로 두게요. 조사가 끝나면 잊어요. */
+const folded = new Map();
+
 /** 찍은 목록: 모델별 묶음(3대까지는 펼쳐 둬요), 번호마다 [빼기]. 박스를 찍지 않고 손으로 치거나 고친 번호(`manual`)에는 '손입력'. */
 function renderList() {
+  if (!draft) folded.clear();
   const units = draft ? draft.units || [] : [];
-  fill($('stocktake-list'), byModel(units).map((g) => h('details', { class: 'card stocktake-model', open: openCount(g.units.length) ? '' : null },
-    h('summary', { class: 'title' }, g.name, ' ', h('span', { class: 'model-count' }, String(g.units.length))),
+  const isOpen = (g) => (folded.has(g.name) ? folded.get(g.name) : openCount(g.units.length));
+  fill($('stocktake-list'), byModel(units).map((g) => h('details', { class: 'card stocktake-model', open: isOpen(g) ? '' : null },
+    h('summary', { class: 'title', onclick: (e) => folded.set(g.name, !e.currentTarget.parentNode.open) }, g.name, ' ', h('span', { class: 'model-count' }, String(g.units.length))),
     h('ul', { class: 'stocktake-units' }, g.units.map((u) => h('li', {},
       h('span', { class: 'num' }, u.number),
       u.manual ? h('span', { class: 'typed-mark' }, '손입력') : null,

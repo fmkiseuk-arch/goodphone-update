@@ -44,6 +44,8 @@ let lookGen = 0;
 let busy = [];
 /** 다시 그리는 일이 시작된 때와 답이 온 때의 차례(늘기만 해요). */
 let tick = 0;
+/** 지금 보이는 줄을 그린 차례. 찍지 않고 돌아왔으면 이 차례로 다시 그려서, 끝난 줄과 그 줄의 [카톡으로 보내기]를 지우지 않아요. */
+let drawn = 0;
 
 /** 단추 글에서 ` k대`(줄의 일부)를 뺀 글. */
 const baseLabel = (b) => b.label.replace(/ \d+대$/, '');
@@ -113,7 +115,8 @@ async function dropHeld(since) {
  * 한 번 찍기: 표시 적기 → 찍는 화면 → 초안에 붙이기 → 받았다고 알리기. 못 찍었으면 표시만 지우고 그 글을 던져요. `since`는 이 찍기가 시작된
  * 차례예요.
  */
-async function scanRound(since) {
+async function scanRound(since, fresh = null) {
+  if (fresh) await fresh();
   await call('inv_act_begin_scan');
   let s;
   try {
@@ -133,10 +136,11 @@ async function scanRound(since) {
   await dropHeld(since);
 }
 
-/** 복사한 글의 번호를 찍은 것처럼 초안에 붙여요(PA-3). 넣은 뒤의 글을 돌려줘요(창을 그냥 닫았으면 ''). */
-async function pasteRound(since) {
+/** 복사한 글의 번호를 찍은 것처럼 초안에 붙여요(PA-3). 넣은 뒤의 글을 돌려줘요. 창을 그냥 닫았으면 null이고 아무것도 안 바꿔요. */
+async function pasteRound(since, fresh) {
   const got = await pasteSheet((text, pasted) => pastedUnits(text, scanned(), pasted));
-  if (!got) return '';
+  if (!got) return null;
+  await fresh();
   draft = await call('inv_act_attach', { scan: { phones: got.phones } });
   await dropHeld(since);
   return pastedText(got);
@@ -181,6 +185,7 @@ async function reloadExpect(b) {
  * `note`(못 꺼낸 목록 · 못 찍은 까닭)는 서버 답을 기다리지 않고 바로 보이고, 답이 와도 남아요(LEFT-6).
  */
 async function refreshLook(since = ++tick, note = '') {
+  drawn = since;
   const gen = ++lookGen;
   const msg = $('act-msg');
   const noted = (text) => [note, text].filter(Boolean).join(' · ');
@@ -688,22 +693,28 @@ export function initAct(a) {
   const more = async (one) => {
     const btn = $('btn-act-more');
     if (btn.disabled) return;
+    const before = drawn;
     const since = ++tick;
     btn.disabled = true;
+    // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요). 받을 이동에 남은 폰이 있으면([남은 폰 찍기])
+    // 그 이동은 새 초안에 이어 둬요(나눠 받기, 전체 점검 U4-4).
+    const fresh = async () => {
+      if (scanned().length) return;
+      draft = { ...emptyDraft(), expect: expectLeft(draft.expect) ? draft.expect : null };
+      await saveDraft();
+    };
     let err = null;
     let note = '';
     try {
-      // [다음 손님 찍기]: 다 처리한 초안은 새 초안으로(다른 위치·사유도 지워요). 받을 이동에 남은 폰이 있으면([남은 폰 찍기])
-      // 그 이동은 새 초안에 이어 둬요(나눠 받기, 전체 점검 U4-4).
-      if (!scanned().length) {
-        draft = { ...emptyDraft(), expect: expectLeft(draft.expect) ? draft.expect : null };
-        await saveDraft();
-      }
-      note = await one(since);
+      note = await one(since, fresh);
     } catch (e) {
       err = e;
     }
-    await refreshLook(since, err ? err.message : '');
+    if (note === null) { // 붙여넣기 창을 그냥 닫았어요
+      btn.disabled = false;
+      return;
+    }
+    await refreshLook(err ? before : since, err ? err.message : '');
     if (!err && note && $('act-msg').hidden) say($('act-msg'), note, ''); // 알아보지 못한 까닭이 보이면 가리지 않아요
     btn.disabled = false;
   };

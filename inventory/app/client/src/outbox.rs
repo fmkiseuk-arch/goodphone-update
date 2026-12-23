@@ -754,7 +754,8 @@ impl AppCore {
             FixAction::BackToDraft => {
                 // 초안을 쓰고 줄을 지울 때까지 [등록]의 저장이 끼어들지 못하게 해요(그 초안을 또 옮기면 둘 다 사라져요).
                 let _i = self.intake_lock();
-                if self.draft().is_some() {
+                // 빈 초안은 첫 화면에도 안 보여요: 막으면 무엇을 버려야 하는지 알 수 없어요.
+                if self.draft().is_some_and(|d| !d.is_blank()) {
                     return Err(Shown::new("draft_exists", "만들던 입고를 먼저 [등록]하거나 버려 주세요"));
                 }
                 let mut d = it.draft.clone().unwrap_or_else(|| self.draft_from_body(&it));
