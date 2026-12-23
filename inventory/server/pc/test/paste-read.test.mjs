@@ -2515,10 +2515,12 @@ each('C1 색이나 모델을 용량과 붙여 쓴 열 글자도 아이폰 번호
   // 그래도 용량으로 끝나는 열 글자는 모르는 모델일 수 있어서 물어요
   [`${P1} OPPOX8P256`, `OPPOX8P256[${P1}] ?ask`],
   [`${P1} ${A1}\nQWNOVA256G`, `${A1}[${P1}] | QWNOVA256G[${P1}] ?above,ask`],
+  // S로 시작하는 열한 글자는 S를 뗀 열 글자가 번호일 수 있지만, 용량으로 끝나면 물어요
+  [`${P1} ${A1}\nSUNSET256GB`, `${A1}[${P1}] | UNSET256GB[${P1}] ?above,ask`],
 ]);
 
 test('C1 영어 색 이름 × 용량, 모델 × 용량 × 색 줄임말: 붙여 써도 폰이 늘지 않아요', () => {
-  const hues = 'SILVER BLACK WHITE GOLD GRAY GREY GRAPHITE BLUE NAVY PURPLE VIOLET PINK GREEN MINT RED ORANGE YELLOW CREAM BEIGE LAVENDER TITANIUM ULTRAMARINE SAGE TEAL STARLIGHT MIDNIGHT NATURAL DESERT COBALT BRONZE SKYBLUE DEEPBLUE SPACEGRAY SPACEBLACK COSMICORANGE MISTBLUE CLOUDWHITE JETBLACK ICYBLUE ROSEGOLD LIGHTGOLD SILVERSHADOW'.split(' ');
+  const hues = 'CORAL SIERRABLUE ALPINEGREEN ICEBLUE PEACH LIME IVORY KHAKI BROWN BURGUNDY MYSTICBRONZE ONYXBLACK MARBLEGRAY AMBERYELLOW SILVER BLACK WHITE GOLD GRAY GREY GRAPHITE BLUE NAVY PURPLE VIOLET PINK GREEN MINT RED ORANGE YELLOW CREAM BEIGE LAVENDER TITANIUM ULTRAMARINE SAGE TEAL STARLIGHT MIDNIGHT NATURAL DESERT COBALT BRONZE SKYBLUE DEEPBLUE SPACEGRAY SPACEBLACK COSMICORANGE MISTBLUE CLOUDWHITE JETBLACK ICYBLUE ROSEGOLD LIGHTGOLD SILVERSHADOW'.split(' ');
   for (const h of hues) for (const c of ['128', '256', '256G', '256GB', '512', '512G', '512GB', '1T', '1TB']) for (const w of [h + c, c + h, h.toLowerCase() + c]) {
     const r = P.readStock(`17프로 ${w} ${A1}`);
     assert.deepEqual([r.rows.map((u) => [u.number, u.name]), r.bad], [[[A1, `17프로 ${w}`]], []], w);
@@ -3425,6 +3427,33 @@ each('C11 번호 사이의 괄호는 한 덩이라, 그 속의 쉼표에서 가�
 
 each('C20 모델과 색 사이의 ㅋㅋ · ㅠㅠ는 이름에 빈칸도 안 남겨요', [
   [`S26 울트라 256 ㅋㅋ 블랙 ${S1}`, `${S1}[${N}]`], [`17프로 256 ㅠㅠ\n실버 ${A1}`, `${A1}[${K}]`], [`${K} ㅋㅋ ${A1} 급함 ${A2}`, `${A1}[${K}] 비고=급함 | ${A2}[${K}]`],
+]);
+
+each('C15 · C20 두 낱말로 된 색 이름과 처음 보는 색 이름을 번호 사이에 한 줄로 적어도 그 폰의 색이에요', [
+  [`S24 256 마블 그레이\n${S1}\n오닉스 블랙\n${S2}`, `${S1}[S24 256 마블 그레이] | ${S2}[S24 256 오닉스 블랙]`],
+  [`S24 256 오닉스블랙\n${S1}\n마블그레이\n${S2}`, `${S1}[S24 256 오닉스블랙] | ${S2}[S24 256 마블그레이]`],
+  [`S24 256 오닉스블랙 ${S1}\n마블그레이 ${S2}`, `${S1}[S24 256 오닉스블랙] | ${S2}[S24 256 마블그레이] ?above`],
+  [`S24 256\n앰버옐로우\n${S1}\n코발트바이올렛\n${S2}`, `${S1}[S24 256 앰버옐로우] | ${S2}[S24 256 코발트바이올렛]`],
+  ...['차콜', '샴페인', '라일락', '코퍼', '샌드스톤오렌지', '제이드그린', '사파이어블루', '미스틱브론즈', '아우라글로우', '프리즘화이트', '메탈릭실버', '다크블루',
+    'CORALRED', 'ICEBLUE', 'PEACH', 'SPACEBLACK', 'CLOUD WHITE', 'BLUESHADOW'].map((c) => [`${N}\n${S1}\n${c}\n${S2}`, `${S1}[${N}] | ${S2}[S26 울트라 256 ${c}]`]),
+  // 색으로 끝나도 딸린 물건 · 상호 · 사람 이름이면 폰의 색이 아니에요
+  [`${N} ${S1} 김그린 010-1234-5678`, `${S1}[${N}]`],
+  ...['케이스블랙', '투명케이스화이트', '급함', '가상통신'].map((w) => [`${N}\n${S1}\n${w}\n${S2}`, `${S1}[${N}] | ${S2}[${N}]`]),
+]);
+
+each('C15 · C32 번호 사이에 모르는 말이 한 줄 끼면 처음 보는 색일 수 있어서, 말없이 앞 폰의 색으로 넣지 않아요', [
+  // 모델 줄에 색이 있으면 비고일 수도 있어서 그 색을 두고 물어요
+  ...['다크체리', '다크 체리', '부천'].map((c) => [`18프로 256 실버\n${A1}\n${c}\n${A2}\n${A3}`, `${A1}[18프로 256 실버] | ${A2}[18프로 256 실버] ?above | ${A3}[18프로 256 실버] ?above`]),
+  // 그 아래에 아는 색을 다시 적으면 그 색이에요
+  [`18프로 256 실버\n${A1}\n다크체리\n${A2}\n블랙\n${A3}`, `${A1}[18프로 256 실버] | ${A2}[18프로 256 실버] ?above | ${A3}[18프로 256 블랙]`],
+  // 색을 한 줄씩 적는 글이면 두 마디여도 색이에요
+  [`18프로 256\n실버\n${A1}\n다크 체리\n${A2}`, `${A1}[18프로 256 실버] | ${A2}[18프로 256] ?ask`],
+  // 처음 보는 색을 모델 줄에 적었어도 아래에 적은 색이 그 폰의 색이에요
+  [`18프로 256 다크 체리\n${A1}\n실버\n${A2}`, `${A1}[18프로 256 다크 체리] | ${A2}[18프로 256 실버]`],
+  [`18프로 256 다크체리 ${A1}\n실버 ${A2}`, `${A1}[18프로 256 다크체리] | ${A2}[18프로 256 실버] ?above`],
+  // 흔히 끼는 말은 묻지 않아요
+  ...['네', '확인', '박스없음', '박스 훼손', '가상1호점', '상태 좋음', '김가상님', '감사합니다', '배송완료', '도착함', '본사', '월요일', '다음주', '매장수령', '퀵으로 보냈습니다', '택배로', '법인건', '첫번째', '여기까지', '기기변경']
+    .flatMap((w) => [[`${K}\n${A1}\n${w}\n${A2}`, `${A1}[${K}] | ${A2}[${K}]`], [`17프로 256\n실버\n${A1}\n${w}\n${A2}`, `${A1}[${K}] | ${A2}[${K}]`]]),
 ]);
 
 each('S9 통신사 · 색을 칸 이름으로 적은 번호 칸은 00으로 끝나도 금액인지 묻지 않아요', [

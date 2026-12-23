@@ -111,7 +111,7 @@ const DIGITS = /^\d+$/;
 
 const CAP = '(?:32|64|128|256|512|1024|1T|2T|1TB|2TB)';
 const TINT = 'BLACK|WHITE|SILVER|GOLD|GR[AE]Y|BLUE|NAVY|GREEN|PINK|PURPLE|VIOLET|MINT|RED|ORANGE|BLK|WHT|SVR|GLD|GRY|BLU|NVY|GRN|PNK|BK|WH|SV|GD|GY|BL|NV|GN|PK';
-const HUES = 'SILVER|BLACK|WHITE|GOLD|GR[AE]Y|GRAPHITE|BLUE|NAVY|PURPLE|VIOLET|PINK|GREEN|MINT|RED|ORANGE|YELLOW|CREAM|BEIGE|LAVENDER|TITANIUM|ULTRAMARINE|SAGE|TEAL|STARLIGHT|MIDNIGHT|NATURAL|DESERT|COBALT|BRONZE|SHADOW|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE';
+const HUES = 'SILVER|BLACK|WHITE|GOLD|GR[AE]Y|GRAPHITE|BLUE|NAVY|PURPLE|VIOLET|PINK|GREEN|MINT|RED|ORANGE|YELLOW|CREAM|BEIGE|LAVENDER|TITANIUM|ULTRAMARINE|SAGE|TEAL|STARLIGHT|MIDNIGHT|NATURAL|DESERT|COBALT|BRONZE|SHADOW|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE|CORAL|ICE|PEACH|LIME|IVORY|KHAKI|BROWN|BURGUNDY|WINE|INDIGO|LILAC|CHARCOAL|CHAMPAGNE|COPPER|MOONLIGHT|PACIFIC|SIERRA|ALPINE|CRAFTED|SAND(?:STONE)?|MYSTIC|AURA|PRISM|ONYX|MARBLE|AMBER|JADE|SAPPHIRE';
 // 붙여 쓴 모델명 뒤에 더 붙는 것: 용량과 영어 색(어느 쪽이 먼저든). 용량 뒤의 색 줄임말(OR · CV)은 사람마다 달라서 어떤 글자든 봐요
 const TAIL = `(?:${CAP}?(?:GB|G)?(?:${TINT}|(?:${HUES})+)?|(?:${TINT}|(?:${HUES})+)${CAP}(?:GB|G)?|${CAP}(?:GB|G)?(?!(?:SKT?|KT|LGU?)$)[A-Z]{1,5})$`;
 // 붙여 쓰면 일련번호처럼 보이는 모델명(UIP17PR256 · 17PROMAX256 · S26ULTRA256 · ZFOLD7256G · SMS948NK256)과 색 · 용량(BLACK256GB). 이 모양은 번호로 세지 않아요.
@@ -155,7 +155,7 @@ const SAMSUNGISH = /(?:^|[^A-Z])SM-?[A-Z]\d|(?:^|[^A-Z0-9])(?:[A-Z]{0,2}-?[SAZFM
 
 // 낱말의 갈래: 색 → C, 용량·짧은 숫자·한 글자 계열(S · Z) → D, 모델 이름의 한 부분 → M, 숫자 섞인 모르는 말 → W, 나머지 → O.
 // 한글은 낱말이 통째로 모델 · 색 말일 때만이에요('골드번호' · '블루투스' · '프로모션' · '가상플러스'는 모르는 말이에요)
-const COLOURS = '울트라마린|실버|블랙|화이트|골드|그레이|그래파이트|그라파이트|블루|네이비|퍼플|바이올렛|핑크|그린|민트|레드(?!미)|오렌지|옐로우?|크림|베이지|라벤더|티타늄|티타니움|내추럴|데저트|코발트|미드나이트|미드나잇|스타라이트|세이지|라임|브론즈|코랄|아이보리|카키|브라운|버건디|섀도우|쉐도우|문라이트|인디고|딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드|피치|와인|(?:하늘|검정|검은|흰|회|은|금|파란|노란|빨간|보라|분홍|초록|연두|주황|남)색|검정|파랑|노랑|빨강|보라|분홍|초록|연두|주황';
+const COLOURS = '울트라마린|실버|블랙|화이트|골드|그레이|그래파이트|그라파이트|블루|네이비|퍼플|바이올렛|핑크|그린|민트|레드(?!미)|오렌지|옐로우?|크림|베이지|라벤더|티타늄|티타니움|내추럴|데저트|코발트|미드나이트|미드나잇|스타라이트|세이지|라임|브론즈|코랄|아이보리|카키|브라운|버건디|섀도우|쉐도우|문라이트|인디고|딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드(?:스톤)?|피치|와인|차콜|샴페인|코퍼|카퍼|라일락|미스틱|아우라|프리즘|글로우|오닉스|마블|앰버|제이드|사파이어|(?:하늘|검정|검은|흰|회|은|금|파란|노란|빨간|보라|분홍|초록|연두|주황|남)색|검정|파랑|노랑|빨강|보라|분홍|초록|연두|주황';
 const COLOUR_EN = new RegExp(`^(?:(?:${HUES})[-_]?)+$|^(?:${TINT})$`, 'i');
 const HUE_CAP = new RegExp(`^(?:((?:${HUES})+|${TINT})(${CAP}(?:GB|G)?)|(${CAP}(?:GB|G)?)((?:${HUES})+|${TINT}))$`, 'i'); // BLACK256GB · 256GBK
 const SIZE = /^(?:\d{1,4}(?:GB?|기가)?|[12](?:TB?|테라))$/i;
@@ -165,6 +165,9 @@ const MODEL_EN = /^(?:(?:128|256|512)-)?(?:[A-Z]{0,2}IP(?:HONE|AD)?[-_]?\d.*|SM[
 const BIT = new RegExp(`(${COLOURS})|(${MODELS})|(\\d{1,4}(?:기가|테라)|[A-Za-z0-9+]+)|([-_./]+)`, 'y');
 // 끝에 붙은 말투: 실버입니다 · 블랙색 · 256만
 const ENDING = /^(?:색상?)?(?:입니다|이에요|예요|이요|이고요?|임|요|은|는|이|가|을|를|도|만|이?랑|하고|와|과|으?로)?$/;
+
+// 앞말을 붙여 쓴 색(메탈릭실버 · 다크블루). 앞말이 한 글자면 사람 이름(김그린)일 수 있어요
+const HUE_END = /^[가-힣]{2,5}(?:실버|블랙|화이트|골드|그레이|블루|네이비|퍼플|바이올렛|핑크|그린|레드|오렌지|옐로우?|브론즈)$/;
 
 /** 영어 · 숫자 낱말의 갈래. */
 function classOf(word, names) {
@@ -229,7 +232,8 @@ function bitsOf(word, names) {
     return bits;
   }
   // 아이펀17 · 홍미14처럼 숫자로 끝나는 모르는 말은 처음 보는 모델일 수 있어요
-  return [{ k: 'name', text: word, c: PHONE_NAME.test(word) ? 'M' : /^[가-힣]{2,6}\d{1,2}$|^\d{2}[가-힣]{1,3}$/.test(word) ? 'W' : 'O' }];
+  const novel = HUE_END.test(word) && !hueless(word);
+  return [{ k: 'name', text: word, c: PHONE_NAME.test(word) ? 'M' : /^[가-힣]{2,6}\d{1,2}$|^\d{2}[가-힣]{1,3}$/.test(word) ? 'W' : novel ? 'C' : 'O' }];
 }
 
 // 같은 낱말 · 칸이 줄마다 되풀이돼서 한 번 읽은 것은 기억해 둬요. 아는 모델명(names)이 다르면 답도 달라서 names마다 따로예요
@@ -282,7 +286,7 @@ function wordOf(word, names, alone) {
   if (names.has(squeeze(u)) || modelLike(u)) return { k: 'name', text: calm };
   for (const v of [cutBlank(u), full, u]) {
     const hit = v && rawUnit(v);
-    if (hit) return hit;
+    if (hit) return hit.brand === 'apple' && capEnd(hit.number) ? { ...hit, doubt: ['ask'] } : hit;
   }
   u = u.replace(/[+$/%]+$/, '');
   if (DIGITS.test(u)) {
@@ -301,7 +305,7 @@ function wordOf(word, names, alone) {
       const digits = u.replace(/\D/g, '').length;
       if (u.length === 7 && digits > 4) return { k: 'short', brand: 'samsung', text: calm };
       if (u.length >= 8 && u.length <= 13 && digits >= 2 && u.length - digits >= 2) return { k: 'short', brand: 'apple', text: calm };
-    } else if (/^[A-Z]{10}$/.test(word)) return { k: 'short', brand: 'apple', text: word, shy: true };
+    } else if (/^[A-Z]{10}$/.test(word) && !COLOUR_EN.test(word)) return { k: 'short', brand: 'apple', text: word, shy: true };
   }
   if (/^\d{2,5}-\d{2,5}$/.test(u) && u.length === 8) return { k: 'short', brand: 'samsung', text: calm };
   if (/^\d(?:\.\d+)?E\+\d+$/.test(u)) return /E\+0?[56]$/.test(u) ? { k: 'short', brand: 'samsung', text: calm } : { k: 'skip' };
@@ -798,7 +802,10 @@ const plainOf = (x) => (hasCap(x) ? x.text.replace(/테라/, 'T').replace(/(?:GB
 /** 모델 줄의 낱말에서 새로 적힌 것(색이면 색, 용량이면 용량)만 바꿔요. */
 const recolour = (base, part) => {
   const hue = part.some((y) => y.c === 'C'), size = part.some(hasCap), dial = part.some((y) => y.dial);
-  return [...base.filter((x) => !(hue && x.c === 'C') && !(size && hasCap(x)) && !(dial && x.dial)).map((x) => {
+  let end = base.length; // 용량 뒤에 적은 처음 보는 색(256 다크 체리)도 새 색에 자리를 내줘요
+  while (hue && end && maybeHue(base[end - 1])) end -= 1;
+  const kept = end && hasCap(base[end - 1]) ? base.slice(0, end) : base;
+  return [...kept.filter((x) => !(hue && x.c === 'C') && !(size && hasCap(x)) && !(dial && x.dial)).map((x) => {
     const bare = size && x.c === 'M' ? x.text.replace(/[-_]?(?:64|128|256|512|1TB?|2TB?)(?:GB?)?$/i, '') : x.text;
     return bare === x.text || bare.length < 3 ? x : { ...x, text: bare };
   }), ...part];
@@ -884,7 +891,7 @@ function fillZeros(ws) {
 const zeroUnit = (digits) => ({ ...unitOf({ brand: 'samsung', number: digits.padStart(7, '0') }, null, null), doubt: ['zero'] });
 
 // 다른 색에 붙어 한 색이 되는 말(스카이 블루 · 블루 쉐도우)
-const HUE_PART = /^(?:딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드|피치|와인|코발트|코랄|섀도우|쉐도우|티타늄|티타니움|내추럴|데저트|COBALT|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE|SHADOW|TITANIUM|NATURAL|DESERT)$/i;
+const HUE_PART = /^(?:딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드(?:스톤)?|피치|와인|샴페인|라일락|미스틱|아우라|프리즘|오닉스|마블|앰버|제이드|사파이어|코발트|코랄|섀도우|쉐도우|티타늄|티타니움|내추럴|데저트|COBALT|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE|CORAL|ICE|PEACH|WINE|LILAC|CHAMPAGNE|PACIFIC|SIERRA|ALPINE|CRAFTED|SAND(?:STONE)?|MYSTIC|AURA|PRISM|ONYX|MARBLE|AMBER|JADE|SAPPHIRE|SHADOW|TITANIUM|NATURAL|DESERT)$/i;
 const HUE_AFTER = /^(?:섀도우|쉐도우|티타늄|티타니움|SHADOW|TITANIUM)$/i;
 /** 조각들 속의 색마다 한 묶음: "블랙 화이트 스카이 블루" → [[블랙], [화이트], [스카이, 블루]]. */
 function huesOf(xs) {
@@ -1051,11 +1058,11 @@ const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리�
 
 // 색이 아니라 딸린 것을 적은 말(충전기없음 · 필름부착)
 const HAS_OR_NOT = /(?:없음|훼손|교체|포함|부착|누락|손상)$/;
-// 폰에 딸린 것 · 파는 조건 · 일 · 사람을 적은 흔한 말(충전기 · 선입금 · 검수중 · 김가상님). 처음 보는 색이 아니에요
-const SIDE_NOTE = /^(?:완납|미납|요금제|충전기|케이[스블]|어댑터|이어폰|이어버드|필름|유심|액정|화면|카메라|스피커|잔상|대기|검수|점검|수리|보관|창고|개인|해외|통관|직구|단가|마진|급처|출하|발송|반[출입]|실사|대조|보증|보험|영수증|별도|포함가|할인|쿠폰|적립|회신|답장|참[고조]|메모|특이사항|불?합격|테스트|미사용|한정판?|스페셜|에디션|일반|저장|노트북|시계|풀박|생활기스)$|(?:용|[정교신본제리체]품|중|케어|계산서|지원금|입금|이동|결합|약정|기변|드림|박스|님|씨)$/;
+// 폰에 딸린 것 · 파는 조건 · 일 · 때와 곳 · 사람을 적은 흔한 말(충전기 · 선입금 · 배송완료 · 월요일 · 본사 · 김가상님). 처음 보는 색이 아니에요
+const SIDE_NOTE = /^(?:완납|미납|요금제|충전기|케이[스블]|어댑터|이어폰|이어버드|필름|유심|액정|화면|카메라|스피커|잔상|대기|검수|점검|수리|보관|창고|개인|해외|통관|직구|단가|마진|급처|출하|발송|반[출입]|실사|대조|보증|보험|영수증|별도|포함가|할인|쿠폰|적립|회신|답장|참[고조]|메모|특이사항|불?합격|테스트|미사용|한정판?|스페셜|에디션|일반|저장|노트북|시계|풀박|생활기스|본사|본점|지점|아침|점심|저녁|명일|익일|금일|당일|(?:다음|이번|지난)주|급급|빨리|먼저|이상무|학생|외국인|효도폰|현완|보상|품절|단종|[한두세네]개|소계|합계|수고|오케이|주의|필독)$|^(?:택배|퀵)|(?:완료|예정|배송|발송|수령|부탁|참고|있음|[함됨음건히]|요일|번째|대기|예약|으로|에서?|에게|까지|부터|변경|판매|무이자|영수증|용|[정교신본제리체]품|중|케어|계산서|지원금|입금|이동|결합|약정|기변|드림|박스|님|씨)$/;
 
-/** 상태 · 상호 · 덧붙이는 말 · 사람을 부르는 말처럼 색일 수 없는 말인지. */
-const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE].some((r) => r.test(text)) || NOT_NAME.has(text);
+/** 상태 · 상호 · 딸린 물건 · 덧붙이는 말 · 사람을 부르는 말처럼 색일 수 없는 말인지. */
+const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE, NOT_PHONE].some((r) => r.test(text)) || NOT_NAME.has(text);
 /** 처음 보는 색일 수 있는 모르는 말(체리 · 노을)인지. */
 const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(w.text) && !hueless(w.text);
 
@@ -1929,6 +1936,9 @@ function readAll(text, opt, box) {
     const looked = talk || /확인|점검|체크|검수/.test(line), flaw = (g.defect || g.some) && (talk || (!g.model && !g.part)) && /불량/.test(left) && !NO_FLAW.test(line) && { t: 'flaw', ...at, told: g.told, some: g.some, weak: odd > 0 || looked || g.some, ask: looked || g.some };
     if (g.asked && (undo || talk || !g.model)) { if (!idle) askLine(no, line, !undo && !talk); else if (flaw) seq.push(flaw); return; }
     if (talk && flaw) { seq.push(flaw); return; }
+    // 번호 바로 아래의 모르는 말 한두 마디(체리 · 다크 체리)는 처음 보는 색일 수 있어요
+    const up = seq[seq.length - 1];
+    if (!aside && words.length && words.length < 3 && words.every(maybeHue)) { if (up && (up.t === 'unit' || up.t === 'zero')) up.hued = true; return; }
     if (talk) { if (/(?:마지막|\d\s?번째?|첫)/.test(line) && words.some((w) => w.c === 'C' || w.c === 'M')) askLine(no, line, false); return; }
     if (g.maker) { seq.push({ t: 'name', ...at, own: [], maker: g.maker }); return; }
     if (g.model) {
@@ -1938,11 +1948,6 @@ function readAll(text, opt, box) {
     else if (g.part) seq.push({ t: 'name', part: true, novel, ...at, own: g.name, carrier: g.carrier, defect: g.defect, state: g.state, asked: g.some, vague: huesOf(g.name).length > 1 });
     else if (g.defect || g.some) { if (flaw) seq.push(flaw); }
     else if (/^\W*(?:정상|양품)/.test(line)) seq.push({ t: 'flaw', ...at, off: true });
-    // 번호 바로 아래의 모르는 말 한 줄은 처음 보는 색일 수 있어요
-    else if (words.length === 1 && maybeHue(words[0])) {
-      const up = seq[seq.length - 1];
-      if (up && (up.t === 'unit' || up.t === 'zero')) up.hued = true;
-    }
   }
 
   /** 취소 · 정정 줄은 가리키는 번호(없으면 그 위 모두)를, 판매 · 반품 같은 제목 줄은 그 아래를 물어요. 말로 적은 줄(이거 반품이에요)은 위아래 모두요. */
@@ -2151,7 +2156,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
   const hue = (m) => m.own.some((w) => w.c === 'C');
   // 모르는 말이 섞였으면 그 말이 색일 수 있어서, 위의 색은 물려주지 않아요
   const onto = (base, x) => recolour(x.novel ? base.own.filter((w) => w.c !== 'C') : base.own, x.vague ? x.own.filter((w) => w.c !== 'C') : x.own);
-  const merge = (base, x) => ({ ...base, t: 'name', own: onto(base, x), novel: x.novel, carrier: x.carrier || base.carrier, defect: x.defect || base.defect, asked: x.asked || base.asked, faded: false, toned: hue(x) || !!base.toned, sub: x.state, vague: x.vague || base.vague, src: [...(base.src || [base]).filter((m) => !m.part), x] });
+  const merge = (base, x) => ({ ...base, t: 'name', own: onto(base, x), novel: x.novel, carrier: x.carrier || base.carrier, defect: x.defect || base.defect, asked: x.asked || base.asked, faded: false, lent: !hue(x) && base.lent, toned: hue(x) || !!base.toned, sub: x.state, vague: x.vague || base.vague, src: [...(base.src || [base]).filter((m) => !m.part), x] });
   const give = (u, tag, unsure) => {
     for (const m of tag.src || [tag]) m.used = true;
     if (tag.lost || u.alien) { u.carrier = u.carrier || (isUnit(tag) ? null : tag.carrier); doubt(u, 'above'); return; }
@@ -2234,8 +2239,8 @@ function settle(seq, miss, labels, box, forms, gapped) {
         give(x, from, (!!from.told && count > from.told) || (from.lent && !own));
         // 색을 새로 적은 번호 아래의 번호만 있는 줄은 그 색으로 보고 물어요
         if (own) from = { ...from, own: x.own, lent: true };
-        // 색을 한 줄씩 적는 글이면, 아래에 모르는 말이 낀 번호 다음부터는 앞의 색을 물려주지 않고 물어요
-        if (x.hued && from.toned) from = { ...from, own: from.own.filter((w) => w.c !== 'C'), faded: true };
+        // 아래에 모르는 말이 낀 번호 다음부터는 물어요. 색을 한 줄씩 적는 글이면 앞의 색도 물려주지 않아요
+        if (x.hued) from = from.toned ? { ...from, own: from.own.filter((w) => w.c !== 'C'), faded: true } : { ...from, lent: true };
       } else if (isUnit(x)) { from = x; count = 0; }
     }
   }
