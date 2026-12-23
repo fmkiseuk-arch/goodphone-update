@@ -2904,6 +2904,37 @@ test('찍기: 앞자리로는 모르는 긴 바코드(송장 · 옛 아이폰 �
   });
 });
 
+test('찍기: 한글을 조합하던 손님 이름 칸에 찍으면, 되돌린 뒤에 늦게 들어오는 조합 글자도 남지 않아요. 그 뒤에 사람이 친 것은 그대로예요', async () => {
+  const ime = c => page.key('Process', 5, { code: /\d/.test(c) ? `Digit${c}` : `Key${c}`, isComposing: true });
+  for (const end of ['Enter', 'Tab']) {
+    for (const [wait, told] of [[0, false], [5, false], [250, false], [5, true]]) {
+      await enter('staff', '#consult');
+      await page.click(page.button('접수'));
+      const box = page.$('#slip-cust-name');
+      box.focus();
+      page.hand('김가상');
+      page.clock += 1000;
+      const seen = tellings().length;
+      [...'SQW3RT5YU8P'].forEach(ime);
+      box.put('ㄴㅂㅈ3ㄱㅅ5ㅛㅕ8');
+      page.key('Process', 5, { code: end, isComposing: true });
+      assert.equal(box.value, '김가상');
+      // 조합하던 글자는 되돌린 뒤에 들어와요. 조합이 끝났다는 알림은 올 때도, 안 올 때도 있어요
+      page.clock += wait;
+      box.put('ㅖ');
+      page.fire(box, 'input', { inputType: 'insertText' });
+      if (told) page.fire(box, 'compositionend');
+      await page.ring(0);
+      const why = `${end} ${wait}ms ${told}`;
+      assert.deepEqual([box.value, tellings().slice(seen)], ['김가상', ['일련번호 칸을 누르고 찍어 주세요']], why);
+      page.clock += 400;
+      page.hand('님');
+      await page.ring(0);
+      assert.equal(box.value, '김가상님', why);
+    }
+  }
+});
+
 test('찍기: 우리가 먼저 넣은 뒤에 늦게 온 Enter · 덤으로 온 끝 글쇠는 단추를 누르거나 커서를 옮기지 않아요', async () => {
   await enter('office', '#intake', []);
   newScanner();

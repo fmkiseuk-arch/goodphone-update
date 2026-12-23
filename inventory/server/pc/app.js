@@ -655,21 +655,34 @@ function noScanCell(el) {
   return { el, value: el.value, from: el.selectionStart, to: el.selectionEnd, free: el.id === 'ask-text' };
 }
 
-/** 찍은 글자가 들어간 칸들을 찍기 전으로 되돌려요. 한글을 조합하던 중(composing)이면 그 글자가 조금 뒤에 들어와서 한 번 더 되돌려요. */
+/**
+ * 찍은 글자가 들어간 칸들을 찍기 전으로 되돌려요. 한글을 조합하던 중(composing)이면 그 글자가 조금 뒤에 들어와요. 우리가 칸을 고쳐서 조합이 끝났다는
+ * 알림이 없기도 해서, 0.3초 안에 그 칸에 들어오는 것은 모두 되돌려요.
+ */
 function putBack(cells, composing) {
   const first = new Map([...cells].reverse().map(c => [c.el, c]));
   const back = () => {
+    backing = true;
     for (const { el, value, from, to } of first.values()) {
       el.value = value;
       el.setSelectionRange(from, to);
       el.dispatchEvent(new Event('input', { bubbles: true }));
     }
+    backing = false;
   };
   back();
   if (!composing) return;
+  const { el } = cells.at(-1);
   const till = performance.now() + REST_MS;
-  cells.at(-1).el.addEventListener('compositionend', () => { if (performance.now() < till) setTimeout(back, 0); }, { once: true });
+  const late = () => {
+    if (performance.now() >= till) LATE_IN.forEach(type => el.removeEventListener(type, late));
+    else if (!backing) setTimeout(back, 0);
+  };
+  LATE_IN.forEach(type => el.addEventListener(type, late));
 }
+const LATE_IN = ['input', 'compositionend'];
+/** 지금 우리가 되돌리는 가운데인지(우리가 낸 알림에 또 되돌리지 않아요). */
+let backing = false;
 
 /** 번호를 적으면 안 되는 칸에 찍었을 때 말할 곳(noScanText). */
 function cellPlace(el) {
