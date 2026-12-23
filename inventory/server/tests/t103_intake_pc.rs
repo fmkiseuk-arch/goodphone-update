@@ -3662,6 +3662,24 @@ fn phones_whose_model_fights_the_text_are_told() {
     told(&[]);
 }
 
+/// 상품 바코드만 찍혀 온 폰(견줄 글이 없어요).
+fn boxed(number: &str, gtin: &str) -> Value {
+    with(coded(galaxy(number, ""), gtin), "via", json!("scan"))
+}
+
+/// 묶음 `b`에서 바코드와 다른 모델이라고 알리는 폰이 `numbers`뿐인지 봐요. 알리기만 하고 [확인]은 막지 않아요.
+#[track_caller]
+fn told_by_barcode(ts: &TestServer, office: &Http, b: &Value, numbers: &[&str]) {
+    let id = b["batch_id"].as_str().unwrap();
+    let view = office.get(&format!("/pc/api/batches/{id}")).json();
+    let ids: Vec<i64> = numbers.iter().map(|n| unit_id(ts, n)).collect();
+    assert_eq!(view["key_differs"], json!(ids));
+    assert_eq!(view["confirm_blockers"], json!([]));
+    let now = marks(office, &b["batch_id"]);
+    assert_eq!(now["key_differs"], numbers.len());
+    assert_eq!(now["text_differs"], 0);
+}
+
 /// 바코드만 찍혀 온 폰은 견줄 글이 없어요. 앞 묶음에서 잘못 가르친 바코드를 고치거나 잊어도 그사이 들어온 묶음의 모델은 그대로라, 그
 /// 폰들을 알려요. 모델을 저절로 바꾸지도, [확인]을 막지도 않아요.
 #[test]
@@ -3673,17 +3691,7 @@ fn phones_whose_model_fights_the_barcode_are_told() {
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
     let later = || ts.advance(Duration::from_secs(60));
-    let boxed = |n: &str, gtin: &str| with(coded(galaxy(n, ""), gtin), "via", json!("scan"));
-    let told = |b: &Value, numbers: &[&str]| {
-        let id = b["batch_id"].as_str().unwrap();
-        let view = office.get(&format!("/pc/api/batches/{id}")).json();
-        let ids: Vec<i64> = numbers.iter().map(|n| unit_id(&ts, n)).collect();
-        assert_eq!(view["key_differs"], json!(ids));
-        assert_eq!(view["confirm_blockers"], json!([]));
-        let now = marks(&office, &b["batch_id"]);
-        assert_eq!(now["key_differs"], numbers.len());
-        assert_eq!(now["text_differs"], 0);
-    };
+    let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
     let taught = |number: &str, gtin: &str| {
         let b = parcel(&ts, vec![boxed(number, gtin)]);
         ok(&put(&staff, &b));
@@ -3753,6 +3761,191 @@ fn phones_whose_model_fights_the_barcode_are_told() {
         let after = parcel(&ts, vec![chosen(boxed(&number(5), GTIN3), ultra)]);
         ok(&put(&staff, &after));
         told(&after, &[]);
+    }
+}
+
+/// 직원이 고른 모델은 [확인]하기 전까지 바코드에 기억하지 않지만, 같은 바코드로 뒤에 온 폰은 그 폰을 보고 정해요. 그 앞 묶음을 반려하거나
+/// 폰을 빼도 잊을 것이 없어서, 따라간 폰들은 먼저 온 폰이 없어진 것을 보고 알려요.
+#[test]
+fn phones_that_followed_a_pick_sent_back_are_told() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let ultra = seed::model(&ts, "SM-S948N_256G", "블랙", Some("256G"), None);
+    ts.work_today("김시험", "창동");
+    ts.work_today("테스트", "창동");
+    let staff = ts.pc_staff("김시험");
+    let tester = ts.pc_staff("테스트");
+    let office = ts.pc_office("박시험");
+    let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
+    // [입고하기] 화면은 저절로 찾은 모델도 고른 것처럼 적어 보내요
+    let ultra_of = |number: &str, gtin: &str| chosen(boxed(number, gtin), ultra);
+    let put_by = |who: &Http, units: Vec<Value>| {
+        let b = parcel(&ts, units);
+        ok(&put(who, &b));
+        ts.advance(Duration::from_secs(60));
+        b
+    };
+    let remove = |number: &str| {
+        let url = format!("/pc/api/units/{}/remove", unit_id(&ts, number));
+        let r = office.post(&url, &json!({"reason": "모델을 잘못 골랐어요"}));
+        assert_eq!(r.status, 200, "{}", r.json());
+        ts.advance(Duration::from_secs(60));
+    };
+    let send_back = |b: &Value| {
+        assert_eq!(reject(&office, b).status, 200);
+        ts.advance(Duration::from_secs(60));
+    };
+
+    for (k, gtin, reject_it) in [(10, GTIN, true), (20, GTIN2, false)] {
+        let numbers: Vec<String> = (0..6).map(|n| format!("10000{}", k + n)).collect();
+        let [a, b, c, d, e, f] = [0, 1, 2, 3, 4, 5].map(|i| numbers[i].as_str());
+        let first = put_by(&staff, vec![ultra_of(a, gtin)]);
+        let second = put_by(&staff, vec![ultra_of(b, gtin), ultra_of(c, gtin)]);
+        let units = vec![chosen(boxed(d, gtin), black), ultra_of(e, gtin)];
+        let third = put_by(&staff, units);
+        told(&second, &[]);
+        told(&third, &[]);
+        if reject_it {
+            send_back(&first);
+        } else {
+            remove(a);
+        }
+        // 셋째도 둘째가 아니라 맨 앞의 폰을 따라간 것이에요
+        told(&second, &[b, c]);
+        told(&third, &[e]);
+        // 반려한 뒤에 다시 넣은 것은 그 폰을 따라간 것이 아니에요
+        let again = put_by(&staff, vec![ultra_of(f, gtin)]);
+        told(&again, &[]);
+        // 고치거나, 맞다고 같은 모델을 다시 고르면 바코드가 말해 줘요
+        let right = if reject_it { black } else { ultra };
+        ok(&name_unit(&ts, &office, b, right, false));
+        told(&second, &[]);
+        told(&third, &[if reject_it { e } else { d }]);
+    }
+
+    // 맨 앞 묶음에 같은 모델의 폰이 남아 있으면 그 모델은 그대로예요
+    let units = ["1000031", "1000032"].map(|n| ultra_of(n, GTIN3));
+    let first = put_by(&staff, units.to_vec());
+    let middle = put_by(&staff, vec![ultra_of("1000033", GTIN3)]);
+    let last = put_by(&staff, vec![ultra_of("1000034", GTIN3)]);
+    remove("1000031");
+    send_back(&middle);
+    told(&first, &[]);
+    told(&last, &[]);
+    remove("1000032");
+    told(&last, &["1000034"]);
+    // 잘못 뺀 것을 되돌리면 말하지 않아요
+    let url = format!("/pc/api/units/{}/undo-reject", unit_id(&ts, "1000032"));
+    let r = ts.pc_admin().post(&url, &json!({"reason": "잘못 뺐어요"}));
+    assert_eq!(r.status, 200, "{}", r.json());
+    told(&last, &[]);
+    send_back(&last);
+    send_back(&first);
+
+    // 시험 폰과 의심스러운 바코드는 뒤에 온 폰에 모델을 주지 않아요
+    let doubted = with(ultra_of("1000041", GTIN3), "gtin_doubt", json!(true));
+    for (who, unit, next) in [
+        (&staff, doubted, "1000042"),
+        (&tester, ultra_of("1000043", GTIN3), "1000044"),
+    ] {
+        let first = put_by(who, vec![unit]);
+        let second = put_by(&staff, vec![ultra_of(next, GTIN3)]);
+        send_back(&first);
+        told(&second, &[]);
+        send_back(&second);
+    }
+    // 뒤에 온 폰을 반려한 것은 앞의 폰과 상관없어요
+    let first = put_by(&tester, vec![ultra_of("1000045", GTIN3)]);
+    let second = put_by(&staff, vec![ultra_of("1000046", GTIN3)]);
+    send_back(&second);
+    told(&first, &[]);
+}
+
+/// 잘못 가르친 바코드를 고친 뒤에 그 묶음을 반려하거나 폰을 빼거나 바코드를 잊으면, 잊은 줄에 적힌 것은 고친 모델이에요. 고치기 전의 모델로 온
+/// 폰은 그대로라 계속 알려요.
+#[test]
+fn phones_of_a_corrected_barcode_stay_told_after_it_is_forgotten() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let ultra = seed::model(&ts, "SM-S948N_256G", "블랙", Some("256G"), None);
+    let app = kim(&ts);
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let later = || ts.advance(Duration::from_secs(60));
+    let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
+    for (k, gtin, how) in [(10, GTIN, "반려"), (20, GTIN2, "빼기"), (30, GTIN3, "잊기")] {
+        let numbers: Vec<String> = (0..5).map(|n| format!("10000{}", k + n)).collect();
+        let [a, b, c, d, e] = [0, 1, 2, 3, 4].map(|i| numbers[i].as_str());
+        let first = parcel(&ts, vec![boxed(a, gtin)]);
+        ok(&put(&staff, &first));
+        ok(&name_unit(&ts, &office, a, ultra, false));
+        later();
+        let second = parcel(&ts, vec![boxed(b, gtin), boxed(c, gtin)]);
+        ok(&put(&staff, &second));
+        let photo = with(body::unit_auto(d), "gtin", json!(gtin));
+        let photo = with(photo, "gtin_doubt", json!(false));
+        let r = app_register(&ts, &app, vec![photo]);
+        assert_eq!(r.status, 200, "{}", r.json());
+        assert_eq!([b, c, d].map(|n| model_of(&ts, n)), [Some(ultra); 3]);
+        later();
+        ok(&name_unit(&ts, &office, a, black, true));
+        later();
+        told(&second, &[b, c]);
+        told(&r.json(), &[d]);
+        // 고친 뒤에 온 폰의 모델은 사람이 고른 것이에요
+        let after = parcel(&ts, vec![chosen(boxed(e, gtin), ultra)]);
+        ok(&put(&staff, &after));
+        later();
+        match how {
+            "반려" => assert_eq!(reject(&office, &first).status, 200),
+            "빼기" => {
+                let url = format!("/pc/api/units/{}/remove", unit_id(&ts, a));
+                let r = office.post(&url, &json!({"reason": "수량 착오"}));
+                assert_eq!(r.status, 200, "{}", r.json());
+            }
+            _ => {
+                ok(&forget(&office, "gtin", gtin));
+            }
+        }
+        assert!(
+            !memory(&ts).contains(&kept(&format!("gtin:{gtin}"), black)),
+            "{how}"
+        );
+        told(&second, &[b, c]);
+        told(&r.json(), &[d]);
+        told(&after, &[]);
+    }
+}
+
+/// 앞 묶음에서 바코드를 같은 폰의 다른 폰클 이름으로 바꾼 것은 고친 것이 아니에요. 그 뒤에 바코드를 잊어도 먼저 와 있던 폰에는 알릴
+/// 것이 없어요. 색까지 바꿨으면 잊은 뒤에도 알려요.
+#[test]
+fn a_barcode_moved_to_the_same_phone_by_another_name_is_not_a_correction() {
+    let ts = TestServer::start();
+    let uip = pro(&ts).0;
+    let (silver, blue) = aip(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let later = || ts.advance(Duration::from_secs(60));
+    let boxed = |number: &str, gtin: &str| {
+        let unit = with(coded(line(number, ""), gtin), "via", json!("scan"));
+        with(unit, "name", Value::Null)
+    };
+    for (k, gtin, to) in [(1, GTIN, silver), (4, GTIN2, blue)] {
+        let [a, b] = [k, k + 1].map(|n| format!("GPTEST000{n}"));
+        ok(&put(&staff, &parcel(&ts, vec![boxed(&a, gtin)])));
+        ok(&name_unit(&ts, &office, &a, uip, false));
+        later();
+        let second = parcel(&ts, vec![boxed(&b, gtin)]);
+        ok(&put(&staff, &second));
+        assert_eq!(model_of(&ts, &b), Some(uip));
+        later();
+        ok(&name_unit(&ts, &office, &a, to, true));
+        later();
+        ok(&forget(&office, "gtin", gtin));
+        let want: &[&str] = if to == blue { &[b.as_str()] } else { &[] };
+        told_by_barcode(&ts, &office, &second, want);
     }
 }
 

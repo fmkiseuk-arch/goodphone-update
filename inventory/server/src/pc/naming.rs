@@ -525,8 +525,8 @@ pub(crate) fn text_differs(
 }
 
 /// 그 묶음에서 바코드와 다른 모델이 붙은 폰들(확인하기 전인 폰만): 그 바코드가 지금은 다른 모델이거나, 이 모델이라고 기억했던 것을 이
-/// 묶음이 온 뒤에 잊었어요. 다른 묶음에서 바코드를 고쳐도 먼저 들어온 폰의 모델은 그대로예요. 바코드와 다른 모델을 [이번만] 고른 폰은
-/// 그렇다는 기록이 없어서 같이 말해요.
+/// 묶음이 온 뒤에 잊었거나, 이 폰이 따라간 앞의 폰이 이제 그 모델이 아니에요(`source_gone`). 다른 묶음에서 바코드를 고쳐도 먼저 들어온
+/// 폰의 모델은 그대로예요. 바코드와 다른 모델을 [이번만] 고른 폰은 그렇다는 기록이 없어서 같이 말해요.
 pub(crate) fn key_differs(
     conn: &Connection,
     finder: &mut Finder,
@@ -564,7 +564,7 @@ pub(crate) fn key_differs(
                     for (kind, key) in &same.0 {
                         lost |= forgotten.exists(params![kind, key, model_id, batch_id])?;
                     }
-                    lost
+                    lost || source_gone(conn, finder, &u, model_id, batch_id)?
                 }
             },
         };
@@ -574,6 +574,58 @@ pub(crate) fn key_differs(
         }
     }
     Ok(out)
+}
+
+/// 폰 `u`가 따라간 앞의 폰이, 이 묶음이 온 뒤에 이 모델이 아니게 되었는지. 바코드의 잊은 줄에는 안 남는 두 가지예요. 하나는 앞의 폰에서
+/// 바코드를 다른 모델로 고친 것이에요: 그 뒤에 잊으면 잊은 줄에 적힌 것은 고친 모델이에요. 또 하나는 앞의 폰을 반려하거나 뺀 것이에요: 직원이
+/// 고른 모델은 [확인]하기 전까지 기억하지 않아서 잊을 것이 없는데, 같은 바코드로 뒤에 온 폰은 그 폰을 보고 정해요(`names`의 90일 안의 같은
+/// 것: 저절로 붙거나 맨 앞 후보예요). 사이에 온 묶음도 그 폰을 따라간 것이라, 이 묶음이 올 때 맨 앞에 있던 묶음만 봐요.
+fn source_gone(
+    conn: &Connection,
+    finder: &mut Finder,
+    u: &Held,
+    model_id: i64,
+    batch_id: &str,
+) -> rusqlite::Result<bool> {
+    let Some(gtin) = u.gtin.as_deref().filter(|_| !u.gtin_doubt) else {
+        return Ok(false);
+    };
+    let moved = conn
+        .prepare(
+            "SELECT DISTINCT json_extract(e.data, '$.before'), json_extract(e.data, '$.after')
+             FROM units o JOIN events e ON e.unit_id = o.unit_id
+             WHERE o.gtin = ?1 AND e.kind = 'model_bound'
+                 AND e.at >= (SELECT received_at FROM batches WHERE batch_id = ?2)
+                 AND EXISTS(SELECT 1 FROM json_each(e.data, '$.keys') k
+                            WHERE json_extract(k.value, '$.key') = ?1)",
+        )?
+        .query_map(params![gtin, batch_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(Option<i64>, Option<i64>)>>>()?;
+    for (before, after) in moved {
+        // 같은 폰의 다른 폰클 이름으로 바꾼 것은 고친 것이 아니에요
+        let mut same = |id: i64| -> rusqlite::Result<bool> {
+            Ok(id == model_id || finder.only_named_apart(conn, id, model_id)?)
+        };
+        if let (Some(before), Some(after)) = (before, after) {
+            if same(before)? && !same(after)? {
+                return Ok(true);
+            }
+        }
+    }
+    let gone: Option<bool> = conn
+        .query_row(
+            "SELECT MIN(state = 'rejected') FROM units
+             WHERE gtin = ?1 AND gtin_doubt = 0 AND model_id = ?2 AND test = 0 AND deleted = 0
+                 AND unit_id <= ?4
+             GROUP BY batch_id
+             HAVING MAX(state <> 'rejected'
+                        OR rejected_at >= (SELECT received_at FROM batches WHERE batch_id = ?3))
+             ORDER BY MIN(unit_id) LIMIT 1",
+            params![gtin, model_id, batch_id, u.unit_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(gone.unwrap_or(false))
 }
 
 /// 개통실 · 관리자가 [입고하기]에서 고른 폰들(`unit_id` → 다른 모델에 붙은 것도 바꿀지)을 기억해요.
