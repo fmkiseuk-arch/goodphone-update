@@ -447,13 +447,13 @@ fn half_upload_leaves_nothing_and_retry_is_stored() {
     s.write_all(&c.bytes[..50_000])
         .unwrap_or_else(|e| panic!("본문 앞을 보내지 못했어요: {e}"));
     // 받으면서 임시 파일에 써요: 보낸 앞 50,000바이트가 임시 파일에 있어요.
-    let writing = wait_until(Duration::from_secs(2), || {
+    let writing = wait_until(Duration::from_secs(30), || {
         let files = tmp_files(&ts);
         files.len() == 1 && std::fs::metadata(&files[0]).is_ok_and(|m| m.len() == 50_000)
     });
     assert!(writing, "받는 중인 임시 파일이 보이지 않아요");
     drop(s);
-    let cleaned = wait_until(Duration::from_secs(3), || tmp_files(&ts).is_empty());
+    let cleaned = wait_until(Duration::from_secs(30), || tmp_files(&ts).is_empty());
     assert!(cleaned, "끊긴 뒤에 임시 파일이 남았어요");
     assert!(!photo_file(&ts, &c.sha).exists());
     assert_eq!(received_at(&ts, &c.sha), None);

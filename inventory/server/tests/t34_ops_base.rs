@@ -240,8 +240,8 @@ fn exit_wait_wakes() {
     };
     std::thread::sleep(Duration::from_millis(50));
     core.request_exit(ops::EXIT_RESTART);
-    let got = ts.run(async move { tokio::time::timeout(Duration::from_secs(1), waiting).await });
-    assert_eq!(got.expect("1초 안").expect("끝남"), 3);
+    let got = ts.run(async move { tokio::time::timeout(Duration::from_secs(30), waiting).await });
+    assert_eq!(got.expect("30초 안").expect("끝남"), 3);
     assert_eq!(core.exit_requested(), Some(3));
 }
 

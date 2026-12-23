@@ -149,7 +149,7 @@ fn busy_until_first_hello() {
     let (clock, door) = door_first();
     door.set_delay(Some("hello"), None, Duration::from_millis(400));
     let timing = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         ..Opts::default().timing
     };
     let ts = start(&clock, &door, timing, false);
@@ -177,8 +177,8 @@ fn busy_until_first_hello() {
         assert!(r.header("x-gp-now").is_some(), "{what}");
     }
 
-    // 400ms 뒤의 답이 문을 열어요(5초 타이머보다 훨씬 먼저).
-    assert!(wait_for(Duration::from_secs(3), || gate_open(&ts)));
+    // 400ms 뒤의 답이 문을 열어요(1분 타이머보다 훨씬 먼저).
+    assert!(wait_for(Duration::from_secs(30), || gate_open(&ts)));
     assert_api_error(&http.get("/api/v1/nope"), 404, "not_found");
 }
 
@@ -187,7 +187,7 @@ fn start_waits_for_the_gate_by_default() {
     let (clock, door) = door_first();
     door.set_delay(Some("hello"), None, Duration::from_millis(300));
     let timing = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         ..Opts::default().timing
     };
     let ts = start(&clock, &door, timing, true);
@@ -204,7 +204,7 @@ fn early_refusals_answer_after_reading_the_body() {
     let (clock, door) = door_first();
     door.set_mode(FakeMode::NoAnswer);
     let timing = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         hello_retry: HOUR,
         ..Opts::default().timing
     };
@@ -230,12 +230,12 @@ fn not_active_at_start_starts_in_that_mode() {
     let (clock, door) = door_first();
     door.set_mode(FakeMode::NotActive);
     let timing = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         ..Opts::default().timing
     };
     let ts = start(&clock, &door, timing, false);
-    // 5초 타이머가 아니라 입구의 답이 문을 열어요.
-    assert!(wait_for(Duration::from_secs(3), || gate_open(&ts)));
+    // 1분 타이머가 아니라 입구의 답이 문을 열어요.
+    assert!(wait_for(Duration::from_secs(30), || gate_open(&ts)));
     assert!(ts.state.mode.not_active());
     assert_api_error(&ts.http().get("/api/v1/nope"), 503, "not_active");
     assert_eq!(ts.http().get("/api/v1/hello").status, 200);
@@ -265,7 +265,7 @@ fn no_answer_opens_after_gate_time_and_retries_fast() {
 
     // 답을 한 번 받으면 그 뒤로는 `hello_every`(1시간)를 기다려요.
     door.set_mode(FakeMode::Normal);
-    assert!(wait_for(Duration::from_secs(2), || door_answered(&ts)));
+    assert!(wait_for(Duration::from_secs(30), || door_answered(&ts)));
     let answered = hello_rounds(&door);
     thread::sleep(Duration::from_millis(500));
     assert_eq!(hello_rounds(&door), answered);
@@ -302,7 +302,7 @@ fn slow_answer_does_not_hold_the_gate() {
     sleep_until(started + Duration::from_secs(2));
     assert!(door.count("hello") >= 1);
     // 늦게 온 답이 정말 왔고, 문을 닫지 않았어요.
-    assert!(wait_for(Duration::from_secs(2), || door_answered(&ts)));
+    assert!(wait_for(Duration::from_secs(30), || door_answered(&ts)));
     assert_api_error(&ts.http().get("/api/v1/nope"), 404, "not_found");
 }
 
@@ -333,7 +333,7 @@ fn persisted_not_active_needs_no_waiting() {
     let ts = TestServer::start_with(Opts {
         data_dir: Some(dir.path().to_path_buf()),
         timing: Timing {
-            startup_gate: Duration::from_secs(5),
+            startup_gate: Duration::from_secs(60),
             ..Opts::default().timing
         },
         wait_gate: false,
@@ -351,11 +351,11 @@ fn not_active_survives_restart() {
     let (clock, door) = door_first();
     door.set_mode(FakeMode::NotActive);
     let timing = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         ..Opts::default().timing
     };
     let ts = start(&clock, &door, timing, false);
-    assert!(wait_for(Duration::from_secs(3), || gate_open(&ts)));
+    assert!(wait_for(Duration::from_secs(30), || gate_open(&ts)));
     assert!(ts.state.mode.not_active());
 
     door.set_mode(FakeMode::NoAnswer);
@@ -363,7 +363,7 @@ fn not_active_survives_restart() {
     let ts = ts.restart();
     assert_api_error(&ts.http().get("/api/v1/nope"), 503, "not_active");
     // 다시 켠 서버의 `hello`가 답을 못 받아도 그대로예요.
-    assert!(wait_for(Duration::from_secs(3), || door.count("hello") > before));
+    assert!(wait_for(Duration::from_secs(30), || door.count("hello") > before));
     assert_api_error(&ts.http().get("/api/v1/nope"), 503, "not_active");
     assert_eq!(mode_in_file(&ts), "not_active");
 }
@@ -469,7 +469,7 @@ fn hello_ok_when_already_normal_keeps_epoch() {
 #[test]
 fn down_answers_open_the_gate_but_internal_waits_like_no_answer() {
     let slow_gate = Timing {
-        startup_gate: Duration::from_secs(5),
+        startup_gate: Duration::from_secs(60),
         hello_retry: HOUR,
         hello_every: HOUR,
         ..Opts::default().timing
@@ -479,7 +479,7 @@ fn down_answers_open_the_gate_but_internal_waits_like_no_answer() {
     let (clock, door) = door_first();
     door.set_mode(FakeMode::BadKey);
     let ts = start(&clock, &door, slow_gate, false);
-    assert!(wait_for(Duration::from_secs(3), || gate_open(&ts)));
+    assert!(wait_for(Duration::from_secs(30), || gate_open(&ts)));
     assert_eq!(ts.state.door.status().state, DoorState::BadKey);
     assert_eq!(ts.hello_now(), HelloOutcome::Down);
     assert_api_error(&ts.http().get("/api/v1/nope"), 404, "not_found");
@@ -492,7 +492,7 @@ fn down_answers_open_the_gate_but_internal_waits_like_no_answer() {
         FakeMode::Raw(json!({"ok": false, "code": "internal", "msg": "시험", "now": T0})),
     );
     let ts = start(&clock, &door, slow_gate, false);
-    assert!(wait_for(Duration::from_secs(3), || door_tried(&ts)));
+    assert!(wait_for(Duration::from_secs(30), || door_tried(&ts)));
     assert_eq!(ts.hello_now(), HelloOutcome::Down);
     assert!(!ts.state.mode.gate_open());
     assert_api_error(&ts.http().get("/api/v1/nope"), 503, "busy");

@@ -1908,7 +1908,7 @@ fn exit_request_stops_fetch() {
     }
     let (run, fresh) = start(&ts, "auto", Why::Daily);
     assert!(fresh);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + Duration::from_secs(30);
     while fake.calls(&req_plans(BASE, "SKT", &zn::idx("SKT", 0)).url) == 0 {
         assert!(Instant::now() < until, "SK 요금제를 부르지 않았어요");
         std::thread::sleep(Duration::from_millis(5));

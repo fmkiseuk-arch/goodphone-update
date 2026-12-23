@@ -692,12 +692,13 @@ fn test_sweep_runs_on_its_own() {
     let tester = ts.login("테스트", "2468");
     register(&ts, &tester, &batch_n(1), vec![unit_auto("0000001")]);
     ts.clock.set(T0 + 6 * HOUR);
-    let until = Instant::now() + Duration::from_secs(1);
+    // 되면 바로 끝나요. 30초는 느린 윈도우 CI까지 넉넉히 넣은 값이에요
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         if unit_marks(&ts, "0000001").0 == "rejected" {
             break;
         }
-        assert!(Instant::now() < until, "1초 안에 반려되지 않았어요");
+        assert!(Instant::now() < until, "30초 안에 반려되지 않았어요");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

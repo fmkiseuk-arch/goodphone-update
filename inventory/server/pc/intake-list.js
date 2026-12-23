@@ -1,5 +1,6 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
+import { costsSaid } from './cost-paste.js';
 import { LINE_MAX, carrierOf, pair, readStock, scan, tidy } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
@@ -611,8 +612,16 @@ function linesOf(text) {
   return (all.includes('\t') ? all.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (_, a, b) => `${a}"${b.split('\n').join(BREAK)}"`) : all).split('\n');
 }
 
-/** 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 둬요(hear). */
-export const readLong = (text, opt) => hear(readOn(text, opt), text, opt);
+/** 번호 곁에 '입고가 95만'처럼 적은 금액을 그 폰의 입고가로 넣고, 안 넣은 것은 세어 둬요(unpriced: 어느 폰의 것인지 몰라요 · maybe: 입고가인지 몰라요). */
+function price(read, text) {
+  const { costs, lost, maybe } = costsSaid(text);
+  if (!costs.size && !lost && !maybe) return read;
+  const said = r => costs.get(r.number) ?? costs.get(r.number.replace(/^0+/, '')) ?? null;
+  return { ...read, unpriced: { lost, maybe }, rows: read.rows.map(r => (blank(r.cost ?? null) && said(r) !== null ? { ...r, cost: said(r) } : r)) };
+}
+
+/** 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). */
+export const readLong = (text, opt) => price(hear(readOn(text, opt), text, opt), text);
 
 /**
  * 글을 끝까지 읽어요. readStock은 앞의 500대만 주고 나머지는 세기만 해서(cut), 읽은 번호를 뺀 글을 다시 읽어 이어요. 겹쳐 읽은 번호들이 앞에서와
@@ -877,7 +886,15 @@ export function addRead(list, read, via, env) {
   const trackings = read.rows.length ? null : parcels.reduce((_, t) => addTracking(list, t, env), null);
   const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: parcels.join(', '), hand: r.sender ? hand : null })), via, env);
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
-  if (env.role === 'staff' && out.added.length && read.rows.some(r => !blank(r.cost ?? null))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
+  const { lost, maybe } = read.unpriced || { lost: 0, maybe: 0 };
+  if (env.role === 'staff') {
+    if (out.added.length && (lost || read.rows.some(r => !blank(r.cost ?? null)))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
+  } else if (read.rows.length && (lost || maybe)) {
+    const WHERE = '[확인 대기]에서 적어 주세요';
+    if (lost) tell(list, 'tips', { text: `글에 적힌 입고가 ${lost}개는 어느 폰의 것인지 몰라서 안 넣었어요. ${WHERE}` });
+    if (maybe) tell(list, 'tips', { text: `번호 곁의 금액 ${maybe}개는 입고가인지 몰라서 안 넣었어요. 입고가면 ${WHERE}` });
+    warn.push('입고가는 안 넣은 것이 있어요');
+  }
   if (via === 'scan') {
     for (const r of read.rows) scanned(list, r);
     repair(list);

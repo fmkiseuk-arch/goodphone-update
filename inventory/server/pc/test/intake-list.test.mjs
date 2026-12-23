@@ -898,6 +898,35 @@ test('place: 개통실은 글의 매장을 쓰고, 직원은 오늘 근무 매�
   assert.deepEqual(far.tips.map(t => t.text), ['글에 적힌 매장이 목록에 없어요: 없는매장']);
 });
 
+test('said_cost: 글에 입고가라고 적은 금액은 그 번호의 폰에 넣고, 어느 폰의 것인지 모르면 말해요', () => {
+  const read = (text, env = ENV) => {
+    const list = L.newList();
+    const r = L.addRead(list, L.readLong(text, OPT), 'paste', env);
+    return { costs: list.rows.map(x => [x.number, x.cost]), tips: list.tips.map(t => t.text), warn: r.warn };
+  };
+  const [NONE, MAYBE] = [n => `글에 적힌 입고가 ${n}개는 어느 폰의 것인지 몰라서 안 넣었어요. [확인 대기]에서 적어 주세요`,
+    n => `번호 곁의 금액 ${n}개는 입고가인지 몰라서 안 넣었어요. 입고가면 [확인 대기]에서 적어 주세요`];
+  // 번호와 한 줄에 적은 입고가
+  for (const said of ['입고가 950,000원', '입고가 95만', '매입가: 950000', '원가 95만원']) assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} SKT ${said}`), { costs: [[APPLE1, 950000]], tips: [], warn: [] }, said);
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 입고가 95만\nUIP17PR-256 블랙 ${APPLE2} 입고가 97만`).costs, [[APPLE1, 950000], [APPLE2, 970000]]);
+  // 용량 · 대수 · 전화 · 쉼표를 찍은 번호는 금액이 아니에요
+  for (const t of ['S26 256 블랙\n1234567', 'S26 256 블랙 3대\n1234567 SKT', 'S26 울트라 512 티타늄 1234567', 'S26 256 블랙 1,234,567', '문의 010-1234-5678\nS26 256 블랙 1234567 12/4 입고']) assert.deepEqual(read(t), { costs: read(t).costs, tips: [], warn: [] }, t);
+  // 모델 줄이나 따로 한 줄에 적은 것은 한 대 값인지 몰라서 안 넣고 말해요
+  assert.deepEqual(read(`UIP17PR-256 실버 입고가 95만\n${APPLE1}\n${APPLE2}`), { costs: [[APPLE1, null], [APPLE2, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(read(`모델: UIP17PR-256 실버\n일련번호: ${APPLE1}\n입고가: 950,000`).tips, [NONE(1)]);
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} ${APPLE2} 입고가 95만`), { costs: [[APPLE1, null], [APPLE2, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 입고가 95만에서 93만`), { costs: [[APPLE1, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
+  // 입고가라는 말이 없는 금액은 묻지 않고 넣지 않아요. 출고가 · 판매가라고 적었으면 말할 것도 없어요
+  assert.deepEqual(read(`UIP17PR-256 실버\n${APPLE1} 950,000원`), { costs: [[APPLE1, null]], tips: [MAYBE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 95만\nUIP17PR-256 실버 ${APPLE2} 95만`).tips, [MAYBE(2)]);
+  for (const said of ['출고가 1,155,000', '판매가 95만', '공시지원금 50만', '', '10만원 추가금']) assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} ${said}`).costs, [[APPLE1, null]], said);
+  for (const said of ['출고가 1,155,000', '판매가 95만', '공시지원금 50만', '']) assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} ${said}`).tips, [], said);
+  // 머리줄이 있는 시트는 전처럼 칸으로 읽어요. 직원의 글이면 넣지 않아요
+  const sheet = `모델명\t일련번호\t출고가\t입고가\nUIP17PR-256 실버\t${APPLE1}\t1,155,000\t950,000`;
+  assert.deepEqual(read(sheet), { costs: [[APPLE1, 950000]], tips: [], warn: [] });
+  for (const text of [`UIP17PR-256 실버 ${APPLE1} 입고가 95만`, `UIP17PR-256 실버 입고가 95만\n${APPLE1}`]) assert.deepEqual(read(text, STAFF), { costs: [[APPLE1, null]], tips: [], warn: ['입고가는 개통실이 넣어요. 빼고 읽었어요'] }, text);
+});
+
 test('cost: 직원이 붙인 글의 입고가는 버리고, 개통실 것은 남겨요', () => {
   const sheet = `모델명\t일련번호\t입고가\nUIP17PR-256\t${APPLE1}\t1,550,000`;
   const a = L.newList();

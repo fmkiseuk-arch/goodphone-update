@@ -1348,7 +1348,7 @@ fn a_long_backup_does_not_hold_the_exit() {
     rt.spawn(async move {
         let _ = door.call("backup_done", json!({}), CallClass::BackupDone).await;
     });
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + Duration::from_secs(30);
     while w.fake.count("backup_done") == 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }

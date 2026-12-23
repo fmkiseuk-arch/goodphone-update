@@ -325,7 +325,7 @@ function build(root, ctx) {
   cur.scroll = h('div', { class: 'it-scroll', role: 'region', 'aria-label': '넣을 폰 목록' }, cur.table);
   cur.groups.append(
     h('h3', {}, '골라 주세요'),
-    h('p', { class: 'muted' }, office() ? '한 번 고르면 같은 글 · 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.' : '안 골라도 돼요. 개통실이 확인할 때 정해요.'),
+    h('p', { class: 'muted' }, office() ? '한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.' : '안 골라도 돼요. 개통실이 확인할 때 정해요.'),
     cur.groupRows, cur.groupsMore);
   cur.empty = h('p', { class: 'empty it-empty' }, '아직 넣을 폰이 없어요. 시트나 카톡에서 복사한 글을 그대로 붙여도 돼요. 상자 사진은 상자를 가지런히 놓고 정면에서 찍은 것이 잘 읽혀요.');
   cur.in = h('div', { class: 'it-in' },

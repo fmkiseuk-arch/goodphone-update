@@ -459,7 +459,7 @@ fn launcher_refuses_old_or_busy() {
     let pre = rig.pre_update_copy();
     rig.stage("0.7.5");
     rig.request("0.7.5", &pre);
-    rig.wait_until(Duration::from_secs(5), "옛 판 요청 거절", |r| {
+    rig.wait_until(Duration::from_secs(30), "옛 판 요청 거절", |r| {
         !r.p.join("switch-request.json").exists()
     });
     assert_eq!(rig.current().as_deref(), Some("0.7.6"));

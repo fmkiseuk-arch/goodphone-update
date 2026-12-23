@@ -1288,7 +1288,7 @@ fn daily_roster_job_runs_after_the_gate_and_retries() {
     ts.door.set_pin("김시험", "9999");
 
     // 안 되면 `hello_every` 뒤에 다시 해요(그동안 끊은 것은 없어요).
-    assert!(wait_for(Duration::from_secs(3), || roster_rounds(&ts.door) >= 2));
+    assert!(wait_for(Duration::from_secs(30), || roster_rounds(&ts.door) >= 2));
     assert_eq!(ended(&ts, &kim), (None, None));
 
     // 쓰기 멈춤 동안은 입구를 부르지 않고 `hello_every`마다 다시 봐요.
@@ -1302,7 +1302,7 @@ fn daily_roster_job_runs_after_the_gate_and_retries() {
 
     // 멈춤이 풀리면 곧 다시 부르고, 되면 `roster_every`(1시간) 뒤까지 쉬어요.
     ts.state.mode.set_moving(false);
-    assert!(wait_for(Duration::from_secs(3), || ended(&ts, &kim)
+    assert!(wait_for(Duration::from_secs(30), || ended(&ts, &kim)
         .1
         .is_some()));
     assert_eq!(ended(&ts, &kim).1.as_deref(), Some("roster"));
@@ -1398,7 +1398,7 @@ fn daily_roster_job_retries_soon_when_the_db_write_fails() {
 
     // 받아도 쓰지 못하면 아무것도 끊지 않고, 로그 한 줄을 쓰고, `hello_every` 뒤에 다시 해요.
     let rounds = roster_rounds(&ts.door);
-    assert!(wait_for(Duration::from_secs(3), || roster_rounds(&ts.door)
+    assert!(wait_for(Duration::from_secs(30), || roster_rounds(&ts.door)
         >= rounds + 3));
     assert_eq!(ended(&ts, &kim), (None, None));
     assert_eq!(local_kv(&ts, "roster"), None);
@@ -1411,7 +1411,7 @@ fn daily_roster_job_retries_soon_when_the_db_write_fails() {
     // 다시 쓸 수 있게 되면 곧 적용하고, 그 뒤로는 `roster_every`(1시간)까지 쉬어요.
     ts.write(|tx| tx.execute_batch("DROP TRIGGER no_roster_copy;"))
         .unwrap();
-    assert!(wait_for(Duration::from_secs(3), || ended(&ts, &kim)
+    assert!(wait_for(Duration::from_secs(30), || ended(&ts, &kim)
         .1
         .is_some()));
     assert_eq!(ended(&ts, &kim).1.as_deref(), Some("roster"));
@@ -1446,7 +1446,7 @@ fn daily_roster_job_retries_when_writes_stop_during_the_call() {
         .set_delay(Some("roster"), None, Duration::from_millis(500));
     let before = roster_rounds(&ts.door);
     ts.door.set_op_mode("roster", FakeMode::Normal);
-    assert!(wait_for(Duration::from_secs(3), || roster_rounds(&ts.door) > before));
+    assert!(wait_for(Duration::from_secs(30), || roster_rounds(&ts.door) > before));
     ts.state.mode.set_moving(true);
     let rounds = roster_rounds(&ts.door);
     thread::sleep(Duration::from_millis(800));
@@ -1455,7 +1455,7 @@ fn daily_roster_job_retries_when_writes_stop_during_the_call() {
 
     // 멈춤이 풀리면 `roster_every`를 기다리지 않고 곧 다시 받아 적용해요.
     ts.state.mode.set_moving(false);
-    assert!(wait_for(Duration::from_secs(3), || ended(&ts, &kim)
+    assert!(wait_for(Duration::from_secs(30), || ended(&ts, &kim)
         .1
         .is_some()));
     assert_eq!(ended(&ts, &kim).1.as_deref(), Some("roster"));

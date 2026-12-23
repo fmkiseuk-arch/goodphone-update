@@ -346,6 +346,31 @@ export function costPlan(text) {
   return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line) };
 }
 
+const SAID_COST = new RegExp(`${COST.source}${WON}`); // '입고가 950,000원'
+const SAID_OTHER = new RegExp(OTHER.source); // '출고가 155만'
+/** 글 속에서 돈이라고 알아볼 수 있는 금액(95만 · 950,000)이 있는지. 용량이나 쉼표를 찍은 폰 번호(1,234,567)는 아니에요. */
+const hasWon = said => [...said.matchAll(new RegExp(`(?<![\\d.,A-Za-z가-힣-])${WON}(?![\\dA-Za-z-])`, 'g'))].map(m => m[0].trim().replace(/[.,]+$/, ''))
+  .some(w => (SAYS_WON.test(w) || /\d,\d{3}/.test(w)) && readWon(w) >= COST_LOW && readWon(w) <= COST_HIGH && !(isSerial(w) && !/00$/.test(w)));
+
+/**
+ * [입고하기]에 붙인 글에서 금액을 꺼내요 → {costs: Map(번호 → 원), lost, maybe}. 돈이 틀리면 안 돼서 '입고가'라고 적고 번호와 한 줄에 있는 것만 넣어요.
+ * lost: 입고가라고 적었는데 어느 폰의 것인지 모르거나 못 읽은 줄의 수, maybe: 번호 곁의 금액인데 무슨 돈인지 안 적은 줄의 수. 시트(탭이 든 줄)는 읽개가 칸으로 읽어요.
+ */
+export function costsSaid(text) {
+  const costs = new Map();
+  let lost = 0;
+  let maybe = 0;
+  const rows = linesOf(text).filter(r => !r.tab && (SAID_COST.test(r.said) || hasWon(r.said)));
+  const sent = rows.some(r => SAID_COST.test(r.said)) ? costPlan(text).text.split('\n') : [];
+  for (const { line, said } of rows) {
+    if (SAID_COST.test(said)) {
+      const [number, won] = sent[line - 1].split('\t');
+      if (/^\d+$/.test(won || '')) costs.set(number, Number(won)); else lost += 1;
+    } else if (!SAID_OTHER.test(said) && numbersIn(said).some(isSerial)) maybe += 1;
+  }
+  return { costs, lost, maybe };
+}
+
 /** 못 찾은 번호(4~6자리 숫자) 앞에 시트가 지운 0을 채운 글. 채울 것이 없으면 받은 글 그대로예요. */
 export function zeroFilled(text, missing) {
   const short = missing.filter(n => /^\d{4,6}$/.test(n));
