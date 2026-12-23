@@ -825,6 +825,9 @@ const SERIES = /^(?:키즈|폴더폰|스타일|퀀텀|점프|와이드|버디|�
 // 폰의 상태를 적은 말. 색이 아니라서 색을 안 적은 줄에서도 비고예요(뒤에 이어지는 말까지: 박스 없음 · 배터리 교체)
 const STATE = /^(?:(?:단순|박스)?개봉|전시|진열|리퍼|중고|가개통|급매|특가|행사|(?:사전)?예약|선약|공시|정산|벌크|데모|시연|[SABC]급|박스[가-힣]*|기스|찍힘|흠집|스크래치|파손|침수|하자|구성품[가-힣]*|배터리[가-힣]*|해외판|직수입|병행수입|정발)(?:폰|품|건|분|상품|제품)?$/i;
 
+// 모델 · 색 줄에 흔히 덧붙이는 말. 처음 보는 색도 모델도 아니에요(화이트 한대 더 추가 · 이건 512)
+const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
+
 // 처음 보는 폰의 이름일 수 있는 말(엑스커버7 · ZEM폰). 색만 곁에 있으면 위 줄 모델인지 이 폰의 모델인지 몰라요
 const STRANGER = /^(?!창고|박스|상자|매장|구역|선반|팔레트|팔렛|묶음|회차)[가-힣]{2,6}\d{1,2}$|^(?!(?:해지|미납|법인|분실|공|새|세컨|업무|테스트|고객|선물|여분|예비|교환|반품)폰)[가-힣A-Z]{1,8}폰\d{0,2}$/i;
 
@@ -838,7 +841,7 @@ function finish({ words, units, sheet, under }) {
   const maybe = !xs.some((x) => x.c === 'M') && (xs.some(hasCap) || (xs.some((x) => x.c === 'C') && xs.some((x) => x.c === 'W' && !HANGUL.test(x.text))) || (units.length > 0 && !xs.some((x) => x.c === 'O')));
   const spot = (x) => BOXED.test(x.text) || (under && SPOT.test(x.text) && !xs.some(hasCap));
   let state = false;
-  xs = xs.map((x) => (x.c === 'W' ? { ...x, c: spot(x) ? 'N' : maybe ? 'M' : 'O' } : x.c === 'O' && ((state = state || STATE.test(x.text)) || STORE.test(x.text)) ? { ...x, c: 'N', state } : x));
+  xs = xs.map((x) => (x.c === 'W' ? { ...x, c: spot(x) ? 'N' : maybe ? 'M' : 'O' } : x.c === 'O' && ((state = state || STATE.test(x.text)) || STORE.test(x.text) || PLAIN.test(x.text)) ? { ...x, c: 'N', state } : x));
   const known = xs.filter((x) => x.c !== 'O' && x.c !== 'N');
   const alien = xs.some((x) => x.c === 'O' && STRANGER.test(x.text));
   // 회사 이름뿐이면(아이폰 2대) 모델이 아니에요
@@ -1559,8 +1562,8 @@ function readAll(text, opt, box) {
     }
   }
 
-  /** 거래처 : … · 통신사 : … · 매장 : …을 떼어 두고 남은 글을 돌려줘요. 값 뒤에 폰이 이어지면(거래처: 가상거래처 UIP17PR …) 모르는 말까지만 값이에요. */
-  function takeLabels(no, line) {
+  /** 거래처 : … · 통신사 : … · 매장 : …을 `to`에 떼어 두고 남은 글을 돌려줘요. 값 뒤에 폰이 이어지면(거래처: 가상거래처 UIP17PR …) 모르는 말까지만 값이에요. */
+  function takeLabels(no, line, to = labels) {
     const at = line.includes(':') ? [...line.matchAll(LABELS)] : [];
     if (!at.length) return line;
     let rest = line.slice(0, at[0].index);
@@ -1574,16 +1577,20 @@ function readAll(text, opt, box) {
       while (n < parts.length && (key === 'carrier' ? !n || carrierOf(parts.slice(0, n + 1).join('')) : wordsOf(parts[n], names).every((w) => w.k === 'name' ? w.c === 'O' : w.k !== 'unit' && w.k !== 'short'))) n += 1;
       if (key !== 'carrier' && known && known.has(value)) n = parts.length;
       const own = parts.slice(0, n).join(' ').slice(0, TEXT_MAX);
-      if (key !== 'place' || !SENDER.test(line.slice(Math.max(0, m.index - 5), m.index))) labels.push({ line: no, key, value: key === 'carrier' ? carrierSaid(own) : own });
+      if (key !== 'place' || !SENDER.test(line.slice(Math.max(0, m.index - 5), m.index))) to.push({ line: no, key, value: key === 'carrier' ? carrierSaid(own) : own });
       rest += ` ${parts.slice(n).join(' ')} ${more}`;
     });
     return rest.replace(/^[\s/,]+|[\s/,]+$/g, '');
   }
 
-  /** `no`째 줄 바로 아래(빈 줄은 건너뛰고)가 번호로 시작하는 줄인지. */
+  /** `no`째 줄 바로 아래가 제 모델 없이 번호를 적은 줄인지. 빈 줄 · 이름표 줄 · 통신사 줄 · 상품 바코드 줄은 건너뛰고 봐요. */
   function numberNext(no) {
-    while (no < lines.length && !lines[no].trim()) no += 1;
-    return /^\s*(?:\d{7}|[A-Z0-9]{10})(?![\p{L}\d])/iu.test(lines[no] || '');
+    for (; no < lines.length; no += 1) {
+      const ws = wordsOf(takeLabels(no, lines[no], []), names, known);
+      if (ws.some((w) => w.k === 'unit')) return !ws.some((w) => w.c === 'M');
+      if (ws.some(isName)) return false;
+    }
+    return false;
   }
 
   /** 번호가 없는 줄: 모델 줄 · 색 줄 · 상품 바코드 줄 · 이름표 줄 · 취소 같은 말. */
@@ -1607,11 +1614,12 @@ function readAll(text, opt, box) {
     if (split) for (const [value, told] of few) labels.push({ line: no, key: 'carrier', value, told });
     // 물음 · 링크 · 모르는 말이 여럿인 줄은 대화예요. 모델이나 색이 섞여 있어도 아래 번호의 것이 아니에요
     const sized = g.name.some(hasCap) || /\d{3}/.test(g.text), aside = ASKING.test(line) || words.some((w) => w.k === 'link');
-    let talk = aside || odd > (sized && g.name.some((x) => x.c === 'C') ? 3 : 1), weak = g.wrong, novel = g.novel && sized;
+    const strange = words.filter((w) => isName(w) && (w.c === 'O' || w.c === 'W') && !PLAIN.test(w.text)), plain = !strange.length && (g.name.length > 0 || !!g.maker);
+    let talk = aside || (!plain && odd > (sized && g.name.some((x) => x.c === 'C') ? 3 : 1)), weak = g.wrong, novel = g.novel && sized;
     // 그래도 모델을 적은 줄이면 아래 번호가 위의 다른 모델을 말없이 물려받지 않아요
-    const alone = (!!g.maker || g.part) && numberNext(no); // 상표나 색과 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
+    const alone = talk && !aside && (!!g.maker || g.part) && numberNext(no); // 상표나 색과 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
     if (talk && !aside && (g.model || g.alien || alone || novel) && !AWAY.test(line) && (sized || (!g.defect && !g.some && (g.alien || alone || grown(g.name) || g.name.some((x) => SERIES.test(x.text)))))) {
-      const strange = words.filter((w) => isName(w) && (w.c === 'O' || w.c === 'W')), state = strange.findIndex((w) => STATE.test(w.text)), first = words.find((w) => isName(w) && !STATE.test(w.text));
+      const state = strange.findIndex((w) => STATE.test(w.text)), first = words.find((w) => isName(w) && !STATE.test(w.text));
       const ends = (w) => /[요다죠까]$/.test(w.text) && !/(?:입니다|이에요|예요|이요)$/.test(w.text), noted = state === 0 && !strange.some(ends); // noted: 상태만 적은 줄(플립7 블랙 박스 없음)
       if (state >= 0) strange.length = state; // 상태를 적은 말(박스 훼손)부터는 비고예요
       if (strange.some(ends) || (!sized && NOT_PHONE.test(line)) || (g.novel && strange.length > 3)) heard = { line: no, own: g.name }; // 문장이거나 폰이 아닌 것(충전기)을 적은 줄이면 이야기예요
