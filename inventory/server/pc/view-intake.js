@@ -1571,8 +1571,7 @@ async function readShots(shots) {
     changed();
   }
   S.shots = freshShots();
-  // 폰이 나온 사진과 섞여 있으면 어느 사진을 다시 찍을지 이름으로 알려요
-  if (!allBlank(shots)) for (const [why, name] of shots.blank) fromShots(shots, () => L.addTip(S.list, why, name));
+  if (!allBlank(shots)) nameBlank(shots);
   sayShots(shots, shotText(shots));
   changed();
 }
@@ -1641,6 +1640,8 @@ async function askPhotos(shots, photos) {
 
 /** 폰이 나온 사진도 못 연 사진도 없어요: 넣은 사진이 모두 그래서, 어떻게 찍을지만 말하면 돼요. */
 const allBlank = s => !(s.added || s.same || s.kept || s.failed);
+/** 폰이 나온 사진이나 아직 안 읽은 사진과 섞여 있으면 어느 사진을 다시 찍을지 이름으로 알려요. */
+const nameBlank = s => s.blank.forEach(([why, name]) => fromShots(s, () => L.addTip(S.list, why, name)));
 
 function shotText(s) {
   const bits = [];
@@ -1664,6 +1665,7 @@ function dropShots() {
 function stopShots() {
   const { shots } = S;
   dropShots();
+  nameBlank(shots);
   sayShots(shots, '사진은 그만 읽었어요');
   changed();
   cur.box.focus();

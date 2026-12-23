@@ -5367,6 +5367,30 @@ test('photo: 사진을 읽는 동안에는 넣지 않고 알려요. 그만 읽�
   });
 });
 
+test('photo: 그만 읽어도, 그때까지 읽은 사진 가운데 폰 번호가 안 나온 것은 어느 사진인지 남아요', async () => {
+  const unit = { brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false };
+  const why = '바코드는 읽었는데 폰 번호가 없어요. 일련번호(S/N) 바코드가 보이게 찍어 주세요';
+  // 셋째 것만 안 나왔거나, 읽은 것이 모두 안 나왔어요(사진이 21장이라 스무 장씩 두 번 읽어요)
+  for (const none of [i => i === 2, () => true]) {
+    const gates = [];
+    await withPage(server({ see: byName, 'POST /intake/photo': ({ photos }) => {
+      const boxes = photos.map((_, i) => (none(i) ? null : 0));
+      return { status: 200, data: { rows: boxes.includes(0) ? [unit] : [], skipped: { imei: 0, other: 1, photos: boxes.filter(n => n === null).length, boxes: 0 }, boxes } };
+    } }), async page => {
+      reader.read = async files => { const h1 = hold(); gates.push(h1.go); await h1.wait; return { photos: files.map((_, i) => [code(none(i) ? EAN : '1234567')]), names: files.map(f => f.name), failed: [], unsure: [] }; };
+      await page.paste('', page.box(), Array.from({ length: 21 }, (_, i) => PNG(`${i}.png`)));
+      gates.shift()();
+      await page.settle();
+      await page.click(page.button('사진 그만 읽기'));
+      assert.equal(page.status(), '사진은 그만 읽었어요');
+      assert.deepEqual(page.$('#intake-bad').querySelectorAll('li').map(li => li.querySelector('span').textContent), Array.from({ length: 20 }, (_, i) => i).filter(none).map(i => `${i}.png: ${why}`));
+      // 되돌리면 같이 없어져요
+      await page.click(page.button('되돌리기'));
+      assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [[], true]);
+    });
+  }
+});
+
 test('photo: 그만 읽은 사진의 늦은 답은 안된 것도 안 쓰고 나머지도 더 안 읽어요. 그 뒤에 넣은 사진은 그대로 읽혀요', async () => {
   const gates = [];
   const later = async run => { const h1 = hold(); gates.push(h1.go); await h1.wait; return run(); };
