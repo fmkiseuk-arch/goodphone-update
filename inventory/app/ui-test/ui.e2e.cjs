@@ -8261,6 +8261,8 @@ async function main() {
       // switch_kind_button: 미성년자의 글이어도 구분은 저절로 안 바꾸고 단추를 보여요. 누르면 구분을 바꾸고 대리인 칸까지 다시 나눠 넣고, 되돌리면
       // 구분도 돌아와요.
       await page.locator('#slip-cust-name').fill('');
+      const vpKeys = page.viewportSize();
+      await page.setViewportSize({ width: 360, height: 440 }); // 자판이 올라온 폰
       await slipPaste('cust-rrn', '김가상 120101-3234567 010-1234-5678\n법정대리인 이가상(모) 010-8765-4321 800101-2234567');
       const kindBtn = box.getByRole('button', { name: '미성년자로 바꾸고 넣기', exact: true });
       await kindBtn.waitFor();
@@ -8268,9 +8270,14 @@ async function main() {
       check((await boxText()).endsWith(' | 손님이 미성년자예요'), `단추의 까닭을 안 말했어요: ${await boxText()}`);
       const twoBtns = await box.getByRole('button').evaluateAll((bs) => bs.map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(r.right)]; }));
       check(twoBtns.length === 2 && twoBtns.every(([t, b, r]) => b - t >= 40 && r <= 360) && twoBtns[1][0] - twoBtns[0][1] >= 6, `알림의 단추 둘이 작거나 붙어 있거나 넘쳐요: ${JSON.stringify(twoBtns)}`);
+      // split_over_keyboard: 자판이 올라와 화면이 낮아도 단추가 아래 띠 뒤에 안 숨어요. 단추를 누른 뒤에도요.
+      const inSight = () => box.getByRole('button').evaluateAll((bs) => bs.every((b) => { const r = b.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].every((y) => document.elementFromPoint(r.left + 20, y) === b); }));
+      check(await inSight(), `낮은 화면에서 알림의 단추가 가려졌어요: ${JSON.stringify(twoBtns)}`);
       await shot('slip-split-kind');
       await kindBtn.click();
       await page.locator('#slip-cust-agent').waitFor();
+      check(await inSight(), '낮은 화면에서 단추를 누른 뒤 [되돌리기]가 가려졌어요');
+      await page.setViewportSize(vpKeys);
       check((await val('cust-kind')) === '미성년자' && (await val('cust-agent')) === '이가상' && (await val('cust-agent_rel')) === '모' && (await val('cust-agent_phone')) === '010-8765-4321', '대리인 칸을 안 채웠어요');
       check((await boxText()).startsWith('구분을 미성년자로 바꿨어요 | '), `구분을 바꾼 것을 안 말했어요: ${await boxText()}`);
       await undo.click();

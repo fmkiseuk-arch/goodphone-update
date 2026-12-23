@@ -731,6 +731,13 @@ function takeSplit({ kind, cells, split }) {
     setSerialNote('');
     serialAgain();
   }
+  showSplit();
+}
+
+/** 알림과 단추를 화면 안으로 데려와요: 자판이 올라온 폰에서는 아래 띠 뒤에 있어서 있는 줄 몰라요. */
+function showSplit() {
+  const box = cur && cur.el.querySelector('.slip-split');
+  if (box) box.scrollIntoView({ block: 'nearest' });
 }
 
 /**
@@ -762,6 +769,7 @@ function pasteTooLong(fid) {
   const had = SL.split || { lines: [], none: '', offer: null, undo: null };
   SL.split = { ...had, at: fid.split('.')[1], lines: [TOO_LONG, ...had.lines.filter((t) => t !== TOO_LONG)] };
   renderKeepFocus();
+  showSplit();
   return true;
 }
 
@@ -788,6 +796,7 @@ function pressSplit(how) {
   takeSplit(got);
   const el = document.getElementById(idOf(fidOf(at))) || document.getElementById(idOf('cust.name'));
   if (el) el.focus();
+  showSplit();
 }
 
 function agencies(sale) {

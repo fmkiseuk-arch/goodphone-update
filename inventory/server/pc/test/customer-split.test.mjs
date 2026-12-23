@@ -864,6 +864,17 @@ test('앱 접수: 아주 긴 글은 안 읽고 말해요. 앞에 넣은 것의 �
   assert.deepEqual(shown(), CHILD_CELLS);
 });
 
+test('앱 접수: 알림은 그릴 때마다 화면 안으로 데려와요(자판이 올라온 폰에서는 아래 띠 뒤에 있어요)', async () => {
+  const brought = () => page.$('.slip-split').scrolled > 0;
+  await open('앱');
+  await pasteIn('앱', 'name', CHILD);
+  assert.ok(brought(), '붙인 뒤');
+  await pasteIn('앱', 'addr', '가상 메모예요 '.repeat(6000));
+  assert.ok(brought(), '긴 글이라고 말할 때');
+  await press('미성년자로 바꾸고 넣기');
+  assert.ok(brought(), '단추를 누른 뒤');
+});
+
 test('앱 접수: 덜 되돌렸으면 그대로 둔 칸을 말하고, 다음에 손대면 그 알림을 치워요', async () => {
   await open('앱');
   await pasteIn('앱', 'name', '이름: 김가상\n연락처: 010-1234-5678');
