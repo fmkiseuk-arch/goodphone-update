@@ -168,7 +168,7 @@ const RRN_PAIR = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?<dot>[.-]?)(?<mm>0[1-9]|
  * 앞뒤를 말(90년 1월 1일 · 900101생 · 남 · 여 · (뒤) · 뒷자리)이나 줄 · 탭으로 떼어 적은 주민번호. 말로 적었으면 번호를 나열한 글이 아니라서 빼고, 줄 ·
  * 탭으로 나눴거나 태어난 날을 띄어 적은 것(90 01 01)은 손님의 이름이나 전화가 있을 때만 물어봐요(설치 전 점검 LASTGUEST-2).
  */
-const RRN_APART = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?:(?<mm>0[1-9]|1[0-2])(?<dd>0[1-9]|[12]\d|3[01])|(?<sep>[^\S\n\t]?[년./ -])[^\S\n\t]?(?<m2>0?[1-9]|1[0-2])[^\S\n\t]?[월./ -][^\S\n\t]?(?<d2>0?[1-9]|[12]\d|3[01])(?:[^\S\n\t]?일)?)(?!\d)(?<gap>(?:[^\p{L}\p{N}]|ㅡ|생|남[자성]?|여[자성]?|(?:뒷|뒤)\s?(?:자리|번호)?(?:에?[는은]|에)?){0,12}?)(?<no>[1-8]\d{6})(?!\d)/gu;
+const RRN_APART = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?:(?<mm>0[1-9]|1[0-2])(?<dd>0[1-9]|[12]\d|3[01])|(?<sep>[^\S\n\t]?[년./ -])[^\S\n\t]?(?<m2>0?[1-9]|1[0-2])[^\S\n\t]?[월./ -][^\S\n\t]?(?<d2>0?[1-9]|[12]\d|3[01])(?:[^\S\n\t]?일)?)(?!\d)(?<gap>(?:[^\p{L}\p{N}]|ㅡ|생|남[자성]?|여[자성]?|(?:뒷|뒤)\s?(?:(?:7|일곱)\s?)?(?:자리|번호)?(?:에?[는은]|[에이가])?){0,12}?)(?<no>[1-8]\d{6})(?!\d)/gu;
 /** 하나로 이어 적는 기호: 태어난 날과 이걸로 이었으면 주민번호예요. */
 const JOINED = /^[-_ㅡ~.·•ㆍ∙+=]+$/;
 /** 나눠 적는 기호(없으면 빈칸이에요): 번호나 칸을 나열할 때도 써요. */
@@ -177,8 +177,8 @@ const APART = /^[/,:;|(→]*$/;
 const HIDDEN_RRN = /(?<![\d-])\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?<!2[4-9]\d{4})(?: ?[-_ㅡ~.·•ㆍ∙/]{0,2} ?(?=(?:\d*[*●○◯xX#※×]){2})(?![*●○◯xX#※×]*\d{7})[\d*●○◯xX#※×]{5,8}(?![\dA-Za-z])|[-_ㅡ][1-8](?![\d-]))/g;
 /** 읽개가 지우는 모양의 지어낸 주민번호: 앞이나 뒤가 없는 것을 이것으로 바꿔요. */
 const SOME_RRN = '900101-1000000';
-/** '주민번호 뒷자리 1234567'. */
-const BACK_RRN = /주민(?:등록)?\s?(?:번호)?\s?(?:뒷|뒤)\s?(?:자리|번호)?\s?[:=]?\s?[1-8]\d{6}(?!\d)/g;
+/** '주민번호 뒷자리 1234567' · '주민번호: 뒤7자리는 1234567'. 접수의 일련번호 칸(slip-paste.js)도 써요. */
+export const BACK_RRN = /주민(?:등록)?\s?(?:번호)?\s?[:=]?\s?\(?(?:뒷|뒤)\s?(?:(?:7|일곱)\s?)?(?:자리|번호)?\)?\s?[이가는은]?\s?[:=]?\s?[1-8]\d{6}(?!\d)/g;
 /** 띄어 이은 휴대폰 번호('010 - 1234 - 5678'). */
 const ODD_TEL = /(?<!\d)(01[016789]) {0,2}[-.~·_ ] {0,2}(\d{3,4}) {0,2}[-.~·_ ] {0,2}(\d{4})(?!\d)/g;
 
@@ -188,11 +188,17 @@ const listed = (mark, before, after) => (mark ? before.trimEnd().endsWith(mark[0
 /**
  * 주민번호 · 전화를 읽개가 아는 모양으로 고친 글(`plain`: 읽개가 곁의 이름과 같이 지워요)과, 주민번호를 고친 것이 있는지(`odd`). 그대로 두면 그 속의
  * 여섯 자리 · 일곱 자리가 폰 번호가 돼요. 폰 번호를 나열한 것일 수도 있으면 고치지 않고 `maybe`에 담아 물어봐요. 요즘 날짜와 이은 번호(261223.1234567)는
- * 떼어 놔요.
+ * 떼어 놔요. `came`은 maybe 가운데 점 · 줄표로 적은 20년대 날짜(22.07.03) 뒤의 것이에요: 그 앞이 사람의 이름이 아니면 폰이 들어온 날이에요.
  */
 function plainIds(text) {
   let odd = false;
   const maybe = new Set();
+  const came = new Set();
+  const ask = (no, day, sep, before) => {
+    maybe.add(no).add(`0${day}`);
+    const [, name] = before.match(/([가-힣]{2,4})[^가-힣A-Za-z\d\n]*$/) || [];
+    if (/[./-]/.test(sep) && /^2/.test(day) && !(name && nameKind([name], isPerson))) came.add(no);
+  };
   const tidied = tidy(text);
   const cols = serialCols(tidied);
   const guest = memo(() => { // 손님의 전화나 틀림없는 이름이 적힌 글
@@ -210,7 +216,7 @@ function plainIds(text) {
       odd = true;
       return `${day}-${no}`;
     }
-    if ((split || sep) && m.search(RRN_PAIR) < 0 && guest()) maybe.add(no).add(`0${day}`);
+    if ((split || sep) && m.search(RRN_PAIR) < 0 && guest()) ask(no, day, sep || '', all.slice(0, at));
     return m;
   }).replace(RRN_PAIR, (m, ...rest) => {
     const [at, all, { cen, yy, dot, mm, dd, gap, no }] = rest.slice(-3);
@@ -225,10 +231,10 @@ function plainIds(text) {
       odd = true;
       return `${day}-${no}`;
     }
-    if (fits) maybe.add(no).add(`0${day}`);
+    if (fits) ask(no, day, dot, all.slice(0, at));
     return m;
   }).replace(HIDDEN_RRN, SOME_RRN).replace(BACK_RRN, SOME_RRN).replace(ODD_TEL, '$1-$2-$3');
-  return { plain, odd: odd || plain.includes(SOME_RRN), maybe };
+  return { plain, odd: odd || plain.includes(SOME_RRN), maybe, came };
 }
 const isLate = (day) => /^2[4-9]/.test(day);
 /** 태어난 해와 뒷자리의 첫 숫자가 맞아요(읽개와 같아요). */
@@ -961,12 +967,19 @@ const ASKED = /^(?:\d{6,8}|(?=.*\d)(?=.*[A-Z])[A-Z0-9]{10,15})$/;
 /** 날짜 · 태어난 날(여섯 자리 · 여덟 자리). */
 const DAY = /^(?:19|20)?\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
 
+/** 시트에서 이 번호의 바로 옆 칸이 모델 이름인가요: 그러면 그 폰의 번호예요. 탭 없이 이어 적은 것('김가상 90.01.01 1234567 S26')은 주민번호일 때가 많아서 안 봐요. */
+const byModel = (plain, no) => plain.split('\n').some((line) => {
+  const cells = line.split('\t').map((c) => c.trim()).filter(Boolean);
+  const i = cells.indexOf(no);
+  return i >= 0 && [cells[i - 1], cells[i + 1]].some((c) => c && readStock(`${c} ${no}`).rows.some((r) => r.number === no && r.name && /\d/.test(r.name)));
+});
+
 /**
- * [번호 찾기] 칸의 글 → `{ numbers(서버에 물을 번호들), dropped(번호가 아니라서 뺀 글의 수) }`. 손님 줄을 잘못 붙여도 이름 · 전화 · 주민번호 · 계좌 · 메일
- * 주소는 서버로 안 가요. 띄어 쓴 여덟 자리(1234-5678)는 010을 뺀 전화예요.
+ * [번호 찾기] 칸의 글 → `{ numbers(서버에 물을 번호들), dropped(안 묻고 뺀 글의 수), unsure(그 가운데 주민번호의 뒷자리일 수도 있는 번호의 수) }`. 손님 줄을 잘못
+ * 붙여도 이름 · 전화 · 주민번호 · 계좌 · 메일 주소는 서버로 안 가요. 띄어 쓴 여덟 자리(1234-5678)는 010을 뺀 전화예요.
  */
 export function askNumbers(text) {
-  const { plain, maybe } = plainIds(text);
+  const { plain, maybe, came } = plainIds(text);
   const said = judge(plain);
   const flat = flatOf(plain);
   // 줄 · 쉼표마다 읽어요(금액의 쉼표는 빼고): 통째로 읽으면 알아본 번호가 있는 글의 이름 · 전화가 안 와서, 몇 개를 뺐는지 못 말해요
@@ -974,8 +987,9 @@ export function askNumbers(text) {
   const all = [...new Set(joinRrn(plain, said).split(/[\n;]|,(?!\d{3}(?!\d))/).flatMap((piece) => numbersIn(piece, { won })))];
   const mails = (plain.match(/[^\s@]+@[^\s@]+/g) || []).length; // numbersIn은 메일 주소를 안 돌려줘요
   const asked = (n) => ASKED.test(n) && !DAY.test(n) && !WON.test(n) && (n.length === 8 ? plain : flat).includes(n);
-  const numbers = all.filter((n) => !maybe.has(n) && (said.has(n) || asked(n)) && !flat.includes(`${n}@`));
-  return { numbers, dropped: all.length - numbers.length + won.length + mails };
+  const numbers = all.filter((n) => (!maybe.has(n) || came.has(n) || byModel(plain, n)) && (said.has(n) || asked(n)) && !flat.includes(`${n}@`));
+  const unsure = [...maybe].filter((n) => n[0] !== '0' && !numbers.includes(n)).length; // 0으로 시작하는 것은 태어난 날이에요
+  return { numbers, dropped: all.length - numbers.length + won.length + mails, unsure };
 }
 
 /** 넣은 뒤의 글: 몇 대를 넣었고, 무엇이 왜 안 들어갔는지. */

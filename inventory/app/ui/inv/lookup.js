@@ -41,14 +41,15 @@ function answerBlock(a) {
 let gen = 0;
 
 /**
- * 안 찾고 뺀 것과 다음에 할 일을 말하는 글(없으면 빈 글). `dropped`: 번호가 아니라서 서버에 안 묻는 글의 수(손님 이름 · 전화 등), 그 가운데 `won`은 번호 곁에 적힌
- * 금액들, `rrn`은 주민번호처럼 보이는 것마다 하나예요(손님 값이라 몇 개인지만 말해요).
+ * 안 찾고 뺀 것과 다음에 할 일을 말하는 글(없으면 빈 글). `dropped`: 서버에 안 묻는 글의 수(손님 이름 · 전화 등), 그 가운데 `won`은 번호 곁에 적힌 금액들, `rrn`은
+ * 주민번호처럼 보이는 것마다 하나, `unsure`는 주민번호의 뒷자리일 수도 있는 번호의 수예요(손님 값이라 몇 개인지만 말해요).
  */
-function leftOut(dropped, won, rrn) {
-  const rest = rrn.length ? 0 : dropped - won.length; // 주민번호가 든 글이면 그 곁의 이름까지 손님 글이라 한 번만 말해요
+function leftOut(dropped, won, rrn, unsure) {
+  const rest = rrn.length ? 0 : dropped - won.length - unsure; // 주민번호가 든 글이면 그 곁의 이름까지 손님 글이라 한 번만 말해요
   return [
     won.length ? `금액으로 보이는 숫자 ${won.length}개는 뺐어요: ${won.slice(0, 3).join(' · ')}${won.length > 3 ? ' …' : ''}. 폰 번호면 그 번호만 따로 넣어 주세요` : '',
     rrn.length ? `주민번호처럼 보여서 ${rrn.length}개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요` : '',
+    unsure ? `주민번호일 수 있어서 ${unsure}개는 안 찾았어요. 폰 번호면 그 번호만 붙여 주세요` : '',
     rest > 0 ? `번호가 아닌 글 ${rest}개는 뺐어요` : '',
   ].filter(Boolean).join('. ');
 }
@@ -135,11 +136,11 @@ export async function openRecent() {
 export function initLookup() {
   $('btn-lookup-go').addEventListener('click', () => {
     const text = $('lookup-text').value;
-    const { numbers, dropped } = askNumbers(text);
+    const { numbers, dropped, unsure } = askNumbers(text);
     const won = [];
     const rrn = [];
     numbersIn(text, { won, rrn }); // 무엇을 뺐는지 말할 것만 받아요. 서버에는 askNumbers가 고른 번호만 가요
-    find(numbers, leftOut(dropped, won, rrn));
+    find(numbers, leftOut(dropped, won, rrn, unsure));
   });
   $('btn-lookup-scan').addEventListener('click', scanFind);
 }

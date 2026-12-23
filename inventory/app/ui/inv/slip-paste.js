@@ -3,6 +3,7 @@
 // 시험은 ui-test/app-extra.test.mjs에 있어요.
 import { CUST_BOXES, joinIds } from './customer-split.js';
 import { numbersIn, oneNumber, splitCustomer, tidy } from './paste-read.js';
+import { BACK_RRN } from './paste-rules.js';
 import { normSerial } from './slip-fields.js';
 
 /** customer-split.js의 칸 이름 → 접수 칸. */
@@ -20,15 +21,16 @@ function serialLike(s) {
 /**
  * 일련번호 칸에 붙인 글 → `{value, note}`: 번호가 하나면 그 번호만, 여럿이거나 없으면 value는 ''이고 note가 까닭이에요(칸은 그대로 둬요).
  * 다른 글 없이 번호 같은 토막 하나뿐이거나 짧은 글이면 null이에요(지금처럼 그대로 들어가고, 맞는지는 서버가 봐요).
- * 떼어 적은 주민번호는 올해(year)로 나이를 보고 먼저 이어요: 안 이으면 뒤 일곱 자리가 일련번호로 들어가고 서버에도 가요.
+ * 떼어 적은 주민번호는 올해(year)로 나이를 보고 먼저 이어요: 안 이으면 뒤 일곱 자리가 일련번호로 들어가고 서버에도 가요. '주민번호: 뒷자리 …'처럼
+ * 뒷자리만 적은 것도 먼저 지워요.
  */
 export function serialPaste(pasted, year) {
-  const text = joinIds(tidy(pasted), year);
+  const text = joinIds(tidy(pasted), year).replace(BACK_RRN, ' ');
   const one = oneNumber(text);
   if (one) return { value: one, note: '' };
   const all = numbersIn(text).filter((n) => normSerial(n) === n && serialLike(n));
   if (all.length > 1) {
     return { value: '', note: `번호가 ${all.length}개예요(${all.slice(0, 3).join(' · ')}${all.length > 3 ? ' …' : ''}). 팔 폰의 번호 하나만 붙여 주세요` };
   }
-  return text.trim().length < 4 || serialLike(text) ? null : { value: '', note: NOT_FOUND };
+  return pasted.trim().length < 4 || serialLike(text) ? null : { value: '', note: NOT_FOUND };
 }
