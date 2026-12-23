@@ -342,7 +342,7 @@ function build(root, ctx) {
   cur.scroll = h('div', { class: 'it-scroll', role: 'region', 'aria-label': '넣을 폰 목록' }, cur.table);
   cur.groups.append(
     h('h3', {}, '골라 주세요'),
-    h('p', { class: 'muted' }, office() ? '한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.' : '안 골라도 돼요. 개통실이 확인할 때 정해요.'),
+    cur.groupsSaid = h('p', { class: 'muted' }),
     cur.groupRows, cur.groupsMore);
   cur.empty = h('p', { class: 'empty it-empty' }, '아직 넣을 폰이 없어요. 시트나 카톡에서 복사한 글을 그대로 붙여도 돼요. 상자 사진은 상자를 가지런히 놓고 정면에서 찍은 것이 잘 읽혀요.');
   cur.in = h('div', { class: 'it-in' },
@@ -629,7 +629,7 @@ function drawRows() {
     const model = m ? L.modelLine(m.model || m.new_model) : '';
     patch(name, [model, m && (m.from === 'pin' ? '고정' : m.new_model ? '새 모델' : ''), row.name, wait, edit], el => {
       const text = model || (wait ? row.name || '…' : edit ? '모델 고르기' : row.name || '모델 없음');
-      el.append(edit ? button(text, { class: `link it-model${model || wait ? '' : ' need'}`, 'data-act': 'model' }, () => openRow(row.id)) : h('span', { class: 'it-model' }, text));
+      el.append(edit ? button(text, { class: `link it-model${model || wait ? '' : ' need'}`, 'data-act': 'model', ...(model && row.name ? { title: `붙인 글: ${row.name}` } : {}) }, () => openRow(row.id)) : h('span', { class: 'it-model' }, text));
       if (m && (m.new_model || m.from === 'pin')) el.append(h('span', { class: 'tag' }, m.new_model ? '새 모델' : '고정'));
       if (!model && row.name && !wait && edit) el.append(h('span', { class: 'muted it-said' }, row.name));
     });
@@ -650,9 +650,9 @@ function drawRows() {
     const known = office() && L.forgettable(list, row);
     patch(notes, [said, row.look === 'fail', others, known], el => {
       el.append(...said.map(n => h('span', { class: `it-note ${n.tone}` }, n.text)));
-      el.append(...others.map(({ model: to, text }) => button(`${text}(으)로 바꾸기`, { class: 'link', 'data-act': `to${to.model_id}`, 'aria-label': `${row.number} ${L.modelLine(to)}(으)로 바꾸기` },
+      el.append(...others.map(({ model: to, text }) => button(`${text}(으)로 바꾸기`, { class: 'link quiet', 'data-act': `to${to.model_id}`, 'aria-label': `${row.number} ${L.modelLine(to)}(으)로 바꾸기` },
         ev => pickedRow(row.id, { model: to }, !ev.detail))));
-      if (known) el.append(button(`이 ${KNOWN[known.kind]} 잊기`, { class: 'link', 'data-act': 'forget', 'aria-label': `${row.number} 이 ${KNOWN[known.kind]} 잊기` }, () => forget(known)));
+      if (known) el.append(button(`이 ${KNOWN[known.kind]} 잊기`, { class: 'link quiet', 'data-act': 'forget', 'aria-label': `${row.number} 이 ${KNOWN[known.kind]} 잊기` }, () => forget(known)));
       if (row.look === 'fail' && !locked) el.append(button('다시', { class: 'link', 'data-act': 'again' }, () => { L.askAgain(S.list); changed(); }));
     });
     act.children[0].disabled = locked;
@@ -753,8 +753,14 @@ function pickedGroup(id, key, choice, byKey, text = '') {
   const { list } = S;
   L.pickGroup(list, key, choice);
   if (text) say([text, followedText()].filter(Boolean).join(' · ')); else sayFollowed();
-  if (!office() || !choice.model || choice.model.keeps !== false) { afterPick(byKey); return; }
-  askMore(id, '다음부터도 이 모델로 할까요?', [['이번만', null], ['다음부터도', () => L.pickRow(list, id, choice, 'always')]], () => afterPick(byKey));
+  const teach = () => {
+    if (!office() || !choice.model || choice.model.keeps !== false) { afterPick(byKey); return; }
+    askMore(id, '다음부터도 이 모델로 할까요?', [['이번만', null], ['다음부터도', () => L.teach(list, key)]], () => afterPick(byKey));
+  };
+  // 잊을 때 그대로 둔 같은 글의 폰은 고른 대수에 안 들어 있어요. 말없이 안 바꾸고 물어요
+  const left = L.leftAs(list, key).length;
+  if (left) askMore(id, `이 ${key.startsWith('gtin:') ? '바코드를' : '글을'} 잊을 때 그대로 둔 ${left}대도 이 모델로 할까요?`, [['그대로 두기', null], [`${left}대도 바꾸기`, () => L.takeAlong(list, key)]], teach);
+  else teach();
 }
 
 /** 찾을 때 같이 보낼 줄. 가르칠 수 없는 사람이거나 가르칠 글 · 바코드가 없으면 null이에요. */
@@ -763,14 +769,24 @@ const teaching = row => (office() && row && L.groupOf(row) ? L.askRow(S.list, ro
 /** 잘못 기억한 글 · 상품 바코드를 잊어요(3-8). 그것으로 정한 이번 폰들의 모델은 그대로 둬요. */
 async function forget(known) {
   const g = gen;
+  const release = L.forgetting(S.list, known);
+  changed();
+  let failed = null;
   try {
-    await api('POST', '/model-keys/forget', known);
+    await api('POST', '/model-keys/forget', known, { timeoutMs: READ_MS });
   } catch (e) {
-    if (g !== gen) return;
     // 기억하고 있지 않아요: 그사이 다른 사람이 잊은 거예요
-    if (e.status !== 404) { say(`못 잊었어요. ${e.message}`); return; }
+    if (e.status !== 404) failed = e;
   }
   if (g !== gen) return;
+  release();
+  if (failed) {
+    // 기다리던 [입고 완료]를 이어서 하면 잊으려던 것을 또 가르쳐요
+    say(`${S.wish ? '못 잊어서 아직 안 넣었어요' : '못 잊었어요'}. ${failed.message}`);
+    S.wish = null;
+    changed();
+    return;
+  }
   L.forgot(S.list, known);
   const [what, more] = known.kind === 'text' ? ['글을', '(글에 모델이 다 적혀 있으면 적힌 대로 붙어요)'] : ['바코드를', ''];
   say(`이 ${what} 잊었어요. 이번 폰은 지금 모델 그대로 두고, 다음부터는 다시 물어요${more}`);
@@ -784,6 +800,9 @@ function drawGroups() {
   const { most } = cur;
   const more = groups.length - most;
   if (more <= 0) cur.allGroups = false;
+  // 폰클 이름이 여럿인 폰은 한 번 골라도, 처음 온 거래처의 것이거나 LTE · 5G를 안 적은 글이면 또 물어요
+  const said = office() ? `한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요.${groups.some(g => g.own) ? ' 폰클 이름이 여럿인 폰은 거래처를 보고 정해서, 모르면 또 물어요.' : ''} 안 고르고 넣어도 [확인]할 때 정할 수 있어요.` : '안 골라도 돼요. 개통실이 확인할 때 정해요.';
+  patch(cur.groupsSaid, [said], el => el.append(said));
   cur.groupsMore.hidden = more <= 0 || cur.allGroups;
   cur.groupsMore.children[0].textContent = most ? `나머지 ${more}가지 더 보기` : `${more}가지 보기`;
   keyed(cur.groupRows, cur.allGroups ? groups : groups.slice(0, most), g => g.key, makeGroup, (el, g) => {

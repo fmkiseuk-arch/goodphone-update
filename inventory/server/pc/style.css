@@ -345,6 +345,14 @@ button.link.it-model.need { color: var(--primary); font-weight: 600; }
 .it-note.warn { padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); }
 .it-note.bad { color: var(--bad); font-weight: 600; }
 .it-notes .link { margin-right: 6px; font-size: 13px; }
+/* 저절로 붙은 줄마다 보이는 단추는 옅게: 노란 글과 못 넣는 줄이 먼저 보여야 해요. */
+.it-notes .link.quiet { color: var(--muted); font-size: 12px; font-weight: 400; }
+.it-notes .link.quiet:hover { color: var(--primary); }
+.it-notes > :last-child { margin-right: 0; }
+/* 넓은 화면에서는 모델 한 줄의 자리를 남겨요: 까닭 글이 자리를 차지해서 모델이 두 줄로 접히면 모든 줄이 높아져요. */
+@container (min-width: 1000px) {
+  .it-table .it-name { min-width: 312px; }
+}
 .it-table tr.off { background: var(--head); color: var(--muted); }
 .it-table tr.wait .it-model { color: var(--muted); }
 .it-table tr.locked { background: var(--primary-soft); }

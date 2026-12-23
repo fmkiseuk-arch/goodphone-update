@@ -2722,9 +2722,11 @@ test('real: 화면이 보내는 줄 그대로 서버가 답한 것을 받아, �
   assert.ok(REAL.length >= 8);
   // 여기서는 모델의 까닭만 봐요
   const env = { ...ENV, suppliers: ENV.suppliers.map(s => ({ ...s, default_carrier: null })) };
-  for (const { why, row: sent, answer, notes } of REAL) {
+  for (const { why, paste: text, row: sent, answer, notes } of REAL) {
     const list = L.newList();
-    L.addUnits(list, [{ ...sent, supplier: null }], 'paste', env);
+    // 붙인 글(paste)이 있으면 글부터 읽어요: 읽개가 버린 말은 서버가 못 봐서 다른 폰이 저절로 붙어요
+    if (text) L.addRead(list, readStock(text), 'paste', env);
+    else L.addUnits(list, [{ ...sent, supplier: null }], 'paste', env);
     if (sent.supplier_id) L.setHead(list, 'supplier', { id: sent.supplier_id }, env);
     if (sent.carrier) L.setHead(list, 'carrier', sent.carrier, env);
     const ask = L.takeAsk(list, env);
@@ -2783,7 +2785,7 @@ test('forgot: 다시 물은 답이 두기만 한 모델과 다르면 말없이 �
   assert.deepEqual(L.startSends(list, ENV, uuid)[0].body.units.map(u => [u.model_id, u.picked, u.gtin_doubt]), [[19, false, false], [19, false, true]]);
 });
 
-test('forgot: 두기만 한 모델은 고른 것이 아니에요. 노란 글이 남고, 바코드의 짝이 바뀌거나 같은 글의 모델을 고르면 그것을 따라가요', () => {
+test('forgot: 두기만 한 모델은 고른 것이 아니에요. 노란 글이 남고, 바코드의 짝이 바뀌면 그것을 따라가요. 같은 글의 모델을 골라도 말없이 안 바뀌어요', () => {
   const list = L.newList();
   for (const x of [APPLE1, APPLE2, EAN]) shoot(list, x);
   look(list, () => ({ model: SILVER, how: 'gtin' }));
@@ -2805,8 +2807,21 @@ test('forgot: 두기만 한 모델은 고른 것이 아니에요. 노란 글이 
   paste(b, 'UIP17PR-256 실버 GPTEST0003');
   look(b);
   const [g] = L.openGroups(b);
+  assert.equal(g.count, 1);
   L.pickGroup(b, g.key, { model: ORANGE });
-  assert.deepEqual(modelsOf(b), [8, 8, 8]);
+  assert.deepEqual([modelsOf(b), L.leftAs(b, g.key).length], [[7, 7, 8], 2], '1대라고 하고 고른 모델이 그대로 둔 폰까지 바꾸면 안 돼요');
+  // 같이 바꾸자고 하면 그 글의 것이 돼요
+  L.takeAlong(b, g.key);
+  assert.deepEqual([modelsOf(b), L.leftAs(b, g.key).length], [[8, 8, 8], 0]);
+  // 그대로 둔 모델과 같은 것을 골랐으면 물을 것이 없어요
+  const c = L.newList();
+  paste(c, 'UIP17PR-256 실버 GPTEST0001');
+  look(c, () => ({ model: SILVER, how: 'text' }));
+  L.forgot(c, L.forgettable(c, c.rows[0]));
+  paste(c, 'UIP17PR-256 실버 GPTEST0002');
+  look(c);
+  L.pickGroup(c, L.openGroups(c)[0].key, { model: SILVER });
+  assert.deepEqual([modelsOf(c), L.leftAs(c, L.groupOf(c.rows[0])).length], [[7, 7], 0]);
 });
 
 test('forgot: 기억한 글 · 상품 바코드로 정한 번호만 잊을 것이 있어요', () => {
@@ -2895,10 +2910,43 @@ test('usual: 거래처가 늘 넣던 이름은 까닭을 말하고, 거래처를
   L.askMoved(list, ENV);
   look(list, usual);
   assert.deepEqual([modelsOf(list), L.openGroups(list).map(g => g.label)], [[null, null, 7], [CALLED, '퀀텀9 블루']]);
-  // 통신사는 물을 때 후보의 차례에만 써요. 바꿔도 다시 묻지 않아요
-  L.setRow(list, list.rows[0].id, 'carrier', 'KT');
+});
+
+test('usual: 통신사를 나중에 골라도 후보의 차례가 그 통신사의 것이에요. 이름이 정해졌거나 거래처와 상관없는 줄은 다시 안 물어요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { name: '처음거래처' }, ENV);
+  paste(list, `${CALLED} ${APPLE1}\n퀀텀9 블루 1234567\nUIP17PR-256 실버 ${APPLE2}\n${CALLED} ${APPLE3}`);
+  // 서버처럼: 통신사는 물을 때 후보의 차례만 바꿔요
+  const by = r => (r.number === APPLE2 ? { model: SILVER, how: 'name' } : r.name === CALLED ? { by_supplier: true, group: `text:${CALLED}`, candidates: r.carrier === 'KT' ? [AIP, SILVER] : [SILVER, AIP] } : {});
+  const order = () => L.openGroups(list).find(g => g.label === CALLED).candidates.map(m => m.model_id);
+  look(list, by);
+  assert.deepEqual(order(), [7, 17]);
+  L.setHead(list, 'carrier', 'KT', ENV);
+  L.askMoved(list, ENV);
+  assert.deepEqual(look(list, by).body.rows.map(r => [r.number, r.carrier]), [[APPLE1, 'KT'], [APPLE3, 'KT']]);
+  assert.deepEqual(order(), [17, 7]);
+  // 고른 뒤에는 통신사를 바꿔도 안 물어요
+  L.pickGroup(list, L.openGroups(list).find(g => g.label === CALLED).key, { model: AIP });
+  L.setHead(list, 'carrier', 'SKT', ENV);
   L.askMoved(list, ENV);
   assert.equal(L.takeAsk(list, ENV), null);
+  // 못 물어보면 되풀이하지 않아요
+  const b = L.newList();
+  paste(b, `${CALLED} ${APPLE1}`);
+  look(b, by);
+  L.setHead(b, 'carrier', 'KT', ENV);
+  L.askMoved(b, ENV);
+  L.askFailed(b, L.takeAsk(b, ENV));
+  L.askMoved(b, ENV);
+  assert.equal(L.takeAsk(b, ENV), null);
+  // 거래처가 늘 넣던 이름이 붙은 줄은 통신사로 바뀌지 않아요
+  const c = L.newList();
+  L.setHead(c, 'supplier', { id: 1 }, ENV);
+  paste(c, `${CALLED} ${APPLE1}`);
+  look(c, usual);
+  L.setHead(c, 'carrier', 'KT', ENV);
+  L.askMoved(c, ENV);
+  assert.equal(L.takeAsk(c, ENV), null);
 });
 
 test('usual: 묻는 사이에 거래처가 바뀌면 늦은 답의 이름을 안 쓰고 다시 물어요. 못 물어보면 되풀이하지 않아요', () => {

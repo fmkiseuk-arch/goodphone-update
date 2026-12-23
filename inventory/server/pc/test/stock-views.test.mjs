@@ -4222,24 +4222,97 @@ test('batch_leaving_asks_again_for_costs_the_confirm_did_not_cover', async () =>
   });
 });
 
+test('typed_model_cost_goes_with_the_phones_when_the_supplier_moves_their_names', async () => {
+  // 폰클 이름은 거래처마다 달라서 거래처를 바로잡으면 폰의 모델도 바뀌어요. 적고 [넣기]를 안 한 값이 앞 모델에 남아 사라지면, [확인]이 묻지도 않고
+  // 출고가로 넣어요.
+  const { renderBatch } = await import('../view-batch.js');
+  const NEW = { ...MODEL_A, model_id: 9, model_name_id: 5, model_name: 'SM-T001N-NEW' };
+  const list = [1, 2, 3].map(n => ({ supplier_id: n, name: `가상대리점${n}`, active: true, cost_rule: 'release_price' }));
+  const named = new Map([[1, MODEL_A], [2, NEW], [3, null]]); // 셋째는 처음 온 거래처라 이름을 몰라요
+  let supplier = list[0];
+  let own = null; // 1번 폰에 사람이 붙인 이름(거래처를 따라가지 않아요)
+  const now = () => pendingBatch([
+    pendingUnit(1, own || named.get(supplier.supplier_id)), pendingUnit(2, named.get(supplier.supplier_id)), pendingUnit(3, MODEL_B, { cost: 400000 }),
+  ], { supplier });
+  const live = liveBatch(now, (method, path, sent) => {
+    if (sent.supplier_id) supplier = list.find(x => x.supplier_id === sent.supplier_id);
+    return { status: 200, data: now() };
+  });
+  let left = () => null;
+  await withPage((method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers: list } } : live(method, path, sent)), async page => {
+    await renderBatch(page.root, { ...BATCH_CTX, setLeave: fn => { left = fn; } });
+    const cell = id => page.root.querySelector(`input[data-model="${id}"]`);
+    const cells = () => [7, 9, 8].map(id => (cell(id) ? cell(id).value : null));
+    const turn = async id => {
+      page.root.querySelector('#b-supplier').value = String(id);
+      page.root.querySelector('#b-supplier').dispatchEvent({ type: 'change' });
+      await page.settle();
+      return cells();
+    };
+    page.type(cell(7), '777000');
+    assert.deepEqual(await turn(2), [null, '777000', ''], '새 이름의 칸에 그대로 있어요');
+    const done = page.click(page.button('확인', page.root.querySelector('.batch-bar')));
+    assert.equal(page.dialog()?.children[0].textContent, '모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?');
+    await page.click(page.button('아니요', page.dialog()));
+    await done;
+    // 이름이 비면 넣을 칸이 없어요. 그 폰에 맡아 두었다고 말하고, 떠날 때도 묻고, 이름이 붙으면 그 칸에 적어요
+    assert.deepEqual(await turn(3), [null, null, '']);
+    const said = () => page.root.querySelector('.model-costs').textContent.includes('이름이 없는 폰 2대에 적어 둔 입고가는 이름을 붙이면 그 모델의 칸에 적어요: 777,000원');
+    assert.deepEqual([said(), left() > 0], [true, true]);
+    own = MODEL_A;
+    editTracking(page);
+    await page.settle();
+    assert.deepEqual(cells(), ['777000', null, '']);
+    own = null;
+    assert.deepEqual(await turn(1), ['777000', null, '']);
+    assert.equal(said(), false);
+    // 사람이 이름을 붙인 폰은 남고 나머지만 바뀌면 두 칸에 다 있어요. 새 이름의 칸에 이미 적은 값은 그대로예요
+    own = MODEL_A;
+    assert.deepEqual(await turn(2), ['777000', '777000', '']);
+    page.type(cell(9), '650000');
+    own = null;
+    editTracking(page);
+    await page.settle();
+    assert.deepEqual(cells(), [null, '650000', '']);
+    // 거래처는 그대로인데 한 대만 다른 이름을 붙이면 다른 폰일 수 있어서 값은 앞 모델에만 둬요
+    own = MODEL_A;
+    editTracking(page);
+    await page.settle();
+    assert.deepEqual(cells(), ['', '650000', '']);
+  });
+});
+
 test('supplier_change_that_moves_names_says_so', async () => {
   // 붙여넣기 입고 3-2: 폰클 이름은 거래처마다 달라서, 확인 전에 거래처를 바로잡으면 서버가 이름도 맞춰요(names_moved). 말없이 바뀌면 안 돼요.
   const { renderBatch } = await import('../view-batch.js');
-  const list = [1, 2].map(n => ({ supplier_id: n, name: `가상대리점${n}`, active: true, cost_rule: 'release_price' }));
+  const list = [1, 2, 3, 4].map(n => ({ supplier_id: n, name: `가상대리점${n}`, active: true, cost_rule: 'release_price' }));
   let supplier = list[0];
   const now = () => pendingBatch([pendingUnit(1, MODEL_A)], { supplier });
+  const counts = { 1: [0, 0, 0], 2: [3, 0, 0], 3: [0, 4, 0], 4: [1, 2, 5] };
   const live = liveBatch(now, (method, path, sent) => {
     supplier = list.find(x => x.supplier_id === sent.supplier_id);
-    return { status: 200, data: { ...now(), cost_cleared: 0, names_moved: supplier.supplier_id === 2 ? 3 : 0 } };
+    const [moved, cleared, kept] = counts[sent.supplier_id];
+    return { status: 200, data: { ...now(), cost_cleared: 0, names_moved: moved, names_cleared: cleared, names_kept: kept } };
   });
   await withPage((method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers: list } } : live(method, path, sent)), async page => {
     await renderBatch(page.root, BATCH_CTX);
-    for (const id of ['2', '1']) {
+    const turn = async id => {
+      const before = page.toasts().length;
       page.root.querySelector('#b-supplier').value = id;
       page.root.querySelector('#b-supplier').dispatchEvent({ type: 'change' });
       await page.settle();
-    }
-    assert.deepEqual(page.toasts(), ['거래처를 따라 모델 이름이 3대 바뀌었어요. 한 번 봐 주세요']);
+      return page.toasts().slice(before);
+    };
+    assert.deepEqual(await turn('2'), ['거래처를 따라 모델 이름이 3대 바뀌었어요. 한 번 봐 주세요']);
+    assert.deepEqual(await turn('1'), []);
+    // 새 거래처의 이름을 몰라서 비운 것은 바뀐 것이 아니에요: 사람이 골라야 [확인]할 수 있어요
+    assert.deepEqual(await turn('3'), ['이 거래처의 이름을 몰라서 4대의 모델 이름을 비웠어요. [이름 붙이기]로 골라 주세요']);
+    // 사람이 골랐거나 이미 [확인]한 이름은 그대로 두고, 이 거래처의 이름과 다를 수 있다고 말해요
+    assert.deepEqual(await turn('4'), [
+      '거래처를 따라 모델 이름이 1대 바뀌었어요. 한 번 봐 주세요',
+      '이 거래처의 이름을 몰라서 2대의 모델 이름을 비웠어요. [이름 붙이기]로 골라 주세요',
+      '이미 정한 모델 이름 5대는 그대로 뒀어요. 이 거래처의 이름과 다르면 [이름 바꾸기]로 고쳐 주세요',
+    ]);
   });
 });
 

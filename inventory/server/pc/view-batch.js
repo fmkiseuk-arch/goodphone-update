@@ -233,6 +233,8 @@ export async function renderBatch(root, ctx) {
   const patchBatch = (body, from) => change('PATCH', path, body, r => {
     if (r.cost_cleared > 0) toast(`저절로 들어간 입고가 ${r.cost_cleared}대를 지웠어요`);
     if (r.names_moved > 0) toast(`거래처를 따라 모델 이름이 ${r.names_moved}대 바뀌었어요. 한 번 봐 주세요`);
+    if (r.names_cleared > 0) toast(`이 거래처의 이름을 몰라서 ${r.names_cleared}대의 모델 이름을 비웠어요. [이름 붙이기]로 골라 주세요`);
+    if (r.names_kept > 0) toast(`이미 정한 모델 이름 ${r.names_kept}대는 그대로 뒀어요. 이 거래처의 이름과 다르면 [이름 바꾸기]로 고쳐 주세요`);
   }, from);
   const admin = ctx.session.role === 'admin';
 
@@ -254,8 +256,11 @@ export async function renderBatch(root, ctx) {
   let focusNext = false;
   // 모델별 입고가 상자에 적어 둔 값(모델 번호 → 글). 상자를 다시 그려도 남고, [넣기]가 되면 지워요(점검).
   const typedCosts = new Map();
+  /** 적어 둔 값의 열쇠: 그 폰의 모델이에요. 이름이 없는 폰은 저마다 따로예요(followCosts가 맡겨요). */
+  const costKey = u => (u.model ? u.model.model_id : `u${u.unit_id}`);
   /** 적고 [넣기]를 안 한 모델별 입고가의 무리들. 빈 폰이 없는 모델의 값은 넣을 데가 없어서 빼요. */
-  const leftCosts = () => modelGroups(view.units).filter(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
+  const leftCosts = () => modelGroups(view.units.map(u => (u.model ? u : { ...u, model: { model_id: costKey(u) } })))
+    .filter(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
   // 그 값이 있으면 메뉴로 떠나기 전에도 물어요. [확인]에서 그대로 두기로 한 값(agreed)은 다음 묶음으로 갈 때 또 묻지 않아요(설치 전 점검 SEAMPC-9).
   let agreed = new Map();
   const typedLeft = () => leftCosts().filter(g => typedCosts.get(g.model.model_id) !== agreed.get(g.model.model_id)).length;
@@ -270,6 +275,24 @@ export async function renderBatch(root, ctx) {
   let costNote = null;
   // 나가기 전에 묻는 수: 붙인 입고가 가운데 아직 안 보낸 것과, 적고 [넣기]를 안 한 모델별 입고가.
   if (ctx.setLeave) ctx.setLeave(() => toPut + typedLeft());
+
+  /**
+   * 폰의 이름이 바뀌면(거래처를 바로잡거나 이름을 붙여서) 적고 안 넣은 모델별 입고가도 그 폰을 따라가요: 앞 모델에 두면 말없이 사라지고 [확인]도 묻지
+   * 않아요. 이름이 비면 이름이 붙을 때까지 그 폰에 맡겨요. 거래처는 그대로인데 몇 대만 바뀐 것이면 다른 폰일 수 있어서 앞 모델에만 둬요.
+   */
+  function followCosts(v) {
+    const was = new Map(view.units.map(u => [u.unit_id, costKey(u)]));
+    const left = new Set(v.units.filter(u => u.state !== 'rejected').map(costKey));
+    const same = v.supplier?.supplier_id === view.supplier?.supplier_id;
+    const gone = [];
+    for (const u of v.units) {
+      const [from, to] = [was.get(u.unit_id), costKey(u)];
+      if (from === to || !typedCosts.has(from) || (same && left.has(from))) continue;
+      if (!(typedCosts.get(to) ?? '').trim()) typedCosts.set(to, typedCosts.get(from));
+      if (!left.has(from)) gone.push(from);
+    }
+    for (const key of gone) typedCosts.delete(key);
+  }
 
   /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
   function putUnit(r) {
@@ -1040,11 +1063,12 @@ export async function renderBatch(root, ctx) {
 
   /**
    * 모델별 입고가: 모델 붙은 반려 아닌 폰(판매·이동된 폰도)을 모델마다 한 줄로 보여 주고, 그 모델의 빈 칸에만 한 번에 넣어요.
-   * [출고가로]·지난번 [같게]는 칸만 채워요. 반려 묶음이나 무리가 없으면 빈 상자(숨김)예요.
+   * [출고가로]·지난번 [같게]는 칸만 채워요. 반려 묶음이나 무리가 없으면 빈 상자(숨김)예요. 이름이 비어서 칸이 없는 값(followCosts)은 말로 남겨요.
    */
   function drawModelCosts(v) {
     const groups = v.state === 'rejected' ? [] : modelGroups(v.units);
-    if (!groups.length) return h('section', { class: 'model-costs' });
+    const held = leftCosts().filter(g => !g.model.model_name).map(g => typedCosts.get(g.model.model_id));
+    if (!groups.length && !held.length) return h('section', { class: 'model-costs' });
     const area = h('div', { class: 'copy-area' });
     const rows = groups.map((g, i) => {
       const key = g.model.model_id;
@@ -1133,7 +1157,11 @@ export async function renderBatch(root, ctx) {
         applyBtn,
         numbersBtn);
     });
-    return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows, area);
+    const won = text => (parseMoney(text) >= 0 ? fmtWon(parseMoney(text)) : text);
+    return h('section', { class: 'model-costs' }, h('h3', {}, '모델별 입고가'), rows,
+      held.length ? h('p', { class: 'muted' },
+        `이름이 없는 폰 ${held.length}대에 적어 둔 입고가는 이름을 붙이면 그 모델의 칸에 적어요: ${[...new Set(held.map(won))].join(' · ')}`) : null,
+      area);
   }
 
   /**
@@ -1270,6 +1298,7 @@ export async function renderBatch(root, ctx) {
    */
   function draw(v, sent) {
     if (costNote && costNote.state !== v.state) costNote = null; // 그사이 확인했으면 되돌릴 수 없어요.
+    followCosts(v);
     view = v;
     asideGen += 1; // 늦게 온 표 밖 그리기는 버려요.
     const table = h('table', { class: 'units' },

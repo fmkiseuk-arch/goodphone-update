@@ -2715,6 +2715,161 @@ fn the_usual_name_goes_by_when_the_phones_came() {
     assert_eq!(ask(2), by(new, "supplier"));
 }
 
+/// 방금 넣은 폰(이나 그 묶음)의 기록 한 줄.
+fn logged(c: &Connection, kind: &str, data: &str) {
+    let sql = "INSERT INTO events(at, kind, batch_id, unit_id, actor_role, data)
+               SELECT 1, ?1, batch_id, CASE WHEN ?1 <> 'batch_edited' THEN unit_id END, 'office', ?2
+               FROM units ORDER BY unit_id DESC LIMIT 1";
+    c.execute(sql, params![kind, data]).unwrap();
+}
+
+/// 그 거래처에서 와 재고가 된 폰 한 대. `how`는 그 폰의 이름을 어떻게 정했는지예요.
+fn stocked_by(c: &Connection, supplier: i64, want: &str, how: &str) {
+    stocked(c, supplier, want, 1);
+    logged(c, "batch_registered", &format!(r#"{{"name_how":"{how}"}}"#));
+    logged(c, "batch_confirmed", "null");
+}
+
+/// 저절로 붙은 이름은 세지 않아요: 세면 한 번 틀린 이름이 저를 뒷받침해서, 거래처가 이름을 바꿔도 다시 묻지 않아요. 사람이 고르거나 글이 말한
+/// 이름만 세요.
+#[test]
+fn an_automatic_name_does_not_back_itself_up() {
+    let c = twin_table();
+    let ask = |supplier: i64| what(&ask_from(&c, supplier, "apple", SILVER));
+    for (supplier, how) in (1..).zip(["supplier", "recent", "text", "gtin", "label_key", "code"]) {
+        stocked_by(&c, supplier, AIP, how);
+        assert_eq!(ask(supplier), (None, None), "{how}");
+        stocked_by(&c, supplier, UIP, "hand");
+        stocked_by(&c, supplier, AIP, how);
+        assert_eq!(ask(supplier), by(UIP, "supplier"), "{how}");
+        stocked_by(&c, supplier, AIP, "name");
+        assert_eq!(ask(supplier), (None, None), "{how}: 이제 두 이름이 섞였어요");
+    }
+    // 기억한 글이나 바코드로 찾았어도 그 글이 폰클 이름을 적은 것이면 글이 말한 이름이에요
+    for (supplier, how) in (11..).zip(["text", "gtin", "recent"]) {
+        for (text, want) in [(SILVER, (None, None)), ("AIP17PR-256 실버", by(AIP, "supplier"))] {
+            came_from(&c, supplier, AIP, &format!("confirmed_at = 1000, name_text = '{text}', name_key = '-'"));
+            logged(&c, "batch_registered", &format!(r#"{{"name_how":"{how}"}}"#));
+            assert_eq!(ask(supplier), want, "{how} {text}");
+        }
+    }
+    // 나중에 사람이 이름을 붙이면 그 이름이에요. 거래처를 따라 바뀐 것은 여전히 저절로 정한 것이에요
+    stocked_by(&c, 9, AIP, "supplier");
+    logged(&c, "model_bound", r#"{"name_how":"supplier"}"#);
+    assert_eq!(ask(9), (None, None));
+    logged(&c, "model_bound", r#"{"before":1,"after":2}"#);
+    assert_eq!(ask(9), by(AIP, "supplier"));
+    // 폰클에서 가져온 재고의 이름도 사람이 정한 것이에요
+    stocked(&c, 10, UIP, 1);
+    logged(&c, "stock_imported", r#"{"import_id":"X"}"#);
+    assert_eq!(ask(10), by(UIP, "supplier"));
+}
+
+/// 그 폰의 다른 이름이 모델 표에 새로 생겼으면, 이름이 하나뿐이던 때의 폰은 어느 이름인지 말해 주지 못해요. 그 거래처로 한 번은 물어요.
+#[test]
+fn a_new_name_in_the_table_is_asked_once() {
+    let c = twin_table();
+    let (old, new) = ("SM-S942N_256G 블랙", "SM-S942N_256G-NEW 블랙");
+    let text = "S26 256 블랙";
+    let pending = |supplier: i64, want: &str, how: &str| {
+        let set = format!("state = 'pending', name_text = '{text}', name_key = '{}'", key_of(text).unwrap());
+        came_from(&c, supplier, want, &set);
+        logged(&c, "batch_registered", &format!(r#"{{"name_how":"{how}"}}"#));
+    };
+    let ask = |supplier: i64| what(&ask_from(&c, supplier, "samsung", text));
+    stocked_by(&c, 1, old, "name");
+    pending(2, old, "name");
+    assert_eq!([ask(1), ask(2)], [by(old, "name"), by(old, "name")]);
+    c.execute("INSERT INTO model_names(model_name, capacity) VALUES ('SM-S942N_256G-NEW', '256G')", []).unwrap();
+    add_colour(&c, "SM-S942N_256G-NEW", "블랙");
+    for supplier in [1, 2] {
+        let f = ask_from(&c, supplier, "samsung", text);
+        assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{supplier}");
+        let mut two = cands(&f)[..2].to_vec();
+        two.sort();
+        assert_eq!(two, [old, new], "{supplier}");
+    }
+    // 저절로 붙은 폰은 답이 아니에요. 사람이 한 번 고르면 다음부터는 저절로예요: 확인하기 전에는 같은 글만, 확인하면 그 폰은 모두
+    pending(1, old, "recent");
+    assert_eq!(ask(1), (None, None));
+    pending(1, old, "hand");
+    assert_eq!(ask(1), by(old, "recent"));
+    // 이름은 그대로이고 색만 새로 생긴 것은 새 이름이 아니에요
+    add_colour(&c, "SM-S942N_256G-NEW", "민트");
+    assert_eq!(ask(1), by(old, "recent"));
+    stocked_by(&c, 2, new, "hand");
+    assert_eq!(ask(2), by(new, "supplier"));
+    // 색을 별명으로 적은 글을 기억한 뒤에 새 이름이 생겨도 같아요
+    let dusk = "S26+ 256 새벽빛";
+    put_text(&c, &key_of(dusk).unwrap(), dusk, id_of(&c, "SM-S947N_256G 블랙")).unwrap();
+    let dusky = || what(&ask_from(&c, 3, "samsung", dusk));
+    assert_eq!(dusky(), by("SM-S947N_256G 블랙", "text"));
+    c.execute("INSERT INTO model_names(model_name, capacity) VALUES ('SM-S947N_256G-NEW', '256G')", []).unwrap();
+    add_colour(&c, "SM-S947N_256G-NEW", "블랙");
+    assert_eq!(dusky(), (None, None));
+    let mut two = cands(&ask_from(&c, 3, "samsung", dusk))[..2].to_vec();
+    two.sort();
+    assert_eq!(two, ["SM-S947N_256G 블랙", "SM-S947N_256G-NEW 블랙"]);
+}
+
+/// 새 이름이 다른 거래처의 폰으로만 들어왔으면 그 거래처의 이름이에요. 이 거래처는 늘 넣던 이름 그대로라 다시 묻지 않아요.
+#[test]
+fn a_new_name_of_another_supplier_is_not_asked_here() {
+    let c = twin_table();
+    let (old, new) = ("SM-S942N_256G 블랙", "SM-S942N_256G-NEW 블랙");
+    let ask = |supplier: i64| what(&ask_from(&c, supplier, "samsung", "S26 256 블랙"));
+    let (asked, usual) = ((None, None), by(old, "supplier"));
+    stocked_by(&c, 1, old, "hand");
+    c.execute("INSERT INTO model_names(model_name, capacity) VALUES ('SM-S942N_256G-NEW', '256G')", []).unwrap();
+    add_colour(&c, "SM-S942N_256G-NEW", "블랙");
+    assert_eq!(ask(1), asked, "아직 누구의 이름인지 몰라요");
+    // 거래처를 안 적은 묶음의 폰과 반려한 폰은 누구의 이름인지 말해 주지 않아요
+    arrive(&c, 30, Some(new), "state = 'pending'");
+    came_from(&c, 2, new, "state = 'rejected'");
+    assert_eq!(ask(1), asked);
+    came_from(&c, 2, new, "state = 'pending'");
+    assert_eq!(ask(1), usual);
+    // 그 묶음의 거래처를 바로잡는 중이면 그 묶음의 폰은 아직 누구의 것도 아니에요
+    let last = c.query_row("SELECT batch_id FROM units ORDER BY unit_id DESC LIMIT 1", [], |r| r.get::<_, String>(0));
+    let again = Ask { supplier: Some(1), ..named("samsung", "S26 256 블랙") };
+    let f = Finder::new(T0).apart_from(&last.unwrap()).resolve(&c, &again).unwrap();
+    assert_eq!(what(&f), asked);
+    // 이 거래처의 폰도 그 이름으로 들어왔으면 이름을 바꿨을 수 있어요
+    came_from(&c, 1, new, "state = 'pending'");
+    assert_eq!(ask(1), asked);
+}
+
+/// [확인]한 뒤에 묶음의 거래처를 고쳤으면 그 폰의 이름은 앞 거래처의 것일 수 있어요. 새 거래처의 이름으로 세지 않아요.
+#[test]
+fn a_supplier_corrected_after_confirm_does_not_count() {
+    let c = twin_table();
+    let ask = |supplier: i64| what(&ask_from(&c, supplier, "apple", SILVER));
+    let edited = |field: &str| logged(&c, "batch_edited", &format!(r#"{{"field":"{field}","before":1,"after":2}}"#));
+    // 확인하기 전에 고친 것은 확인한 사람이 봤어요
+    stocked(&c, 1, UIP, 1);
+    logged(&c, "batch_registered", r#"{"name_how":"hand"}"#);
+    edited("supplier_id");
+    assert_eq!(ask(1), (None, None), "아직 확인 전이에요");
+    logged(&c, "batch_confirmed", "null");
+    assert_eq!(ask(1), by(UIP, "supplier"));
+    stocked_by(&c, 2, UIP, "hand");
+    edited("note");
+    assert_eq!(ask(2), by(UIP, "supplier"), "비고만 고쳤어요");
+    edited("supplier_id");
+    assert_eq!(ask(2), (None, None));
+    // 그 뒤에 사람이 이름을 다시 붙이면 이 거래처의 이름이에요
+    logged(&c, "model_bound", r#"{"before":1,"after":2}"#);
+    assert_eq!(ask(2), by(UIP, "supplier"));
+    // 앞의 같은 글로 온 폰도 그래요
+    let set = format!("confirmed_at = 1000, name_text = '{SILVER}', name_key = '{}'", key_of(SILVER).unwrap());
+    came_from(&c, 3, UIP, &set);
+    logged(&c, "batch_registered", r#"{"name_how":"hand"}"#);
+    logged(&c, "batch_confirmed", "null");
+    assert_eq!(ask(3), by(UIP, "supplier"));
+    edited("supplier_id");
+    assert_eq!(ask(3), (None, None));
+}
+
 /// 꼬리가 기종의 말(`-PRO` · `-LTE`)이면 같은 폰의 다른 이름이 아니에요.
 #[test]
 fn a_tail_that_names_another_phone_is_not_a_twin() {
@@ -3648,6 +3803,11 @@ fn a_variant_apart_from_its_generation_is_asked() {
             "samsung",
             "플러스 요금제 블랙 S26 256",
             &["SM-S947N_256G 블랙", "SM-S942N_256G 블랙"],
+        ),
+        (
+            "apple",
+            "아이폰17 256 화이트 e",
+            &["UIP17E-256 화이트", "UIP17-256 화이트"],
         ),
         ("apple", "아이폰17 256 블랙 에어팟", &["UIP17-256 블랙"]),
         ("samsung", "S26 256 블랙 버즈4", &["SM-S942N_256G 블랙"]),

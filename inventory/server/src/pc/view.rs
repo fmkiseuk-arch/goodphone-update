@@ -141,7 +141,10 @@ pub fn unit_json(
                     u.model_id, u.app_model, u.gtin, u.label_key, u.code, u.carrier, u.defect,
                     u.cost, u.cost_auto, u.payment, b.payment, u.note, u.rejected_reason,
                     CASE WHEN u.state = 'out' THEN u.out_kind END, u.confirmed_at IS NOT NULL,
-                    CASE WHEN u.state = 'transit' THEN tp.name END, u.via, u.name_text
+                    CASE WHEN u.state = 'transit' THEN tp.name END, u.via, u.name_text,
+                    (SELECT json_extract(e.data, '$.name_how') FROM events e
+                     WHERE e.unit_id = u.unit_id AND e.kind IN ('batch_registered', 'model_bound')
+                     ORDER BY e.event_id DESC LIMIT 1) = 'supplier'
              FROM units u JOIN batches b ON b.batch_id = u.batch_id
              LEFT JOIN places tp ON tp.place_id = u.to_place_id
              WHERE u.unit_id = ?1 AND u.deleted = 0",
@@ -169,7 +172,9 @@ pub fn unit_json(
                     "place_id": r.get::<_, i64>(4)?,
                     "read": r.get::<_, String>(5)?,
                     "original_number": r.get::<_, Option<String>>(6)?,
+                    // `supplier`: 폰클 이름이 거래처마다 다른 폰이라 거래처가 늘 넣던 이름으로 저절로 정했어요
                     "model_source": match (model_id, app_model.is_null()) {
+                        (Some(_), _) if r.get::<_, Option<bool>>(25)? == Some(true) => "supplier",
                         (Some(_), _) => "table",
                         (None, false) => "app_guess",
                         (None, true) => "new",

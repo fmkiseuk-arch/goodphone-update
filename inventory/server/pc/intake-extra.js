@@ -31,7 +31,7 @@ export function unitNameable(u) {
   return live(u) || (u.state === 'out' && u.confirmed === false);
 }
 
-const SOURCE_TEXT = { table: '서버 표', app_guess: '앱 추측', new: '새 모델' };
+const SOURCE_TEXT = { table: '서버 표', supplier: '거래처의 평소 이름', app_guess: '앱 추측', new: '새 모델' };
 const VIA_TEXT = { paste: '붙여넣음', photo: '사진', scan: '찍음' };
 
 /** 손입력 칸의 글: 손으로 친 번호(길이 안 적힌 옛 것도)와 고친 번호만 '손입력'이고, 나머지는 들어온 길이에요. */
@@ -64,9 +64,10 @@ export function modelNotes(u, differs = false, byKey = false) {
   const from = SOURCE_TEXT[u.model_source] || u.model_source;
   if (!u.model) return [said ? { text: `붙인 글: ${said}`, kind: 'said' } : { text: [from, readName(u)].filter(Boolean).join(' · '), kind: '' }];
   if (said && differs) return [{ text: `글과 다른 모델이에요 · 붙인 글: ${said}`, kind: 'differs' }];
-  if (said) return sameWords(said, u.model) ? [] : [{ text: `붙인 글: ${said}`, kind: 'said' }];
-  // [입고하기]로 온 폰은 사람이 고른 모델인지 서버가 찾은 모델인지 여기서는 몰라요
-  return u.via ? [] : [{ text: from, kind: '' }];
+  // 거래처가 늘 넣던 이름으로 저절로 정한 것은 한 번 볼 만해요. [입고하기]로 온 다른 폰은 사람이 고른 모델인지 서버가 찾은 모델인지 여기서는 몰라요
+  const usual = u.model_source === 'supplier' ? [{ text: from, kind: '' }] : [];
+  if (said) return sameWords(said, u.model) ? usual : [...usual, { text: `붙인 글: ${said}`, kind: 'said' }];
+  return u.via ? usual : [{ text: from, kind: '' }];
 }
 
 /** 이름을 붙이는 창의 글: '붙인 글: …', 앱이 읽은 것이면 '앱이 읽은 이름: …', 둘 다 없으면 ''. */

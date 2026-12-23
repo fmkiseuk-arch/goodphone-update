@@ -52,5 +52,19 @@
   "row": {"brand": "apple", "number": "GPTEST0003", "name": "UIP17PR-256 실버", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
   "answer": {"number": "GPTEST0003", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:UIP17PR256실버", "model": {"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}, "how": "name", "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false, "split": {"model": "UIP17PR-256", "colour": "실버", "capacity": "256GB"}},
   "notes": []
+ },
+ {
+  "why": "색 뒤에 따로 적은 모르는 말은 다른 폰이라는 말일 수 있어요. 거래처가 늘 넣던 이름이 있어도 물어요",
+  "paste": "아이폰 17 프로 256 실버 멕스 GPTEST0005",
+  "row": {"brand": "apple", "number": "GPTEST0005", "name": "아이폰 17 프로 256 실버 멕스", "supplier_id": 1, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0005", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:아이폰17프로256실버멕스", "model": null, "how": null, "by_supplier": true, "candidates": [{"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "keeps": null, "usual_carrier": null}, {"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "keeps": null, "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": {"model": "아이폰 17 프로 멕스", "colour": "실버", "capacity": "256GB"}},
+  "notes": ["비고: 멕스"]
+ },
+ {
+  "why": "머리줄에 적은 모르는 말도 그 아래 번호의 것이에요",
+  "paste": "S26 256 블랙 울트러\n1234569",
+  "row": {"brand": "samsung", "number": "1234569", "name": "S26 256 블랙 울트러", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "1234569", "brand": "samsung", "verdict": "new", "message": null, "where": null, "group": "text:S26256블랙울트러", "model": null, "how": null, "by_supplier": false, "candidates": [{"model_id": 5, "model_name": "SM-S942N_256G", "pet_name": null, "colour": "블랙", "capacity": "256G", "keeps": null, "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": {"model": "S26 울트러", "colour": "블랙", "capacity": "256GB"}},
+  "notes": []
  }
 ]

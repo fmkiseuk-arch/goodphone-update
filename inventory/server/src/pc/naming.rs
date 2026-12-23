@@ -767,9 +767,20 @@ pub(crate) fn remember_confirmed(
     learn(tx, &mut finder, &batch, &picks, came, actor, now)
 }
 
+/// 거래처를 바꾼 묶음에서 이름이 어떻게 됐는지(대수).
+#[derive(Default)]
+pub(super) struct Followed {
+    /// 새 거래처의 이름으로 바꾼 것.
+    pub moved: i64,
+    /// 새 거래처로 이름을 몰라서 비운 것.
+    pub cleared: i64,
+    /// 그대로 둔 것 가운데 새 거래처의 이름과 다를 수 있는 것.
+    pub kept: i64,
+}
+
 /// 묶음의 거래처를 `new`로 바꾸기 바로 전이에요. 폰클 이름은 거래처마다 달라서(붙여넣기 입고 설계 3-2), 아직 [확인]하지 않은 폰 가운데
-/// 저절로 이름을 정한 것은 새 거래처의 이름으로 바꾸고, 새 거래처로 모르면 비워서 물어요. 사람이 고르거나 붙인 이름은 그대로예요. 바꾼 대수를
-/// 돌려줘요.
+/// 저절로 이름을 정한 것은 새 거래처의 이름으로 바꾸고, 새 거래처로 모르면 비워서 물어요. 사람이 고르거나 붙인 이름과 이미 [확인]한 폰은
+/// 그대로예요.
 pub(super) fn follow_supplier(
     tx: &Transaction,
     batch_id: &str,
@@ -777,19 +788,18 @@ pub(super) fn follow_supplier(
     reason: &str,
     actor: &Actor,
     now: i64,
-) -> Result<usize, ApiError> {
-    let units = held(
-        tx,
-        "batch_id = ?1 AND state = 'pending' AND deleted = 0
-         AND (via IS NOT NULL OR name_text IS NOT NULL)",
-        [batch_id],
-    )?;
+) -> Result<Followed, ApiError> {
+    let units = |which: &str| {
+        let pasted = "deleted = 0 AND (via IS NOT NULL OR name_text IS NOT NULL)";
+        held(tx, &format!("batch_id = ?1 AND {which} AND {pasted}"), [batch_id])
+    };
+    let waiting = units("state = 'pending'")?.into_iter().map(|u| (u, true));
+    // [이름 바꾸기]가 되는 폰만 세요(`name_in`)
+    let settled = units("(state = 'stock' OR state = 'out' AND confirmed_at IS NULL)")?;
+    let settled = settled.into_iter().map(|u| (u, false));
     let mut finder = Finder::new(now).apart_from(batch_id);
-    let mut moved = 0;
-    for u in units {
-        if u.model_id.is_some() && names::named_by(tx, u.unit_id)? == names::BY_HAND {
-            continue;
-        }
+    let mut count = Followed::default();
+    for (u, waiting) in waiting.chain(settled) {
         let ask = Ask {
             brand: &u.brand,
             keys: u.barcodes(),
@@ -797,6 +807,12 @@ pub(super) fn follow_supplier(
             supplier: Some(new),
             carrier: None,
         };
+        if let Some(own) = u.model_id {
+            if !waiting || names::named_by(tx, u.unit_id)?.0 == names::BY_HAND {
+                count.kept += i64::from(finder.may_differ(tx, &ask, own)?);
+                continue;
+            }
+        }
         let found = finder.resolve(tx, &ask)?;
         let after = found.model.map(|m| m.model_id);
         if !found.by_supplier || after == u.model_id {
@@ -829,9 +845,12 @@ pub(super) fn follow_supplier(
             }),
             now,
         )?;
-        moved += 1;
+        match after {
+            Some(_) => count.moved += 1,
+            None => count.cleared += 1,
+        }
     }
-    Ok(moved)
+    Ok(count)
 }
 
 /// 반려하거나 뺀 폰이 그 묶음에서 가르친 열쇠와 글을 잊어요: 모델을 잘못 골라 반려한 목록을 다시 붙였을 때 같은 모델이 저절로 들어가면

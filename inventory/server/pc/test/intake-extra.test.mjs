@@ -37,6 +37,8 @@ describe('붙인 폰 알아보기(붙여넣기 입고 PS3)', () => {
 
   test('모델이 있으면 붙인 글을 견주게 보여 주고, 같은 말이면 안 보여요', () => {
     const notes = (name_text, model = PRO) => said(from('table', { model, name_text, via: 'paste' }));
+    // 폰클 이름이 거래처마다 다른 폰이라 거래처가 늘 넣던 이름으로 저절로 정한 것은 한 번 볼 만해요
+    assert.deepEqual(said(from('supplier', { model: PRO, name_text: '아이폰 17 프로 256 실버', via: 'paste' })), ['거래처의 평소 이름']);
     for (const same of ['UIP17PR-256 (아이폰 17 프로 256G) 실버', 'uip17pr 256 실버', '아이폰17프로 256GB 실버', '아이폰 17 프로 256 · 실버', '아이폰 17 프로 256기가 실버']) {
       assert.deepEqual(notes(same), [], same);
     }

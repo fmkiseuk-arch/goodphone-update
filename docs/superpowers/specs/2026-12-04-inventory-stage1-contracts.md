@@ -155,7 +155,7 @@
 | 통신사 `carrier` | 서버 설정 `carriers` 목록의 글 그대로(처음 값 `SKT`·`KT`·`LG U+`·`자급제`) 또는 `unknown`(모름). 목록에서 뺀 값이 이미 붙은 폰은 그대로 둬요 | 6-3 |
 | 결제 `payment` | 서버 설정 `payment_methods` 목록의 글(처음 값 `여신`) | 7 |
 | 입고가 정하는 법 `cost_rule` | `release_price`(출고가) · `cost_wait`(원가 대기) | 7 |
-| 모델이 어디서 왔나 `model_source` | `table`(서버 표) · `app_guess`(앱 추측) · `new`(새 모델) | 6-2 |
+| 모델이 어디서 왔나 `model_source` | `table`(서버 표) · `supplier`(거래처의 평소 이름. 붙여넣기 입고 3-2) · `app_guess`(앱 추측) · `new`(새 모델) | 6-2 |
 | 열쇠 종류 `kind` | `gtin`(상품 바코드) · `label_key`(라벨 열쇠) · `code`(모델 코드) | 6-3 |
 | 사진 종류 `kind` | `label`(라벨 사진) · `marked`([사진으로 읽기] 표시 사진) | 5-5 |
 | 사진 답 `action` | `send`(보내기) · `later`(나중에) · `skip`(안 보내도 됨) | 5-5 |

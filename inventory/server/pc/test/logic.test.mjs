@@ -624,6 +624,9 @@ test('eventText: 기록 한 줄의 글', () => {
   assert.equal(eventText({ kind: 'batch_registered', reason: null, data: null }), '등록');
   assert.equal(eventText({ kind: 'batch_confirmed', reason: null, data: null }), '확인');
   assert.equal(eventText({ kind: 'model_bound', reason: null, data: {} }), '모델 이름 붙임');
+  // 거래처를 바로잡았는데 그 거래처의 이름을 모르면 서버가 비워요
+  assert.equal(eventText({ kind: 'model_bound', reason: '거래처 바꿈', data: { before: 7, after: null } }), '모델 이름 비움');
+  assert.equal(eventText({ kind: 'model_bound', reason: '거래처 바꿈', data: { before: 7, after: 9 } }), '모델 이름 붙임');
   assert.equal(eventText({ kind: 'obs_same_number_other_model', reason: null, data: {} }), '같은 번호 다른 모델?');
   assert.equal(eventText({ kind: 'pc_login', reason: null, data: {} }), 'pc_login');
 });

@@ -702,7 +702,7 @@ export function eventText(ev) {
       if (d.field === 'supplier_id') return '거래처 바뀜';
       if (d.field === 'place_id') return `위치 바뀜: ${ev.reason ?? ''}`;
       return `${FIELD_TEXT[d.field] || d.field}: ${editedValue(d.field, d.before)} → ${editedValue(d.field, d.after)}`;
-    case 'model_bound': return '모델 이름 붙임';
+    case 'model_bound': return d.after === null ? '모델 이름 비움' : '모델 이름 붙임';
     case 'pk_done': return d.done ? '폰클에 넣음' : '폰클 넣음 표시 지움';
     case 'stock_imported': return '폰클에서 가져옴';
     case 'stock_import_undone': return '폰클 가져오기 되돌림';

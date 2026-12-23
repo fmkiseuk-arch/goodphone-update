@@ -203,9 +203,9 @@ fn apply_batch_patch(
         )
     };
 
-    let moved = match new_supplier {
+    let names = match new_supplier {
         Some(id) => follow_supplier(tx, batch_id, id, SUPPLIER_REASON, &actor, now)?,
-        None => 0,
+        None => Default::default(),
     };
     // ① 거래처 ② 결제 ③ 결제 기록 ④ 나머지 칸.
     let cleared = match new_supplier {
@@ -300,7 +300,9 @@ fn apply_batch_patch(
     }
     let mut v = view::batch_view(tx, &st.cfg, batch_id, viewer, now)?;
     v["cost_cleared"] = json!(cleared);
-    v["names_moved"] = json!(moved);
+    v["names_moved"] = json!(names.moved);
+    v["names_cleared"] = json!(names.cleared);
+    v["names_kept"] = json!(names.kept);
     Ok(v)
 }
 

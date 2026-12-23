@@ -2493,6 +2493,37 @@ test('teach: 찾아서 고른 모델도 기억하지 않는 글이면 물어요.
   }, { session: STAFF });
 });
 
+test('teach: 묻고 있는 글의 첫 줄을 뺐으면 남은 줄 아래에서 물어요', async () => {
+  await withPage(server({ see: () => keeping(false) }), async page => {
+    await page.paste(`거래처: 가상거래처\n${QUANTUM}`);
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    await page.click(page.button('블랙', page.$('#intake-groups')));
+    assert.deepEqual([page.numbers(), page.text('.it-pick')], [['7654321'], '다음부터도 이 모델로 할까요?이번만다음부터도']);
+    await page.click(page.button('다음부터도'));
+    await page.click(page.go());
+    const [{ body }] = page.posts('/intake');
+    assert.deepEqual([body.rebind, body.units.map(u => [u.number, u.model_id])], [['text:퀀텀9블루'], [['7654321', 9]]]);
+  });
+});
+
+test('teach: 모델을 모르는 줄을 열어 찾아서 골라도 물어요. 찾을 때 그 줄도 같이 보내요', async () => {
+  await withPage(server({ see: () => ({}), 'GET /intake/models': finder, keeps: () => false }), async page => {
+    await page.paste('거래처: 가상거래처\n퀀텀9 블루 1234567');
+    await page.click(page.rows()[0].tr.querySelector('.it-model'));
+    page.$('.it-pick').querySelector('.it-q').focus();
+    page.keys('S942N', 180);
+    page.key('Enter');
+    await page.settle();
+    assert.deepEqual(asks(page).map(c => [query(c), c.body && c.body.rows.map(r => [r.number, r.name])]), ['', 'S942N'].map(q => [q, [['1234567', '퀀텀9 블루']]]));
+    page.key('Enter');
+    await page.settle();
+    assert.equal(page.text('.it-pick'), '다음부터도 이 모델로 할까요?이번만다음부터도');
+    await page.click(page.button('다음부터도'));
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => c.body.rebind), [['text:퀀텀9블루']]);
+  });
+});
+
 test('teach: 폰클 이름이 거래처마다 다른 폰도 색을 별명으로 적은 글이면, 고를 때도 줄에서 바꿀 때도 다음부터도 할지 물어요', async () => {
   const see = () => ({ by_supplier: true, candidates: [{ ...M.silver, keeps: false }, { ...AIP, keeps: false }] });
   for (const [keeps, asked] of [[false, true], [null, false]]) {
@@ -2565,6 +2596,54 @@ test('forget: 기억한 글 · 상품 바코드로 정한 줄에만 잊는 단�
   });
 });
 
+test('forget: 잊었다는 답이 오기 전에 [입고 완료]를 눌러도 기다려요. 그 바코드를 그 모델로 또 가르치면 안 돼요', async () => {
+  const gone = { status: 200, data: { model_id: 9, forgot_keys: [] } };
+  for (const [answer, sent, said] of [[gone, [[['1112899', 9, true]]], null], [null, [], '못 잊어서 아직 안 넣었어요. 서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요']]) {
+    const h = hold();
+    await withPage(server(memory({ 'POST /model-keys/forget': async () => { await h.wait; return answer; } })), async page => {
+      await page.choose(page.$('#intake-supplier'), '1');
+      page.box().focus();
+      page.scan('1112899');
+      page.scan(EAN);
+      await page.settle();
+      await page.click(page.button('이 바코드 잊기'));
+      // 눌렀다는 것이 보이고, 두 번 안 눌려요. 서버가 답을 안 하면 그만둬요
+      assert.deepEqual([page.rows()[0].wait, page.rows()[0].note, codes(page)], [true, '보는 중이에요', ['SM-S942N_256G']]);
+      assert.ok([...page.timers.values()].some(t => t.ms === 20_000), '답이 안 오면 끝없이 기다려요');
+      await page.click(page.go());
+      assert.deepEqual([page.posts('/intake').length, page.status()], [0, '번호를 보고 있어요. 다 보면 이어서 넣을게요']);
+      h.go();
+      await page.settle();
+      assert.deepEqual(page.posts('/intake').map(c => c.body.units.map(u => [u.number, u.model_id, u.gtin_doubt])), sent);
+      if (!said) return;
+      assert.equal(page.status(), said);
+      assert.deepEqual([page.rows()[0].wait, page.rows()[0].note], [false, '이 바코드 잊기']);
+    });
+  }
+});
+
+test('forget: 그대로 둔 폰은 뒤에 온 같은 글의 모델을 골라도 말없이 안 바뀌어요. 같이 바꿀지 줄 아래에서 물어요', async () => {
+  for (const [answer, teach, want, rebind] of [['그대로 두기', '다음부터도', [9, 9, 7], ['text:퀀텀9블루']], ['2대도 바꾸기', '이번만', [7, 7, 7], []]]) {
+    await withPage(server(memory()), async page => {
+      await page.paste(`거래처: 가상거래처\n${QUANTUM}`);
+      await page.click(page.button('이 글 잊기'));
+      await page.paste('퀀텀9 블루 0193407');
+      const group = page.$('#intake-groups');
+      assert.equal(group.querySelector('.it-group-n').textContent, '1대');
+      await page.click(group.querySelectorAll('.it-cand')[1]);
+      assert.deepEqual([page.text('.it-pick'), page.rows().map(r => r.model.split(' ')[0])], ['이 글을 잊을 때 그대로 둔 2대도 이 모델로 할까요?그대로 두기2대도 바꾸기', ['SM-S942N_256G', 'SM-S942N_256G', 'UIP17PR-256']]);
+      await page.click(page.button(answer));
+      // 다음부터도 할지는 그다음에 물어요. 그대로 두기로 한 폰까지 바꾸지 않아요
+      assert.match(page.text('.it-pick'), /^다음부터도 이 모델로 할까요\?/);
+      await page.click(page.button(teach));
+      assert.deepEqual([page.$('.it-pick'), page.active()], [null, page.box()]);
+      await page.click(page.go());
+      const [{ body }] = page.posts('/intake');
+      assert.deepEqual([body.units.map(u => u.model_id), body.rebind], [want, rebind]);
+    });
+  }
+});
+
 test('forget: 못 잊었으면 까닭을 말하고 그대로 둬요. 그사이 벌써 잊은 것이면 잊은 것이에요. 직원에게는 단추가 없어요', async () => {
   for (const [answer, said, left] of [[null, '못 잊었어요. 서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요', '이 글 잊기'], [refuse(404, 'not_found', '없는 것이에요'), /^이 글을 잊었어요/, '']]) {
     await withPage(server(memory({ 'POST /model-keys/forget': () => answer })), async page => {
@@ -2619,6 +2698,8 @@ test('usual: 부르는 이름으로 붙이면 그 거래처가 늘 넣던 이름
     await page.paste(`거래처: 가상거래처\n${CALLED} ${APPLE1}\n${CALLED} ${APPLE2}\nUIP17PR-256 실버 ${APPLE3}`);
     assert.deepEqual(codes(page), ['UIP17PR-256', 'UIP17PR-256', 'UIP17PR-256']);
     assert.deepEqual(page.rows().map(r => r.note), ['이 거래처에서 늘 들어오던 이름이에요AIP17PR-256(으)로 바꾸기', '이 거래처에서 늘 들어오던 이름이에요AIP17PR-256(으)로 바꾸기', '']);
+    // 저절로 붙은 모델에 마우스를 올리면 무엇을 보고 붙였는지 보여요
+    assert.equal(page.rows()[0].tr.querySelector('.it-model').getAttribute('title'), `붙인 글: ${CALLED}`);
     await page.choose(page.$('#intake-supplier'), '2');
     assert.deepEqual(codes(page), ['AIP17PR-256', 'AIP17PR-256', 'UIP17PR-256']);
     assert.match(page.rows()[0].note, /늘 들어오던 이름이에요UIP17PR-256\(으\)로 바꾸기/);
@@ -2682,6 +2763,24 @@ test('usual: 한 번 눌러 다른 폰클 이름으로 바꿔요. 이 글을 기
   }
 });
 
+test('usual: 저절로 붙은 줄마다 보이는 단추는 옅은 글이에요. 노란 글 · 못 넣는 줄 · [다시]가 묻히지 않아요', async () => {
+  const told = r => ({ by_supplier: true, model: M.silver, how: 'supplier', told_by: 'text', candidates: [AIP], ...(r.number === APPLE2 ? { verdict: 'blocked', message: '이미 재고에 있어요' } : {}) });
+  await withPage(server({ see: told }), async page => {
+    await page.paste(`거래처: 가상거래처\n아이폰 17 프로 256 새벽빛 ${APPLE1}`);
+    for (const text of ['AIP17PR-256(으)로 바꾸기', '이 글 잊기']) assert.ok(page.button(text).classList.contains('quiet'), text);
+    // 막힌 줄에는 바꿀 것이 없어요
+    await page.paste(`아이폰 17 프로 256 새벽빛 ${APPLE2}`);
+    assert.equal(page.rows()[1].note, '이미 재고에 있어요');
+  });
+  await withPage(server({ 'POST /intake/read': () => null }), async page => {
+    await page.paste(`${CALLED} ${APPLE1}`);
+    assert.equal(page.button('다시').classList.contains('quiet'), false);
+  });
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  assert.match(css, /\n\.it-notes \.link\.quiet \{[^}]*color: var\(--muted\);[^}]*font-weight: 400;/);
+  assert.match(css, /@container \(min-width: \d+px\) \{\n {2}\.it-table \.it-name \{ min-width: \d+px; \}/, '넓은 화면에서 모델이 두 줄로 접히면 모든 줄이 높아져요');
+});
+
 test('usual: 이름을 거래처마다 고르는 폰은 거래처마다 따로 묻고, 어느 거래처의 것인지 보여요', async () => {
   const lists = { ...LISTS, suppliers: [...LISTS.suppliers, { supplier_id: 3, name: '가상거래처3', default_carrier: null }, { supplier_id: 4, name: '가상거래처4', default_carrier: null }] };
   await withPage(server({ see: usual, lists }), async page => {
@@ -2693,6 +2792,11 @@ test('usual: 이름을 거래처마다 고르는 폰은 거래처마다 따로 �
     ]);
     await page.click(groups[1].querySelectorAll('.it-cand').find(c => /AIP/.test(c.getAttribute('aria-label'))));
     assert.deepEqual(codes(page), ['모델', 'AIP17PR-256', 'AIP17PR-256', '모델'], '다른 거래처의 폰까지 바뀌었어요');
+    // 이름이 여럿인 폰은 고른 뒤에도 모르는 거래처면 또 물어요. 늘 저절로 붙는다고 말하면 안 돼요
+    const said = () => page.$('#intake-groups').querySelector('.muted').textContent;
+    assert.equal(said(), '한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요. 폰클 이름이 여럿인 폰은 거래처를 보고 정해서, 모르면 또 물어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.');
+    await page.click(page.rows()[0].tr.querySelector('.it-del'));
+    assert.equal(said(), '한 번 고르면 용량 · 색까지 적힌 글과 상품 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.', '그런 폰이 없으면 짧게요');
   });
 });
 

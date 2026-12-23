@@ -2992,6 +2992,11 @@ fn name_unit(ts: &TestServer, h: &Http, number: &str, model: i64, rebind: bool) 
     h.post(&path, &json!({"model_id": model, "rebind": rebind}))
 }
 
+/// 거래처를 바꾼 답의 대수: 새 거래처의 이름으로 바꾼 것 · 몰라서 비운 것 · 그대로 뒀는데 다를 수 있는 것.
+fn turned(v: &Value) -> [i64; 3] {
+    ["names_moved", "names_cleared", "names_kept"].map(|key| v[key].as_i64().unwrap())
+}
+
 fn model_of(ts: &TestServer, number: &str) -> Option<i64> {
     match cells(ts, number, "model_id").remove(0) {
         Sql::Integer(id) => Some(id),
@@ -5732,7 +5737,7 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     let next = |n: usize| from(row(&format!("GPTEST000{n}"), CALLED), new);
     assert_eq!(found(&staff, &next(2)), (None, "".into()));
     let unit = coded(line("GPTEST0002", CALLED), GTIN2);
-    let b = from(parcel(&ts, vec![with(unit, "model_id", json!(uip))]), new);
+    let b = from(parcel(&ts, vec![by_hand(unit, uip)]), new);
     ok(&put(&staff, &b));
     assert_eq!(confirm(&office, &b).status, 200);
     want.insert(0, kept(&format!("gtin:{GTIN2}"), uip));
@@ -5913,7 +5918,9 @@ fn a_box_only_phone_follows_the_corrected_supplier() {
     let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
     for (supplier, model) in [(two, Some(uip)), (new, None), (old, Some(aip))] {
         let r = office.patch(&path, &json!({"supplier_id": supplier}));
-        assert_eq!((r.status, &r.json()["names_moved"]), (200, &json!(1)));
+        let (v, blank) = (r.json(), model.is_none());
+        let count = (&v["names_moved"], &v["names_cleared"]);
+        assert_eq!(count, (&json!(i64::from(!blank)), &json!(i64::from(blank))));
         assert_eq!(model_of(&ts, "GPTEST0001"), model);
     }
 }
@@ -5930,7 +5937,7 @@ fn names_follow_the_supplier_corrected_before_confirm() {
         let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
         let r = office.patch(&path, &json!({"supplier_id": supplier}));
         assert_eq!(r.status, 200);
-        r.json()["names_moved"].as_i64()
+        turned(&r.json())
     };
     let names = |numbers: &[&str]| -> Vec<Option<i64>> {
         numbers.iter().map(|number| model_of(&ts, number)).collect()
@@ -5940,15 +5947,15 @@ fn names_follow_the_supplier_corrected_before_confirm() {
     ok(&put(&office, &b));
     let mine = ["GPTEST0001", "GPTEST0002", "GPTEST0003"];
     assert_eq!(names(&mine), [Some(aip); 3]);
-    assert_eq!(turn(&b, two), Some(2));
+    assert_eq!(turn(&b, two), [2, 0, 0]);
     assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
-    assert_eq!(turn(&b, new), Some(2));
+    assert_eq!(turn(&b, new), [0, 2, 0]);
     assert_eq!(names(&mine), [None, None, Some(aip)]);
     // 붙이면 같은 글의 폰도 같이 붙고, 그 뒤로는 거래처를 바꿔도 그대로예요
     ok(&name_unit(&ts, &office, "GPTEST0001", uip, false));
     assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
-    for supplier in [old, two, new] {
-        assert_eq!(turn(&b, supplier), Some(0));
+    for (supplier, kept) in [(old, 2), (two, 0), (new, 2)] {
+        assert_eq!(turn(&b, supplier), [0, 0, kept], "이 거래처의 이름과 다를 수 있어요");
         assert_eq!(names(&mine), [Some(uip), Some(uip), Some(aip)]);
     }
 
@@ -5959,11 +5966,11 @@ fn names_follow_the_supplier_corrected_before_confirm() {
     ok(&put(&office, &b));
     let mine = ["GPTEST0004", "GPTEST0005"];
     assert_eq!(names(&mine), [None, Some(aip)]);
-    assert_eq!(turn(&b, two), Some(1));
+    assert_eq!(turn(&b, two), [1, 0, 1]);
     assert_eq!(names(&mine), [Some(uip), Some(aip)]);
     // [확인]한 폰의 이름은 거래처를 바꿔도 그대로예요
     assert_eq!(confirm(&ts.pc_admin(), &b).status, 200);
-    assert_eq!(turn(&b, old), Some(0));
+    assert_eq!(turn(&b, old), [0, 0, 1]);
     assert_eq!(names(&mine), [Some(uip), Some(aip)]);
 }
 
@@ -6005,7 +6012,7 @@ fn only_a_name_a_person_picked_stays_when_the_supplier_is_corrected() {
         let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
         let r = office.patch(&path, &json!({"supplier_id": supplier}));
         assert_eq!(r.status, 200);
-        r.json()["names_moved"].as_i64()
+        turned(&r.json())
     };
     let name = |number: &str| model_of(&ts, number);
     // 화면은 저절로 찾은 모델도 번호로 보내요
@@ -6021,17 +6028,17 @@ fn only_a_name_a_person_picked_stays_when_the_supplier_is_corrected() {
     ok(&put(&staff, &first));
     let second = from(parcel(&ts, vec![auto("GPTEST0002", new, "recent")]), new);
     ok(&put(&staff, &second));
-    assert_eq!([turn(&first, two), turn(&second, two)], [Some(0), Some(1)]);
+    assert_eq!([turn(&first, two), turn(&second, two)], [[0, 0, 1], [1, 0, 0]]);
     assert_eq!([name("GPTEST0001"), name("GPTEST0002")], [Some(aip), Some(uip)]);
     // 거래처를 따라 바뀐 이름은 여전히 저절로 정한 것이에요
-    assert_eq!(turn(&second, new), Some(1));
+    assert_eq!(turn(&second, new), [0, 1, 0]);
     assert_eq!(name("GPTEST0002"), None);
 
     // 거래처의 이름으로 붙은 뒤에 그 거래처의 이름이 섞였어요
     let third = from(parcel(&ts, vec![auto("GPTEST0003", old, "supplier")]), old);
     ok(&put(&staff, &third));
     stocked(&ts, old, "GPTEST9005", uip);
-    assert_eq!(turn(&third, two), Some(1));
+    assert_eq!(turn(&third, two), [1, 0, 0]);
     assert_eq!(name("GPTEST0003"), Some(uip));
 
     // 거래처의 평소 이름과 같은 것을 사람이 골랐어요
@@ -6039,10 +6046,105 @@ fn only_a_name_a_person_picked_stays_when_the_supplier_is_corrected() {
         let b = from(desk(&ts, vec![unit]), two);
         ok(&put(&office, &b));
         for supplier in [old, new] {
-            assert_eq!(turn(&b, supplier), Some(0), "{i}");
+            assert_eq!(turn(&b, supplier), [0, 0, 1], "{i}");
             assert_eq!(name(&format!("GPTEST000{}", i + 4)), Some(uip), "{i}");
         }
     }
+}
+
+/// [확인]한 뒤에 거래처를 바로잡으면 폰의 이름은 그대로 두고, 새 거래처의 이름과 다를 수 있는 대수를 알려요. 그 이름을 새 거래처의 평소 이름으로 세지는
+/// 않아요. 사람이 다시 붙이면 세요.
+#[test]
+fn a_supplier_corrected_after_confirm_keeps_the_names_and_says_so() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    let (black, _) = s26(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let mut parts = vec![line("GPTEST0001", CALLED), galaxy("1000001", "S26 256 블랙")];
+    parts.push(line("GPTEST0002", "AIP17PR-256 실버"));
+    let b = from(parcel(&ts, parts), old);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    let turn = |supplier: i64| {
+        let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
+        let r = office.patch(&path, &json!({"supplier_id": supplier}));
+        assert_eq!(r.status, 200);
+        turned(&r.json())
+    };
+    let names = || ["GPTEST0001", "1000001", "GPTEST0002"].map(|number| model_of(&ts, number));
+    let called = |supplier: i64| {
+        let v = read(&staff, vec![from(row("GPTEST0009", CALLED), supplier)]).remove(0);
+        v["model"]["model_id"].as_i64()
+    };
+    // 이름이 하나뿐인 폰과 글에 폰클 이름을 적은 폰은 세지 않아요
+    assert_eq!(turn(new), [0, 0, 1]);
+    assert_eq!(names(), [Some(aip), Some(black), Some(aip)]);
+    assert_eq!(called(new), None, "앞 거래처의 이름이에요");
+    assert_eq!(turn(two), [0, 0, 1]);
+    assert_eq!(turn(old), [0, 0, 0], "이 거래처의 이름이에요");
+    assert_eq!(turn(new), [0, 0, 1]);
+    ok(&name_unit(&ts, &office, "GPTEST0001", uip, false));
+    assert_eq!(called(new), Some(uip));
+    // [확인]한 뒤에 팔린 폰은 이름을 못 바꾸니 세지 않아요. 확인 전에 팔린 폰은 바꿀 수 있어요
+    let out = "UPDATE units SET state = 'out', confirmed_at = ?1 WHERE number = 'GPTEST0001'";
+    for (confirmed_at, kept) in [(Some(1_000), 0), (None, 1)] {
+        ts.write(|tx| tx.execute(out, [confirmed_at])).unwrap();
+        assert_eq!(turn(old), [0, 0, kept]);
+        turn(new);
+    }
+}
+
+/// 거래처가 이름을 바꿔서 그 폰의 새 이름이 모델 표에 생기면, 앞의 폰이 있어도 한 번은 물어요. 저절로 붙어 [확인]된 폰은 답이 아니고, 사람이 한 번
+/// 고르면 그 뒤로는 저절로예요. 확인 화면은 거래처의 평소 이름으로 정한 폰이라고 말해요.
+#[test]
+fn a_new_name_of_a_known_phone_is_asked_once() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    let text = "S26 256 블랙";
+    let mut number = 1_000_001;
+    // 화면처럼: 저절로 찾은 모델은 그대로 보내고, 못 찾으면 사람이 골라 보내요. 답은 (어떻게 찾았나, 확인 화면의 말)
+    let mut came = |pick: Option<i64>, wait: bool| {
+        number += 1;
+        let unit = galaxy(&number.to_string(), text);
+        let v = ask(&staff, &from(unit.clone(), supplier));
+        let unit = match (v["model"]["model_id"].as_i64(), pick) {
+            (Some(id), _) => with(unit, "model_id", json!(id)),
+            (None, Some(id)) => by_hand(unit, id),
+            (None, None) => unit,
+        };
+        let b = parcel(&ts, vec![unit]);
+        ok(&put(&staff, &b));
+        let seen = office.get(&format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap())).json();
+        if !wait {
+            assert_eq!(confirm(&office, &b).status, 200);
+        }
+        let how = v["how"].as_str().unwrap_or("").to_string();
+        (how, seen["units"][0]["model_source"].as_str().unwrap().to_string())
+    };
+    let told = |how: &str, source: &str| (how.to_string(), source.to_string());
+    assert_eq!(came(None, false), told("name", "table"));
+    let new = seed::model(&ts, &format!("{S26}-NEW"), "블랙", Some("256G"), None);
+    // 모델 없이 들어온 것 · 저절로 붙은 것은 답이 아니에요
+    assert_eq!(came(None, true), told("", "app_guess"));
+    assert_eq!(came(Some(new), false), told("", "table"));
+    for _ in 0..2 {
+        assert_eq!(came(None, false), told("supplier", "supplier"));
+    }
+    assert_eq!(model_of(&ts, "1000006"), Some(new));
+    // 사람이 다른 이름을 붙이면 두 이름이 섞여서 다시 물어요
+    ok(&name_unit(&ts, &office, "1000006", black, false));
+    let v = ask(&staff, &from(galaxy("1000009", text), supplier));
+    assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)));
+    let path = format!("/pc/api/units/{}", unit_id(&ts, "1000006"));
+    let v = office.patch(&path, &json!({"note": "가상"})).json();
+    assert_eq!(v["model_source"], "table", "사람이 붙인 이름이에요");
 }
 
 /// 표에 없는 말로 온 폰도, 앞에 같은 글로 온 폰의 모델이 [이름 붙이기] 창에 보여요. 그 모델이 글의 색과 같든 다르든요.

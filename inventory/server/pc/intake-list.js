@@ -1571,15 +1571,17 @@ export function takeAsk(list, env = {}) {
 }
 
 /**
- * 거래처가 바뀐 뒤: 폰클 이름이 거래처마다 다른 줄은 앞 거래처의 이름을 버리고 다시 물어요. 사람이 고른 줄은 그대로예요. 못 물어봐도 되풀이하지
- * 않게, 새로 물을 거래처를 먼저 적어 둬요.
+ * 거래처가 바뀐 뒤: 폰클 이름이 거래처마다 다른 줄은 앞 거래처의 이름을 버리고 다시 물어요. 사람이 고른 줄은 그대로예요. 이름을 아직 물어보는
+ * 줄은 통신사만 바뀌어도 다시 물어요: 후보의 차례가 그 통신사의 것이 되게요. 못 물어봐도 되풀이하지 않게, 새로 물을 것을 먼저 적어 둬요.
  */
 export function askMoved(list, env) {
+  const of = carriersOf(list, env);
   for (const row of live(list)) {
     const { seen } = row;
     const supplier_id = supplierId(list, row, env);
-    if (!seen || !seen.by_supplier || seen.supplier_id === supplier_id || byHand(modelOf(list, row))) continue;
-    Object.assign(seen, { model: null, how: null, candidates: [], suggest: null, supplier_id });
+    const carrier = carrierOfRow(list, row, env, of) || null;
+    if (!seen || !seen.by_supplier || (seen.supplier_id === supplier_id && (seen.model || seen.carrier === carrier)) || byHand(modelOf(list, row))) continue;
+    Object.assign(seen, { model: null, how: null, candidates: [], suggest: null, supplier_id, carrier });
     lookAgain(row);
   }
 }
@@ -1604,7 +1606,7 @@ export function putSeen(list, ask, answer) {
       code_warn: a.code_warn || null,
       verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
       candidates: a.model && a.how !== 'supplier' ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
-      by_supplier: Boolean(a.by_supplier), told_by: a.told_by || null, supplier_id: ask.body.rows[i].supplier_id,
+      by_supplier: Boolean(a.by_supplier), told_by: a.told_by || null, supplier_id: ask.body.rows[i].supplier_id, carrier: ask.body.rows[i].carrier,
       // 고른 뒤에 바코드로 다른 모델을 알게 됐어요: 고른 것을 말없이 바꾸지도, 말없이 두지도 않아요. 같은 폰의 다른 폰클 이름은 바코드가 다르다고 한 것이 아니에요
       late: byHand(m) && Boolean(a.model) && FROM_CODE.has(toldBy(a)) && (late || !sameModel({ model: old }, a))
         && ![a.model, ...(a.how === 'supplier' ? a.candidates || [] : [])].some(model => agrees(m, { model })),
@@ -1636,21 +1638,21 @@ export const sameModel = (a, b) => Boolean(a && b && a.model && b.model) && a.mo
 /** 새로 만들기로 한 모델은 번호가 없어서 이름 · 색으로 봐요. */
 const agrees = (m, seen) => sameModel(m, seen) || Boolean(m.new_model && seen.model && squeeze(modelLine(m.new_model)) === squeeze(modelLine(seen.model)));
 /**
- * 이 줄의 모델 {model | new_model, from}: 이 번호만 고른 것 → 같은 글 · 바코드로 고른 것(held: 묶음이 바뀌기 전의 글로 고른 것) → 잊은 뒤에 두기만 한
- * 것 → 서버가 찾은 것 → 고정한 것. 없으면 null. 보낸 줄은 보낸 그대로예요.
+ * 이 줄의 모델 {model | new_model, from}: 이 번호만 고른 것 → 잊은 뒤에 두기만 한 것 → 같은 글 · 바코드로 고른 것(held: 묶음이 바뀌기 전의 글로 고른
+ * 것) → 서버가 찾은 것 → 고정한 것. 없으면 null. 보낸 줄은 보낸 그대로예요.
  */
 export function modelOf(list, row) {
   if (row.send) return row.sent;
   if (row.pick && !row.pick.kept) return { ...row.pick, from: 'row' };
+  // 두기만 한 것도 뒤에 온 같은 글의 모델을 골랐다고 말없이 바뀌지 않아요(leftAs로 물어봐요). 잊은 바코드의 모델은 그 바코드의 것이라, 짝이 바뀌면 안 따라가요
+  if (row.pick && (row.pick.forgot.kind === 'text' || row.pick.forgot.key === row.gtin)) return { ...row.pick, from: 'kept' };
   const g = groupOf(row);
   for (const k of [g, row.held]) if (k && Object.hasOwn(list.picks, k)) return { ...list.picks[k], from: 'group', ...(k === g ? {} : { held: true }) };
-  // 잊은 바코드의 모델은 그 바코드의 것이라, 짝이 바뀌면 안 따라가요
-  if (row.pick && (row.pick.forgot.kind === 'text' || row.pick.forgot.key === row.gtin)) return { ...row.pick, from: 'kept' };
   if (row.seen && row.seen.model) return { model: row.seen.model, from: 'auto' };
   return row.pin ? { ...row.pin, from: 'pin' } : null;
 }
 
-/** [골라 주세요]의 줄들: 모르는 이름 · 상품 바코드마다 하나({key, id: 첫 줄, kind, label, whose, count, brand, candidates, suggest}). whose는 이름을 거래처마다 고르는 폰의 거래처예요. */
+/** [골라 주세요]의 줄들: 모르는 이름 · 상품 바코드마다 하나({key, id: 첫 줄, kind, label, own, whose, count, brand, candidates, suggest}). own은 이름을 거래처마다 고르는 폰인지, whose는 그 거래처예요. */
 export function openGroups(list, env = {}) {
   const out = new Map();
   for (const row of live(list)) {
@@ -1660,7 +1662,7 @@ export function openGroups(list, env = {}) {
     if (!g) {
       const { group, by_supplier: own, supplier_id: id } = row.seen;
       const kind = group.slice(0, group.indexOf(':'));
-      out.set(key, g = { key, id: row.id, kind, label: kind === 'text' ? row.name : group.slice(kind.length + 1), whose: own && id ? supplierName(env, { id }) : '', count: 0, brand: row.brand, candidates: [], suggest: null, split: null });
+      out.set(key, g = { key, id: row.id, kind, label: kind === 'text' ? row.name : group.slice(kind.length + 1), own, whose: own && id ? supplierName(env, { id }) : '', count: 0, brand: row.brand, candidates: [], suggest: null, split: null });
     }
     g.count += 1;
     if (g.brand !== row.brand) g.brand = null;
@@ -1675,6 +1677,17 @@ export function openGroups(list, env = {}) {
 export function pickGroup(list, key, choice, bind = true) {
   list.picks[key] = { ...choice, bind };
   for (const r of loose(list)) if (groupOf(r) === key) r.seen.late = false;
+}
+/** 고른 모델을 다음부터도 그 글 · 바코드의 것으로 하라고 서버에 알려요. */
+export function teach(list, key) {
+  list.picks[key].bind = true;
+  list.rebind = [...list.rebind.filter(x => x !== key), key];
+}
+/** 잊은 뒤 그대로 둔 번호 가운데, 같은 글 · 바코드로 지금 고른 모델과 다른 것들. */
+export const leftAs = (list, key) => live(list).filter(r => groupOf(r) === key && (modelOf(list, r) || {}).from === 'kept' && !sameModel(r.pick, list.picks[key]));
+/** 그 번호들도 고른 모델로 바꿔요. */
+export function takeAlong(list, key) {
+  for (const r of leftAs(list, key)) r.pick = null;
 }
 /** 이 글 · 바코드로 고르면 바뀌는 줄들. */
 const members = (list, g) => live(list).filter(r => groupOf(r) === g || (r.held === g && !Object.hasOwn(list.picks, groupOf(r))));
@@ -1741,15 +1754,30 @@ export function forgettable(list, row) {
   return { text: { kind: 'text', key: row.name }, gtin: { kind: 'gtin', key: row.gtin } }[toldBy(row.seen)] || null;
 }
 
+/** 그 글 · 바코드로 정한 번호들. */
+const toldFrom = (list, { kind, key }) => loose(list).filter(row => {
+  const mine = forgettable(list, row);
+  return mine && mine.kind === kind && squeeze(mine.key) === squeeze(key);
+});
+
+/**
+ * 잊는 동안: 그것으로 정한 번호들은 답이 올 때까지 '보는 중'이라 [입고 완료]가 기다려요. 먼저 들어가면 그 바코드를 그 모델로 또 가르쳐요. 답이 오면
+ * 부를 함수를 돌려줘요: 번호들을 앞의 모습으로 돌려놔요.
+ */
+export function forgetting(list, known) {
+  const token = list.seq += 1;
+  const rows = toldFrom(list, known);
+  for (const row of rows) Object.assign(row, { look: 'wait', ask: token });
+  return () => { for (const row of rows) if (row.ask === token) Object.assign(row, { look: 'ok', ask: 0 }); };
+}
+
 /**
  * 잊은 뒤: 그것으로 정한 번호들은 지금 모델 그대로 두고 다시 물어요. 고른 것이 아니라 두기만 한 것(kept)이에요. forgot은 잊은 글 · 바코드예요: 그
  * 바코드의 모델이라고 하면, 이 폰이 들어간 뒤에 같은 바코드가 또 그 모델이 돼요(unitBody).
  */
-export function forgot(list, { kind, key }) {
-  for (const row of loose(list)) {
-    const mine = forgettable(list, row);
-    if (!mine || mine.kind !== kind || squeeze(mine.key) !== squeeze(key)) continue;
-    row.pick = { model: row.seen.model, kept: true, forgot: mine };
+export function forgot(list, known) {
+  for (const row of toldFrom(list, known)) {
+    row.pick = { model: row.seen.model, kept: true, forgot: forgettable(list, row) };
     lookAgain(row);
   }
 }
@@ -1851,8 +1879,8 @@ export function answered(list, ids) {
   for (const row of list.rows) if (ids.includes(row.id)) row.queried = true;
 }
 
-/** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸과, 보이는 거래처가 맞다고 한 답은 안 들어 있어요. */
-export const madeUp = list => JSON.stringify([{ ...list.head, supplierSure: null }, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, { ...cellsOf(r), supplier: settled(r.supplier) }, r.pick])]);
+/** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸과, 보이는 거래처가 맞다고 한 답 · 잊은 뒤 두기만 한 모델은 안 들어 있어요. */
+export const madeUp = list => JSON.stringify([{ ...list.head, supplierSure: null }, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, { ...cellsOf(r), supplier: settled(r.supplier) }, r.pick && !r.pick.kept ? r.pick : null])]);
 
 /** 대수: 모두 · 넣을 것 · 보는 중 · 보낸 것과, 빼는 번호의 글. */
 export function tally(list) {

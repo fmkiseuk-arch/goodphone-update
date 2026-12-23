@@ -272,6 +272,17 @@ test('모델 말이 섞인 색 이름(울트라마린)은 색이에요', () => {
   assert.deepEqual(brief(P.readStock(`UIP16-128\n${APPLE1} 울트라마린\n${APPLE2} 블랙`)), [['A', APPLE1, 'UIP16-128 울트라마린'], ['A', APPLE2, 'UIP16-128 블랙']]);
 });
 
+test('띄어 쓰거나 괄호에 넣은 +도 그 모델의 것이에요(S26 + · S26 (+) · 표의 한 칸). 다른 것을 더한 +는 아니에요', () => {
+  const name = (text) => P.readStock(text).rows[0].name;
+  for (const [text, want] of [
+    ['S26 + 256 화이트 1234567', 'S26+ 256 화이트'], ['S26 (+) 256 블랙 1234567', 'S26+ 256 블랙'], ['S25 +256 네이비 1234567', 'S25+ 256 네이비'], ['갤럭시 S26 + 블랙 1234567', '갤럭시 S26+ 블랙'],
+    [`아이폰16 + 128 블랙 ${APPLE1}`, '아이폰16+ 128 블랙'], [`아이폰 16 + (128) 블랙 ${APPLE1}`, '아이폰 16+ 128 블랙'], ['S26 + SKT 256 블랙 1234567', 'S26+ 256 블랙'], ['S26 +\n1234567', 'S26+'],
+    ['모델명\t용량\t색상\t일련번호\nS26 +\t256\t블랙\t1234567', 'S26+ 256 블랙'],
+    // 케이스를 더한 것 · 용량과 색을 이은 것은 플러스가 아니에요
+    ['S26 + 케이스 256 블랙 1234567', 'S26 케이스 256 블랙'], ['S26 256 + 블랙 1234567', 'S26 256 블랙'], ['S26 256 블랙 + 케이스 1234567', 'S26 256 블랙'],
+  ]) assert.equal(name(text), want, JSON.stringify(text));
+});
+
 test('모델이 아닌 말은 이름이 아니라 비고로 가요', () => {
   const r = P.readStock(`UIP17PR-256 실버\n${APPLE1} 박스 훼손\n${APPLE2}`);
   assert.deepEqual(brief(r), [['A', APPLE1, 'UIP17PR-256 실버'], ['A', APPLE2, 'UIP17PR-256 실버']]);
@@ -281,6 +292,30 @@ test('모델이 아닌 말은 이름이 아니라 비고로 가요', () => {
   assert.deepEqual([P.readStock(`박스훼손 ${APPLE1}`).rows[0].name, P.readStock(`박스훼손 ${APPLE1}`).rows[0].note], ['', '박스훼손']);
   // 숫자가 있어도 모델 줄이 아닌 말은 아래 번호의 모델이 되지 않아요
   assert.deepEqual(brief(P.readStock(`2층 매장 입고분입니다\n${APPLE1}`)), [['A', APPLE1, '']]);
+});
+
+test('색 뒤에 따로 적은 모르는 말(울트러 · NEW · LTE)은 이름에도 이어요. 비고로만 보내면 남은 글의 다른 폰이 저절로 붙어요', () => {
+  const one = (text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note]; };
+  const S = 'S26 256 블랙', A = '아이폰 17 256 블랙';
+  for (const w of ['울트러', '프러스', '플러스급', '팬에디션', '에지', 'NEW', 'LTE']) for (const [text, note] of [[`${S} ${w} 1234567`, w], [`${S} (${w}) 1234567`, w], [`1234567 ${S} ${w}`, w], [`${S} ${w}\n1234567\n7654321`, ''], [`${S} ${w} 1234567, 7654321`, w]]) {
+    assert.deepEqual(one(text), [`${S} ${w}`, note], JSON.stringify(text));
+  }
+  for (const w of ['e', 'NP', '멕스']) assert.deepEqual(one(`${A} ${w} ${APPLE1}`), [`${A} ${w}`, w]);
+  assert.equal(one(`${S} e 1234567`)[0], S); // e는 아이폰에만 있어요
+  // 폰클 이름을 가르는 말은 어디에 적었든요: 번호 뒤 · 모델 앞 · 표의 비고 칸 · 이름 없는 칸
+  for (const text of [`${S} 1234567 NEW`, `NEW ${S} 1234567`, `모델명\t색상\t비고\t일련번호\nS26 256\t블랙\tNEW\t1234567`, `S26 256\t블랙\tNEW\t1234567`]) assert.deepEqual(one(text), [`${S} NEW`, 'NEW'], JSON.stringify(text));
+  // 해를 적은 이름(아이폰 17 2026). 날짜의 해는 아니에요
+  assert.deepEqual([one(`아이폰 17 2026 256 블랙 ${APPLE1}`)[0], one(`${A} 2026 ${APPLE1}`)[0], one(`2026-12-23 입고\n${A} ${APPLE1}`)[0]], ['아이폰 17 2026 256 블랙', `${A} 2026`, A]);
+  assert.equal(one(`${S} +모델 1234567`)[0], `${S} 플러스`);
+});
+
+test('색 뒤의 말이어도 상태 · 때 · 사람 · 자리의 말과 번호 뒤에 적은 말은 비고로만 가요. 폰클의 코드를 적은 글도요', () => {
+  const one = (text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note]; };
+  const S = 'S26 256 블랙';
+  for (const w of ['급매', '박스훼손', '창고', '오후도착', '3번박스', 'A2', 'U', '담당', '김가상', '기본']) assert.deepEqual(one(`${S} ${w} 1234567`), [S, w], w);
+  for (const w of ['보내드릴게요', '오늘도착분', '오전발송']) assert.equal(one(`${S} ${w}\n1234567`)[0], S, w);
+  assert.deepEqual(one(`${S} 1234567 새벽입고건들`), [S, '새벽입고건들']);
+  assert.deepEqual(one(`UIP17PR-256 실버 새벽입고건들 ${APPLE1}`), ['UIP17PR-256 실버', '새벽입고건들']);
 });
 
 test('모델이 적힌 번호 줄 아래에 번호만 있는 줄: 위 줄과 같은 모델로 보고 표시해요', () => {

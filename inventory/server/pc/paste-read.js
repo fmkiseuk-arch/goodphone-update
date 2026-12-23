@@ -777,10 +777,13 @@ function partsOf(word, names) {
     .flatMap((w) => unglue(w, names)).filter((w) => /[\p{L}\p{N}\uE001-\uE009]/u.test(w));
 }
 
+// 세대와 떨어진 플러스(S26 + 256 · S26 (+) · 아이폰16 + 블랙). 뒤가 용량 · 색 · 통신사 · 번호거나 글의 끝일 때만이라, 더한 물건(S26 + 케이스)은 아니에요
+
 /** 줄(칸) 하나 → 낱말들(이름에도 번호에도 안 쓰는 것은 뺀 차례). 끊는 자리(쉼표 · 빗금 · 화살표)는 cut, 괄호 속 말은 `in`. */
 function wordsOf(line, names, known = null) {
   let s = ` ${line.slice(0, 40000).replace(/\s+/g, ' ')} `;
   if (known) s = known.mark(s);
+  s = s.replace(/\s\+\s?(?:모델|기종)(?![가-힣])/g, ' 플러스 ');
   const marks = /[^\w\s가-힣-]/.test(s); // 기호가 하나도 없는 줄은 기호를 다루는 규칙을 건너뛰어요(긴 글이 빨라요)
   if (marks) s = s.replace(/\(\s?S\s?\)\s?Serial\s?No\.?|(?<![A-Za-z])S\s?\/\s?N(?![A-Za-z])/gi, ' 일련번호 ').replace(OUR_MARK, ' ')
     .replace(/(?<=\s)\+\s?(?=[₩\\]?\s?(?:\d{1,3}(?:,\d{3})+|(?!(?:128|256|512)\s?만)\d[\d.]*\s?[만천원]))/g, ''); // S26 + 5만원
@@ -946,6 +949,7 @@ const recolour = (base, part) => {
   }), ...part];
 };
 
+const YEAR = /^20[23]\d$/; // 이름에 적는 해(아이폰 17 2026)
 const AGE = /^(?:1[1-9]|2\d)$/; // 세대 숫자일 수 있는 수(아이폰 17 · 갤럭시 26)
 const aged = (x) => x.c === 'M' && /\d/.test(x.text); // 제 세대 숫자가 붙은 모델 말(S26 · 17e)
 /** 세대까지 적힌 모델이 있는지. 나눠 읽은 것(17 프로 · 폴드 7)도요. */
@@ -1008,6 +1012,7 @@ function trimCounts(ws, watch) {
   ws.forEach((x, i) => {
     if (x.k === 'unit') seen = {};
     if (x.k === 'unit' || x.k === 'cut') gen = false;
+    if (isName(x) && YEAR.test(x.text) && seen.model) { out.push({ ...x, c: 'O' }); return; }
     if (!isName(x) || x.c !== 'D' || CAPACITY.test(x.text) || !DIGITS.test(x.text) || x.dial) {
       if (aged(x)) gen = true;
       if (aged(x) || (x.c === 'M' && !NEEDS_AGE.test(x.text))) seen = { ...seen, model: true, open: !/(?:64|128|256|512|1T)/i.test(x.text) };
@@ -1085,7 +1090,7 @@ function groupsOf(ws, watch) {
   // 번호가 한 묶음뿐이면 줄의 말이 모두 그 번호들의 것이에요. 여러 번호 뒤에 색을 여럿 적었거나 (불량)을 적었을 때만 갈라요
   const alone = runs.length ? unitsIn(runs[0]) : [], several = alone.length > 1, behindAll = gaps[1] || [];
   const split = several && (huesOf(behindAll.filter(isName)).length > 1 || (behindAll.some((x) => x.k === 'defect' && x.in) && !behindAll.some((x) => x.k === 'count')));
-  if (runs.length < 2 && !split) return [{ words: words(gaps.flat()), units: askOn(alone, clash(gaps[0], behindAll, several)) }];
+  if (runs.length < 2 && !split) return [{ words: words([...gaps[0], ...(gaps[0].some((x) => isName(x) && x.c !== 'O') ? gaps.slice(1).flat().map((x) => ({ ...x, late: true })) : gaps.slice(1).flat())]), units: askOn(alone, clash(gaps[0], behindAll, several)) }];
 
   const names = (xs) => xs.filter(isName), known = (xs) => xs.filter((x) => x.c !== 'O' && x.c !== 'N' && x.c !== 'W');
   const has = (xs, c) => xs.some((x) => x.c === c);
@@ -1219,6 +1224,13 @@ const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE, NOT_PHONE
 /** 처음 보는 색일 수 있는 모르는 말(체리 · 노을)인지. */
 const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(w.text) && !hueless(w.text);
 
+// 다른 폰이라는 말일 수 없는 덧말: 자리(A2 · 3번박스) · 줄인 글자(U는 유플러스이기도 해요) · 때 · 보낸 일 · 맺음말 · 기본 모델
+const SIDE = /^(?:창고|상자|매장|택배|퀵|오전|오후|오늘|내일|어제|금일|명일|당일|아침|저녁|기변|번이|번호이동|신규|보상|법인|개인|매입|풀박|화면|액정|잔상|담당|노박|추가|포함|제외|기본|일반|노[멀말]|[가-힣A-Z]$)|(?:도착|입고|출고|발송|배송|예정|완료|대기|예약|요청|고객|손님|님|용|분|건|것|거|번째?|차|당은?|[요다죠까임함됨음])$|\d/i;
+// 폰클 이름을 가르는 말(-NEW · -NP · LTE · 2026)
+const NAME_TAIL = /^(?:NEW|NP|LTE|20[23]\d)$/i;
+// 용량까지 붙여 쓴 폰클의 코드(UIP17PR-256 · SM-S942N_256G)
+const CODED = /^(?:[A-Z]{0,2}IP\d|SM-?[A-Z]\d).*(?:64|128|256|512|1TB?|2TB?)G?B?$/i;
+
 // 처음 보는 폰의 이름일 수 있는 말(엑스커버7 · ZEM폰). 색만 곁에 있으면 위 줄 모델인지 이 폰의 모델인지 몰라요
 const STRANGER = /^[가-힣]{2,6}\d{1,2}$|^(?!(?:해지|미납|법인|분실|공|새|세컨|업무|테스트|고객|선물|여분|예비|교환|반품)폰)[가-힣A-Z]{1,8}폰\d{0,2}$/i;
 
@@ -1249,6 +1261,11 @@ function finish({ words, units, sheet, under, titled }) {
   const fresh = (x, i, all) => !(x.c === 'C' || hasCap(x)) || !all.slice(0, i).some((y) => y.c === x.c && plainOf(y) === plainOf(x));
   const name = (model ? xs.slice(from, to + 1).filter((x) => x.c !== 'N') : part ? known : []).filter(fresh);
   const note = textOf(xs.filter((x) => !name.includes(x) && !((maker || name.length) && known.includes(x))), NOTE_MAX);
+  // 색 뒤에 따로 적은 모르는 말(울트러 · NEW)은 다른 폰이라는 말일 수 있어요. 비고로만 보내면 남은 글의 폰이 저절로 붙어서 이름에도 이어요.
+  // 번호 뒤의 말과, 폰클의 코드를 적은 글의 말은 비고예요
+  const coded = xs.some((x) => x.c === 'M' && CODED.test(x.text)), e = (x) => /^E$/i.test(x.text) && APPLISH.test(textOf(name)); // 아이폰17 256 블랙 e
+  const kind = (x) => x.c === 'O' && !x.late && !coded && (e(x) || !(SIDE.test(x.text) || hueless(x.text) || isGuest(x.text)));
+  if (model) name.push(...xs.filter((x, i) => !name.includes(x) && (NAME_TAIL.test(x.text) || (i > to && kind(x)))));
   const text = textOf(name);
   const apple = APPLISH.test(text || maker), samsung = !apple && SAMSUNGISH.test(text || maker);
   if (apple) units = units.map(asApple);
@@ -2077,6 +2094,7 @@ function readAll(text, opt, box) {
     // 155(만 원 단위) · 백오십만처럼 얼마인지 모르는 값은 물어요. 비고에 남기면 직원 화면에 원가가 보여요
     if (cost && more.cost === null && !NO_COST.test(cost)) doubt.push('ask');
     more.note = more.note.join(' ').slice(0, NOTE_MAX);
+    if (own.length) own = [...own, ...inNote.filter((w) => isName(w) && NAME_TAIL.test(w.text))]; // 비고 칸의 NEW · LTE도 이 폰의 이름을 말해요
 
     if (!g.units.length) {
       const looks = broken || g.wrong || (!serial.length && rest.some((i) => !amounts.includes(i) && ((words[i] || []).some((w) => w.k === 'zero' || w.k === 'short') || (/^\d{3,4}$/.test(cells[i] || '') && !CAPACITY.test(cells[i])))));

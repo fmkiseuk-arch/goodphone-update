@@ -811,6 +811,11 @@ fn has_gen(words: &[Word]) -> bool {
     })
 }
 
+/// 아이폰의 세대(`17`)인지. 갤럭시의 세대에는 글자가 붙어요(`S26`).
+fn is_iphone_gen(w: &Word) -> bool {
+    matches!(w, Word::Name(n) if n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// 조각들 → 낱말들.
 fn words_of(pieces: &[Piece]) -> Vec<Word> {
     words_beside(pieces, &[])
@@ -945,6 +950,10 @@ fn settle(mut words: Vec<Word>, code: &[Word]) -> Vec<Word> {
             // 뒤에 갈래를 또 적었으면(`S26 일반 울트라`) 어느 쪽인지 몰라요
             Word::Loose(Base, _) if !words[i + 1..].iter().any(is_kind) => {}
             Word::Loose(_, said) => out.push(Word::Other(said.clone())),
+            // 세대와 떨어져 적은 e(`아이폰17 256 블랙 e`)도 17e라는 말일 수 있어요
+            Word::Other(s) if s == "E" && out.iter().any(is_iphone_gen) => {
+                out.push(Word::Name(s.clone()));
+            }
             w => out.push(w.clone()),
         }
         i += used;
@@ -2633,6 +2642,19 @@ impl Table {
         })
     }
 
+    /// 그 모델과, 같은 색의 다른 이름들.
+    fn every_name(&self, names: &[usize], model_id: i64) -> Vec<i64> {
+        let others = names.iter().filter_map(|row| self.twin(*row, model_id).model);
+        std::iter::once(model_id).chain(others).collect()
+    }
+
+    /// `chg`(바뀜 번호) 뒤에 `names`에 새로 생긴, `row` 말고 다른 이름들(색만 새로 생긴 것은 아니에요).
+    fn newer_names(&self, names: &[usize], row: usize, chg: i64) -> Vec<usize> {
+        let since = |i: usize| self.rows[i].shades.iter().map(|shade| shade.chg).min();
+        let newer = |i: &usize| *i != row && since(*i).is_some_and(|since| since > chg);
+        names.iter().copied().filter(newer).collect()
+    }
+
     /// 두 모델이 폰클 이름만 다른 같은 폰의 같은 색인지.
     fn same_but_name(&self, one: i64, other: i64) -> bool {
         let rows = (self.row_of(one), self.row_of(other));
@@ -2745,12 +2767,14 @@ struct Recent {
     order: HashMap<i64, usize>,
     /// 코드(한 색) → 그 코드로 들어온 폰들의 (모델, [확인]했는지)(90일 안).
     codes: HashMap<String, BTreeSet<(i64, bool)>>,
+    /// 모델 → 그 모델의 폰이 들어온 거래처들.
+    from: HashMap<i64, BTreeSet<i64>>,
     /// 잊은 바코드 · 글((종류, 열쇠) → 잊은 때).
     forgotten: HashMap<(String, String), i64>,
 }
 
 impl Recent {
-    fn load(conn: &Connection, since: i64) -> rusqlite::Result<Recent> {
+    fn load(conn: &Connection, since: i64, apart: &str) -> rusqlite::Result<Recent> {
         let mut out = Recent::default();
         let mut st = conn.prepare(
             "SELECT kind, key, at FROM model_keys WHERE deleted = 1
@@ -2762,17 +2786,20 @@ impl Recent {
         }
         let mut st = conn.prepare(
             "SELECT u.model_id, CASE WHEN u.code_one_colour = 1 THEN u.code END, b.received_at,
-                    u.confirmed_at IS NOT NULL
+                    u.confirmed_at IS NOT NULL, CASE WHEN b.batch_id <> ?2 THEN b.supplier_id END
              FROM units u JOIN batches b ON b.batch_id = u.batch_id
              WHERE u.model_id IS NOT NULL AND u.test = 0 AND u.deleted = 0 AND u.state <> 'rejected'
              ORDER BY u.unit_id DESC LIMIT ?1",
         )?;
-        let mut rows = st.query([RECENT_UNITS])?;
+        let mut rows = st.query(params![RECENT_UNITS, apart])?;
         while let Some(r) = rows.next()? {
             let model_id: i64 = r.get(0)?;
             if !out.order.contains_key(&model_id) {
                 out.order.insert(model_id, out.models.len());
                 out.models.push(model_id);
+            }
+            if let Some(supplier) = r.get(4)? {
+                out.from.entry(model_id).or_default().insert(supplier);
             }
             let code: Option<String> = r.get(1)?;
             let came: i64 = r.get(2)?;
@@ -3062,8 +3089,10 @@ pub struct Finder {
     table: Option<Rc<Table>>,
     recent: Option<Rc<Recent>>,
     done: HashMap<String, Found>,
-    /// 거래처나 통신사마다 재고가 된 폰들의 모델명 줄(새것부터).
-    came: HashMap<String, Rc<Vec<usize>>>,
+    /// 거래처나 통신사마다 재고가 된 폰들의 (모델명 줄, 폰)(새것부터).
+    came: HashMap<String, Rc<Vec<(usize, i64)>>>,
+    /// 그 폰들로 이미 셈한 평소 이름((누구, 그 폰의 이름들) → 답).
+    usual: HashMap<(String, Vec<usize>), Usual>,
     /// 세지 않을 묶음.
     apart: String,
     /// `next_box`가 이미 찾은 상품 바코드 → 그것으로 아는 모델들.
@@ -3079,6 +3108,7 @@ enum Whose<'a> {
 }
 
 /// 그 폰을 지금까지 어느 이름으로 넣었나.
+#[derive(Clone, Copy)]
 enum Usual {
     /// 넣은 적이 없어요.
     Unknown,
@@ -3095,6 +3125,7 @@ impl Finder {
             recent: None,
             done: HashMap::new(),
             came: HashMap::new(),
+            usual: HashMap::new(),
             apart: String::new(),
             owners: HashMap::new(),
             said: HashMap::new(),
@@ -3132,12 +3163,14 @@ impl Finder {
 
     fn recent(&mut self, conn: &Connection) -> rusqlite::Result<Rc<Recent>> {
         if self.recent.is_none() {
-            self.recent = Some(Rc::new(Recent::load(conn, self.now_ms - RECENT_MS)?));
+            let since = self.now_ms - RECENT_MS;
+            self.recent = Some(Rc::new(Recent::load(conn, since, &self.apart)?));
         }
         Ok(self.recent.clone().unwrap_or_default())
     }
 
-    /// 그 폰(`names`)을 `whose`가 지금까지 넣던 이름. 한 번이라도 재고가 된 폰만 온 차례로 새것부터 봐요.
+    /// 그 폰(`names`)을 `whose`가 지금까지 넣던 이름. 한 번이라도 재고가 된 폰만 온 차례로 새것부터 봐요. 거래처의 것은 이름을 사람이 고르거나
+    /// 글이 말한 폰만 세요(`vouches`). 통신사의 것은 후보의 차례에만 써서 가리지 않아요.
     fn usual(
         &mut self,
         conn: &Connection,
@@ -3148,6 +3181,7 @@ impl Finder {
         if names.is_empty() {
             return Ok(Usual::Unknown);
         }
+        let picks_name = matches!(whose, Whose::Supplier(_));
         let (which, whose) = match whose {
             Whose::Supplier(id) => ("b.supplier_id = ?1", id.to_string()),
             Whose::Carrier(name) => (
@@ -3156,34 +3190,144 @@ impl Finder {
             ),
         };
         let key = format!("{which} {whose}");
+        let same = (key.clone(), names.to_vec());
+        if let Some(usual) = self.usual.get(&same) {
+            return Ok(*usual);
+        }
         let came = match self.came.get(&key) {
             Some(came) => came.clone(),
             None => {
                 let mut st = conn.prepare(&format!(
-                    "SELECT u.model_id FROM batches b JOIN units u ON u.batch_id = b.batch_id
+                    "SELECT u.model_id, u.unit_id
+                     FROM batches b JOIN units u ON u.batch_id = b.batch_id
                      WHERE {which} AND b.batch_id <> ?2 AND b.deleted = 0
                        AND u.confirmed_at IS NOT NULL AND u.model_id IS NOT NULL
                        AND u.state <> 'rejected' AND u.test = 0 AND u.deleted = 0
                      ORDER BY b.registered_at DESC, u.confirmed_at DESC, u.unit_id DESC LIMIT ?3"
                 ))?;
                 let values = params![whose, self.apart, RECENT_UNITS];
-                let ids = st.query_map(values, |r| r.get::<_, i64>(0))?;
-                let ids = ids.collect::<rusqlite::Result<Vec<i64>>>()?;
-                let rows = ids.iter().filter_map(|id| table.place.get(id));
-                let came: Rc<Vec<usize>> = Rc::new(rows.map(|(row, _)| *row).collect());
+                let ids = st.query_map(values, |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))?;
+                let ids = ids.collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+                let rows = ids.iter().filter_map(|(id, unit)| Some((table.row_of(*id)?, *unit)));
+                let came: Rc<Vec<(usize, i64)>> = Rc::new(rows.collect());
                 self.came.insert(key, came.clone());
                 came
             }
         };
-        let mut newest = came.iter().filter(|row| names.contains(row));
-        let Some(first) = newest.next() else {
-            return Ok(Usual::Unknown);
+        let mut usual = Usual::Unknown;
+        let mut left = USUAL_UNITS;
+        for (row, unit_id) in came.iter().filter(|(row, _)| names.contains(row)) {
+            if picks_name && !self.vouches(conn, *unit_id, *row, names)? {
+                continue;
+            }
+            left -= 1;
+            usual = match usual {
+                Usual::Unknown => Usual::One(*row),
+                Usual::One(first) if first != *row => Usual::Mixed,
+                same => same,
+            };
+            if left == 0 || matches!(usual, Usual::Mixed) {
+                break;
+            }
+        }
+        self.usual.insert(same, usual);
+        Ok(usual)
+    }
+
+    /// 그 폰이 `names` 가운데 `row`가 제 거래처의 이름이라고 말해 주는지.
+    /// - 사람이 고르거나 글이 말한 이름만이에요. 저절로 붙은 이름까지 세면 한 번 틀린 이름이 저를 뒷받침해요.
+    /// - 그 뒤에 다른 이름이 표에 새로 생겼으면, 이름이 하나뿐이던 때의 폰이라 몰라요(`renamed`).
+    /// - [확인]한 뒤에 묶음의 거래처를 고쳤으면 앞 거래처의 이름일 수 있어요. 그 뒤에 사람이 이름을 다시 붙인 것만 세요.
+    fn vouches(
+        &mut self,
+        conn: &Connection,
+        unit_id: i64,
+        row: usize,
+        names: &[usize],
+    ) -> rusqlite::Result<bool> {
+        let (how, said) = named_by(conn, unit_id)?;
+        let told = match how.as_str() {
+            _ if self.renamed(conn, unit_id, said, row, names)? => false,
+            BY_HAND | "name" => true,
+            "supplier" => false,
+            // 기억한 글 · 바코드로 찾았어도 그 글이 폰클 이름을 적은 것일 수 있어요
+            _ => self.text_names(conn, unit_id)?,
         };
-        Ok(if newest.take(USUAL_UNITS - 1).all(|row| row == first) {
-            Usual::One(*first)
-        } else {
-            Usual::Mixed
-        })
+        if !told {
+            return Ok(false);
+        }
+        let mut st = conn.prepare_cached(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM events e
+                 WHERE e.batch_id = (SELECT batch_id FROM units WHERE unit_id = ?1)
+                   AND e.kind = 'batch_edited' AND json_extract(e.data, '$.field') = 'supplier_id'
+                   AND e.chg > ?2 AND e.chg > (
+                       SELECT COALESCE(MAX(chg), 0) FROM events
+                       WHERE unit_id = ?1 AND kind = 'batch_confirmed'))",
+        )?;
+        st.query_row([unit_id, said], |r| r.get(0))
+    }
+
+    /// `said`(바뀜 번호) 뒤에 그 폰의 거래처가 이름을 바꿨을 수 있는지: `row` 말고 다른 이름이 표에 새로 생겼어요. 다른 거래처의 폰으로만
+    /// 들어온 이름은 그 거래처의 것이라 괜찮아요.
+    fn renamed(
+        &mut self,
+        conn: &Connection,
+        unit_id: i64,
+        said: i64,
+        row: usize,
+        names: &[usize],
+    ) -> rusqlite::Result<bool> {
+        let table = self.table(conn)?;
+        let newer = table.newer_names(names, row, said);
+        if newer.is_empty() {
+            return Ok(false);
+        }
+        let mut st = conn.prepare_cached(
+            "SELECT b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
+             WHERE u.unit_id = ?1",
+        )?;
+        let mine: Option<i64> = st.query_row([unit_id], |r| r.get(0))?;
+        let recent = self.recent(conn)?;
+        let of_others = |i: &usize| {
+            let shades = table.rows[*i].shades.iter();
+            let from = shades.filter_map(|shade| recent.from.get(&shade.model_id));
+            let from: BTreeSet<Option<i64>> = from.flatten().copied().map(Some).collect();
+            !from.is_empty() && !from.contains(&mine)
+        };
+        Ok(!newer.iter().all(of_others))
+    }
+
+    /// 그 모델로 들어온 `units` 가운데 하나라도 그 이름이 제 거래처의 이름이라고 말해 주는지.
+    fn any_vouches(
+        &mut self,
+        conn: &Connection,
+        units: &[i64],
+        model_id: i64,
+        names: &[usize],
+    ) -> rusqlite::Result<bool> {
+        let Some(row) = self.table(conn)?.row_of(model_id) else {
+            return Ok(false);
+        };
+        for unit_id in units {
+            if self.vouches(conn, *unit_id, row, names)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// 그 폰의 글이 제 폰클 이름까지 말하는지.
+    fn text_names(&mut self, conn: &Connection, unit_id: i64) -> rusqlite::Result<bool> {
+        let sql = "SELECT brand, name_text, model_id FROM units
+                   WHERE unit_id = ?1 AND name_text IS NOT NULL AND model_id IS NOT NULL";
+        let mut st = conn.prepare_cached(sql)?;
+        let unit = st.query_row([unit_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)));
+        let Some((brand, text, model_id)): Option<(String, String, i64)> = unit.optional()? else {
+            return Ok(false);
+        };
+        let (table, reading) = self.read(conn, &brand, &text)?;
+        Ok(table.names_of(&Said::of(&text), reading, model_id).is_empty())
     }
 
     fn usual_of_supplier(
@@ -3384,9 +3528,21 @@ impl Finder {
             }
             Usual::Mixed => {
                 reading.exact.extend(reading.model.take());
-                reading.hints.extend(taught.take());
+                if let Some(id) = taught.take() {
+                    reading.hints.extend(table.every_name(&names, id));
+                }
             }
-            Usual::Unknown => {}
+            // 글을 기억한 뒤에 그 폰의 다른 이름이 표에 생겼으면 그 글도 어느 이름인지 몰라요
+            Usual::Unknown => {
+                let newer = |id: i64| {
+                    let (row, chg) = (table.row_of(id), remembered.as_ref().map(|(_, chg)| *chg));
+                    let both = row.zip(chg);
+                    both.is_some_and(|(row, chg)| !table.newer_names(&names, row, chg).is_empty())
+                };
+                if let Some(id) = taught.take_if(|id| newer(*id)) {
+                    reading.hints.extend(table.every_name(&names, id));
+                }
+            }
         }
         let how = if remembered.is_some() { "text" } else { "name" };
         if taught.is_some() {
@@ -3491,6 +3647,8 @@ impl Finder {
         let boxed = boxed.into_iter();
         // 앞의 폰들: (모델, 정해도 되는지, 이 거래처의 폰인지). 정하면 안 되는 것(색 없는 글로 온 폰의 색)은 앞쪽 후보로만 줘요
         let mut came: Vec<(i64, bool, bool)> = boxed.map(|(id, _)| (id, confirmed, false)).collect();
+        // 이 거래처에서 같은 글로 온 폰들(모델마다)
+        let mut here: HashMap<i64, Vec<i64>> = HashMap::new();
         let blank = Said::of("");
         let (said, mut reading) = match named {
             Some((said, text, reading)) => {
@@ -3503,6 +3661,9 @@ impl Finder {
                         };
                         let told = !either && pins(text, &row.hit(shade, "recent"));
                         let from_here = one.supplier.is_some() && one.supplier == ask.supplier;
+                        if from_here {
+                            here.entry(one.model_id).or_default().push(one.unit_id);
+                        }
                         if told || !row.other_maker(brand) {
                             came.push((one.model_id, told, from_here));
                         }
@@ -3537,7 +3698,10 @@ impl Finder {
                     fresh.extend(new.filter(|new| !fresh.contains(new)));
                     hints.extend(twin.model.is_none().then_some(id));
                 }
-                Usual::Unknown if twins.is_empty() || from_here => {
+                Usual::Unknown
+                    if twins.is_empty()
+                        || from_here && self.any_vouches(conn, &here[&id], id, &twins)? =>
+                {
                     ids.insert(id);
                 }
                 _ => {
@@ -3711,6 +3875,22 @@ impl Finder {
             Usual::Mixed => true,
             Usual::Unknown => !by_text && !names.is_empty(),
         })
+    }
+
+    /// 이 모델의 폰클 이름이 그 거래처의 이름과 다를 수 있는지: 이름이 여럿인 폰인데 글이 이름을 말하지 않았고, 그 거래처가 늘 넣던 이름이 이
+    /// 이름이 아니거나 몰라요.
+    pub fn may_differ(
+        &mut self,
+        conn: &Connection,
+        ask: &Ask,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let text = ask.name.unwrap_or_default();
+        let (table, reading) = self.read(conn, ask.brand, text)?;
+        let names = table.names_of(&Said::of(text), reading, model_id);
+        let usual = self.usual_of_supplier(conn, &table, ask, &names)?;
+        let same = matches!(usual, Usual::One(row) if Some(row) == table.row_of(model_id));
+        Ok(!names.is_empty() && !same)
     }
 
     /// 두 모델이 폰클 이름만 다른 같은 폰의 같은 색인지. 바코드는 어느 폰의 어느 색인지까지만 말해서, 이런 둘 사이에서는 바코드가 틀린
@@ -3902,19 +4082,20 @@ fn remembered(conn: &Connection, text: &str) -> rusqlite::Result<Option<(ModelHi
 /// 기록의 `name_how`가 이것이면 사람이 고른 모델이에요.
 pub const BY_HAND: &str = "hand";
 
-/// 그 폰의 모델을 마지막으로 어떻게 정했나: `Found::how`이거나 `hand`(사람이 골랐거나, 적기 전의 기록이라 몰라요).
-pub fn named_by(conn: &Connection, unit_id: i64) -> rusqlite::Result<String> {
+/// 그 폰의 모델을 마지막으로 어떻게 정했나(`Found::how`이거나 `hand`: 사람이 골랐거나, 적기 전의 기록이라 몰라요)와 그때의 바뀜 번호.
+pub fn named_by(conn: &Connection, unit_id: i64) -> rusqlite::Result<(String, i64)> {
     let mut st = conn.prepare_cached(
-        "SELECT json_extract(data, '$.name_how') FROM events
+        "SELECT COALESCE(json_extract(data, '$.name_how'), ?2), chg FROM events
          WHERE unit_id = ?1 AND kind IN ('batch_registered', 'stock_imported', 'model_bound')
          ORDER BY event_id DESC LIMIT 1",
     )?;
-    let how: Option<Option<String>> = st.query_row([unit_id], |r| r.get(0)).optional()?;
-    Ok(how.flatten().unwrap_or_else(|| BY_HAND.to_string()))
+    let last = st.query_row(params![unit_id, BY_HAND], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(last.optional()?.unwrap_or_else(|| (BY_HAND.to_string(), i64::MAX)))
 }
 
 /// 90일 안에 들어온 폰 한 대.
 struct Came {
+    unit_id: i64,
     model_id: i64,
     supplier: Option<i64>,
     /// 한 번이라도 [확인]한 폰인지.
@@ -3929,7 +4110,7 @@ fn recent_of(
     since: i64,
 ) -> rusqlite::Result<Vec<Came>> {
     let mut st = conn.prepare(&format!(
-        "SELECT u.model_id, b.supplier_id, u.confirmed_at IS NOT NULL
+        "SELECT u.unit_id, u.model_id, b.supplier_id, u.confirmed_at IS NOT NULL
          FROM units u JOIN batches b ON b.batch_id = u.batch_id
          WHERE {which} AND u.model_id IS NOT NULL AND u.test = 0 AND u.deleted = 0
            AND u.state <> 'rejected' AND b.received_at >= ?2
@@ -3937,9 +4118,10 @@ fn recent_of(
     ))?;
     let rows = st.query_map(params![key, since], |r| {
         Ok(Came {
-            model_id: r.get(0)?,
-            supplier: r.get(1)?,
-            confirmed: r.get(2)?,
+            unit_id: r.get(0)?,
+            model_id: r.get(1)?,
+            supplier: r.get(2)?,
+            confirmed: r.get(3)?,
         })
     })?;
     rows.collect()
