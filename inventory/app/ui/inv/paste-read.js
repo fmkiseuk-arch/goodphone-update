@@ -389,7 +389,7 @@ const NOT_SHIP = /^(?:0(?![\d-]*(?:\d-?){12})|\d{6}-\d{7}$|1[568]\d\d[ -]\d{4}$|
 // 택배사 · 송장 말(m[1])이나 운송장 번호 모양. 이름 뒤에 다른 말이 붙으면(롯데카드 · 경동시장 · 대신증권) 택배사가 아니에요
 const SHIP_WORD = '택배|화물|소포|등기|우편|대한통운|통운|로지스틱스?|로지스|글로벌|익스프레스|특송|편의점|반값|알뜰|끼리|GLS|CLS|LOGISTICS|LOGIS|EXPRESS|운?송장|번호|넘버|NO\\.?', SHIP_END = '입니다|이에요|예요|이고요?|으로|[로편은는이가임요]';
 const SHIP = new RegExp(`((?<![가-힣A-Za-z]|\\d(?=[A-Za-z]))(?:CJ|씨제이|대한통운|한진|로젠|롯데|우체국|경동|대신|일양|합동|건영|천일|쿠팡|CU|씨유|GS(?:\\s?25)?|등기|소포|운?송장|[가-힣A-Za-z]{0,8}택배)(?:\\s?(?:${SHIP_WORD})){0,3}(?:${SHIP_END})?(?![가-힣A-Za-z]))`
-  + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|(?!1[568]\\d\\d \\d{4}(?! \\d{4}))\\d{3,5} \\d{4} \\d{2,4}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
+  + '|(?<!\\d|\\d ?- ?|[+₩\\\\]|[A-Za-z](?<!CJ))(?:\\d{10,14}|(?!1[568]\\d\\d \\d{4}(?! \\d{4}(?!\\d)))\\d{3,5} \\d{4} \\d{2,6}|\\d{3,5}( ?- ?)\\d{3,5}\\2\\d{2,6}(?:\\2\\d{1,4})?)(?![\\dA-Za-z]|-\\d|\\s?[원만])', 'gi');
 // 택배사와 번호 사이에 있어도 되는 말(로젠택배로 오늘 보냈습니다 123-… · 한진 2박스 1234-…). 사람 이름 같은 다른 말이 끼면 무엇의 번호인지 몰라요
 const SHIP_TALK = new RegExp(`^(?:(?:총|모두|전체)?\\d{0,3}(?:박스|상자|건|개|대|BOX)?|(?:${SHIP_WORD}|발송|출고|출발|배송|접수|조회|완료|오늘|금일|방금|보냈|보냄|보냅|보내|보낸|부쳤|나갔|알려|안내|착불|선불|후불|신용)[가-힣]{0,5}|${SHIP_END})$`, 'i');
 const isTalk = (text) => text.split(/[^\p{L}\p{N}]+/u).every((w) => SHIP_TALK.test(w));
@@ -485,7 +485,7 @@ function shipIn(line, take) {
     if (m[1]) return true;
     const before = line.slice(Math.max(end(all[i - 1]), m.index - 20), m.index), after = line.slice(end(m), end(m) + 20);
     // 네 자리가 넷 이어지면 카드 번호예요
-    const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{2,4}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
+    const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{2,6}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
     return !card && isParcel(m[0]) && (!SHIP_NOT.test(before) || isTalk(before));
   });
   let out = '', from = 0;
@@ -493,7 +493,7 @@ function shipIn(line, take) {
     for (j = i; hits[j + 1] && hits[j + 1].index - end(hits[j]) < 40 && isTalk(line.slice(end(hits[j]), hits[j + 1].index));) j += 1;
     const run = hits.slice(i, j + 1), who = run.filter((m) => m[1]);
     // '우체국'은 은행이기도 해요: 그것만 적었으면 우체국 계좌 모양은 빼요
-    const bank = who.every((m) => POST.test(m[1])), nos = run.filter((m) => !m[1] && !(bank && (/^\d{14}$|-\d{6}$/.test(m[0]) || PASSBOOK.test(line))));
+    const bank = who.every((m) => POST.test(m[1])), nos = run.filter((m) => !m[1] && !(bank && (/^\d{14}$|[ -]\d{6}$/.test(m[0]) || PASSBOOK.test(line))));
     if (!who.length || !nos.length) continue;
     for (const m of nos) take(m[0]);
     out += line.slice(from, run[0].index) + hole(line.slice(run[0].index, end(hits[j])));
