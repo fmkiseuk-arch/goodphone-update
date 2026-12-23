@@ -421,6 +421,38 @@ test('pastePlan: 손님 정보는 폰의 모델 글과 비고에 안 남아요(�
   for (const word of ['부천', '한정판', '박스만']) assert.deepEqual(got(`${S26} 1234567 ${word} 010-1234-5678`), [['1234567', S26, word], true]);
 });
 
+test('pastePlan: 전화 · 주민번호 곁의 이름은 띄어 썼거나 영문이어도 빼고, 이름인지 모르면 물어봐요', () => {
+  const S26 = '갤럭시 S26 256 블랙';
+  const got = (text) => { const { name_text: name, note } = plan(text).phones[0].phone.pasted; return [name, note]; };
+  for (const name of ['김 가상', '이 가상', '남궁 가상', 'KIM GASANG', 'Kim Gasang', 'kim gasang', 'NGUYEN VAN A', 'Nguyen Van Anh', '응우옌반가상', '응우옌 반 가상', '팜 티 가상']) {
+    for (const id of ['010-1234-5678', '900101-5234567', '02-1234-5678']) {
+      for (const text of [`${S26} 7654321 ${name} ${id}`, `${S26} 7654321 ${id} ${name}`, `${name} ${id} ${S26} 7654321`, `${S26} 7654321 / ${name} / ${id}`, `${S26} 7654321 ${id}(${name})`]) assert.deepEqual(got(text), [S26, null], text);
+      assert.deepEqual(got(`${S26} 7654321 박스 찌그러짐 ${name} ${id}`), [S26, '박스 찌그러짐'], `${name} ${id}`);
+      assert.deepEqual(got(`모델\t일련번호\t비고\nSM-S942N_256G 블랙\t7654321\t박스 찌그러짐 ${name} ${id}`), ['SM-S942N_256G 블랙', '박스 찌그러짐'], `시트 ${name} ${id}`);
+    }
+  }
+  // 이름과 전화 사이에 이름표나 '님' · 다른 말이 끼어도, 전화 대신 주소가 적혀 있어도 같아요.
+  for (const text of ['김 가상 고객님 010-1234-5678', '김 가상님 010-1234-5678', '이름: 김 가상 연락처: 010-1234-5678', '이름 김솔 연락처 010-1234-5678', '김 가상 서울시 가상구 가상로 12', '국민은행 123456-78-901234 김 가상', '김 가상 900101']) {
+    assert.ok(!/가상|김솔/.test(got(`${S26} 7654321 ${text}`).join()), `${text}: ${got(`${S26} 7654321 ${text}`)}`);
+  }
+  assert.deepEqual(got(`${S26} 7654321 010-1234-5678 급함 김 가상`), [S26, '급함']);
+  // 두 글자 이름 · 물건 말로 끝나는 이름 · 영문 한 낱말은 이름인지 몰라서(부천 · 정품과 모양이 같아요) 남기고 물어봐요.
+  for (const name of ['김솔', '김 솔', '김가형', 'GASANG']) {
+    const p = plan(`${S26} 7654321 ${name} 010-1234-5678`);
+    assert.ok([p.phones[0].phone.pasted.name_text, p.phones[0].phone.pasted.note].join(' ').includes(name), name);
+    assert.deepEqual(p.warns, ['비고에 손님 이름이 있는 것 같아요(7654321). [글 고치기]로 지워 주세요'], name);
+  }
+  // 이름이 아닌 말은 그대로이고 묻지도 않아요. 전화가 없는 줄의 이름은 손님 것인지 몰라서 그대로예요.
+  for (const word of ['급함', '새 박스', '박스 없음', '한정판']) {
+    const p = plan(`${S26} 7654321 ${word} 010-1234-5678`);
+    assert.deepEqual([p.phones[0].phone.pasted.name_text, p.phones[0].phone.pasted.note, p.warns], [S26, word, []], word);
+  }
+  assert.deepEqual(got('GALAXY S26 ULTRA 256 BLACK 7654321 010-1234-5678'), ['GALAXY S26 ULTRA 256 BLACK', null]);
+  assert.deepEqual(got('갤럭시 S26 256 오닉스 블랙 010-1234-5678 7654321'), ['갤럭시 S26 256 오닉스 블랙', null]);
+  assert.deepEqual(got('GALAXY S26 256 TITANIUM BLACK 010-1234-5678 7654321'), ['GALAXY S26 256 TITANIUM BLACK', null]);
+  assert.deepEqual(got(`${S26} 7654321 김 가상 급함`), [S26, '김 가상 급함']);
+});
+
 test('주민번호는 앞뒤를 무엇으로 이어 적어도 폰 번호 · 비고가 되지 않고, 번호 찾기로도 안 나가요', () => {
   const PRIVATE = '손님 정보로 보이는 글은 빼고 넣어요';
   const S26 = '갤럭시 S26 256 블랙';

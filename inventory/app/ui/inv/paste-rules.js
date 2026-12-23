@@ -172,15 +172,73 @@ const LAND = /(?<!\d)0\d{1,2}[-. )]{1,2}\d{3,4}[-. ]\d{4}(?!\d)/;
 const STREET = /[가-힣](?:로|길|동|리|읍|면)\s?\d/;
 /** 태어난 날로 보이는 여섯 자리(요즘 날짜는 아니에요). 곁의 이름만 빼요. */
 const BIRTH = /(?<!\d)(?!2[4-9])\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)/;
+const NEAR_ID = new RegExp(`${LAND.source}|${PRIVATE.source}|${BIRTH.source}`, 'g');
 /** 전화 · 주민번호가 적힌 줄인가요(요즘 날짜 뒤의 번호는 아니에요). */
 const hasId = (line) => LAND.test(line) || (line.match(PRIVATE) || []).some((m) => !isLate(m));
-/** 읽개가 이름으로 보는 물건 말. */
-const THINGS = new Set('모서리 모퉁이 유리막 안테나 전면부 상단부 하단부 공단말 신단말 선개통 사용감 최상급 노박스 설명서 노트북 마스크'.split(' '));
+/** 읽개가 이름으로 보는 색 · 물건 말. */
+const THINGS = new Set('오닉스 모서리 모퉁이 유리막 안테나 전면부 상단부 하단부 공단말 신단말 선개통 사용감 최상급 노박스 설명서 노트북 마스크'.split(' '));
 /** 틀림없는 손님 이름인가요: 읽개가 주민번호 곁에서 지우는 말이에요. 동네(부천) · 물건 말(한정판)과 헷갈리는 것은 아니에요. */
 const isPerson = (w) => {
   const text = (s) => readStock(`QW3RT5YU8P ${s}`).rows.map((r) => `${r.name} ${r.note}`).join(' ');
   return /^[가-힣]{2,5}$/.test(w) && !THINGS.has(w) && text(w).includes(w) && !text(`${w} 900101-1234567`).includes(w);
 };
+
+/** 영문 이름이 아닌 말(색 · 모델 · 통신사는 읽개가 알아요). */
+const NOT_LATIN = /^(?:NEW|BOX|VIP|LTE|USIM|ESIM|OK|AS|TEST|DEMO|USED|CASE|WIFI|VAT|NFC|NEGO|LILAC|PEACH)$/;
+/** 전화 곁의 이 낱말들이 손님 이름인가요: 틀림없으면 'sure', 이름인지 모르면 'ask'(두 글자 이름은 부천 · 정품과 모양이 같아요), 아니면 ''. 읽개에 물어봐요. */
+function nameKind(words, person) {
+  const said = (s) => splitCustomer(`${s} 010-0000-0000`).values.name === s;
+  const text = words.join(' ');
+  if (words.every((w) => /^[A-Za-z][A-Za-z.'-]*$/.test(w))) {
+    const caps = words.map((w) => w.replace(/\./g, '').toUpperCase().replace(/^.$/, '$&$&')); // 읽개는 두 글자부터 이름으로 봐요('VAN A')
+    if (caps.some((w) => NOT_LATIN.test(w))) return '';
+    return said(caps.length > 1 ? caps.join(' ') : `KIM ${caps[0]}`) ? (caps.length > 1 ? 'sure' : 'ask') : '';
+  }
+  const joined = words.join('');
+  if (!/^[가-힣]{2,8}$/.test(joined) || THINGS.has(joined) || /[품판퀵발만음됨림]$/.test(joined)) return person(joined) ? 'sure' : '';
+  if (joined.length < 3) return said(joined) ? 'ask' : '';
+  // '김 가상' · '응우옌 반 가상' · '응우옌반가상'
+  if (words.length > 1 ? said(text) || (joined.length > 3 && said(joined)) : person(joined) || (joined.length > 4 && said(joined))) return 'sure';
+  return words.length === 1 && said(joined) ? 'ask' : '';
+}
+
+const NAME_LABEL = '(?:이름|성함|성명|고객명?|가입자|명의자?|예금주)';
+/** 이름과 번호 사이에 오는 말. */
+const LABEL = new RegExp(`^(?:${NAME_LABEL}|고객님|손님|님|씨|연락처|전화(?:번호)?|(?:휴대|핸드)폰(?:번호)?|번호|주민(?:등록)?(?:번호)?|생년월일|주소|(?:법정)?대리인|보호자)$`);
+/** 줄의 손님 이름 `{sure, ask}`(낱말들): 전화 · 주민번호 · 태어난 날 · 주소의 앞뒤 네 낱말 안과, splitCustomer가 이름으로 본 것(`values`)에서 찾아요. `kind`는 nameKind예요. */
+function guestNames(text, values, kind) {
+  const out = { sure: new Set(), ask: new Set() };
+  const isName = (words, near) => {
+    const name = words.map((w) => w.replace(/(?:고객)?님$|씨$/, '')).join(' ');
+    let k = kind(name);
+    if (k === 'ask' && new RegExp(`${NAME_LABEL}\\s?[:=]?\\s?${name}`).test(text)) k = 'sure';
+    if (k !== 'sure' && !(k && near)) return false;
+    for (const w of words) for (const x of wordsOf(w)) out[k].add(x);
+    return true;
+  };
+  /** `side`는 번호에서 가까운 낱말부터예요(번호의 앞이면 `back`: 적힌 차례의 거꾸로). */
+  const look = (side, back) => {
+    const some = side.filter((w) => w && !LABEL.test(w)).slice(0, 4);
+    const end = some.findIndex((w) => !/^[A-Za-z가-힣.'-]+$/.test(w));
+    const run = end < 0 ? some : some.slice(0, end);
+    for (let i = 0; i < run.length; i++) {
+      for (let n = run.length - i; n > 0; n--) {
+        const words = run.slice(i, i + n);
+        if (isName(back ? words.reverse() : words, i === 0)) { i += n - 1; break; }
+      }
+    }
+  };
+  for (const v of [values.name, values.holder, values.agent]) if (v) isName(v.split(' '), true);
+  const spots = [...text.matchAll(NEAR_ID)].filter((m) => !isLate(m[0])).map((m) => [m.index, m.index + m[0].length]);
+  const street = (values.addr || '').split(' ');
+  const [from, to] = [text.indexOf(street[0]), text.lastIndexOf(street[street.length - 1])];
+  if (values.addr && from >= 0 && to >= from) spots.push([from, to + street[street.length - 1].length]);
+  for (const [a, b] of spots) {
+    look(text.slice(0, a).replace(/[\s/|,:;()·-]+$/, '').split(/[/|,;()·\t]/).pop().split(/[\s:]+/).reverse(), true);
+    look(text.slice(b).replace(/^[\s/|,:;()·-]+/, '').split(/[/|,;()·\t]/)[0].split(/[\s:]+/), false);
+  }
+  return out;
+}
 
 /** 뒤의 수가 금액인 말(날짜와 단위가 붙은 수는 아니에요). */
 const MONEY = '(?:실|세금|최종|합계|매입|공급|입금|정산|결제)?(?:(?:매입|도매|소매|매출|공급|납품|입금|정산|결제|넘김|현금)가?|(?:입고|출고|판매|구매|할인|중고|최종|넘긴|특|정|단|원)가|공급(?:가액|대가)'
@@ -218,14 +276,17 @@ const noTown = (s) => s.replace(/갤럭시\s|배터리\s?(?=\d)/g, (m) => `${m.t
 /**
  * 폰마다 남길 모델 글과 비고 `[{name, note}]`. 전화 · 주민번호 · 주소 · 계좌가 적힌 줄이면 그것과 곁의 이름을 빼고, 금액도 빼요. 전화 등은 읽개가 먼저 빼서
  * 이름만 남으니, 비고가 아니라 그 줄(`lines`)을 보고 정해요. 이름만 적은 비고('김가상 급함')는 손님 것인지 몰라서 그대로예요.
- * `guest` · `price`는 뺀 것이 있는지, `asks`는 금액이 남은 것 같아서 물어볼 `[글의 이름, 번호]`들이에요.
+ * `guest` · `price`는 뺀 것이 있는지, `asks`는 금액 · 이름이 남은 것 같아서 물어볼 `[어디에 무엇이, 번호]`들이에요.
  */
 function cleanTexts(rows, lines) {
   const person = memo(isPerson);
+  const kind = memo((s) => nameKind(s.split(' '), person));
   const guestless = memo((text) => {
     const { values, rest } = splitCustomer(noTown(text));
-    if (!GUEST.some((k) => values[k] !== undefined) && !LAND.test(text) && !(BIRTH.test(text) && wordsOf(text).some(person))) return null;
-    return wordsOf([...rest, values.name, values.holder, values.agent].join(' ')).filter((w) => !person(w));
+    const { sure, ask } = guestNames(text, values, kind);
+    const isGuest = (w) => person(w) || sure.has(w);
+    if (!GUEST.some((k) => values[k] !== undefined) && !LAND.test(text) && !(BIRTH.test(text) && wordsOf(text).some(isGuest))) return null;
+    return { left: wordsOf([...rest, values.name, values.holder, values.agent].join(' ')).filter((w) => !isGuest(w)), isGuest, ask };
   });
   const out = { texts: [], guest: false, price: false, asks: [] };
   const priceless = (s) => { const v = s.replace(PRICE, ' '); out.price = out.price || v !== s; return v; };
@@ -233,16 +294,19 @@ function cleanTexts(rows, lines) {
     const line = (lines[r.line - 1] || '').replace(NAMED_PRICE, ' '); // '공급가 105'를 주소로 보지 않게요
     let name = priceless(r.name || '');
     let note = priceless(r.note || '');
-    const left = note || STREET.test(line) || name.split(' ').some(person) ? guestless(line) : null;
-    if (left) {
-      note = note.split(/\s+/).filter((w) => wordsOf(w).length && wordsOf(noTown(w)).every((x) => left.includes(x))).join(' ');
-      name = name.split(' ').filter((w) => !person(w)).join(' ');
+    const guest = note || hasId(line) || BIRTH.test(line) || STREET.test(line) || name.split(' ').some(person) ? guestless(line) : null;
+    if (guest) {
+      note = note.split(/\s+/).filter((w) => wordsOf(w).length && wordsOf(noTown(w)).every((x) => guest.left.includes(x))).join(' ');
+      name = name.split(' ').filter((w) => !guest.isGuest(w)).join(' ');
     }
     const own = guestless(name);
-    if (own) name = own.join(' ');
-    out.guest = out.guest || !!left || !!own || hasId(line);
+    if (own) name = own.left.join(' ');
+    out.guest = out.guest || !!guest || !!own || hasId(line);
     out.texts.push({ name, note: /[\p{L}\p{N}]/u.test(note) ? note : '' });
-    for (const [where, text] of [['비고', note], ['모델 글', name]]) if (MAYBE_PRICE.test(text)) out.asks.push([where, r.number]);
+    for (const [where, text] of [['비고', note], ['모델 글', name]]) {
+      if (MAYBE_PRICE.test(text)) out.asks.push([`${where}에 금액이`, r.number]);
+      if (guest && wordsOf(text).some((w) => guest.ask.has(w))) out.asks.push([`${where}에 손님 이름이`, r.number]);
+    }
   }
   return out;
 }
@@ -428,9 +492,9 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   const { texts, guest, price, asks } = cleanTexts(put, lines);
   if (guest || odd) infos.push('손님 정보로 보이는 글은 빼고 넣어요');
   if (price) infos.push('글에 적힌 금액은 빼고 넣어요');
-  for (const where of uniq(asks.map(([w]) => w))) {
-    const ns = asks.filter(([w]) => w === where).map(([, n]) => n);
-    warns.push(`${where}에 금액이 있는 것 같아요(${ns.slice(0, 3).join(' · ')}${ns.length > 3 ? ' …' : ''}). [글 고치기]로 지워 주세요`);
+  for (const what of uniq(asks.map(([w]) => w))) {
+    const ns = asks.filter(([w]) => w === what).map(([, n]) => n);
+    warns.push(`${what} 있는 것 같아요(${ns.slice(0, 3).join(' · ')}${ns.length > 3 ? ' …' : ''}). [글 고치기]로 지워 주세요`);
   }
 
   const phones = put.map((r, i) => ({
