@@ -3689,6 +3689,13 @@ fn renaming_tells_of_the_phones_that_had_the_same_name() {
     ok(&rest(mix[0], black, json!(big)));
     assert_eq!(models(&mix), [Some(black), Some(black), None]);
     assert_eq!(named(mix[0], white).1, json!(black));
+
+    // 글이 다 말해서 저절로 따라 붙은 폰에서 고쳐도, 사람이 고른 폰(맨 뒤의 폰이어도)까지 말해요
+    let auto = ["4000001", "4000002", "4000003"];
+    ok(&put(&staff, &parcel(&ts, auto.map(|n| galaxy(n, "S26 256 블랙")).to_vec())));
+    ok(&name_unit(&ts, &office, auto[2], black, false));
+    assert_eq!(models(&auto), [Some(black); 3]);
+    assert_eq!(named(auto[0], white), (ids(&auto[1..]), json!(black)));
 }
 
 /// 창을 연 사이 옆 사람이 이름을 붙였거나 확인했으면, 화면이 알던 것(`was`)과 달라서 바꾸기 전에 물어요.

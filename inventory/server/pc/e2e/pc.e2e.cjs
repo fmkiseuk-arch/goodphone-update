@@ -4679,6 +4679,19 @@ async function main() {
       await ob.locator('#naming-q').click();
       await ob.keyboard.press('ArrowDown');
       check(await cand.evaluate(e => e === document.activeElement), '찾기 칸에서 ↓를 눌러도 후보로 가지 않아요');
+      // 직접 찾은 뒤의 ↓는 찾은 것으로, ↑는 위의 후보로 가요. 그때도 ↓가 후보부터면 찾은 것과 다른 모델이 묻지 않고 붙어요.
+      const found = naming.locator('.naming-results button').first();
+      const search = async q => {
+        await ob.locator('#naming-q').fill(q);
+        await ob.keyboard.press('Enter');
+        await found.waitFor();
+      };
+      await search('SM-A175N');
+      await ob.keyboard.press('ArrowDown');
+      check(await found.evaluate(e => e === document.activeElement), '직접 찾은 뒤에 누른 ↓가 찾은 모델로 가지 않아요');
+      await ob.keyboard.press('ArrowUp');
+      await ob.keyboard.press('ArrowUp');
+      check(await cand.evaluate(e => e === document.activeElement), '직접 찾은 뒤에 ↑를 눌러도 후보로 가지 않아요');
       await ob.keyboard.press('Enter');
       await ob.locator('dialog.ask', { hasText: '같은 글의 폰이 1대 더 있어요. 2대에 모두 붙일까요?' }).waitFor();
       await ob.waitForTimeout(600);
@@ -4698,6 +4711,15 @@ async function main() {
       await naming.waitFor({ state: 'detached' });
       await focusOn(ob, '.batch-bar button.primary');
       check((await ob.locator('.name-next').count()) === 0, '이름을 다 붙였는데 [다음 이름 붙이기]가 남아 있어요');
+      // 한 번에 붙인 이름을 한 대에서 바꾸면 같은 글의 나머지도 바꿀지 물어요(따라 붙은 폰에서 바꿔도 같아요).
+      const rename = async (number, pick, model, n) => {
+        await ob.locator('table.units tbody tr', { hasText: number }).getByRole('button', { name: '이름 바꾸기', exact: true }).click();
+        await pick();
+        await ob.locator('dialog.ask', { hasText: '같은 글의 폰 1대도 지금 같은 모델이에요. 2대를 모두 바꿀까요?' }).getByRole('button', { name: '예', exact: true }).click();
+        await ob.locator('table.units tbody tr', { hasText: model }).nth(n - 1).waitFor();
+      };
+      await rename('7700103', () => search('SM-A175N').then(() => found.click()), 'SM-A175N', 2);
+      await rename('7700104', () => cand.click(), 'SM-S942N_256G', 4);
 
       const costBoxes = ob.locator('table.units input.money');
       const costs = () => costBoxes.evaluateAll(els => els.map(e => e.value).join('/'));
