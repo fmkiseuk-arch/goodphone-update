@@ -3124,8 +3124,9 @@ fn a_waiting_phone_warns_when_the_text_says_another_phone() {
         "그 폰의 상자 바코드는 다른 모델이에요. 글과 달라서 여기서는 안 넣어요. 상자를 보고, 글이 맞으면 [묶음 보기]에서 [이름 붙이기]를 눌러 주세요"
     );
     assert_eq!(warn(1).unwrap(), differs);
-    // 거래처마다 이름만 다른 같은 폰이에요: 붙은 이름은 그대로 두고 나머지를 넣으면 돼요
-    assert_eq!(office[2]["verdict"], "blocked_other_model", "{}", office[2]);
+    // 바코드에는 다른 거래처의 이름이 먼저 붙어 있어도 그 폰에는 제 거래처의 이름이 붙었어요: 같은 폰이라 나머지를 넣으면 돼요
+    assert_eq!(model_of(&ts, "GPTEST0003"), Some(twin));
+    assert_eq!(office[2]["verdict"], "blocked", "{}", office[2]);
     assert_eq!(warn(2), None);
     assert_eq!(warn(3).unwrap(), "번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요");
     assert!(warn(4).unwrap().starts_with("번호 바코드는 SM-A175인데"), "{:?}", warn(4));
