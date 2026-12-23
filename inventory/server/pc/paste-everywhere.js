@@ -390,8 +390,23 @@ export function readPaste(text) {
 /** 손님의 이름 · 전화 앞에 적는 이름표. */
 const GUEST_LABEL = '(?:(?:고객|손님|가입자|명의자|개통자|예약자|신청[자인]|예금주|보호자|(?:법정 ?)?대리인)(?:명|[^\\S\\n\\t]?(?:이름|성함|성명|연락처|전화번호|전화))?|이름|성함|성명|연락처|(?:전화|휴대폰|핸드폰)(?:번호)?|HP)';
 const TEL = '0\\d{1,2}[-. )]{0,2}\\d{3,4}[-. ]?\\d{4}(?!\\d)';
+const LEFT_TEL = new RegExp(TEL);
 /** 이름표만 남은 자리: 바로 뒤나 옆 칸이 전화이거나, 쌍점 뒤가 비었어요. 시트의 머리줄은 옆 칸도 이름표라서 그대로예요. */
 const LEFT_LABEL = new RegExp(`(?<![가-힣])${GUEST_LABEL}[^\\S\\n\\t]{0,3}(?::[^\\S\\n\\t]{0,3}(?=[,/\\n]|$)|[:=]?(?=[^\\S\\n]{0,3}${TEL}))`, 'gm');
+
+/** 두 글자 이름을 닮은 색 · 상태 · 부품의 말. */
+const STOCK_WORD = /^(?:하[늘급부판]|유광|양호|[도소]매|공[기급]|지문|홍채|강화|방[수전]|차감|한[대정]|우수|장비|주력|신제|채널)$|품$/;
+/** 읽개가 이름으로 본 말이 재고 글의 말인가요(이관건 · 선물용 · 이상무). 앞 두 글자까지 이름 같으면(김태용 · 박새건) 사람이에요. */
+function isMemo(name) {
+  if (name.length < 3) return !shortName(name) || STOCK_WORD.test(name);
+  if (!/[건분품용중]$/.test(name)) return /^(?:(?:이상|하자|기스|유심)무|(?:조립|기본|고급|보급|최신)형|(?:한정|강화)판|(?:지방|금일)발|.(?:[상전]무|[반국원회조]장))$/.test(name);
+  const head = name.slice(0, -1);
+  if (/[가다로시의]$/.test(head)) return /^(?:[임전]시|문의)$/.test(head); // 읽개는 조사 같은 글자로 끝나는 두 글자(김시)를 이름으로 안 봐요
+  return isMemo(head) || splitCustomer(`${head} ${SOME_RRN}`).values.name !== head;
+}
+const CALLED = '(?: ?(?:고객님|손님|고객|님|씨))?(?: ?\\((?:모친?|부친?|엄마|아빠|어머니|아버지|대표|본인)\\))?';
+const BEFORE_ID = new RegExp(`(?<![가-힣])([가-힣]{2,5})${CALLED}[^가-힣A-Za-z\\d\\n]{0,4}$`);
+const AFTER_ID = new RegExp(`^[^가-힣A-Za-z\\d\\n]{0,4}([가-힣]{2,5})${CALLED}(?![가-힣])`);
 
 /**
  * 읽개가 못 알아보고 비고에 남기는 손님 · 대리인 · 예금주의 이름(김가상님 · 남궁가상 · 이준)과 그 이름표를 지워요 → [글, 지운 이름의 수]. 거래처 사람(김실장)과
@@ -402,13 +417,14 @@ function hideNames(plain) {
   const all = splitCustomer(plain).values;
   const text = plain.split('\n').map(line => {
     const at = line.indexOf(SOME_RRN);
-    const near = at < 0 ? {} : splitCustomer(line.slice(Math.max(0, at - 30), at + SOME_RRN.length + 30)).values;
-    const own = at < 0 && line.search(new RegExp(TEL)) < 0 ? {} : splitCustomer(line).values;
-    const names = new Set([all, near, own].flatMap(v => [v.name, v.agent, v.holder]).filter(name => name && /^[가-힣]{2,5}$/.test(name) && line.includes(name) && !TITLE.test(name)));
+    const own = at < 0 && line.search(LEFT_TEL) < 0 ? {} : splitCustomer(line).values;
+    // 주민번호 바로 곁의 말은 따로 떼어 물어요. 줄에 다른 숫자가 많으면 읽개가 두 글자 이름을 이름으로 안 봐요
+    const near = at < 0 ? [] : [line.slice(0, at).match(BEFORE_ID), line.slice(at + SOME_RRN.length).match(AFTER_ID)].map(m => m && [m[1], m[1].replace(/(?:고객님|손님|고객|님|씨)$/, '')].map(w => splitCustomer(`${w} ${SOME_RRN}`).values.name)).flat();
+    const names = new Set([...[all, own].flatMap(v => [v.name, v.agent, v.holder]), ...near].filter(name => name && /^[가-힣]{2,5}$/.test(name) && line.includes(name) && !TITLE.test(name)));
     for (const name of names) {
       const told = new RegExp(`${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3}${name}|${name} ?(?:님|씨|고객|손님)`).test(line);
-      if (!told && (name.length > 2 ? /[동구건분품용만판형발장중무함군]$/.test(name) : !shortName(name) || /[품]$/.test(name))) continue;
-      const word = new RegExp(`(?<![가-힣])(?:${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3})?${name}(?: ?(?:고객님|손님|고객|님|씨))?(?: ?\\((?:모친?|부친?|엄마|아빠|어머니|아버지|대표|본인)\\))?(?![가-힣])`, 'g');
+      if (!told && isMemo(name)) continue;
+      const word = new RegExp(`(?<![가-힣])(?:${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3})?${name}${CALLED}(?![가-힣])`, 'g');
       line = line.replace(word, was => { count += 1; return was.replace(/[^\t]/g, ''); });
     }
     return line;

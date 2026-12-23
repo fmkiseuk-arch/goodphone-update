@@ -269,6 +269,8 @@ function isJob(job, guest, now) {
 function birthIds(plain, today) {
   let all;
   const known = () => all || (all = splitCustomer(plain).values);
+  const first = new Map();
+  for (const m of plain.matchAll(/\d{6}[\s-]{0,3}\d{7}/g)) if (!first.has(bare(m[0]))) first.set(bare(m[0]), m.index);
   const turn = agents => plain.replace(BIRTH_ID, (was, who, label, gap, id, at) => {
     if (!young(id, today) && !grown(id, today)) return was;
     const ahead = plain.slice(Math.max(0, at - 200), at);
@@ -282,7 +284,7 @@ function birthIds(plain, today) {
       const name = said || (/예금|계좌|통장|입금/.test(payer) && known().holder) || '';
       // 이름 없는 이름표를 달면 splitCustomer가 앞에 적은 사람(부모면 부모)의 것으로 읽어요. '대리인'을 달면 위에 적은 부모의 전화가 빠져요
       const agent = name && name === known().agent, own = who.replace(payer, '');
-      if (bare(plain.slice(0, at)).includes(bare(id))) return (/[가-힣]/.test(own) ? own : '') + gap.replace(/[^\t]/g, ''); // 위에 이미 적은 번호예요
+      if (first.get(bare(id)) < at) return (/[가-힣]/.test(own) ? own : '') + gap.replace(/[^\t]/g, ''); // 위에 이미 적은 번호예요
       if (!agent && name !== '본인' && !(name && name === known().name)) return birth || name ? left : was;
       return agent && !agents ? left : own + to;
     }
