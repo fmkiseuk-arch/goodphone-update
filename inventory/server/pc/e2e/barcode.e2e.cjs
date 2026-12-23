@@ -1,7 +1,7 @@
 // 사진 속 바코드 읽기(barcode.js · barcode-worker.js · 엔진 wasm)를 진짜 브라우저로 봐요(1분 안쪽, 시험 서버를 새로 빌드하면 더 걸려요).
 // 시험 서버를 띄우고 헤드리스 Chromium에서 readPhotos를 불러, 서버가 붙이는 CSP 아래에서 정말 읽히는지, 찍은 방향대로 서는지, 못 여는
-// 파일이 까닭과 함께 나오는지, Worker가 죽거나 엔진을 못 받아도 끝나고 다시 되는지, 그만두면 바로 멈추는지, 바깥으로 나가는 요청이 하나도
-// 없는지 확인해요.
+// 파일이 까닭과 함께 나오는지, 여러 장을 여러 Worker로 함께 읽어도 차례가 그대로인지, Worker가 죽거나 엔진을 못 받아도 끝나고 다시 되는지,
+// 그만두면 바로 멈추는지, 바깥으로 나가는 요청이 하나도 없는지 확인해요. 걸린 시간은 적기만 하고 시간으로 떨어뜨리지는 않아요.
 // 그림은 여기서 그려요(값은 모두 지어낸 것). 끝 상태: 성공 0, 실패 1, Playwright 없음 2. Playwright를 설치하지 않아요.
 'use strict';
 
@@ -166,17 +166,21 @@ const values = codes => codes.map(c => c.raw).sort();
     const seen = got.photos[3].find(c => c.raw === 'SGPTEST0002').bbox;
     stood.forEach((v, i) => assert.ok(Math.abs(seen[i] - v) < 14, `세운 자리 ${seen} ≈ ${stood}`));
     console.log(`읽기: 아홉 파일 ${(got.ms / 1000).toFixed(1)}초`);
-    assert.equal(page.workers().length, 1, 'Worker는 하나만 떠요');
+    const cores = await page.evaluate(() => navigator.hardwareConcurrency);
+    assert.ok(page.workers().length <= Math.max(1, Math.min(4, cores - 1)), `코어 ${cores}개에 Worker ${page.workers().length}개`);
 
     // 겹쳐 부르기: 저마다 제 결과
     const [a, b] = await Promise.all([readIn(page, [['1.png', pngBytes]]), readIn(page, [['3.png', png(matrix.img)], ['빈.png', Buffer.alloc(0)]])]);
     assert.deepEqual([a.photos.map(values), a.failed.length], [[[UPC, IMEI, SERIAL].sort()], 0]);
     assert.deepEqual([b.photos.map(values), b.failed.map(f => f.name)], [[[MATRIX]], ['빈.png']]);
 
-    // Worker가 죽어도 다음에 다시 읽어요.
-    const dead = new Promise(resolve => page.workers()[0].once('close', resolve));
-    await page.workers()[0].evaluate(() => { setTimeout(() => { throw new Error('일부러 낸 오류'); }); });
-    await dead;
+    // Worker가 다 죽어도 다음에 다시 읽어요.
+    for (const one of page.workers()) {
+      const dead = new Promise(resolve => one.once('close', resolve));
+      await one.evaluate(() => { setTimeout(() => { throw new Error('일부러 낸 오류'); }); });
+      await dead;
+    }
+    assert.equal(page.workers().length, 0);
     assert.deepEqual((await readIn(page, [['1.png', pngBytes]])).photos.map(values), [[UPC, IMEI, SERIAL].sort()]);
     assert.deepEqual(errors.splice(0).filter(e => !e.includes('일부러 낸 오류')), []);
 
@@ -191,16 +195,26 @@ const values = codes => codes.map(c => c.raw).sort();
     assert.deepEqual(values(six.photos[0]), want.sort());
     console.log(`읽기: 1,200만 화소에 상자 여섯 ${(six.ms / 1000).toFixed(1)}초`);
 
-    // 그만두기: 큰 사진을 읽는 중에 그만두면 읽던 것도 기다리던 것도 바로 끝나고, 새로 넣은 사진을 읽어요.
+    // 여러 장 한꺼번에: 큰 사진과 작은 사진을 섞으면 작은 것이 먼저 끝나지만, 답은 넣은 차례 그대로예요.
+    const largePng = png(large);
+    const mixed = ['큰 1', '작은 1', '큰 2', '작은 2', '큰 3', '큰 4', '큰 5'].map(name => [`${name}.png`, name.startsWith('큰') ? largePng : pngBytes]);
+    const many = await readIn(page, mixed);
+    assert.deepEqual(many.names, mixed.map(([name]) => name));
+    many.photos.forEach((codes, i) => assert.deepEqual(values(codes), mixed[i][0].startsWith('큰') ? want : [UPC, IMEI, SERIAL].sort(), mixed[i][0]));
+    assert.deepEqual([many.failed, many.unsure], [[], []]);
+    assert.deepEqual(many.steps, Array.from({ length: 8 }, (_, i) => [i, 7]));
+    console.log(`읽기: 1,200만 화소 다섯 장과 작은 사진 두 장 ${(many.ms / 1000).toFixed(1)}초(코어 ${cores}개, Worker ${page.workers().length}개)`);
+
+    // 그만두기: 큰 사진들을 읽는 중에 그만두면 읽던 것도 기다리던 것도 바로 끝나고, 새로 넣은 사진을 읽어요.
     const quit = await page.evaluate(async list => {
       const { readPhotos } = await import('/pc/barcode.js');
       const [small, big] = list.map(data => Uint8Array.from(atob(data), c => c.charCodeAt(0)));
       const stop = new AbortController();
-      const onProgress = done => { if (done === 1) setTimeout(() => stop.abort(), 300); };
-      const old = await readPhotos([new File([small], '첫 장.png'), new File([big], '읽던 것.png'), new File([big], '기다리던 것.png')], { signal: stop.signal, onProgress });
+      const onProgress = done => { if (done === 1) stop.abort(); };
+      const old = await readPhotos([new File([small], '첫 장.png'), ...[1, 2, 3, 4, 5, 6].map(n => new File([big], `큰 ${n}.png`))], { signal: stop.signal, onProgress });
       return { old, next: await readPhotos([new File([small], '새 사진.png')]) };
-    }, [pngBytes, png(large)].map(bytes => bytes.toString('base64')));
-    assert.deepEqual([quit.old.photos.map(values), quit.old.failed.map(f => f.name)], [[[UPC, IMEI, SERIAL].sort()], ['읽던 것.png', '기다리던 것.png']]);
+    }, [pngBytes, largePng].map(bytes => bytes.toString('base64')));
+    assert.deepEqual([quit.old.photos.map(values), quit.old.failed.map(f => f.name)], [[[UPC, IMEI, SERIAL].sort()], [1, 2, 3, 4, 5, 6].map(n => `큰 ${n}.png`)]);
     assert.deepEqual(quit.next.photos.map(values), [[UPC, IMEI, SERIAL].sort()]);
     assert.deepEqual(errors, []);
 
