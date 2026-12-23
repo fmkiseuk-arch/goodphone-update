@@ -42,7 +42,7 @@ export function hearSerial(input, say) {
       say(shot.say);
       buzz();
     } else check();
-  });
+  }, true);
   input.addEventListener('paste', ev => {
     const text = ev.clipboardData.getData('text/plain');
     const { no, number } = read(text);

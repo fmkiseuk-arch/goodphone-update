@@ -21,7 +21,7 @@ import { manySending } from './lookup-many.js';
 import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
 import { REST_MS } from './intake-list.js';
 import {
-  LOOK_MS, NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
+  LOOK_CELL, LOOK_MS, NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
   toIntakeText, typeAhead, wholeScan,
 } from './paste-everywhere.js';
 
@@ -733,6 +733,7 @@ window.addEventListener('keydown', ev => {
       return;
     }
     spotter.pass(ev);
+    if (own && ev.target.meter) typedAt = ev.target;
     if (own && !spotter.busy()) waitEnd(boxEnded);
     return;
   }
@@ -749,9 +750,10 @@ window.addEventListener('keydown', ev => {
 
 /** 마지막 글쇠를 한글로 조합하는 가운데 쳤는지. */
 let composed = false;
-/** 조용해지면 부를 것과, 마지막 글쇠의 때. */
+/** 조용해지면 부를 것과, 마지막 글쇠의 때 · 마지막으로 친 글 칸. */
 let due = null;
 let armed = 0;
+let typedAt = null;
 function noWait() {
   clearTimeout(ending);
   due = null;
@@ -778,15 +780,18 @@ function scanEnded(quiet = 0) {
   }
   const got = spotter.late(quiet);
   if (!got) return;
-  scanned(got, composed);
+  if (got.keep) {
+    toast(LOOK_CELL);
+    buzz();
+  } else scanned(got, composed);
   tellNoEnter();
 }
 
-/** 스스로 듣는 번호 칸(meter는 intake-pick.js의 hearLate가 준비해요)에 찍었는데 끝 글쇠가 안 왔을 때예요. */
+/** 스스로 듣는 번호 칸(meter는 intake-pick.js의 hearLate가 준비해요)에 찍었는데 끝 글쇠가 안 왔을 때예요. 찍자마자 다른 곳을 눌렀어도 찍던 칸의 것을 끝내요. */
 function boxEnded(quiet = 0) {
-  const { meter } = document.activeElement || {};
-  const got = meter && meter.late ? meter.late() : null;
-  if (!got) return;
+  const { meter } = [document.activeElement, typedAt, document.getElementById('intake-text')].find(el => el && el.isConnected && el.meter && el.meter.late && el.meter.late()) || {};
+  if (!meter) return;
+  const got = meter.late();
   const left = !quiet && unheard() ? LOOK_MS : restFor(got.text, meter.pace(), got.again) - Math.max(meter.quiet(), quiet);
   if (left > 0) {
     waitEnd(boxEnded, left);

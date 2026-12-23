@@ -23,11 +23,15 @@ export const letter = ev => (ev.key === 'Process' || ev.key.length === 1) && !ev
 /** 칸의 그 자리부터 커서(to)까지가 통째로 한 번 찍은 글인지(wholeScan). */
 export const wholeIn = el => (from, to = el.selectionStart) => wholeScan(el.value.slice(from, to));
 
-/** 끝 글쇠가 안 와도 넣게 해요: 조용해지면 app.js가 late()로 찍은 글을 보고(통째로 바코드가 아니면 null), 다 온 글이면 end()를 불러요. */
-export function hearLate(keys, el, whole, end) {
+/**
+ * 끝 글쇠가 안 와도 넣게 해요: 조용해지면 app.js가 late()로 찍은 글을 보고(없으면 null), 다 온 글이면 end()를 불러요. 통째로 바코드가 아닌 글은
+ * 번호만 적는 칸(only)에서, 빈칸 없이 한 덩어리일 때만이에요: 글을 대신 쳐 주는 프로그램도 있어요.
+ */
+export function hearLate(keys, el, whole, end, only = false) {
   keys.late = () => {
     const at = keys.fast(keys.last(), whole) ? keys.at(whole) : -1;
-    return at >= 0 && whole(at) ? { text: el.value.slice(at, el.selectionStart), again: keys.left(whole).length > 0 } : null;
+    const text = at < 0 ? '' : el.value.slice(at, el.selectionStart);
+    return text && (whole(at) || (only && /^\S{7,}$/.test(text))) ? { text, again: keys.left(whole).length > 0 } : null;
   };
   keys.end = end;
 }
@@ -55,14 +59,17 @@ export function eachScan(el, at, left, done) {
 /**
  * 글 칸의 Enter를 들어요: done(찍개로 친 것인지, 찍은 글이 시작된 자리). 끝에 Tab을 치는 찍개도 있어요. 한글을 조합하는 중의 Enter는
  * 조합이 끝난 뒤에 불러요. 그 뒤에 Enter가 한 번 더 오는 브라우저도 있고 안 오는 브라우저도 있어서, 먼저 온 쪽이 한 번만 불러요.
+ * only: 번호만 적는 칸이에요(hearLate).
  */
-export function onEnter(el, keys, done) {
+export function onEnter(el, keys, done, only = false) {
   el.meter = keys;
   let late = null;
   let composing = false;
   const whole = wholeIn(el);
+  // 금액 칸의 일곱 자리는 사람이 빨리 친 것일 수 있어서, 느린 찍개로 안 봐요
+  const money = () => el.inputMode === 'numeric' || el.classList.contains('money');
   const run = (time, auto = false) => {
-    const [fast, at, left] = [keys.fast(time, whole, !auto), keys.at(whole), keys.left(whole)];
+    const [fast, at, left] = [keys.fast(time, whole, !auto && !money()), keys.at(whole), keys.left(whole)];
     late = null;
     if (fast) shotEnded(keys.last(), auto ? null : time, keys.pace());
     keys.reset();
@@ -73,7 +80,7 @@ export function onEnter(el, keys, done) {
     // 조합하던 글자까지 칸에 들어온 뒤에 읽어요. 안 그러면 읽고 비운 칸에 그 글자가 다시 들어와요
     if (composing) { el.blur(); el.focus({ preventScroll: true }); }
     run(keys.last(), true);
-  });
+  }, only);
   el.addEventListener('compositionstart', () => { composing = true; });
   el.addEventListener('compositionend', () => { composing = false; });
   el.addEventListener('keydown', ev => {
@@ -84,7 +91,7 @@ export function onEnter(el, keys, done) {
     if (ev.repeat) {
       keys.reset();
       if (enter) ev.preventDefault();
-    } else if (enter || (ev.key === 'Tab' && !ev.shiftKey && keys.fast(ev.timeStamp, whole, true))) {
+    } else if (enter || (ev.key === 'Tab' && !ev.shiftKey && keys.fast(ev.timeStamp, whole, !money()))) {
       ev.preventDefault();
       run(ev.timeStamp);
     } else if (letter(ev)) keys.hit(ev.timeStamp, el.selectionStart);
@@ -281,7 +288,7 @@ export function pickBox(opt) {
     const said = cutScan(input, at);
     reset();
     opt.onScan(said);
-  });
+  }, true);
 
   function openNew() {
     // 새로 만들기로 했으니, 아까 누른 Enter로 늦게 찾은 것을 고르지 않아요

@@ -2577,6 +2577,212 @@ test('사람 손: 금액 칸에 빠르고 고르게 친 일곱 자리는 금액�
   assert.match(page.text('.it-table'), /직접 친 번호예요/);
 });
 
+test('소리: 찍은 번호가 서버에 이미 있어서 못 넣는 것으로 밝혀지면 한 번 울려요. 붙이거나 손으로 친 것은 안 울려요', async () => {
+  const there = ['0000001', '0000002', '0000003'];
+  const read = body => ok({
+    rows: body.rows.map(r => ({
+      brand: r.brand, number: r.number, verdict: there.includes(r.number) ? 'blocked' : 'new', message: there.includes(r.number) ? '창동 확인 대기에 이미 있어요(12/4 입고)' : null, where: null, group: null, model: null, how: null,
+      candidates: [], suggest: null, kind_warn: false, split: null,
+    })),
+  });
+  await withEar(async ears => {
+    for (const role of ['office', 'staff']) {
+      for (const end of ['Enter', null]) {
+        await openBox(role);
+        more['POST /intake/read'] = read;
+        const shootNow = async text => { if (end) { page.scan(text); await page.settle(); } else await shoot(text); };
+        await shootNow('0000001');
+        assert.match(page.text('#intake-status'), /0000001은\(는\) 못 넣어요: 창동 확인 대기에 이미 있어요/);
+        assert.equal(ears(), 1, `${role} · ${end}`);
+        await shootNow('1234567');
+        assert.equal(ears(), 0, `${role} · ${end}`);
+      }
+    }
+    // 한 답에 여럿이어도 한 번이에요
+    await openBox();
+    let open = null;
+    more['POST /intake/read'] = async body => { if (!open) await new Promise(done => { open = done; }); return read(body); };
+    for (const text of ['1234567', '0000001', '0000002']) { page.scan(text); await page.settle(); }
+    assert.equal(ears(), 0);
+    open();
+    await page.settle();
+    assert.match(page.text('#intake-status'), /2대는 못 넣어요/);
+    assert.equal(ears(), 1);
+    // 화면을 보고 있는 사람에게는 안 울려요
+    await openBox();
+    more['POST /intake/read'] = read;
+    await page.paste('0000001\n0000002');
+    page.hand('0000003\n');
+    await page.settle();
+    assert.deepEqual([listed().length, ears()], [3, 0]);
+  });
+});
+
+test('찍기: 끝 글쇠 없이 찍은 못 알아보는 글도 1초쯤 뒤에 Enter를 친 것과 같게 끝나요. 번호 칸 어디서나요', async () => {
+  const PART = '1PMTXA3KH/A';
+  await withEar(async ears => {
+    for (const role of ['office', 'staff']) {
+      await openBox(role);
+      await shoot(PART);
+      assert.deepEqual([badLines(), listed(), page.$('#intake-text').value, ears()], [[PART], [], '', 1], role);
+      await shoot('1234567');
+      assert.deepEqual([listed(), ears()], [['1234567'], 0], role);
+      // 앞부분만 와서 멈칫한 것이면 기다렸다가 통째로 읽어요
+      page.scan('GPTEST', null);
+      await page.ring(120);
+      await page.ring(780);
+      page.clock -= 5;
+      [...'0001'].forEach(c => page.key(c, 5));
+      await page.ring(1000);
+      await page.ring(1000);
+      assert.deepEqual([listed(), ears()], [['1234567', 'GPTEST0001'], 0], role);
+    }
+    // 모델 찾는 칸
+    await openBox();
+    await page.click(page.button('모델 고정'));
+    page.$('.it-q').focus();
+    await shoot(PART);
+    assert.deepEqual([page.$('.it-q').value, badLines(), ears()], ['', [PART], 1]);
+    // [번호 찾기]: 옛 아이폰의 열두 자는 찾아 보고, 번호일 수 없는 것이면 말해요
+    await enter('office', '#lookup', ['C8PTESTSN012']);
+    newScanner();
+    page.$('#lookup-text').focus();
+    await shoot('C8PTESTSN012');
+    assert.deepEqual([headed(), ears()], [['C8PTESTSN012'], 0]);
+    await shoot(PART);
+    assert.deepEqual([headed(), page.$('#lookup-text').value, tellings().at(-1), ears()], [['C8PTESTSN012'], 'C8PTESTSN012\n', '번호를 못 읽었어요. 일련번호 바코드를 찍어 주세요', 1]);
+    // 재고의 모델명 칸
+    await enter('office', '#stocktakes', ['C8PTESTSN012']);
+    Object.assign(more, { 'GET /suppliers': () => ok({ suppliers: [] }), 'GET /stock': () => ok({ places: [], rows: [], totals: {} }) });
+    globalThis.location.hash = '#stock';
+    await page.settle();
+    page.$('#stock-q').focus();
+    await shoot('C8PTESTSN012');
+    assert.equal(page.hash(), '#lookup/C8PTESTSN012');
+    // 접수의 일련번호 칸
+    ears();
+    await slip();
+    newScanner();
+    serial().focus();
+    await shoot(PART);
+    assert.deepEqual([serial().value, note(), ears()], ['', '번호를 못 읽었어요. 일련번호 바코드를 찍어 주세요', 1]);
+  });
+});
+
+test('찍기: 끝 글쇠 없이 찍은 못 알아보는 글이 손님 칸 · 금액 칸에 들어가면 지우지 않고 칸을 봐 달라고 해요. 다른 글 칸에 프로그램이 친 글은 그대로예요', async () => {
+  const LOOK = '찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요';
+  await withEar(async ears => {
+    await slip();
+    newScanner();
+    const name = page.$('#slip-cust-name');
+    name.focus();
+    page.hand('김가상');
+    await shoot('1PMTXA3KH/A');
+    assert.deepEqual([name.value, tellings().filter(t => t === LOOK).length, ears()], ['김가상PMTXAKH/A', 1, 1], '이름 칸은 숫자를 걸러요');
+    // 글을 대신 쳐 주는 프로그램이 친 이름 · 전화번호 같은 것은 바코드가 아니에요
+    for (const text of ['kim gasang', 'gasangkim', 'kim-kim']) {
+      await page.write(name, '');
+      page.clock += 3000;
+      await shoot(text);
+      assert.deepEqual([name.value, ears()], [text, 0], text);
+    }
+    await openCost(APPLE2);
+    newScanner();
+    groupBoxes()[0].focus();
+    await shoot('1PMTXA3KH/A');
+    assert.deepEqual([tellings().filter(t => t === LOOK).length, ears()], [1, 1]);
+    // 비고처럼 글을 적는 칸에 빨리 친 모르는 글은 그대로 둬요
+    await openBox();
+    await page.click(page.button('더 적기'));
+    page.$('#intake-note').focus();
+    await shoot('1PMTXA3KH/A');
+    assert.deepEqual([page.$('#intake-note').value, badLines(), tellings(), ears()], ['1PMTXA3KH/A', [], [], 0]);
+  });
+});
+
+test('찍기: 저절로 끝난 바로 뒤에 사람이 누른 Tab은 다음 칸으로 가요. 늦게 온 Enter는 그래도 막아요', async () => {
+  for (const wait of [330, 450, 650]) {
+    await slip();
+    newScanner();
+    serial().focus();
+    page.scan('SMA175AA1234567Z', null);
+    await page.ring(120);
+    page.clock += wait - 120;
+    assert.equal(serial().value, '1234567');
+    assert.ok(!page.key('Tab', 0).defaultPrevented, `${wait}ms: 사람이 누른 Tab이 먹혔어요`);
+    // Tab 뒤에 Enter까지 치는 찍개의 것이 늦게 온 것이면 단추를 누르면 안 돼요
+    away();
+    assert.ok(page.key('Enter', 5).defaultPrevented, `${wait}ms`);
+  }
+  // 바로 이어 온 Tab은 찍개의 것이에요
+  await openBox();
+  page.scan('SMA175AA1234567Z', null);
+  await page.ring(120);
+  assert.deepEqual(listed(), ['1234567']);
+  assert.ok(page.key('Tab', 60).defaultPrevented);
+});
+
+test('찍기: 끝 글쇠를 기다리는 사이에 다른 곳을 누르거나 [입고 완료]를 눌러도, 찍은 것은 찍은 번호로 들어가요', async () => {
+  await withEar(async ears => {
+    for (const text of ['1234567', APPLE]) {
+      await openBox();
+      page.scan(text, null);
+      page.clock += 200;
+      await page.click(page.button('더 적기'));
+      await page.ring(120);
+      await page.ring(1000);
+      assert.deepEqual([listed(), page.$('#intake-text').value, ears()], [[text], '', 0], text);
+      assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, text);
+      for (const press of [() => page.click(page.$('#intake-go')), async () => { page.key('Enter', 5, { ctrlKey: true }); }]) {
+        await openBox();
+        await shoot('GPTEST0001');
+        page.scan(text, null);
+        page.clock += 200;
+        await press();
+        await page.settle();
+        assert.deepEqual([listed(), page.$('#intake-text').value], [['GPTEST0001', text], ''], text);
+        assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, text);
+        assert.doesNotMatch(page.text('#intake-status'), /큰 칸에 남은 글을 먼저/, text);
+      }
+    }
+    // 손으로 친 글은 지금처럼 먼저 읽고 한 번 더 누르게 해요
+    await openBox();
+    await shoot('GPTEST0001');
+    page.clock += 3000;
+    page.hand('1234567');
+    await page.click(page.$('#intake-go'));
+    assert.match(page.text('#intake-status'), /큰 칸에 남은 글을 먼저 읽었어요/);
+    // [번호 찾기]에서도요
+    await enter('office', '#lookup', [APPLE]);
+    newScanner();
+    page.$('#lookup-text').focus();
+    page.scan(APPLE, null);
+    page.clock += 200;
+    away();
+    await page.ring(120);
+    await page.ring(1000);
+    assert.deepEqual(headed(), [APPLE]);
+  });
+});
+
+test('사람 손: 금액을 적는 칸이면 스스로 듣는 칸이어도, 고르게 친 일곱 자리와 Enter는 사람의 것이에요', async () => {
+  const { onEnter } = await import('../intake-pick.js');
+  const { keyMeter } = await import('../intake-list.js');
+  await enter('office', '#stocktakes', []);
+  for (const [money, want] of [[true, [false, 0]], [false, [true, 0]]]) {
+    const el = page.doc.createElement('input');
+    page.$('.view-body').append(el);
+    if (money) el.className = 'money';
+    let got = null;
+    onEnter(el, keyMeter(), (...x) => { got = x; });
+    el.focus();
+    page.clock += 5000;
+    [...'1250000', 'Enter'].forEach(c => page.key(c, 70));
+    assert.deepEqual(got, want, `${money}`);
+    el.remove();
+  }
+});
+
 test('찍기: 우리가 먼저 넣은 뒤에 늦게 온 Enter · 덤으로 온 끝 글쇠는 단추를 누르거나 커서를 옮기지 않아요', async () => {
   await enter('office', '#intake', []);
   newScanner();

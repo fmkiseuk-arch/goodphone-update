@@ -295,7 +295,7 @@ function keyed(box, items, keyOf, make, fill) {
 function build(root, ctx) {
   const box = h('textarea', { id: 'intake-text', rows: 2, autocomplete: 'off', placeholder: '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기\n사진은 상자를 가지런히 놓고 정면에서 찍어 주세요' });
   box.setAttribute('spellcheck', 'false');
-  onEnter(box, keys, readBox);
+  onEnter(box, keys, readBox, true);
   const status = h('span', { id: 'intake-status', role: 'status' });
   status.setAttribute('aria-live', 'polite');
   const text = (id, max, onInput) => {
@@ -311,7 +311,7 @@ function build(root, ctx) {
       onInput(el.value);
       if (paper) putTracking(said.trim());
       else take(said, 'scan');
-    });
+    }, id === 'intake-tracking');
     el.onText = onInput;
     return el;
   };
@@ -1536,7 +1536,10 @@ async function look() {
     const got = await api('POST', '/intake/read', last && last.batch_id ? { ...job.body, last: last.batch_id } : job.body, { timeoutMs: READ_MS });
     if (g !== gen) return;
     followLast(last, got.last);
-    sayOut(L.putSeen(S.list, job, got));
+    const out = L.putSeen(S.list, job, got);
+    // 찍는 사람은 화면을 안 봐요: 넣었다고 한 번호가 못 넣는 것이었으면 소리로도 알려요
+    if (out.some(r => r.via === 'scan')) buzz();
+    sayOut(out);
   } catch {
     if (g !== gen) return;
     L.askFailed(S.list, job);
@@ -2093,6 +2096,8 @@ function askPairs() {
 /** [입고 완료] · Ctrl+Enter. 답을 못 받은 묶음이 있으면 그것부터 같은 batch_id로 다시 보내요. */
 function go() {
   if (S.sending) return;
+  // 끝 글쇠 없이 막 찍은 것이면 먼저 끝내요: 큰 칸에 남은 글로 읽으면 손으로 친 번호가 돼요
+  for (const el of cur.root.querySelectorAll('input, textarea')) if (el.meter && el.meter.late()) el.meter.end();
   // 적던 칸에서 눌렀어도, 다음에 붙이는 것이 그 칸에 들어가지 않게 커서가 큰 칸으로 와요
   if (typing(document.activeElement)) cur.box.focus();
   const unsure = unsureSends();

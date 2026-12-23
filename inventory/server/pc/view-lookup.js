@@ -196,7 +196,7 @@ export async function renderLookup(root, ctx) {
     text.blur();
     text.focus({ preventScroll: true });
     shot(null)();
-  });
+  }, true);
   // Ctrl+Enter는 [찾기]예요. 사람이 친 Enter는 지금처럼 새 줄이고, 찍개가 끝에 치는 Enter(Tab)면 바로 찾아요.
   text.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {

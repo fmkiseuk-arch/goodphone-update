@@ -37,7 +37,7 @@ export function restFor(text, pace, again = false) {
   // 앞뒤의 별표(Code 39)까지 온 것도 다 온 글이에요. 검사 글자가 빈칸이라 안 보이는 원문은 아직 안 온 것일 수도 있어요
   if ((got.brand === 'samsung' && /[A-Z]\d{7}\S$/i.test(got.raw || '')) || /\*.+\*$/.test(text)) return Math.min(REST_MS, Math.max(LOOK_MS, pace * 4));
   const bare = unHangul(text).toUpperCase().replace(/^\][A-Z]\d/, '');
-  if (FRONT.test(bare) || (/^\d{8,}$/.test(bare) && wholeScan(text) < 2)) return 1_000;
+  if (FRONT.test(bare) || wholeScan(text) < 2) return 1_000;
   return /^\d{7}$/.test(bare) ? 600 : 400;
 }
 
@@ -74,9 +74,13 @@ export function scanSpotter() {
   const whole = (at, end) => wholeScan(text.slice(at, end));
   const keyOf = ev => (ev.key === 'Process' ? ev.code : ev.key);
   const isMod = ev => ['Shift', 'CapsLock', 'Control'].includes(ev.key);
-  /** 찍기 끝에 덤으로 온 글쇠인지(둘째 Enter · Tab · Ctrl+J 같은 안 보이는 글쇠). 다음 번호의 글자가 이미 왔으면 그 번호의 끝이에요. */
+  /**
+   * 찍기 끝에 덤으로 온 글쇠인지(둘째 Enter · Tab · Ctrl+J 같은 안 보이는 글쇠). 다음 번호의 글자가 이미 왔으면 그 번호의 끝이에요. 한참 뒤의
+   * Tab은 사람이 다음 칸으로 가는 것이라 Enter처럼 오래 막지 않아요.
+   */
   const spare = ev => !text && ev.timeStamp >= endKey.from && !isMod(ev)
-    && (ev.ctrlKey ? keyOf(ev) !== 'Enter' && ev.timeStamp - endKey.from < HAND_MS : ['Enter', 'Tab'].includes(keyOf(ev)) && ev.timeStamp < endKey.till);
+    && (ev.ctrlKey ? keyOf(ev) !== 'Enter' && ev.timeStamp - endKey.from < HAND_MS
+      : ['Enter', 'Tab'].includes(keyOf(ev)) && ev.timeStamp < (keyOf(ev) === 'Tab' ? Math.min(endKey.till, endKey.from + REST_MS) : endKey.till));
   const part = (from, to) => ({ text: text.slice(from, to), cells: cells.slice(from, to).filter(Boolean) });
   const shot = (time, ok = () => true, end = false) => {
     const at = meter.fast(time, whole, end) ? meter.at(whole) : -1;
@@ -142,6 +146,8 @@ export function scanSpotter() {
     pass(ev) {
       if (['Shift', 'CapsLock', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
       reset();
+      // Tab 뒤에 Enter를 또 치는 찍개가 있어요
+      if (ev.key === 'Tab') return;
       endKey.till = -1;
       endKey.from = Infinity;
     },
@@ -149,10 +155,17 @@ export function scanSpotter() {
     running: ev => (text !== '' && ev.timeStamp - last < FAST_MS) || spare(ev),
     /** 아직 치는 중일 수 있는지. */
     busy: () => text !== '' && performance.now() - heard <= REST_MS,
-    /** 끝 글쇠가 안 온 찍기 {text, cells}를 꺼내요(없으면 null). 칸 안의 글은 통째로 번호일 때만이에요: 글을 대신 쳐 주는 프로그램도 있어요. */
+    /**
+     * 끝 글쇠가 안 온 찍기 {text, cells}를 꺼내요(없으면 null). 칸 안의 글은 통째로 번호일 때만이에요: 글을 대신 쳐 주는 프로그램도 있어요. 글자와
+     * 숫자가 섞인 한 덩어리면 다른 바코드일 수 있어서, 되돌리지는 말고 칸을 봐 달라고 하게 keep을 붙여 줘요.
+     */
     late(quiet = 0) {
       if (rest(quiet) > 0) return null;
-      const got = shot(last, at => !cells[0] || whole(at));
+      let got = shot(last, at => !cells[0] || whole(at));
+      if (!got && cells[0]) {
+        const odd = shot(last);
+        if (odd && /^(?=.*\d)(?=.*[A-Z])\S{7,}$/i.test(odd.text)) got = { ...odd, keep: true };
+      }
       if (got) {
         shotEnded(last, null);
         reset();
@@ -396,6 +409,9 @@ export const isWaiting = u => u.state === 'pending' || (u.state === 'out' && u.c
 export const isPhotoFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|gif|hei[cf])$/i.test(f.name);
 
 // ───────── 알림 한 줄(how: 'scan' 찍기 · 'paste' 붙이기 · 'photo' 사진 붙이기 · 'guest' 손님 글 붙이기) ─────────
+
+/** 금액 · 손님 값 칸에 번호가 아닌 바코드를 찍었는데, 칸의 글을 우리가 되돌리지 못할 때예요. */
+export const LOOK_CELL = '찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요';
 
 /** 끝 글쇠를 안 보내는 찍개예요(이 PC에서 하루 한 번만 말해요). */
 export const NO_ENTER = '끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요';

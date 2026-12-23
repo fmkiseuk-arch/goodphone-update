@@ -158,7 +158,7 @@ export async function renderStock(root, ctx) {
       toast(say);
       buzz();
     }
-  });
+  }, true);
   query.addEventListener('paste', ev => {
     if (byNumber(ev.clipboardData.getData('text/plain'))) ev.preventDefault();
   });
