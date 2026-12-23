@@ -764,6 +764,41 @@ fn the_mark_of_a_moved_barcode_goes_when_a_person_answers() {
     }
 }
 
+/// 옮긴 바코드가 이 폰에도 맞았어요(처음 이름이 틀렸어요). 표시가 뜬 폰의 이름 창이 그 바코드의 모델을 권하고, 그것을 고르면 표시도 의심도 없어져요.
+#[test]
+fn the_marked_phone_is_offered_the_barcodes_model() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let mut own = labelled("0000001", "SMA175AK", "SM-A175NZKA");
+    own["app_model"] = json!({ "model": "갤럭시 A17", "colour": "블랙", "capacity": "128GB" });
+    let units = vec![own, boxed("0000002", Value::Null)];
+    let batch = ts.app_batch("김시험", "0420", units);
+    let [one, two] = ["0000001", "0000002"].map(|n| unit_id(&ts, n));
+    let h = ts.pc_office("박시험");
+    let offered = || -> Vec<Value> {
+        let told = hints(&h, one)["candidates"].as_array().unwrap().clone();
+        told.into_iter().map(|m| m["model_id"].clone()).collect()
+    };
+    assert_eq!(name(&h, one, &json!({ "model_id": black })).status, 200);
+    assert_eq!(offered(), [] as [Value; 0]);
+    assert_eq!(name(&h, two, &json!({ "model_id": grey, "gtin": "move" })).status, 200);
+    assert_eq!((doubted(&ts, one), offered()), (true, vec![json!(grey)]));
+    let r = name(&h, one, &json!({ "model_id": grey }));
+    assert_eq!((r.status, &r.json()["applied_unit_ids"]), (200, &json!([one, two])));
+    assert_eq!((model_of(&ts, one), doubted(&ts, one)), (Some(grey), false));
+    let v = h.get(&format!("/pc/api/batches/{batch}")).json();
+    assert_eq!((&v["key_differs"], key_model(&ts, "label_key", "SM-A175NZKA")), (&json!([]), Some(grey)));
+
+    // 앱이 의심한 바코드(두 상자가 같이 비쳤어요)는 전처럼 권하지 않아요
+    let mut unsure = boxed("0000003", Value::Null);
+    unsure["app_model"] = json!({ "model": "갤럭시 A17", "colour": "블랙", "capacity": "128GB" });
+    unsure["gtin_doubt"] = json!(true);
+    ts.app_batch("이시험", "1357", vec![unsure]);
+    let told = hints(&h, unit_id(&ts, "0000003"))["candidates"].clone();
+    let told: Vec<_> = told.as_array().unwrap().iter().map(|m| &m["model_id"]).collect();
+    assert_eq!(told, [&json!(black)]);
+}
+
 /// 옆 상자의 상품 바코드를 달고 왔지만 앱이 제 라벨에서 이름을 읽은 폰들이에요. 그 바코드를 옆 폰의 모델로 바로잡아도 이 폰에 '바코드와 다른 모델'이라고
 /// 하지 않고, 붙인 글로 이름을 넣을 때 막지 않고, 제 라벨의 기억도 지우지 않아요.
 #[test]

@@ -188,6 +188,16 @@ impl Held {
         Ok(next.is_some() || had && !sure)
     }
 
+    /// 제 라벨이나 코드의 기억을 잊은 폰인지: 그 덕분에 안 따라가던 상품 바코드는 의심으로 남아 있어요(`forget_keys`).
+    fn lost_own(&self, conn: &Connection) -> rusqlite::Result<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM model_keys WHERE deleted = 1
+                           AND (kind = 'label_key' AND key = ?1 OR kind = 'code' AND key = ?2))",
+            [&self.label_key, &self.code],
+            |r| r.get(0),
+        )
+    }
+
     /// 두 폰이 같은 글(붙인 글이나 앱이 보여 준 이름)로 왔고 번호의 갈래도 같은지.
     fn same_words(&self, other: &Held) -> bool {
         let mut words = self.kind_keys();
@@ -1399,13 +1409,23 @@ pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<Str
                 supplier,
                 carrier: Some(&carrier),
             };
-            let found = Finder::new(now).apart_from(&batch_id).resolve(c, &ask)?;
+            let mut finder = Finder::new(now).apart_from(&batch_id);
+            let found = finder.resolve(c, &ask)?;
             let others = found.candidates.iter();
             let others = others.filter(|hit| !names::of_next_box(hit, ask.brand, &ask.keys));
             // 이름을 못 찾았으면 상품 바코드의 모델은 이미 후보의 맨 뒤에 있어요
             let next = found.next.iter().filter(|_| found.model.is_some());
             let next = next.filter(|hit| !names::of_next_box(hit, ask.brand, &ask.keys));
-            let hits = found.model.iter().chain(others).chain(next);
+            // 제 라벨을 잊어서 의심으로 남긴 상품 바코드가 맞을 수도 있어요(처음 이름이 틀렸어요). 의심이라 위에서는 안 찾았어요
+            let owner = match ask.keys.gtin_doubt && unit.lost_own(c)? {
+                true => gtin_owner(c, &mut finder, &unit)?,
+                false => None,
+            };
+            let owner = owner.iter().filter(|hit| {
+                let told = found.model.iter().chain(&found.candidates).any(|m| m.model_id == hit.model_id);
+                !told && !names::of_next_box(hit, ask.brand, &ask.keys)
+            });
+            let hits = found.model.iter().chain(others).chain(next).chain(owner);
             let hits = hits
                 .filter(|hit| Some(hit.model_id) != unit.model_id && hit.matched_kind != "apart");
             let read = unit.read_name();
@@ -1534,8 +1554,9 @@ fn name_in(
     let model = models::by_id(tx, model_id)?;
     let mut finder = Finder::new(now);
     let owner = gtin_owner(tx, &mut finder, &me)?;
-    // 따로 붙였던 폰도 그 상품 바코드의 모델로 되돌리면 다시 한 무리예요
-    let back = me.only && owner.as_ref().is_some_and(|owner| owner.model_id == model_id);
+    // 따로 붙였던 폰도, 제 라벨을 잊어서 의심으로 남긴 폰도 그 상품 바코드의 모델로 되돌리면 다시 한 무리예요
+    let back = owner.as_ref().is_some_and(|owner| owner.model_id == model_id)
+        && (me.only || me.gtin_doubt && me.lost_own(tx)?);
     let me = match back {
         true => Held { only: false, gtin_doubt: false, unsettled: true, ..me },
         false => me,
