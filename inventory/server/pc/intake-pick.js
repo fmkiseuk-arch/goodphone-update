@@ -167,8 +167,8 @@ export function pickBox(opt) {
     clear(list).append(...got.map((m, i) => h('div', { id: `${id}-o${i}`, class: 'it-opt', role: 'option', 'aria-selected': 'false', on: { click: once(() => opt.onPick({ model: m }, false)) } }, modelLine(m))));
     list.hidden = !got.length;
     input.setAttribute('aria-expanded', String(got.length > 0));
-    // 하나로 좁혀졌고 적은 글과 다 맞을 때만 저절로 짚어요. 아니면 Enter 한 번에 엉뚱한 모델이 돼요
-    mark(got.length === 1 && exactModel(q, got) ? 0 : -1);
+    // 적은 글과 다 맞는 것이 하나일 때만 저절로 짚어요. 아니면 Enter 한 번에 엉뚱한 모델이 돼요
+    mark(got.indexOf(exactModel(q, got)));
   }
 
   function reset() {

@@ -1868,6 +1868,34 @@ test('pick: 하나로 좁혀지면 Enter 한 번이고, 답이 오기 전에 누
   });
 });
 
+test('pick: 여럿이 찾아져도 적은 글과 꼭 맞는 것이 하나면 그것을 짚어요. 맨 위의 프로맥스를 고르지 않아요', async () => {
+  const max = { ...M.silver, model_id: 33, model_name: 'UIP17PM-256 (아이폰 17 프로맥스 256G)', pet_name: '아이폰 17 프로맥스 256G' };
+  await withPage(server({ 'GET /intake/models': () => ({ status: 200, data: { models: [max, M.orange, M.silver] } }) }), async page => {
+    const find = () => page.$('#intake-groups').querySelector('.it-q');
+    const marked = () => page.$('#intake-groups').querySelectorAll('.it-opt').map(o => o.attrs['aria-selected']).indexOf('true');
+    await page.paste(QUANTUM);
+    find().focus();
+    page.keys('아이폰17프로 256 실버', 180);
+    await page.ring(200);
+    assert.equal(marked(), 2);
+    page.key('Enter');
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => /프로 256G.*실버/.test(r.model)), [true, true]);
+    // 답이 오기 전에 누른 Enter도요
+    await page.paste(`퀀텀8 ${APPLE3}`);
+    find().focus();
+    page.keys('17 프로 256 오렌지\n', 180);
+    await page.settle();
+    assert.match(page.rows()[2].model, /프로 256G.*오렌지/);
+    // 색을 안 적었으면 고르게 해요
+    await page.paste('퀀텀9 GPTEST0003');
+    find().focus();
+    page.keys('아이폰17프로 256', 180);
+    await page.ring(200);
+    assert.equal(marked(), -1);
+  });
+});
+
 test('pick · pin: 찾은 것이 하나뿐이어도 적은 글과 갈래 · 용량 · 색이 다르면 저절로 고르지 않아요. 미리 누른 Enter도 짚기만 해요', async () => {
   const ultra = { ...M.s26, model_id: 31, model_name: 'SM-S948N_512G', pet_name: '갤럭시 S26 울트라 512G', colour: '화이트', capacity: '512G' };
   const black = { ...M.silver, model_id: 32, model_name: 'UIP17-256 (아이폰 17 256G)', pet_name: '아이폰 17 256G', colour: '블랙' };
