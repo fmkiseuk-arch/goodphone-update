@@ -5903,6 +5903,29 @@ test('done: 넣는 사이에 붙인 고친 글은 그 폰에 안 들어가요. �
   assert.deepEqual(there.tips.map(t => [t.batch, t.text]), [['b1', `글에 적힌 것 가운데 안 넣은 것이 있어요(가상1호점). 묶음에서 봐 주세요. 모델(새로 붙인 글은 UIP17PR-256 코스믹 오렌지): ${APPLE1}`]]);
 });
 
+test('filled: 확인 대기에 넣는 사이에 붙인 글이 채운 칸과 취소 이야기도 그 폰에는 안 들어가서, 알림으로 남겨요', () => {
+  // scan: 글보다 먼저 상품 바코드로 모델을 알던 폰
+  const run = (first, then, scan = false) => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.addRead(list, L.readLong(first, OPT), 'paste', ENV);
+    look(list, r => ({ ...(scan ? { model: SILVER, how: 'gtin' } : hued(r)), ...waits(11, ALL, { supplier_id: 2 }) }));
+    const [{ puts: sent }] = L.startFill(list, ENV);
+    L.addRead(list, L.readLong(then, OPT), 'paste', ENV);
+    const got = L.putFilled(list, sent, { filled: [{ unit_id: 11, model: true, carrier: true }], batches: ['b1'] }, ENV);
+    return [got.done, got.todo, Object.entries(got.blank).filter(([, n]) => n).map(([k]) => k).join(), list.tips.map(t => t.text.replace(/^.*봐 주세요\. /, '')).join()];
+  };
+  const [NAME, X] = ['UIP17PR-256 실버', APPLE1];
+  assert.deepEqual(run(`${NAME} ${X} KT`, `${NAME} ${X} KT 입고가 117만`), [1, 1, '', `입고가(새로 붙인 글은 1,170,000원): ${X}`]);
+  assert.deepEqual(run(`${NAME} ${X}`, `${NAME} ${X} SKT`), [1, 1, 'cost', `통신사(새로 붙인 글은 SKT): ${X}`]);
+  assert.deepEqual(run(`${X} KT`, `${NAME} ${X} KT`), [1, 1, 'cost', `모델(새로 붙인 글은 ${NAME}): ${X}`]);
+  assert.deepEqual(run(`${NAME} ${X} KT`, `${NAME} ${X} KT 취소`), [1, 1, 'cost', `취소 · 반품 이야기: ${X}`]);
+  assert.deepEqual(run(`${X} KT`, `17프로 256 코스믹 오렌지 ${X} KT`, true), [1, 1, 'cost', `모델(새로 붙인 글은 17프로 256 코스믹 오렌지): ${X}`]);
+  // 넣은 것과 같은 말이면 조용해요
+  assert.deepEqual(run(`${X} KT`, `17 Pro 256 실버 ${X} KT`, true), [1, 0, 'cost', '']);
+  assert.deepEqual(run(`${NAME} ${X} KT`, `${NAME} ${X} KT`), [1, 0, 'cost', '']);
+});
+
 test('done: 재고 · 이동 중 · 판매처럼 다시는 못 넣는 줄이 남아도 이번 것은 끝났어요. 위에서 고른 통신사 · 매장 · 비고가 다음 거래처의 폰에 말없이 안 이어져요', () => {
   const no = state => ({ verdict: 'blocked', message: '가상2호점에 이미 있어요', where: { state, place_name: '가상2호점', in_date: '2026-12-05' } });
   const start = more => {

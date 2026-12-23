@@ -2860,7 +2860,8 @@ export function startFill(list, env) {
     const { model, new_model, carrier, cost } = put;
     const name = (model || new_model) && row.name && [...row.name].length <= FILL_NAME_MAX ? { name: row.name } : {};
     const cells = { ...(model ? { model_id: model.model_id } : new_model ? { new_model } : {}), ...name, ...(model || new_model ? taught(list, row, env) : {}), ...(carrier ? { carrier } : {}), ...(cost === undefined ? {} : { cost }) };
-    return { id: row.id, unit_id, batch_id, put, blank: stillBlank(row, put, of), body: { unit_id, number: row.number, ...cells } };
+    const was = { name: row.name, carrier: row.carrier, cost: row.cost, note: row.note, cancel: row.cancel };
+    return { id: row.id, unit_id, batch_id, put, was, blank: stillBlank(row, put, of), body: { unit_id, number: row.number, ...cells } };
   });
   return Array.from({ length: Math.ceil(rows.length / MAX_UNITS) }, (_, i) => rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS)).map(some => {
     const rebind = rebindOf(list, some.map(x => byId(list, x.id)));
@@ -2909,6 +2910,9 @@ function leaveHead(list) {
   return what.map(([k]) => k).join(' · ');
 }
 
+/** 보낸 뒤에(was: 그때의 줄) 붙인 글이 채운 칸들. 그 폰에는 안 들어갔어요. 보낸 것(put)과 같은 말이면 아니에요. */
+const filledSince = (row, { was, put }) => ['name', 'carrier', 'cost'].filter(k => blank(was[k]) && !blank(row[k]) && lacks(row, k === 'name' ? 'model' : k) && !(k === 'name' ? speltAs(row.name, choiceModel(put)) : row[k] === put[k]));
+
 /**
  * 그 답을 목록에 적어요: 넣은 폰과 벌써 그대로 들어 있던 폰(same: 답을 못 받아 다시 눌렀을 때)의 줄은 빼고, 그사이 바뀐 폰은 다시 물어요. 바코드가 다른
  * 모델이라고 한 폰(clash)은 그 모델로 다시 권하지 않아요. {done, part: 넣었지만 그사이 찬 칸은 그대로 둔 대수, todo: 넣었지만 묶음에서 더 볼 것이 있는
@@ -2919,16 +2923,19 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
   const gone = [];
   const left = [];
   const rows = [];
-  for (const { id, unit_id, batch_id, put, blank: cells } of puts) {
+  const late = new Map(); // 줄 → 넣는 사이에 붙인 글이 말한 것들
+  for (const { id, unit_id, batch_id, put, was, blank: cells } of puts) {
     const row = byId(list, id);
     const got = filled.find(x => x.unit_id === unit_id);
     if (got || had.includes(unit_id)) {
+      const since = row ? filledSince(row, { was, put }) : [];
+      if (row) late.set(row, [...since.map(k => `${CHANGED[k]}(새로 붙인 글은 ${k === 'cost' ? fmtWon(row.cost) : row[k]})`), ...(row.cancel && !was.cancel && row.note === was.note ? ['취소 · 반품 이야기'] : [])]);
       gone.push(id);
-      left.push(cells);
+      left.push(cells.filter(cell => !since.includes(cell === 'model' ? 'name' : cell)));
       if (row) rows.push([batch_id, row]);
       out.done += 1;
       if (got && (((put.model || put.new_model) && !got.model) || (put.carrier && !got.carrier) || (put.cost !== undefined && !got.cost))) out.part += 1;
-      if (row && (aside(row).length || oddOnes(list, row, env).length)) out.todo += 1;
+      if (row && (aside(row).length || oddOnes(list, row, env).length || late.get(row).length)) out.todo += 1;
       if (!out.batches.includes(batch_id)) out.batches.push(batch_id);
     } else if (clash.includes(unit_id)) {
       out.clash += 1;
@@ -2938,7 +2945,7 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
       if (row) lookAgain(row);
     }
   }
-  noteAside(list, rows, env);
+  noteAside(list, rows, env, true, r => [...aside(r), ...oddOnes(list, r, env), ...late.get(r)]);
   dropPapers(list, lift(list, r => gone.includes(r.id)).map(x => x.row));
   repair(list);
   if (gone.length && list.was && list.was.filled) list.was.filled = uniq([...list.was.filled, ...out.batches]);
