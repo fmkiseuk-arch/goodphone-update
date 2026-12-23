@@ -3605,7 +3605,7 @@ test("doubted: 'S26 + 자급제'처럼 S26+인지 몰라서 묻는 폰에는 취
     return list;
   };
   const list = start('S26 + 자급제 1234567\nS26 + SKT 1234568 취소\nS26+ 256 블랙 1234569 SKT');
-  assert.equal(texts(list, '1234567'), `${PLUS} / 원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요`, '글에 취소라는 말이 있으면 둘 다 말해요');
+  assert.equal(texts(list, '1234567'), `${PLUS} / 원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요`, '글에 취소라는 말이 있으면 둘 다 말해요');
   assert.deepEqual(ask(list), ['1234567', '1234568']);
   const one = start('S26 + 자급제 1234567');
   assert.deepEqual([texts(one, '1234567'), ask(one)], [PLUS, ['1234567']]);

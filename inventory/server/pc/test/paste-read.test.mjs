@@ -4104,6 +4104,18 @@ test('S52 비고에 줄여 적은 원가(원가 95 · 단가 117 · 원가 백�
   }
 });
 
+test('S53 통신사 이름표에 통신사를 둘 적은 글(통신사: SKT 3대, KT 2대)은 한쪽으로 몰지 않아요', () => {
+  const nets = (t) => P.readStock(t).rows.map((u) => [u.carrier, u.doubt.includes('ask') || u.doubt.includes('above')]);
+  for (const head of ['통신사: SKT 3대, KT 2대', '통신사: SKT 1대, KT 1대', '통신사: SKT 1대 / KT 1대', '개통 통신사: SKT 1대, LGU+ 1대']) {
+    for (const body of [`17프로 256 실버\n${A1}\n${A2}`, `17프로 256 실버 ${A1}\n17프로 256 실버 ${A2}`]) {
+      for (const [carrier, asked] of nets(`${head}\n${body}`)) assert.ok(carrier === null || asked, `${head} → ${carrier}`);
+    }
+  }
+  // 하나만 적었으면(같은 곳을 두 가지로 적은 것도) 그 통신사예요
+  for (const head of ['통신사: SKT 2대', '통신사: LG U+', '통신사: KT, 총 2대']) assert.ok(nets(`${head}\n17프로 256 실버\n${A1}\n${A2}`).every(([c, asked]) => c && !asked), head);
+  assert.deepEqual(nets(`통신사: SKT 1대, KT 1대\n17프로 256 실버 SKT ${A1}\n17프로 256 실버 KT ${A2}`).map(([c]) => c), ['SKT', 'KT']);
+});
+
 test('C18 위의 모든 글은 아는 모델명을 줘도 같은 답이에요', () => {
   assert.ok(EXAMPLES.length > 300);
   const names = ['UIP17PR-256 (아이폰 17 프로 256G)', 'UIP17-256 (아이폰 17 256G)', 'UIP17-256-NP (아이폰 17 2026 256G)', 'SM-S948N_256G', 'SM-S942N_256G', 'SM-A175N_128G', 'SM-F766N_256G', '아이폰 17 프로 256G'];

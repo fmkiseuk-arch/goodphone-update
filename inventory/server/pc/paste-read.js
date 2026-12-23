@@ -2105,6 +2105,8 @@ function readAll(text, opt, box) {
     at.forEach((m, k) => {
       const key = LABEL_KEY[m[1]];
       let value = line.slice(m.index + m[0].length, at[k + 1] ? at[k + 1].index : line.length), more = '';
+      // 통신사: SKT 3대, KT 2대 → 어느 폰이 어디 것인지 몰라요. 이름표 없이 적은 것처럼 읽어요
+      if (key === 'carrier' && /\d\s?[대개]/.test(value) && new Set(value.split(/[\s,/·&]+/).map(carrierSaid).filter(Boolean)).size > 1) { rest += ` ${value}`; return; }
       const stop = value.search(/\t|\s\/\s|,/);
       if (stop >= 0) { more = value.slice(stop); value = value.slice(0, stop); }
       const parts = value.trim().split(/\s+/);
