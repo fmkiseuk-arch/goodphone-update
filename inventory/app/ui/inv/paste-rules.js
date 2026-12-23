@@ -622,8 +622,10 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
 
   // 온 대수: 사람이 적은 수는 안 바꿔요. 비어 있으면 글에 적힌 대수(안 적혔으면 읽은 대수)로 채우고, 저절로 채운 수에는 글을 더 붙인 만큼만 더해요.
   // 그 뒤에 찍거나 뺀 폰은 안 따라가요: 따라가면 2/3의 대수 확인이 늘 맞아 보여서, 잘못 적힌 번호나 빠진 폰을 못 찾아요. 글의 수로 모르겠으면 비워요.
+  // 찍은 폰은 있는데 대수가 비었으면(되돌린 뒤) 글에 그 폰까지 다 있을 때만 채워요: 찍은 폰 수를 더하면 아무도 안 넣은 수예요. 비면 2/3에서 물어봐요.
+  const open = d.count_auto || (d.declared_count == null && skipped === d.phones.length);
   if (unsure && d.count_auto) Object.assign(fills, { declared_count: null, count_auto: false });
-  else if (put.length && !unsure && (d.declared_count == null || d.count_auto)) {
+  else if (put.length && !unsure && open) {
     const more = (said || total) - skipped - left;
     const short = d.declared_count == null ? 0 : d.declared_count - d.phones.length; // 앞의 글에 적혔는데 아직 못 넣은 대수
     if (short > 0 && more <= short) {
@@ -718,21 +720,19 @@ export function unscannedText(phones) {
 
 /**
  * 붙이기를 되돌려요: 들어온 폰을 빼고, 같이 채운 칸은 그 값 그대로일 때만 앞의 값으로 돌려요. 다만 다른 폰이 남아 있으면 거래처 · 통신사 · 송장은
- * 그대로 두고 `kept`로 돌려줘요: 빼면 남은 폰이 거래처 없이 남아요. `all`은 저장이 안 돼 붙인 것을 없던 일로 할 때예요(모두 돌려요).
+ * 그대로 두고 `kept`로 돌려줘요: 빼면 남은 폰이 거래처 없이 남아요. 온 대수는 돌려요: 남은 폰 수로 채우면 늘 맞아 보여요(비면 2/3에서 물어봐요).
+ * `all`은 저장이 안 돼 붙인 것을 없던 일로 할 때예요(모두 돌려요).
  */
 export function undoPaste(d, undo, all = false) {
   const gone = new Set(pastedLeft(d, undo));
   d.phones = d.phones.filter((dp) => !gone.has(dp));
   const { before, after } = undo;
-  const auto = d.count_auto;
   const kept = {};
   for (const pair of [['supplier_id'], ['carrier', 'carrier_by'], ['tracking_no'], ['declared_count', 'count_auto']]) {
     if (!pair.every((k) => k in after && same(d[k], after[k]))) continue;
     if (all || !d.phones.length || pair[0] === 'declared_count') for (const k of pair) d[k] = before[k];
     else for (const k of pair) kept[k] = after[k];
   }
-  // 저절로 채운 온 대수가 빠졌는데 그 뒤에 찍은 폰이 남았으면 남은 폰 수로 채워요.
-  if (auto && d.declared_count == null && d.phones.length) Object.assign(d, { declared_count: d.phones.length, count_auto: true });
   return { gone: gone.size, kept };
 }
 

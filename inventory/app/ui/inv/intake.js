@@ -55,6 +55,8 @@ let lastPaste = null;
 let saidSupplier = null;
 /** 고른 폰(brand|number). */
 const picked = new Set();
+/** 2/3에서 온 대수를 물은 묶음(counts). */
+let askedCount = null;
 /** 2/3 카드 차례(카드 data-i → 초안 phones 번호): 고칠 카드(막힘·번호 규칙·모델 모름)가 앞이에요(화면 U4). */
 let order = [];
 /** 3/3에 그려 둔 묶음과, [등록]을 보내고 답을 기다리는 묶음: 늦게 온 답이 그 사이에 시작한 다음 입고를 건드리지 않게 봐요(APPSTOCK-2). */
@@ -285,7 +287,7 @@ function copyStep1(d, id) {
 }
 
 /** '몇 대 왔나요'에 적은 수(비었으면 NaN). */
-const declaredNow = () => parseInt($('in-declared').value, 10);
+const declaredNow = (id = 'in-declared') => parseInt($(id).value, 10);
 
 /**
  * 1/3의 칸을 바꾸면 그 칸을 초안에 바로 저장해요: [처음]·뒤로 가기로 나가거나 앱이 꺼져도 적은 것이 남아요(APPSTOCK-7).
@@ -325,6 +327,7 @@ function cutOff() {
 
 const NEED_SUPPLIER = '거래처를 골라 주세요(목록에 없으면 [목록에 없어요]를 누르고 이름을 넣어 주세요)';
 const NEED_COUNT = '몇 대 왔는지 넣어 주세요';
+const COUNT_RANGE = '몇 대 왔는지는 1~9999로 넣어 주세요';
 const NEED_PLACE = '위치를 골라 주세요';
 const NEED_REASON = '매장이 다른 사유를 넣어 주세요';
 
@@ -338,7 +341,7 @@ function collect1() {
   const reasoning = !$('place-reason-box').hidden;
   if (d.supplier_id == null && !d.supplier_name) return NEED_SUPPLIER;
   // [등록]이 받는 대수는 1~9999예요(Rust register와 같은 범위·같은 글).
-  if (declaredNow() > 9999) return '몇 대 왔는지는 1~9999로 넣어 주세요';
+  if (declaredNow() > 9999) return COUNT_RANGE;
   if (!d.declared_count) return NEED_COUNT;
   if (picking && d.place_id == null && placeNeed !== 'unknown') return cut ? placeText() : NEED_PLACE;
   if (reasoning && d.place_id != null && !d.place_reason) return NEED_REASON;
@@ -346,7 +349,7 @@ function collect1() {
 }
 
 /**
- * 초안에 빠진 것이 있어 1/3부터 열어야 하면 그 글(없으면 null). 2/3에는 거래처 · 대수 · 위치 칸이 없어서, 그대로 열면 [등록]에서 막혀요.
+ * 초안에 빠진 것이 있어 1/3부터 열어야 하면 그 글(없으면 null). 2/3에는 거래처 · 위치 칸이 없어서, 그대로 열면 [등록]에서 막혀요.
  * collect1과 같은 차례이고, 화면의 칸이 아니라 초안과 근무를 봐요(1/3을 열기 전이라).
  */
 function missing1() {
@@ -506,9 +509,23 @@ function counts() {
   const units = checkedUnits();
   const blocked = draft.phones.filter((dp) => { const u = units.get(unitKey(dp)); return !!u && BLOCKING.has(u.verdict); }).length;
   $('count-bar').textContent = intakeBar({ scanned: n, put: m, blocked });
+  // 온 대수를 모르면(방금 붙인 폰을 되돌렸거나 글의 수가 서로 달라요) 여기서 물어봐요. 넣은 뒤에도 고칠 수 있게, 2/3을 나갈 때까지 남겨 둬요.
+  if (m == null) askedCount = draft.batch_id;
+  $('count-box2').hidden = askedCount !== draft.batch_id;
+  if (document.activeElement !== $('in-declared2') && !(declaredNow('in-declared2') > 9999)) $('in-declared2').value = m != null ? String(m) : '';
   $('count-reason-box').hidden = !(m != null && m !== n);
   // 치는 중인 사유는 건드리지 않아요(검사 답이 와도 치던 글이 지워지지 않게, APPSTOCK-5).
   if (document.activeElement !== $('in-count-reason')) $('in-count-reason').value = draft.count_reason || '';
+}
+
+/** 2/3에서 물은 대수를 초안에 옮겨요. 빠졌거나 안 맞으면 그 글(안 물었거나 넣었으면 null). */
+function collect2() {
+  if ($('count-box2').hidden) return null;
+  const n = declaredNow('in-declared2');
+  if (n > 9999) return COUNT_RANGE; // 초안은 앞의 수 그대로고, 칸에는 적은 것이 남아요(1/3과 같아요)
+  const m = n > 0 ? n : null;
+  if (m !== (draft.declared_count ?? null)) Object.assign(draft, { declared_count: m, count_auto: false });
+  return m ? null : NEED_COUNT;
 }
 
 /** 카드를 고칠 것 먼저(fixFirst) 그려요. 기술 줄·사진은 접어 둬요(fold). */
@@ -613,7 +630,11 @@ function show2(always = false) {
 export async function openStep2(d, note = null, kind = 'error') {
   if (d) draft = d;
   if (!who && app.status && app.status.me && app.status.me.person) who = app.status.me;
-  if (showing() !== 'inv-intake2') picked.clear(); // 2/3을 보던 중에 붙이거나 되돌린 것이면 고른 폰은 그대로예요
+  if (showing() !== 'inv-intake2') { // 2/3을 보던 중에 붙이거나 되돌린 것이면 고른 폰은 그대로예요
+    picked.clear();
+    askedCount = null;
+    $('in-declared2').value = '';
+  }
   show('inv-intake2');
   say($('intake2-msg'), note, kind);
   // 목록을 기다리지 않고 통신사 칸과 폰 카드부터 그려요: 빈 칸으로 [더 찍기]를 하면 빈 통신사가 붙어 서버가 등록을 받지 않아요(APPSTOCK-4).
@@ -784,7 +805,7 @@ async function paste2(given = null) {
   say($('intake2-msg'), '');
   roundCarrier();
   const plan = await pasteInto($('intake2-msg'), given);
-  if (plan) await openStep2(null, pastedText(plan), '');
+  if (plan) await openStep2(null, [pastedText(plan), countNeed()].filter(Boolean).join(' · '), '');
   else show2();
 }
 
@@ -823,6 +844,9 @@ export async function pasteShared(text) {
   return pasted1(plan, openStep1);
 }
 
+/** 폰은 있는데 온 대수가 비었으면 넣으라는 글(아니면 ''). */
+const countNeed = () => (draft.phones.length && !draft.declared_count ? NEED_COUNT : '');
+
 /** 되돌리기 단추: 마지막에 붙인 폰이 붙인 그대로 남아 있을 때만 보여요. */
 function drawUndo() {
   const n = pastedLeft(draft, lastPaste).length;
@@ -841,7 +865,7 @@ async function undoLast() {
   const gone = new Set(left.map((dp) => dp.phone.number));
   for (const dp of left) picked.delete(keyOf(dp));
   const { gone: n, kept } = undoPaste(draft, lastPaste);
-  const note = [`방금 붙인 ${n}대를 뺐어요`, fillsText({ fills: kept, phones: [] }, ls(), '글로 채운 칸은 그대로예요')].filter(Boolean).join(' · ');
+  const note = [`방금 붙인 ${n}대를 뺐어요`, countNeed(), fillsText({ fills: kept, phones: [] }, ls(), '글로 채운 칸은 그대로예요')].filter(Boolean).join(' · ');
   const marks = draft.label_marks || { dropped: [], rejected: [] };
   draft.label_marks = { dropped: marks.dropped.filter((n) => !gone.has(n)), rejected: marks.rejected.filter((n) => !gone.has(n)) };
   lastPaste = null;
@@ -1208,6 +1232,12 @@ export function initIntake(a) {
     draft.count_reason = $('in-count-reason').value.trim() || null;
     await save();
   });
+  $('in-declared2').addEventListener('change', async () => {
+    if (!draft) return;
+    say($('intake2-msg'), collect2());
+    counts();
+    if (!(await save())) show2();
+  });
   // 치는 동안에도 초안에 적어 둬요(카드·셈을 다시 그려도 그대로). 폰에 저장하는 것은 칸을 떠날 때(change)예요(APPSTOCK-5).
   $('in-count-reason').addEventListener('input', () => {
     if (draft) draft.count_reason = $('in-count-reason').value.trim() || null;
@@ -1228,7 +1258,9 @@ export function initIntake(a) {
   $('btn-drop-blocked').addEventListener('click', dropBlocked);
   $('btn-more').addEventListener('click', scanMore);
   $('btn-to-register').addEventListener('click', async () => {
-    if (await save()) openStep3();
+    const need = collect2();
+    if (need) say($('intake2-msg'), need);
+    if (!need && await save()) openStep3();
     else show2();
   });
   $('btn-back-2').addEventListener('click', () => openStep2());

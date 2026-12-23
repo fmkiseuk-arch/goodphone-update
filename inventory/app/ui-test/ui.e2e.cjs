@@ -2250,6 +2250,111 @@ async function main() {
       await clean(step);
     }
 
+    step = '5g3. 온 대수를 모르면 2/3에서 물어봐요: 방금 붙인 폰을 되돌린 뒤 · 수가 서로 다른 글을 붙인 뒤(PA-2)';
+    {
+      // count_is_asked_after_undo · count_is_asked_when_numbers_differ: 남은 폰 수로 채우면 아무도 안 넣은 수인데 늘 맞아 보여서, 빠진 폰을 못 찾아요.
+      const box = page.locator('#in-declared2');
+      const bar = () => page.locator('#count-bar').textContent();
+      const msg = () => page.locator('#intake2-msg').textContent();
+      const differs = () => page.locator('#count-reason-box').isVisible();
+      const saved = () => page.evaluate(() => { const d = window.__fakeState.draft; return JSON.stringify([d.phones.length, d.declared_count, d.count_auto]); });
+      const checked = (n) => page.waitForFunction((m) => document.querySelector('#check-line').textContent === `새로 들어옴 ${m}대`, n);
+      const scan = async (numbers, n) => {
+        await page.evaluate((list) => { window.__fakeState.nextScan = list.map((number) => ({ number })); }, numbers);
+        await button('더 찍기').click();
+        await checked(n);
+      };
+      const paste = async (btn, text, n) => {
+        await page.evaluate((t) => { window.__fakeState.clip = t; }, text);
+        await page.locator(btn).click();
+        await visible('paste-sheet');
+        const warned = await page.locator('#paste-warns').innerText();
+        await page.locator('#btn-paste-ok').click();
+        await page.waitForFunction((m) => window.__fakeState.draft.phones.length === m && document.querySelector('#paste-sheet').hidden, n);
+        return warned;
+      };
+      const start = async () => {
+        await open('intake');
+        await visible('inv-home');
+        await page.evaluate(() => {
+          window.__fake.inv_check = () => {
+            const units = window.__fakeState.draft.phones.map(({ phone: p }) => ({ brand: 'samsung', number: p.number, verdict: 'new', model: null }));
+            return { units, counts: { new: units.length } };
+          };
+        });
+        await button('입고').click();
+        await visible('inv-intake1');
+        await page.locator('#in-supplier').selectOption('4');
+      };
+      const need = '몇 대 왔는지 넣어 주세요';
+      const seen = (ids) => page.evaluate((list) => list.every((id) => {
+        const b = document.getElementById(id).getBoundingClientRect();
+        return b.height > 0 && b.top >= 0 && b.bottom <= document.querySelector('#inv-intake2 .bar').getBoundingClientRect().top;
+      }), ids);
+      // (가) 2대를 붙이고 다른 2대를 찍은 다음 되돌렸어요: 온 대수는 글이 채운 것이라 비고, 여기서 물어봐요.
+      await start();
+      await paste('#btn-paste1', '1234567\n7654321', 2);
+      await checked(2);
+      check(await box.isHidden(), '온 대수를 아는데 2/3에서 물어봐요');
+      await scan(['1112223', '1112224'], 4);
+      await button('방금 붙인 2대 되돌리기').click();
+      await checked(2);
+      check((await bar()) === '찍은 2 / 넣은 -' && await box.isVisible() && (await box.inputValue()) === '' && !(await differs()), `되돌린 뒤: ${await bar()} · 묻는 칸 ${await box.isVisible()} · 사유 칸 ${await differs()}`);
+      check((await msg()) === `방금 붙인 2대를 뺐어요 · ${need}`, `되돌린 뒤 글: ${await msg()}`);
+      await shot('paste-ask-count');
+      // 안 넣고 [등록 단계로]를 누르면 여기서 막아요(3/3에는 넣을 칸이 없어요).
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await button('등록 단계로').click();
+      check(await page.locator('#inv-intake2').isVisible() && (await msg()) === need && await seen(['intake2-msg', 'in-declared2']), `대수 없이 [등록 단계로]: ${await msg()} · 글과 칸이 보임 ${await seen(['intake2-msg', 'in-declared2'])}`);
+      // 3대가 왔는데 2대만 찍었으면 이제 보여요. 마저 찍으면 맞아요.
+      await box.fill('3');
+      await box.blur();
+      check((await bar()) === '찍은 2 / 넣은 3' && await differs() && await page.locator('#intake2-msg').isHidden(), `대수를 넣은 뒤: ${await bar()} · 사유 칸 ${await differs()} · ${await msg()}`);
+      await scan(['1112225'], 3);
+      check((await bar()) === '찍은 3 / 넣은 3' && !(await differs()) && (await saved()) === '[3,3,false]', `마저 찍은 뒤: ${await bar()} · ${await saved()}`);
+      // 잘못 넣었으면 그 자리에서 고쳐요. 9999가 넘으면 앞의 수를 그대로 두고 말해요.
+      await box.fill('10000');
+      await button('등록 단계로').click();
+      check(await page.locator('#inv-intake2').isVisible() && (await msg()) === '몇 대 왔는지는 1~9999로 넣어 주세요' && (await saved()) === '[3,3,false]', `10000대: ${await msg()} · ${await saved()}`);
+      await box.fill('3');
+      await button('등록 단계로').click();
+      await visible('inv-intake3');
+      // 돌아오면 이제 아는 수라 안 물어봐요(고칠 것은 1/3에 있어요).
+      await button('← 2/3으로').click();
+      await visible('inv-intake2');
+      await checked(3);
+      check(await box.isHidden() && (await bar()) === '찍은 3 / 넣은 3', '온 대수를 넣고 돌아왔는데 또 물어봐요');
+      await clean(step);
+
+      // (나) 저절로 채운 대수가 있는데 수가 서로 다른 글을 이어 붙였어요: 틀린 수로 두지 않고 비워서 물어봐요. 되돌리면 앞의 수예요.
+      await start();
+      await paste('#btn-paste1', '1234567\n7654321', 2);
+      await checked(2);
+      const warned = await paste('#btn-paste2', '오늘 5대 보냅니다\nS26 256 블랙 3대\n1112223\n1112224\n1112225', 5);
+      check(warned === `글에 대수가 여러 개 있어요(5대 · 3대). ${need}`, `수가 서로 다른 글: ${warned}`);
+      await checked(5);
+      check((await bar()) === '찍은 5 / 넣은 -' && await box.isVisible() && (await msg()) === `3대를 넣었어요 · ${need}`, `붙인 뒤: ${await bar()} · 묻는 칸 ${await box.isVisible()} · ${await msg()}`);
+      await button('방금 붙인 3대 되돌리기').click();
+      await checked(2);
+      check((await bar()) === '찍은 2 / 넣은 2' && (await saved()) === '[2,2,true]', `되돌린 뒤: ${await bar()} · ${await saved()}`);
+      await clean(step);
+
+      // (다) 처음부터 그런 글이면 1/3의 칸이 비어 있고 거기서 말해요. 나갔다 와도 1/3이에요.
+      await start();
+      await paste('#btn-paste1', '오늘 5대 보냅니다\nS26 256 블랙 3대\n1112223\n1112224\n1112225', 3);
+      check(await page.locator('#inv-intake1').isVisible() && (await page.locator('#intake1-msg').textContent()) === `3대를 넣었어요 · ${need}` && (await page.locator('#in-declared').inputValue()) === '', `1/3에서: ${await page.locator('#intake1-msg').textContent()}`);
+      await button('처음').click();
+      await visible('inv-home');
+      await button('입고').click();
+      await visible('inv-intake1');
+      check((await page.locator('#intake1-msg').textContent()) === need, `나갔다 온 1/3: ${await page.locator('#intake1-msg').textContent()}`);
+      await page.locator('#in-declared').fill('5');
+      await button('2/3으로').click();
+      await visible('inv-intake2');
+      check((await bar()) === '찍은 3 / 넣은 5' && await differs() && await box.isHidden(), `넣고 온 2/3: ${await bar()} · 사유 칸 ${await differs()} · 묻는 칸 ${await box.isVisible()}`);
+      await clean(step);
+    }
+
     step = '5h. 클립보드를 못 읽거나 비었으면 창에 붙여요 · 못 읽은 줄과 까닭 · 적은 것은 그대로 · 되돌리기(PA-2)';
     {
       // paste_by_hand_when_clipboard_fails · paste_undo: 칸이 있는 창이 뜨고, 사람이 적은 칸은 덮지 않고, 방금 붙인 것만 되돌려요.
@@ -2312,10 +2417,10 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 3);
       await button('방금 붙인 2대 되돌리기').click();
       await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 1);
-      check((await page.locator('#intake2-msg').textContent()) === '방금 붙인 2대를 뺐어요', `되돌린 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
+      check((await page.locator('#intake2-msg').textContent()) === '방금 붙인 2대를 뺐어요 · 몇 대 왔는지 넣어 주세요', `되돌린 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
       check(await page.locator('#btn-paste-undo2').isHidden(), '되돌린 뒤에도 되돌리기가 보여요');
       d = await nowDraft();
-      check(JSON.stringify(d.phones.map((x) => x.phone.number)) === '["0000005"]' && d.supplier_id === 4 && d.declared_count === 1, `되돌린 뒤 초안: ${JSON.stringify([d.phones.map((x) => x.phone.number), d.supplier_id, d.declared_count])}`);
+      check(JSON.stringify(d.phones.map((x) => x.phone.number)) === '["0000005"]' && d.supplier_id === 4 && d.declared_count === null, `되돌린 뒤 초안: ${JSON.stringify([d.phones.map((x) => x.phone.number), d.supplier_id, d.declared_count])}`);
       await clean(step);
       // 읽는 사이에 다른 화면으로 갔으면 그 화면 위에 창을 띄우지 않아요.
       await open('intake');
@@ -2486,12 +2591,13 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('#check-line').textContent === '새로 들어옴 3대');
       await button('방금 붙인 2대 되돌리기').click();
       await page.waitForFunction(() => document.querySelector('#check-line').textContent === '새로 들어옴 1대');
-      check(await page.locator('#inv-intake2').isVisible() && (await page.locator('#intake2-msg').textContent()) === '방금 붙인 2대를 뺐어요 · 글로 채운 칸은 그대로예요: 거래처 가상부가1 · 통신사 SKT', `되돌린 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
-      check(JSON.stringify(await saved()) === '["0000005/SKT",4,"SKT",null,1]', `되돌리니 찍은 폰의 거래처 · 통신사가 빠졌어요: ${JSON.stringify(await saved())}`);
+      check(await page.locator('#inv-intake2').isVisible() && (await page.locator('#intake2-msg').textContent()) === '방금 붙인 2대를 뺐어요 · 몇 대 왔는지 넣어 주세요 · 글로 채운 칸은 그대로예요: 거래처 가상부가1 · 통신사 SKT', `되돌린 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
+      check(JSON.stringify(await saved()) === '["0000005/SKT",4,"SKT",null,null]', `되돌리니 찍은 폰의 거래처 · 통신사가 빠졌어요: ${JSON.stringify(await saved())}`);
       // 거래처가 틀렸으면 1/3에서 바꿔요. 남은 폰의 통신사도 바꿀지 물어요.
       await button('← 1/3으로').click();
       await visible('inv-intake1');
       await page.locator('#in-supplier').selectOption('6');
+      await page.locator('#in-declared').fill('1');
       await button('2/3으로').click();
       await visible('confirm-sheet');
       check((await page.locator('#confirm-text').textContent()) === '찍은 폰 1대의 통신사도 LG U+로 바꿀까요?', `새 거래처를 고른 뒤 물음: ${await page.locator('#confirm-text').textContent()}`);

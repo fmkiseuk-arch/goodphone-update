@@ -894,7 +894,12 @@ test('applyPaste · undoPaste: 넣은 만큼만 되돌리고, 그 뒤에 찍은 
   d.supplier_id = 5;
   assert.deepEqual(undoPaste(d, undo), { gone: 1, kept: { carrier: 'SKT', carrier_by: 'supplier', tracking_no: '123456789012' } });
   assert.deepEqual(d.phones.map((dp) => dp.phone.number), ['1234567']);
-  assert.deepEqual([d.supplier_id, d.carrier, d.carrier_by, d.tracking_no, d.declared_count, d.count_auto], [5, 'SKT', 'supplier', '123456789012', 1, true]);
+  // 온 대수는 비워요: 남은 폰 수로 채우면 아무도 안 넣은 수인데 늘 맞아 보여서, 빠진 폰을 못 찾아요(2/3에서 물어봐요).
+  assert.deepEqual([d.supplier_id, d.carrier, d.carrier_by, d.tracking_no, d.declared_count, d.count_auto], [5, 'SKT', 'supplier', '123456789012', null, false]);
+  // 그 뒤에 글을 더 붙여도 찍은 폰 수를 더해 채우지 않아요. 찍은 폰까지 모두 든 글이면 그 글의 대수예요.
+  const counted = (text) => { const { fills: f, warns } = plan(text, d); return ['declared_count' in f, f.declared_count, warns]; };
+  assert.deepEqual(counted('0000006\n0000007'), [false, undefined, []]);
+  assert.deepEqual(counted('1234567\n0000006\n0000007'), [true, 3, []]);
   // 붙인 폰 하나를 뺀 뒤에 되돌려도, 저절로 채운 대수는 남지 않아요.
   const c = emptyDraft();
   const three = applyPaste(c, plan('1234567\n7654321\n0000005', c), 1);
