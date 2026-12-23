@@ -69,6 +69,24 @@ function showNotPut({ stop, lines }) {
   dlg.showModal();
 }
 
+/**
+ * 글을 클립보드에 넣고 `done(n)`을 알려요(n = 줄 수). 안 되면 area에 고를 수 있는 글 칸을 보여요.
+ * what은 '번호'·'표' 같은 글이에요. 번호 찾기도 써요.
+ */
+export async function copyOut(text, area, what, done) {
+  const n = text === '' ? 0 : text.split('\n').length;
+  clear(area);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(done(n));
+  } catch {
+    const ta = h('textarea', { rows: Math.min(10, Math.max(2, n)), class: 'copy', value: text });
+    ta.readOnly = true;
+    area.append(h('p', { class: 'error' }, `복사가 안 됐어요. 아래 ${what}를 직접 골라 주세요`), ta);
+    ta.select();
+  }
+}
+
 /** 폰의 사진들: 받음은 작은 미리 보기(누르면 큰 사진), 기다림·없어짐은 글. 번호 찾기도 써요. */
 export function photoCell(photos) {
   const label = (photos || []).filter(p => p.kind === 'label');
@@ -782,24 +800,6 @@ export async function renderBatch(root, ctx) {
       again ? h('p', { class: 'notice bar-done' }, '폰클에 넣은 뒤에 다시 확인한 묶음이에요. 아래 폰클 줄을 봐 주세요')
         : finished ? h('p', { class: 'muted bar-done' }, '이미 확인한 묶음이에요')
         : state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
-  }
-
-  /**
-   * 글을 클립보드에 넣고 `done(n)`을 알려요(n = 줄 수). 안 되면 area에 고를 수 있는 글 칸을 보여요.
-   * what은 '번호'·'표' 같은 글이에요.
-   */
-  async function copyOut(text, area, what, done) {
-    const n = text === '' ? 0 : text.split('\n').length;
-    clear(area);
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(done(n));
-    } catch {
-      const ta = h('textarea', { rows: Math.min(10, Math.max(2, n)), class: 'copy', value: text });
-      ta.readOnly = true;
-      area.append(h('p', { class: 'error' }, `복사가 안 됐어요. 아래 ${what}를 직접 골라 주세요`), ta);
-      ta.select();
-    }
   }
 
   /**

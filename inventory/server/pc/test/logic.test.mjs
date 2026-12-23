@@ -88,10 +88,12 @@ test('costAskText: 0원이거나 출고가와 너무 다른 입고가는 넣기 
   assert.equal(costAskText(3, 1500000, 1000000), '');
   assert.equal(costAskText(3, 1500001, 1000000), '3대에 입고가 1,500,001원을 넣을까요? (출고가 1,000,000원)');
   assert.equal(costAskText(1, 2900000, 290000), '1대에 입고가 2,900,000원을 넣을까요? (출고가 290,000원)');
-  // 출고가를 모르면 0원만 물어요.
-  assert.equal(costAskText(5, 95, null), '');
-  assert.equal(costAskText(5, 95, undefined), '');
-  assert.equal(costAskText(5, 95, 0), '');
+  // 출고가를 모르면 만 원보다 작거나 천만 원보다 큰 값을 물어요(95만원을 줄여 친 값 · 순번 · 0 하나 더).
+  for (const price of [null, undefined, 0]) {
+    assert.equal(costAskText(5, 95, price), '5대에 입고가 95원을 넣을까요?');
+    assert.equal(costAskText(5, 10_000_001, price), '5대에 입고가 10,000,001원을 넣을까요?');
+    for (const cost of [10_000, 10_000_000]) assert.equal(costAskText(5, cost, price), '');
+  }
 });
 
 test('pasteAskText: 붙여넣기 [넣기] 전에 0원이거나 출고가와 너무 다른 줄을 물어요(번호는 3개까지, 점검 SRVREST-4)', () => {
@@ -100,7 +102,7 @@ test('pasteAskText: 붙여넣기 [넣기] 전에 0원이거나 출고가와 너�
   assert.equal(pasteAskText([]), '');
   assert.equal(pasteAskText(undefined), '');
   assert.equal(pasteAskText([{ number: 'A1', cost: 0, release_price: null }, { number: 'A2', cost: 5, release_price: null }]),
-    `${ask(1)}개 있어요(A1). 그래도 넣을까요?`);
+    `${ask(1)}개 있어요(A1). 입고가가 너무 작은 줄이 1개 있어요(A2). 그래도 넣을까요?`);
   // '95'(95만원을 줄여 친 값)와 0을 하나 더 친 값은 출고가를 알 때 물어요. 경계(10% · 150%)는 묻지 않아요.
   assert.equal(pasteAskText([
     { number: 'A1', cost: 95, release_price: 1000000 },
@@ -108,8 +110,10 @@ test('pasteAskText: 붙여넣기 [넣기] 전에 0원이거나 출고가와 너�
     { number: 'A3', cost: 1500000, release_price: 1000000 },
     { number: 'A4', cost: 9500000, release_price: 1000000 },
   ]), `${ask(2)}개 있어요(A1, A4). 그래도 넣을까요?`);
-  // 출고가를 모르면(없음 · 0) 0원만 물어요. 예전 답처럼 release_price 칸이 없어도 0원은 물어요.
-  assert.equal(pasteAskText([{ number: 'A1', cost: 95, release_price: null }, { number: 'A2', cost: 95, release_price: 0 }]), '');
+  // 출고가를 모르면(없음 · 0) 만 원보다 작거나 천만 원보다 큰 줄을 물어요. 예전 답처럼 release_price 칸이 없어도 물어요.
+  assert.equal(pasteAskText([{ number: 'A1', cost: 1, release_price: null }, { number: 'A2', cost: 950, release_price: 0 }, { number: 'A3', cost: 10_000 }, { number: 'A4', cost: 10_000_000 }]),
+    '입고가가 너무 작은 줄이 2개 있어요(A1, A2). 그래도 넣을까요?');
+  assert.equal(pasteAskText([{ number: 'A1', cost: 20_261_223 }]), '입고가가 너무 큰 줄이 1개 있어요(A1). 그래도 넣을까요?');
   assert.equal(pasteAskText([{ number: 'A1', cost: 0 }]), `${ask(1)}개 있어요(A1). 그래도 넣을까요?`);
   const many = ['A1', 'A2', 'A3', 'A4', 'A5'].map(number => ({ number, cost: 0, release_price: 1000000 }));
   assert.equal(pasteAskText(many), `${ask(5)}개 있어요(A1, A2, A3 외 2개). 그래도 넣을까요?`);

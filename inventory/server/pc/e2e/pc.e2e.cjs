@@ -138,6 +138,22 @@ async function openLoad(page) {
   if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
 }
 
+/** 찍개처럼 글자를 5ms 사이로 치고 Enter를 눌러요. 때를 적어 보내서, 기계가 바빠도 화면에는 그 사이로 보여요. */
+async function scanKeys(page, text) {
+  const cdp = await page.context().newCDPSession(page);
+  let at = Date.now() / 1000;
+  for (const key of [...text, 'Enter']) {
+    at += 0.005;
+    const enter = key === 'Enter';
+    const ev = {
+      key, code: enter ? key : `${/\d/.test(key) ? 'Digit' : 'Key'}${key}`, windowsVirtualKeyCode: enter ? 13 : key.charCodeAt(0), timestamp: at,
+    };
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', text: enter ? '\r' : key, ...ev });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ev });
+  }
+  await cdp.detach();
+}
+
 /** 클립보드 글이 `old`와 달라질 때까지 읽어요(복사는 비동기예요). 5초 안에 안 바뀌면 그대로 돌려줘요. */
 async function clipAfter(page, old) {
   for (let i = 0; i < 50; i += 1) {
@@ -1210,8 +1226,12 @@ async function main() {
         await route.continue();
       };
       await page.route('**/pc/api/cost-wait/apply', onSlow);
+      // 출고가를 모르는 폰도 만 원보다 작은 값(줄여 친 값 · 순번)은 넣기 전에 물어요.
       await group.locator('input.money').fill('1000');
       await group.getByRole('button', { name: '넣기', exact: true }).click();
+      const lowAsk = page.locator('dialog[open]');
+      await lowAsk.getByText(`${n}대에 입고가 1,000원을 넣을까요?`, { exact: true }).waitFor();
+      await lowAsk.getByRole('button', { name: '예', exact: true }).click();
       await page.locator('#cost-paste').click();
       await page.keyboard.type('T000');
       answerNow();
@@ -1935,7 +1955,8 @@ async function main() {
     await page.locator('#lookup-text').waitFor();
     await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lookup-text', null, { timeout: 5_000 }).catch(() => {});
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'lookup-text'), '[번호 찾기]를 열었는데 커서가 번호 칸이 아니에요');
-    await page.keyboard.type('0000002');
+    // 사람 손 빠르기로 쳐요: 쉬지 않고 치면 찍개로 보고 Enter에 바로 찾아요(붙여넣기 PX-3).
+    await page.keyboard.type('0000002', { delay: 120 });
     await page.keyboard.press('Enter');
     check((await page.locator('#lookup-text').inputValue()) === '0000002\n' && (await page.locator('.lookup-results h3').count()) === 0,
       '번호 칸에서 Enter가 새 줄이 아니에요(찾기가 돌았거나 줄이 안 생겼어요)');
@@ -1987,6 +2008,35 @@ async function main() {
     await placeBlock.getByRole('button', { name: /^(불량으로|정상으로)$/ }).click();
     await page.locator('.toast', { hasText: '그 번호가 다른 곳에 살아 있어요(창동 재고예요)' }).waitFor({ timeout: 5_000 });
     await page.unroute(aliveRoute);
+
+    step = '11-3b. 어디서나 찍기 · 붙이기: scan_anywhere_finds · paste_anywhere_to_intake(설계 2026-12-23 4-2)';
+    {
+      const toStock = async () => {
+        await page.getByRole('link', { name: '재고 현황', exact: true }).click();
+        await page.locator('table.stock tbody button').first().waitFor();
+      };
+      // 단추에 초점이 있어도 찍개의 글쇠(끝의 Enter까지)는 그 단추를 누르지 않고, 서버에 있는 번호라 [번호 찾기]가 열려요.
+      await toStock();
+      await page.locator('table.stock tbody button').first().evaluate(b => {
+        b.addEventListener('click', () => { window.__gp_hit = true; });
+        b.focus();
+      });
+      await scanKeys(page, '0000002');
+      await page.locator('.toast', { hasText: '찍은 번호를 [번호 찾기]에서 찾았어요' }).first().waitFor();
+      await page.locator('.lookup-results h3', { hasText: '0000002' }).waitFor();
+      check(new URL(page.url()).hash === '#lookup/0000002' && !(await page.evaluate(() => window.__gp_hit)),
+        '찍은 번호로 [번호 찾기]가 안 열렸거나, 찍개의 Enter가 초점이 있던 단추를 눌렀어요');
+      // 서버에 없는 번호가 있는 글이면 [입고하기]로 통째로 가져가요. [입고 완료]를 누르기 전에는 아무것도 안 들어가요.
+      await toStock();
+      await page.evaluate(text => navigator.clipboard.writeText(text), 'SM-S942N_256G\t블랙\tQW3RT5YU8P\nSM-S942N_256G\t블랙\t0000002');
+      await page.keyboard.press('Control+V');
+      await page.locator('.toast', { hasText: '서버에 없는 번호가 있어서 붙인 글을 [입고하기]로 가져왔어요. [입고 완료]를 눌러야 들어가요' }).first().waitFor();
+      const intakeRows = page.locator('tr[data-row] .number');
+      await intakeRows.nth(1).waitFor();
+      check((await intakeRows.allTextContents()).join() === 'QW3RT5YU8P,0000002', `[입고하기]에 올라온 번호가 달라요(${await intakeRows.count()}줄)`);
+      await page.getByRole('button', { name: '비우기', exact: true }).click();
+      await intakeRows.first().waitFor({ state: 'detached' });
+    }
 
     step = '11-4. 확인 전에 팔린 폰도 그 줄에서 이름 · 통신사 · 입고가를 고쳐요(점검 STOCK-1 · STOCK-4)';
     {
@@ -3710,6 +3760,21 @@ async function main() {
       await sp.locator(`#${id}`).press('Tab');
       check2((await sp.locator(`#${id}`).inputValue()) === want, `붙여 넣은 글이 다듬어지지 않았어요(${id}): ${await sp.locator(`#${id}`).inputValue()}`);
       await sp.locator(`#${id}`).fill('');
+    }
+    // customer_text_split(설계 2026-12-23 4-4): 손님 글을 이름 칸에 붙이면 칸마다 나눠 들어가고, [되돌리기] 한 번이면 그 칸들만 비워요.
+    // 클립보드 쓰기는 권한이 있는 개통실 화면으로 해요(브라우저 하나가 같이 써요).
+    {
+      const custNow = () => sp.evaluate(() => ['name', 'phone', 'rrn', 'addr'].map(k => document.getElementById(`slip-cust-${k}`).value).join('|'));
+      await sp.locator('#slip-cust-name').fill('');
+      await page.evaluate(text => navigator.clipboard.writeText(text), '이름: 김가상\n연락처: 010-1234-5678\n주민번호: 900101-1234567\n주소: 가상시 가상구 가상로 12, 101동 202호');
+      await sp.locator('#slip-cust-name').press('Control+V');
+      const split = slip.locator('.slip-split');
+      await split.getByText('이름 · 전화 · 주민번호 · 주소를 나눠 넣었어요', { exact: true }).waitFor();
+      check((await custNow()) === '김가상|010-1234-5678|900101-1234567|가상시 가상구 가상로 12, 101동 202호', '붙인 손님 글이 칸마다 나눠 들어가지 않았어요');
+      await split.getByRole('button', { name: '되돌리기', exact: true }).click();
+      await split.getByText('넣은 칸을 비웠어요', { exact: true }).waitFor();
+      check((await custNow()) === '|||', '[되돌리기]를 눌렀는데 나눠 넣은 칸이 비지 않았어요');
+      await sp.locator('#slip-cust-name').fill('손님시험');
     }
     // addr_popup_fills: [주소 찾기]는 따로 뜨는 작은 창에서 다음 주소 검색을 열고, 고른 주소가 택배주소 칸에 들어가요
     // (사장님 기본 검사 ⑥). 시험은 다음 스크립트를 가짜로 바꿔 밖에 나가지 않아요: 처음엔 못 받는 경우, 다음엔 고르는 경우.
@@ -7963,6 +8028,28 @@ async function main() {
       await pp.reload();
       await importRow.getByText('이미 쓴 폰이 있어서 되돌릴 수 없어요', { exact: true }).waitFor();
       check((await importRow.getByRole('button').count()) === 0, '쓴 폰이 있는 들여오기에 [되돌리기]가 있어요');
+      // many_place_two_of_three(붙여넣기 PX-6): 번호 셋을 아무 데나 붙이면 요약표가 나오고, 하나를 빼고 두 대의 위치를 한 번만 물어 고쳐요.
+      {
+        const many = ['7700003', '7700001', '7700002'];
+        await page.evaluate(text => navigator.clipboard.writeText(text), many.join('\n'));
+        await pp.evaluate(() => { document.activeElement.blur(); });
+        await pp.keyboard.press('Control+V');
+        const rows = pp.locator('.lm tbody tr');
+        await rows.nth(2).waitFor();
+        check((await rows.locator('button.number').allTextContents()).join() === many.join(), '요약표가 붙인 차례가 아니에요');
+        await pp.locator('.lm-acts').getByText('같이 할 수 있는 일이 없어요. 상태가 같은 폰만 골라 주세요', { exact: true }).waitFor();
+        await rows.nth(1).getByRole('checkbox').uncheck();
+        await pp.locator('.lm-acts').getByRole('button', { name: '위치 고치기', exact: true }).click();
+        await ask.locator('#ask-pick').selectOption({ label: '본점' });
+        await ask.getByRole('button', { name: '확인', exact: true }).click();
+        await ask.locator('#ask-text').fill('가상 옮김');
+        await ask.getByRole('button', { name: '확인', exact: true }).click();
+        await ask.getByText('2대의 위치를 본점으로 고칠까요?', { exact: true }).waitFor();
+        await ask.getByRole('button', { name: '예', exact: true }).click();
+        await pp.locator('.lm-said', { hasText: '2대 했어요' }).waitFor();
+        const at = await rows.evaluateAll(trs => trs.map(tr => tr.children[5].textContent));
+        check(at[0] === '본점' && at[1] !== '본점' && at[2] === '본점', `고른 두 대만 본점으로 바뀌지 않았어요(${at.join(',')})`);
+      }
       // supplier_change_asks_when_costs_go(설치 전 점검 NEWEYE-5): 확인한 묶음의 거래처를 '입고가 나중에' 거래처로 바꾸면 저절로 들어간
       // 입고가가 지워져요. 몇 대인지 말하며 먼저 묻고, [아니요]면 거래처도 입고가도 그대로예요.
       await server.command('seed batches 1');

@@ -5,9 +5,28 @@ import { api } from './api.js';
 import { h, clear, toast, askYes } from './dom.js';
 import { fmtWon, parseMoney, modelText, carrierText, costAskText, pasteAskText } from './logic.js';
 import { mergeCostGroups, lostZero, costChanged, costDoneText } from './intake-extra.js';
+import { badTexts, costPlan, isOneCell, pasteInto, zeroFilled } from './cost-paste.js';
 
 /** 무리의 묶음 링크는 5개까지 보여요. */
 const LINKS = 5;
+
+/** 붙인 글을 붙여넣기 칸의 from~to 자리에 넣고 바로 미리 보여요. */
+function addPaste(box, from, to, said) {
+  const { value, at } = pasteInto(box.value, from, to, said);
+  box.value = value;
+  box.setSelectionRange(at, at);
+  box.dispatchEvent(Object.assign(new Event('input'), { inputType: 'insertFromPaste' }));
+}
+
+/** 글 칸 밖에 붙인 글: [원가 대기] 화면이면 붙여넣기 칸에 이어 넣고 미리 보여요. 그 화면이 아니면 false예요. */
+export function costHand(said) {
+  const box = document.getElementById('cost-paste');
+  if (!box) return false;
+  addPaste(box, box.value.length, box.value.length, said);
+  box.focus();
+  box.scrollIntoView(); // 미리 본 것이 칸 아래에 나와요
+  return true;
+}
 
 /**
  * 원가 대기 화면(VIEWS.cost). kept는 붙여넣기 [넣기] 뒤 다시 그릴 때 남길 것이에요: answer는 넣은 답(못 찾은 번호 등),
@@ -105,7 +124,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
   if (groups.length) root.append(...groups);
   else root.append(h('p', { class: 'empty' }, '원가 대기 폰이 없어요'));
 
-  // 붙여넣기: 미리 보기 → [넣기]. [넣기]는 미리 본 글(sent)만 보내요. 칸을 고치면 옛 미리 보기와 [넣기]를 지워서
+  // 붙여넣기: 미리 보기 → [넣기]. [넣기]는 미리 본 것(plan: 번호와 입고가만 남긴 글)만 보내요. 칸을 고치면 옛 미리 보기와 [넣기]를 지워서
   // 다시 미리 봐야 넣을 수 있어요(turn: 답을 기다리는 사이 칸이 바뀌었거나 다시 눌렀으면 그 답은 버려요). 넣은 뒤 남긴 답은
   // (applied, [넣기]가 없어요) 그 번호를 보며 마저 칠 수 있게 다시 미리 볼 때까지 둬요.
   const text = h('textarea', { id: 'cost-paste', rows: 8, placeholder: '일련번호 ⇥ 입고가' });
@@ -117,19 +136,33 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
   const result = h('div', { class: 'paste-result' });
   let turn = 0;
   let applied = false;
-  text.addEventListener('input', () => {
+  text.addEventListener('input', ev => {
     turn += 1;
     if (!applied) clear(result);
+    // 붙이면 바로 미리 보여요. 넣는 것은 사람이 [넣기]로 해요.
+    if (ev.inputType === 'insertFromPaste') preview();
   });
-  const showAnswer = (a, sent) => {
+  text.addEventListener('paste', ev => {
+    const said = ev.clipboardData ? ev.clipboardData.getData('text/plain') : '';
+    if (isOneCell(said)) return; // 브라우저가 커서 자리에 넣어요
+    ev.preventDefault();
+    addPaste(text, text.selectionStart, text.selectionEnd, said);
+  });
+  /** 보내고, 서버가 못 읽은 줄에 여기서 뺀 줄(plan.bad)을 더해 돌려줘요. short는 앞의 0을 채워 다시 찾은 번호예요. */
+  const send = async (plan, apply) => {
+    const a = await api('POST', '/cost-wait/paste', { text: plan.text, apply });
+    return { ...a, bad_lines: [...(a.bad_lines || []), ...plan.bad], short: plan.short };
+  };
+  const showAnswer = (a, plan) => {
     clear(result);
     applied = a.applied;
     const bad = a.bad_lines || [];
     const hit = a.applied ? '넣음' : '맞음';
     result.append(h('p', {},
       `${hit} ${a.matched.length} · 이미 있음 ${a.has_value.length} · 못 찾음 ${a.not_found.length} · 못 읽음 ${bad.length}`));
+    const filled = a.short.map(n => n.padStart(7, '0'));
     const rows = [
-      ...a.matched.map(m => [m.number, fmtWon(m.cost), hit]),
+      ...a.matched.map(m => [m.number, fmtWon(m.cost), filled.includes(m.number) ? `${hit} · 앞의 0을 채워 찾았어요` : hit]),
       ...a.has_value.map(m => [m.number, fmtWon(m.cost), '이미 있음']),
       ...a.not_found.map(n => [n, '', lostZero(n) ? '못 찾음 · 앞의 0이 빠졌을 수 있어요' : '못 찾음']),
     ];
@@ -139,7 +172,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
         h('tbody', {}, rows.map(cells => h('tr', {}, cells.map(c => h('td', {}, c))))))));
     }
     if (bad.length) {
-      result.append(h('ul', { class: 'blocked' }, bad.map(b => h('li', {}, `${b.line}번째 줄: ${b.why}`))));
+      result.append(h('ul', { class: 'blocked' }, badTexts(bad).map(t => h('li', {}, t))));
     }
     if (!a.applied && a.matched.length) {
       result.append(h('button', {
@@ -156,7 +189,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
             }
             let done;
             try {
-              done = await api('POST', '/cost-wait/paste', { text: sent, apply: true });
+              done = await send(plan, true);
             } catch (e) {
               toast(e.message); // 못 넣었으면 붙여 넣은 글 · 미리 보기 · 치던 입고가를 그대로 둬요.
               btn.disabled = false;
@@ -181,17 +214,23 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
     applied = false;
     turn += 1;
     const mine = turn;
-    const sent = text.value;
+    let plan = { ...costPlan(text.value), short: [] };
     try {
-      const a = await api('POST', '/cost-wait/paste', { text: sent, apply: false });
-      if (mine === turn) showAnswer(a, sent);
+      let a = await send(plan, false);
+      // 엑셀이 앞의 0을 지운 번호면 채워서 한 번 더 찾아봐요. 적힌 그대로 있는 번호가 먼저예요.
+      const filled = { ...plan, text: zeroFilled(plan.text, a.not_found), short: a.not_found };
+      if (filled.text !== plan.text) {
+        const more = await send(filled, false);
+        if (more.not_found.length < a.not_found.length) [a, plan] = [more, filled];
+      }
+      if (mine === turn) showAnswer(a, plan);
     } catch (e) {
       if (mine === turn) result.append(h('p', { class: 'error' }, e.message));
     }
   };
   root.append(
     h('h2', {}, '붙여넣기'),
-    h('label', { for: 'cost-paste' }, '엑셀에서 일련번호와 입고가 두 칸을 복사해 붙여 넣어요'),
+    h('label', { for: 'cost-paste' }, '엑셀 · 시트에서 일련번호와 입고가를 복사해 붙여 넣어요. 다른 칸도 같이 복사했으면 머리줄(일련번호 · 입고가)까지 복사해 주세요'),
     text,
     h('div', { class: 'row' }, h('button', { type: 'button', on: { click: preview } }, '미리 보기')),
     result);

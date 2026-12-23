@@ -9,6 +9,7 @@ import { openPrint, openNotice, formNow, formFits, kstDate, kstTime } from './fo
 import { fingerprint, stOf, printHead } from './forms-vals.js';
 import { ageOf, diffPrint } from './forms-kit.js';
 import { sumLines, paidOf } from './price-box.js';
+import { hearCustomer, hearSerial, splitClear, splitNote } from './slip-paste.js';
 import { slipListWord, shouldLogout } from './logic.js';
 
 const IDLE_MS = 30 * 60_000;
@@ -93,6 +94,7 @@ let ticking = false;
 export function slipPanel(ctx, getSale, hooks) {
   const el = h('section', { class: 'slip', 'aria-label': '판매 접수' });
   cur = { el, ctx, getSale, hooks: hooks || {}, saleKey: '', act: null, serialNote: null };
+  hearCustomer(el, SL, idleTick, render);
   if (!ticking) {
     ticking = true;
     setInterval(idleTick, TICK_MS);
@@ -107,6 +109,7 @@ export function slipPanel(ctx, getSale, hooks) {
 
 /** 'deal': 접수 정보·결과만 비워요(손님·매장 고르기는 둬요). 'all': 손님까지 비우고 접어요(목록도 다시 받아요). */
 export function slipClear(what) {
+  splitClear();
   SL.gen += 1;
   PR = blankPR();
   SL.deal = blankDeal();
@@ -531,7 +534,7 @@ function shown(fid, sale) {
 
 function groupBox(title, group, sale) {
   const body = h('div', { class: 'cs-fsb' });
-  for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale));
+  for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale), ...splitNote(f.id));
   return h('fieldset', { class: 'cs-fs slip-g', 'data-g': group, disabled: SL.busy }, h('legend', { class: 'cs-fsh' }, title), body);
 }
 
@@ -667,6 +670,7 @@ function field(f, sale) {
     }))));
   }
   if (key === 'serial') {
+    hearSerial(input, setSerialNote);
     input.addEventListener('change', () => serialCheck(F.cleanField(key, input.value)));
     cur.serialNote = h('p', { class: 'note slip-serial-note', role: 'status' }, SL.serialNote);
     wrap.append(cur.serialNote);

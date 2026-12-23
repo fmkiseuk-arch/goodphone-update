@@ -209,9 +209,9 @@ img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px soli
 img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .batch-actions { margin: 16px 0; }
 /* 화면 U3: 늘 위에 붙는 작업 줄([확인]·[반려]·요약·막힘) */
-.batch-bar { position: sticky; top: 0; z-index: 4; background: #fff; border-bottom: 1px solid var(--line);
+.batch-bar, .lm-bar { position: sticky; top: 0; z-index: 4; background: #fff; border-bottom: 1px solid var(--line);
   padding: 8px 12px; margin: 12px -12px; box-shadow: 0 2px 4px rgba(15, 23, 42, 0.04); }
-.batch-bar .row { margin: 0; }
+.batch-bar .row, .lm-bar .row { margin: 0; }
 .bar-sum { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
 .bar-sum span + span::before { content: ' | '; color: var(--field); }
 .bar-cost { color: var(--ink); font-weight: 600; }
@@ -249,6 +249,17 @@ ul.events li { margin: 2px 0; }
 .cost-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin: 2px 0; font-size: 13px; color: var(--muted); }
 .numbers { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; margin: 4px 0; }
 .lookup-unit { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+/* [번호 찾기] 여러 대: 맨 위의 요약표. 고른 폰의 단추 줄은 표를 내려도 위에 붙어 있어요. */
+.lm-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lm-copy { margin-left: auto; }
+.lm-bar .lm-said { margin: 0 0 8px; padding: 7px 12px; max-height: 40vh; overflow: auto; }
+.lm-bar .lm-kinds, .lm-bar .lm-max { margin: 8px 0 0; }
+.lm-c { width: 1%; }
+.lm td.lm-c, .lm th.lm-c { padding: 0; }
+.lm-c label { margin: 0; padding: 8px 12px; cursor: pointer; }
+.lm td small { display: block; color: var(--muted); }
+.lm button.number { padding: 0; color: inherit; font-weight: 600; text-decoration: none; }
+.lm button.number:hover, .lm button.number:focus-visible { color: var(--primary); background: none; text-decoration: underline; }
 table.facts th { width: 120px; }
 .app-model { color: var(--muted); }
 dialog.naming { min-width: min(560px, 92vw); scroll-padding-top: 72px; }
@@ -648,6 +659,10 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 .slip-closed .muted { margin: 0; }
 .slip-off, .slip-idle, .slip-words { margin: 0; }
 .slip-f textarea { width: 100%; }
+/* 손님 글을 나눠 넣은 알림: 붙인 칸 아래 한 줄을 다 써요. 옆 칸들은 제자리에 있어요(dense). */
+.slip-split { grid-column: 1 / -1; margin: 0 0 12px; }
+.slip-split p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.cs-fsb:has(> .slip-split) { grid-auto-flow: dense; }
 /* 문제가 있는 칸은 테두리로도 보여요(초점을 옮긴 뒤에도 어느 칸인지 남게, 전체 점검 UX-4). */
 .slip-f [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
 .slip-req { margin-left: 6px; color: var(--bad); font-size: 12px; font-weight: 600; }

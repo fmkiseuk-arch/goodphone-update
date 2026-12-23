@@ -1,10 +1,13 @@
 // 재고 현황: 모델(색상)마다 전체 · 불량 · 위치별 재고(확인 대기는 괄호) · 고객분출 · 이동중(설계 9장).
 // 숫자를 누르면 표 아래에 그 칸의 번호 목록이 나오고, 번호마다 [번호 찾기]로 가요. 서버 글은 모두 글자로만 넣어요.
 import { api } from './api.js';
-import { h, clear } from './dom.js';
+import { h, clear, toast } from './dom.js';
 import {
   stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath, unitStateText, modelText, lookupHash,
 } from './logic.js';
+import { keyMeter } from './intake-list.js';
+import { cutScan, onEnter } from './intake-pick.js';
+import { readPaste, readScan } from './paste-everywhere.js';
 
 const COLUMN_TEXT = {
   total: '전체', defect: '불량', stock: '재고', pending: '확인 대기', customer_out: '고객분출', transit: '이동중',
@@ -130,18 +133,35 @@ export async function renderStock(root, ctx) {
       h('tbody', {}, total, body)));
   }
 
+  const seek = numbers => {
+    ctx.go(lookupHash(numbers));
+    toast('번호라서 [번호 찾기]에서 찾았어요');
+  };
+  /** 모델명 칸에 온 글이 폰의 번호면(시트의 줄도) 그 폰을 찾으러 가요. */
+  const byNumber = text => {
+    const got = readPaste(text);
+    if (got) seek(got.all);
+    return Boolean(got);
+  };
+  const find = () => byNumber(query.value) || load();
   supplierSel.addEventListener('change', load);
-  query.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter') {
-      ev.preventDefault();
-      load();
+  onEnter(query, keyMeter(), (fast, at) => {
+    if (!fast) {
+      find();
+      return;
     }
+    const { number, code, say } = readScan(cutScan(query, at));
+    if (number || code) seek([number || code]);
+    else toast(say);
+  });
+  query.addEventListener('paste', ev => {
+    if (byNumber(ev.clipboardData.getData('text/plain'))) ev.preventDefault();
   });
   root.append(
     h('div', { class: 'row' },
       h('label', { for: 'stock-supplier', class: 'inline' }, '거래처'), supplierSel,
       h('label', { for: 'stock-q', class: 'inline' }, '모델명'), query,
-      h('button', { type: 'button', class: 'primary', on: { click: load } }, '찾기'),
+      h('button', { type: 'button', class: 'primary', on: { click: find } }, '찾기'),
       h('button', { type: 'button', on: { click: load } }, '새로 고침')),
     h('p', { class: 'muted' }, '위치 칸은 재고(불량 포함)예요. 괄호는 그 위치의 확인 대기예요. 숫자를 누르면 번호가 나와요.'),
     message, tableArea, unitsArea);

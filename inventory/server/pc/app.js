@@ -6,7 +6,7 @@ import { h, clear, askYes, toast } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
   activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk, outNoteWithUnsure,
-  serverOffNotice,
+  serverOffNotice, lookupHash,
 } from './logic.js';
 import { VIEWS } from './tabs.js';
 import { renderLogin } from './view-login.js';
@@ -14,8 +14,15 @@ import { slipClear, slipDirty, slipBusy, slipLogoutOk, slipUnsure } from './view
 import { closeSlipDetails } from './view-slips.js';
 import { printLayerClear, setServerNow } from './forms-print.js';
 import { priceDraftClear, priceDirty } from './view-price.js';
-import { cartClear, consultClear } from './view-consult.js';
-import { intakeBusy, intakeClear, intakeForget, intakeLeft } from './view-intake.js';
+import { cartClear, consultClear, consultStarted } from './view-consult.js';
+import { costHand } from './view-cost.js';
+import { lookupHand } from './view-lookup.js';
+import { manySending } from './lookup-many.js';
+import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
+import { REST_MS } from './intake-list.js';
+import {
+  GUEST_STAY, NO_ENTER, foundText, isGuest, isPhotoFile, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, toIntakeText, typeAhead,
+} from './paste-everywhere.js';
 
 const REFRESH_MS = 30_000;
 /** 30초 새로 고침이 세션 답을 기다리는 시간: 줄이 멈춰도 다음 새로 고침 전에 '서버에 닿지 않아요'를 보여요(점검 PCADMIN-2). */
@@ -113,6 +120,7 @@ function wipeScreen() {
   cartClear();
   consultClear();
   intakeClear();
+  trip = null;
   clear(root);
 }
 
@@ -579,13 +587,284 @@ async function tick() {
   if (LIST_TABS.has(f.current.tab) && f.current.batchId === null && !busyEditing()) route(true);
 }
 
+// ───────── 어디서나 붙이기 · 찍기(설계 2026-12-23 4-2) ─────────
+
+/** 아직 안 보내서 화면을 떠나면 사라지는 것: 입고가 칸([원가 대기] · 묶음)과 [원가 대기]의 붙여넣기 칸. 다른 화면은 ctx.setLeave로 알려 줘요. */
+const UNSENT = '.cost-group input.money, input[data-model], #cost-paste';
+/** 찍은 번호를 적으면 안 되는 칸: 금액 · 숫자 칸(일곱 자리 번호가 입고가로 저장돼요)과 까닭을 묻는 창의 글 칸. 그 가운데 입고가 칸. */
+const NO_SCAN = 'input.money, input[inputmode="numeric"], #ask-text';
+const COST_CELL = '.cost-group input.money, input[data-model], table.units input.money';
+/** 서버에 묻는 수(한 번에 받는 만큼)와 기다리는 시간, 찾는 중이라고 말하는 때. */
+const ASK_MAX = 500;
+const ASK_MS = 15_000;
+const SLOW_ASK_MS = 1_000;
+/** 고르기 칸에서 이어 친 글자를 한 낱말로 보는 시간(브라우저와 같아요). */
+const WORD_MS = 1_000;
+const spotter = scanSpotter();
+/** 서버에 묻는 중인 것 {items: [{text, how, ask, all, left, say}]}. 이어서 찍은 것은 같이 묻고, 그사이 화면이 바뀌면 그만둬요. */
+let trip = null;
+/** 찍거나 붙인 것을 가지고 스스로 옮겨 가는 주소. */
+let heading = null;
+/** 찍는 글의 끝 글쇠를 기다리는 타이머. */
+let ending = null;
+/** 고르기 칸에서 사람이 친 글자 {el, word, done, at, timer}. */
+let picking = null;
+
+/** 글을 적는 칸인지(고르기 · 체크 · 단추와 잠긴 칸은 아니에요). */
+function typingIn(el) {
+  if (!el || el.readOnly) return false;
+  return el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'submit', 'file'].includes(el.type));
+}
+
+/** [입고하기]는 그 화면이 스스로 들어요(view-intake.js). 창이 떠 있을 때는 안 들어서 여기서 막아요. */
+const intakeHears = () => frame.current.tab === 'intake' && !document.querySelector('dialog[open]');
+
+/** 접수 칸이 펼쳐져 있으면 'slip'(일련번호 칸이 없거나 잠겼으면 'bare'), 아니면 ''. */
+function slipOpen() {
+  if (!document.getElementById('slip-cust-name')) return '';
+  const serial = document.getElementById('slip-deal-serial');
+  return serial && !serial.disabled ? 'slip' : 'bare';
+}
+
+/** 화면을 옮기면 안 되는지: 창이 떠 있거나, 상담 · 접수를 적는 중이거나, 저장 안 한 것이 있거나, 한꺼번에 바꾸는 가운데예요. */
+function holdHere() {
+  const { tab } = frame.current;
+  return Boolean(document.querySelector('dialog[open]') || document.getElementById('pk-commit'))
+    || (tab === 'consult' && (consultStarted() || slipDirty() || slipOpen() !== ''))
+    || (tab === 'salesdata' && priceDirty())
+    || manySending()
+    || Boolean(frame.leave && frame.leave() > 0)
+    || [...document.querySelectorAll(UNSENT)].some(el => el.value.trim() !== '');
+}
+
+const tellStay = how => toast(stayText(how, manySending() ? 'sending' : document.querySelector('dialog[open]') ? 'dialog' : slipOpen()));
+
+/** 커서가 번호를 적으면 안 되는 칸에 있으면 지금의 칸(찍은 것이면 이대로 되돌려요), 아니면 null이에요. */
+function noScanCell(el) {
+  if (!typingIn(el) || el.type === 'password' || !el.matches(NO_SCAN)) return null;
+  return { el, value: el.value, from: el.selectionStart, to: el.selectionEnd };
+}
+
+/** 찍은 글자가 들어간 칸들을 찍기 전으로 되돌려요. 한글을 조합하던 중(composing)이면 그 글자가 조금 뒤에 들어와서 한 번 더 되돌려요. */
+function putBack(cells, composing) {
+  const first = new Map([...cells].reverse().map(c => [c.el, c]));
+  const back = () => {
+    for (const { el, value, from, to } of first.values()) {
+      el.value = value;
+      el.setSelectionRange(from, to);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  };
+  back();
+  if (!composing) return;
+  const till = performance.now() + REST_MS;
+  cells.at(-1).el.addEventListener('compositionend', () => { if (performance.now() < till) setTimeout(back, 0); }, { once: true });
+}
+
+/** 번호를 적으면 안 되는 칸에 찍었을 때 말할 곳(noScanText). */
+function cellPlace(el) {
+  if (el.closest('dialog')) return 'dialog';
+  return el.matches(COST_CELL) ? 'cost' : slipOpen();
+}
+
+/** 고르기 칸에서 붙잡아 둔 글자로 골라요. 브라우저처럼 한 글자씩 옮겨요. */
+function pickNow() {
+  const p = picking;
+  if (!p) return;
+  clearTimeout(p.timer);
+  let at = p.el.selectedIndex;
+  while (p.done < p.word.length) {
+    p.done += 1;
+    const next = typeAhead([...p.el.options], at, p.word.slice(0, p.done));
+    if (next >= 0) at = next;
+  }
+  if (at === p.el.selectedIndex || !p.el.isConnected) return;
+  p.el.selectedIndex = at;
+  for (const type of ['input', 'change']) p.el.dispatchEvent(new Event(type, { bubbles: true }));
+}
+
+/** 고르기 칸의 글자는 찍개의 첫 글자일 수 있어서 잠깐 붙잡아요: 고르자마자 저장되는 칸(통신사 · 위치)이 있어요. 붙잡았으면 참이에요. */
+function heldForPick(ev, stopped) {
+  const char = ev.ctrlKey || ev.altKey || ev.metaKey ? '' : keyChar(ev);
+  const on = picking && picking.el === ev.target && ev.timeStamp - picking.at < WORD_MS;
+  if (stopped) {
+    if (picking) clearTimeout(picking.timer);
+    picking = null;
+  } else if (!char || (char === ' ' && !on)) {
+    if (ev.key !== 'Shift') pickNow();
+  } else {
+    if (!on) picking = { el: ev.target, word: '', done: 0 };
+    clearTimeout(picking.timer);
+    Object.assign(picking, { word: picking.word + (ev.key.length === 1 ? ev.key : char), at: ev.timeStamp, timer: setTimeout(pickNow, REST_MS) });
+    return true;
+  }
+  return false;
+}
+
+window.addEventListener('keydown', ev => {
+  const cell = noScanCell(ev.target);
+  // 다른 글 칸과 [입고하기]는 스스로 들어요. 다른 데서 시작된 찍기만 끝까지 들어요
+  const own = Boolean(frame) && !cell && (typingIn(ev.target) || intakeHears());
+  if (!frame || (own && !spotter.running(ev))) {
+    spotter.pass(ev);
+    return;
+  }
+  const got = spotter.down(ev, cell, own);
+  if ((ev.target.tagName === 'SELECT' && heldForPick(ev, Boolean(got.stop))) || got.stop) {
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }
+  clearTimeout(ending);
+  if (got.text !== undefined) scanned(got, ev.isComposing);
+  else if (spotter.busy()) ending = setTimeout(scanEnded, REST_MS + 20);
+}, { capture: true });
+
+/** 끝 글쇠를 안 보내는 찍개예요. 말해 주지 않으면 칸 밖에서는 아무 일도 없고, 입고가 칸에는 번호가 남아요. */
+function scanEnded() {
+  const got = spotter.late();
+  if (!got) return;
+  putBack(got.cells);
+  toast(NO_ENTER);
+}
+window.addEventListener('keyup', ev => {
+  if (!spotter.up(ev)) return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+}, { capture: true });
+
+window.addEventListener('paste', ev => {
+  if (!frame || !ev.clipboardData || intakeHears()) return;
+  const text = ev.clipboardData.getData('text/plain');
+  // 엑셀은 글과 그림을 같이 줘요: 글이 있으면 글이 먼저예요. 그림은 글 칸에 못 들어가서, 커서가 어디 있든 사진으로 봐요
+  const photos = text.trim() ? [] : [...ev.clipboardData.files].filter(isPhotoFile);
+  const typing = typingIn(ev.target);
+  if (typing && !photos.length) return;
+  const got = photos.length ? {} : readPaste(text) || (slipOpen() && isGuest(text) && { guest: true });
+  if (!got) return;
+  ev.preventDefault();
+  if (!photos.length && !document.querySelector('dialog[open]') && costHand(text)) return;
+  if (holdHere() || (typing && ev.target.value)) {
+    tellStay(photos.length ? 'photo' : got.guest ? 'guest' : 'paste');
+  } else if (photos.length) {
+    intakeHand(photos, 'photo');
+    go('#intake');
+    toast(toIntakeText('photo'));
+  } else {
+    carry({ text, how: 'paste', ...got });
+  }
+});
+
+function scanned({ text, cells }, composing) {
+  if (cells.length) {
+    putBack(cells, composing);
+    toast(noScanText(cellPlace(cells.at(-1).el)));
+    return;
+  }
+  // 막 옮겨 온 [입고하기]예요: 옮기기 전에 시작된 찍기라 여기서 넘겨요
+  if (intakeHears()) {
+    intakeHand(text, 'scan');
+    return;
+  }
+  const { number, code, say } = readScan(text);
+  const ask = number || (frame.session.role !== 'staff' && code);
+  if (holdHere()) tellStay('scan');
+  else if (ask) carry({ text, how: 'scan', ask: [ask], all: [ask], left: 0, say });
+  else toast(say);
+}
+
+/** 붙이거나 찍은 것을 알맞은 화면으로 가져가요. 직원은 늘 [입고하기], 개통실 · 관리자는 서버에 다 있는 번호면 [번호 찾기]예요. */
+async function carry(item) {
+  // 손님 글에서 일련번호를 못 찾았으면 물을 것이 없어요
+  if (frame.session.role === 'staff' || !item.ask.length) {
+    toIntake([item], false);
+    return;
+  }
+  if (trip) {
+    trip.items.push(item);
+    return;
+  }
+  const mine = { items: [item] };
+  trip = mine;
+  const has = new Map();
+  const slow = setTimeout(() => { if (trip === mine) toast('번호를 찾고 있어요…'); }, SLOW_ASK_MS);
+  try {
+    for (;;) {
+      const ask = [...new Set(mine.items.flatMap(x => x.ask))].filter(n => !has.has(n)).slice(0, ASK_MAX);
+      if (ask.length) {
+        const r = await api('POST', '/lookup', { numbers: ask }, { timeoutMs: ASK_MS });
+        ask.forEach((n, i) => has.set(n, r.results[i].units.length > 0));
+      } else if (spotter.busy()) {
+        // 찍는 가운데 옮기면 남은 글자가 새 화면의 칸에 들어가요
+        await new Promise(done => { setTimeout(done, REST_MS); });
+      } else break;
+      if (trip !== mine) return;
+    }
+  } catch (e) {
+    if (trip !== mine) return;
+    trip = null;
+    toast(e.code === 'network' ? `서버에 닿지 않아요. 잠깐 뒤 다시 ${item.how === 'scan' ? '찍어' : '붙여'} 주세요` : e.message);
+    return;
+  } finally {
+    clearTimeout(slow);
+  }
+  trip = null;
+  // 묻는 사이에 앞의 것이 [입고하기]로 데려왔어요. 이어 찍은 것도 그 화면이 들어요
+  if (intakeHears()) {
+    toIntake(mine.items, true);
+    return;
+  }
+  // 그사이 다른 글 칸을 누른 사람의 화면은 안 바꿔요. [번호 찾기]의 번호 칸은 찍은 것이 들어갈 곳이에요
+  const at = document.activeElement;
+  if (holdHere() || (typingIn(at) && at.id !== 'lookup-text')) {
+    tellStay(item.guest ? 'guest' : item.how);
+    return;
+  }
+  // 번호인지 모르는 것을 찍었는데 서버에도 없어요
+  const lost = x => x.say && !has.get(x.ask[0]);
+  mine.items.filter(lost).forEach(x => toast(x.say));
+  const items = mine.items.filter(x => !lost(x));
+  if (!items.length) return;
+  const stay = frame.current.tab === 'lookup';
+  // [번호 찾기]에 있는 사람은 찾으려는 것이라, 없는 번호도 거기서 '없어요'로 보여 줘요
+  if (!stay && !items.every(x => x.ask.every(n => has.get(n)))) {
+    toIntake(items, true);
+    return;
+  }
+  const all = [...new Set(items.flatMap(x => x.all))];
+  if (!lookupHand(all, item.how)) move(lookupHash(all));
+  const said = foundText(items[0].how, all.length, items.reduce((n, x) => n + x.left, 0), stay);
+  if (said) toast(said);
+}
+
+function toIntake(items, missing) {
+  const safe = items.filter(x => !x.guest);
+  if (safe.length < items.length) toast(GUEST_STAY);
+  if (!safe.length) return;
+  const there = intakeHears();
+  for (const x of safe) intakeHand(x.text, x.how);
+  // 그 화면이면 스스로 말해요. 옮겨 가는 중이면 다시 그리지 않아요: 그사이 찍는 글자를 놓쳐요
+  if (there || location.hash === '#intake') return;
+  move('#intake');
+  toast(toIntakeText(safe[0].how, missing));
+}
+
+/** 찍거나 붙인 것을 가지고 옮겨요. 사람이 화면을 바꾼 것과 갈라서, 옮기는 사이 이어 찍은 것을 버리지 않아요. */
+function move(hash) {
+  heading = hash;
+  go(hash);
+}
+
+window.addEventListener('hashchange', () => {
+  if (location.hash !== heading) trip = null;
+  heading = null;
+});
 window.addEventListener('hashchange', () => route());
 // 적던 접수가 있을 때 새로 고침(F5) · 창 닫기를 하면 브라우저가 '나갈까요?'를 물어요(전체 점검 UX-12). 손님 값은 어디에도
 // 적어 두지 않아요: 묻기만 해요. 로그아웃은 화면을 먼저 비우니 묻지 않아요. 화면이 맡긴 '저장 안 한 줄'(ctx.setLeave)이 있을
-// 때도 물어요(설치 전 점검 PCADMIN-4). 안 넣은 폰의 목록도 창을 닫으면 없어져서 물어요(새로 고침이면 남지만, 브라우저는 둘을 안
-// 가려 줘요).
+// 때도 물어요(설치 전 점검 PCADMIN-4). 여러 대를 한꺼번에 바꾸는 가운데면 중간에 끊겨서 그때도요. 안 넣은 폰의 목록도
+// 창을 닫으면 없어져서 물어요(새로 고침이면 남지만, 브라우저는 둘을 안 가려 줘요).
 window.addEventListener('beforeunload', e => {
-  if (!frame || !(slipDirty() || (frame.leave && frame.leave() > 0) || intakeLeft(frame.session))) return;
+  if (!frame || !(slipDirty() || manySending() || (frame.leave && frame.leave() > 0) || intakeLeft(frame.session))) return;
   e.preventDefault();
   // 예전 브라우저는 이 값이 있어야 물어요.
   e.returnValue = true;

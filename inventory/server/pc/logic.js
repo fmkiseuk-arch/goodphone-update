@@ -73,31 +73,38 @@ export function parseMoney(text) {
   return Number.isSafeInteger(n) ? n : NaN;
 }
 
+/** 출고가를 모를 때 입고가로 볼 만한 금액(원). 이 밖이면 줄여 쳤거나(95만원을 95) 순번 · 날짜일 수 있어요. */
+export const COST_LOW = 10_000;
+export const COST_HIGH = 10_000_000;
+
 /**
- * 입고가를 한꺼번에 넣기 전에 물을 글(점검 SRVREST-4): 0원이거나, 출고가를 알 때 출고가의 10%보다 작거나 150%보다
- * 크면 'n대에 입고가 ○원을 넣을까요? (출고가 ○원)', 아니면 ''(묻지 않아요). 잘못 친 값(0 · 줄여 친 값 · 0 하나 더)을 막아요.
+ * 입고가를 한꺼번에 넣기 전에 물을 글(점검 SRVREST-4): 0원이거나, 출고가의 10%보다 작거나 150%보다 크거나, 출고가를 모르면 만 원보다 작거나
+ * 천만 원보다 클 때 'n대에 입고가 ○원을 넣을까요? (출고가 ○원)', 아니면 ''(묻지 않아요). 잘못 친 값(0 · 줄여 친 값 · 0 하나 더)을 막아요.
  */
 export function costAskText(n, cost, price) {
-  const priced = typeof price === 'number' && price > 0;
   if (!oddCost(cost, price)) return '';
-  return `${n}대에 입고가 ${fmtWon(cost)}을 넣을까요?${priced ? ` (출고가 ${fmtWon(price)})` : ''}`;
+  return `${n}대에 입고가 ${fmtWon(cost)}을 넣을까요?${isPriced(price) ? ` (출고가 ${fmtWon(price)})` : ''}`;
 }
 
-/** 물어야 할 입고가인지: 0원이거나, 출고가를 알 때 출고가의 10%보다 작거나 150%보다 커요. */
+const isPriced = price => typeof price === 'number' && price > 0;
+
+/** 물어야 할 입고가면 까닭: 'far' 0원이거나 출고가와 많이 달라요 · 'low' 너무 작아요 · 'high' 너무 커요(둘은 출고가를 모를 때). 아니면 ''. */
 function oddCost(cost, price) {
-  const priced = typeof price === 'number' && price > 0;
-  return cost === 0 || (priced && (cost < price * 0.1 || cost > price * 1.5));
+  if (cost === 0 || (isPriced(price) && (cost < price * 0.1 || cost > price * 1.5))) return 'far';
+  return isPriced(price) ? '' : cost < COST_LOW ? 'low' : cost > COST_HIGH ? 'high' : '';
 }
 
 /**
  * 붙여넣기 [넣기] 전에 물을 글: 넣을 줄(matched, 줄마다 그 폰 모델의 release_price)에 costAskText와 같은 기준으로
- * 걸리는 줄이 있으면 그 수와 번호(3개까지), 없으면 ''(점검 SRVREST-4).
+ * 걸리는 줄이 있으면 까닭마다 그 수와 번호(3개까지), 없으면 ''(점검 SRVREST-4).
  */
 export function pasteAskText(matched) {
-  const odd = (matched || []).filter(m => oddCost(m.cost, m.release_price)).map(m => m.number);
-  if (!odd.length) return '';
-  const shown = odd.slice(0, 3).join(', ') + (odd.length > 3 ? ` 외 ${odd.length - 3}개` : '');
-  return `입고가가 0원이거나 출고가와 많이 다른 줄이 ${odd.length}개 있어요(${shown}). 그래도 넣을까요?`;
+  const says = [['far', '0원이거나 출고가와 많이 다른'], ['low', '너무 작은'], ['high', '너무 큰']].flatMap(([why, what]) => {
+    const odd = (matched || []).filter(m => oddCost(m.cost, m.release_price) === why).map(m => m.number);
+    const shown = odd.slice(0, 3).join(', ') + (odd.length > 3 ? ` 외 ${odd.length - 3}개` : '');
+    return odd.length ? [`입고가가 ${what} 줄이 ${odd.length}개 있어요(${shown})`] : [];
+  });
+  return says.length ? `${says.join('. ')}. 그래도 넣을까요?` : '';
 }
 
 const KST_MS = 9 * 3600 * 1000;

@@ -1,0 +1,364 @@
+// [원가 대기]에 붙인 글에서 번호와 입고가를 꺼내요(설계 2026-12-23 4-3). 화면도 서버도 부르지 않아요.
+// 돈이 틀리면 안 돼요: 입고가인지 모르거나 조금이라도 헷갈리는 금액은 넣지 않고 까닭을 말해요.
+import { COST_HIGH, COST_LOW, fmtWon } from './logic.js';
+import { isSerial } from './paste-everywhere.js';
+import { numbersIn, oneNumber, tidy } from './paste-read.js';
+
+const WITH_HEAD = '머리줄(일련번호 · 입고가)까지 같이 복사해 붙여 주세요';
+const WHICH_WON = `입고가인지 출고가인지 알 수 없어서 넣지 않았어요. ${WITH_HEAD}`;
+const WHICH_NO = `번호가 여러 개로 보여서 넣지 않았어요. ${WITH_HEAD}`;
+const WHICH_CELL = `어느 칸이 번호인지 알 수 없어서 넣지 않았어요. ${WITH_HEAD}`;
+const NO_NUMBER = '번호가 없어요';
+const NO_WON = '입고가가 없어요';
+const NO_UNIT = '입고가 단위를 알 수 없어요. 원으로 고쳐 붙여 주세요';
+const MANY_WON = '금액이 여러 개라 넣지 않았어요. 입고가 하나만 남기고 붙여 주세요';
+const tooSmall = (won, how) => `입고가로 보기에는 너무 작아요(${fmtWon(won)}). ${how}`;
+const aDate = cell => `날짜로 보여서 넣지 않았어요(${cell}). ${WITH_HEAD}`;
+const notRead = cell => `금액을 못 읽었어요(${cell}). 1250000처럼 숫자로 고쳐 붙여 주세요`;
+
+// ───────── 금액 하나 읽기 ─────────
+
+/** 글 속의 금액 하나. 만 뒤의 숫자는 붙여 적었거나 천 · 원으로 끝날 때만 같은 금액이에요(125만 256의 256은 용량이에요). 탭은 안 넘어요. */
+const WON = '[₩￦\\\\]? ?\\d[\\d,.]*(?: ?만(?: ?\\d ?천| ?\\d[\\d,]*(?= ?원(?![가금]))|\\d[\\d,]*)?| ?천)?(?: ?원(?![가금]))?';
+/** 숫자와 금액 글자뿐인 칸. 못 읽더라도 금액을 적은 칸이에요. */
+const WON_CELL = /^[₩￦\\]?\s?\d[\d,.\s만천원]*$/;
+/** 금액이라고 적은 글(쉼표만으로는 몰라요: 천원 단위의 1,250일 수 있어요). */
+const SAYS_WON = /[만천원₩￦\\]/;
+const DATE = /^(?:20)?2\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
+
+/** 금액 글 → 원. 조금이라도 헷갈리면(1,25,000 · 125만 256) null이에요. 950.000은 950,000원이고, 버리는 소수는 .0과 .00뿐이에요. */
+export function readWon(text) {
+  const said = tidy(text).trim().replace(/^[₩￦\\] ?/, '');
+  const num = s => Number((s || '0').replace(/[,. ]/g, ''));
+  const man = /^(\d{1,4}(?:\.\d{1,4})?|\d,\d{3}) ?만(?: ?(\d) ?천| ?(\d{1,4}|\d,\d{3})(?= ?원$)|(\d{1,2}00))? ?원?$/.exec(said);
+  if (man) return Math.round(Number(man[1].replace(',', '')) * 10_000) + num(man[2]) * 1_000 + num(man[3] || man[4]);
+  const thousand = /^([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*) ?천 ?원?$/.exec(said);
+  if (thousand) return num(thousand[1]) * 1_000;
+  const digits = said.replace(/ ?원$/, '').replace(/\.00?$/, '');
+  return /^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:(?:,\d{3})+|(?:\.\d{3})+|(?: \d{3})* 000))$/.test(digits) ? num(digits) : null;
+}
+
+/** 단위가 만원 · 천원인 표의 칸 → 원. 만 · 천 · 원을 적은 칸과 이미 원으로 적은 큰 금액은 그대로예요. */
+function wonIn(cell, unit) {
+  if (unit === 1 || SAYS_WON.test(cell)) return readWon(cell);
+  const v = /^(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2}|\.\d{4})?$/.test(cell) ? Number(cell.replace(/,/g, '')) : NaN;
+  if (v * unit <= COST_HIGH) return Math.round(v * unit);
+  return v >= 10 * COST_LOW ? readWon(cell) : null;
+}
+
+/** 적힌 금액 단위(만원 → 10000). 안 적었으면 null, 모르는 단위면 NaN이에요. */
+function unitSaid(text) {
+  const m = /([백십천]?만|[천백])\s?원|단위\s*[:=]?\s*([백십천]?만|[천백])|[([<]\s*([백십천]?만|[천백])\s*[)\]>]/.exec(text);
+  if (m) return { 만: 10_000, 천: 1_000 }[m[1] || m[2] || m[3]] ?? NaN;
+  if (/USD|\$|달러|엔화|¥|€|위안/i.test(text)) return NaN;
+  if (/단위\s*[:=]?\s*(?:대|개|EA|건|명)\s*[)\]>]?$/i.test(text)) return null;
+  return /단위/.test(text) ? (/원|KRW|₩/i.test(text) ? 1 : NaN) : /[([<]\s*원/.test(text) ? 1 : null;
+}
+
+// ───────── 줄과 머리줄 ─────────
+
+/**
+ * 머리줄의 칸 이름 → 쓰임. unit은 번호일 때가 많지만 모델 코드일 수도 있는 이름, maybe는 차례 숫자일 수도 있는 이름, money는 입고가가 아니거나
+ * 입고가인지 모르는 금액이에요. '폰번호'는 손님 전화일 때가 많아서 없어요.
+ */
+const HEADS = [
+  ['serial', /^(?:단말기?|기기|제품|상품|휴대폰|핸드폰|폰|입고)?(?:일련(?:번호|NO)?|시리얼(?:번호|넘버|NO)?|SERIAL(?:NO|NUMBER)?|SN)$/],
+  ['unit', /^(?:단말기?|기기|제품|제조|고유|식별)번호$/],
+  ['maybe', /^(?:번호|NO|바코드)$/],
+  ['cost', /^(?:입고|매입|사입)(?:가격?|단가|금액|원가)$|^원가$|^단가$/],
+  ['tax', /^(?:부가세|부가가치세|세액|VAT)$/],
+  ['money', /(?:가격?|단가|[금가]액|지원금|할부금|원금|대금|값|시세|리베이트|정산금?|마진|수수료|합계|총액|잔액)$/],
+];
+const MONEY_HEADS = ['cost', 'money', 'tax'];
+const headName = cell => cell.replace(/[([<][^)\]>]*[)\]>]?/g, '').replace(/[\s.:·/_*-]/g, '').toUpperCase().replace(/(가격?|단가|금액|원가)[만천]?원$/, '$1');
+const headKey = cell => (HEADS.find(([, r]) => r.test(headName(cell))) || [null])[0];
+
+/** 번호로 보이는 칸. 규칙 밖의 옛 번호(T101)도요. */
+const isNo = cell => isSerial(cell) || /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9-]{4,40}$/.test(cell);
+
+/** 빈칸으로 나눈 줄에서 번호 하나와 금액 하나뿐이면 그 둘(125만 원 · 1,250,000 원은 한 금액), 아니면 낱말들. */
+function wordsOf(line) {
+  const m = new RegExp(`^(?:(\\S+) +(${WON})|(${WON}) +(\\S+))$`).exec(line);
+  return m ? [m[1] || m[3], m[2] || m[4]] : line.split(' ');
+}
+
+/**
+ * 글 → 줄마다 {line, tab, said, cells}. 빈 칸도 칸이에요. 빈 줄은 cells가 비어 있어요. 칸 안에서 줄을 바꾼 것(따옴표로 싸여요)은 이어요:
+ * 탭이 끼었거나 속이 빈 따옴표는 '위와 같음'이라고 적은 칸이에요. 탭이 없는 줄은 맨 앞의 차례와 사이의 기호를 떼요.
+ */
+function linesOf(text) {
+  const all = tidy(text).replace(/(^|[\t\n])"((?=[^"\t]*[^"\s])(?:[^"\t]|"")*)"(?=[\t\n]|$)/g, (m, before, cell) => before + cell.replace(/\n/g, ' ').replace(/""/g, '"'));
+  return all.split('\n').map((row, i) => {
+    if (row.includes('\t')) {
+      const cells = row.split('\t').map(c => c.trim().replace(/ +/g, ' '));
+      return { line: i + 1, tab: true, said: cells.join('\t'), cells };
+    }
+    const said = row.trim().replace(/\([^()]*\)/g, m => m.replace(/\s/g, '')).replace(/^(?:\d{1,3}[.)]|[①-⑳]|[-•*·])\s+/, '')
+      .replace(/\s[/:|·-]\s/g, ' ').replace(/ +/g, ' ').trim();
+    const words = said.replace(/,(?!\d{3}(?!\d))/g, ' ').replace(/ +/g, ' ').trim();
+    return { line: i + 1, tab: false, said, cells: words ? wordsOf(words) : [] };
+  });
+}
+
+/** 머리줄이면 {tab, keys, cells, cost: 입고가 칸, unit: 적힌 단위, why: 넣으면 안 되는 까닭}, 아니면 null. */
+function headOf({ tab, cells }) {
+  const keys = cells.map(headKey);
+  const known = keys.filter(Boolean).length > 1 || ['serial', 'unit', 'cost'].some(k => keys.includes(k));
+  if (!known || cells.filter(Boolean).length < 2 || cells.some(c => isSerial(c) || readWon(c) !== null)) return null;
+  const named = key => cells.filter((c, i) => keys[i] === key).join(' · ');
+  const costs = keys.flatMap((k, i) => (k === 'cost' ? [i] : []));
+  const exact = costs.filter(i => headName(cells[i]) === '입고가');
+  const [cost] = exact.length ? exact : costs;
+  const fix = "머리줄을 '입고가'로 고쳐 붙여 주세요";
+  let why = null;
+  if (exact.length > 1 || (!exact.length && costs.length > 1)) {
+    why = `입고가 칸이 여러 개라(${named('cost')}) 넣지 않았어요. 하나만 남기고 붙여 주세요`;
+  } else if (!costs.length) {
+    const other = named('money') || (cells.filter(Boolean).length === 2 ? named(null) : '');
+    why = `머리줄에 입고가가 없어서 넣지 않았어요${other ? `(${other}). 입고가가 맞으면 ${fix}` : '. 입고가 칸까지 같이 복사해 붙여 주세요'}`;
+  } else if (!exact.length && keys.includes('tax')) {
+    why = `부가세 칸이 따로 있어서 ${cells[cost]}가 입고가인지 알 수 없어요. 맞으면 ${fix}`;
+  }
+  return { tab, keys, cells, cost, unit: cost === undefined ? null : unitSaid(cells[cost]), why };
+}
+
+/** 표의 단위만 적은 줄('(단위: 천원)')이면 그 단위, 아니면 null. */
+function unitLine({ said, cells }) {
+  if (cells.some(isNo) || !(/단위/.test(said) || cells.some(c => /^[([<].*[)\]>]$/.test(c)))) return null;
+  return unitSaid(said);
+}
+
+// ───────── 번호와 입고가 짝짓기 ─────────
+
+/** 번호 칸과 금액 칸 → 보낼 줄이나 까닭. 숫자가 없거나 빼기로 시작하는 금액 칸은 적힌 그대로 보내요: 서버가 까닭을 말해요. */
+function put(number, cell, unit) {
+  const won = wonIn(cell, unit);
+  if (won === null && WON_CELL.test(cell)) return { why: notRead(cell) };
+  return { sent: `${oneNumber(number) || number}\t${won ?? cell}` };
+}
+
+/** 표의 번호 칸. 일련번호라고 적힌 칸이 먼저고(거기 순번뿐이면 아니에요), 그다음은 번호가 가장 많이 든 칸이에요. */
+function serialCell(rows, keys) {
+  const count = i => rows.filter(r => isSerial(r.cells[i] || '')).length;
+  const most = list => list.reduce((a, b) => (count(b) > count(a) ? b : a), list[0]);
+  const at = key => keys.flatMap((k, i) => (k === key ? [i] : []));
+  const [serial, unit, open] = [at('serial'), at('unit'), keys.flatMap((k, i) => (MONEY_HEADS.includes(k) ? [] : [i]))].map(most);
+  if (serial !== undefined && rows.some(r => !/^\d{0,3}$/.test(r.cells[serial] || ''))) return serial;
+  return [unit, open].find(i => i !== undefined && count(i)) ?? serial ?? unit ?? at('maybe')[0] ?? -1;
+}
+
+/** 머리줄이 있는 줄들 → {table: 그 표의 줄, got: 줄마다의 답}. 칸이 더 많거나 번호가 다른 칸에 있는 줄은 다른 시트의 줄이라 빼요. */
+function byHead(rows, head, unit) {
+  const { keys, cost } = head;
+  // 탭이 없는 글은 빈칸으로 나눠서, 두 칸일 때만 어느 칸인지 알아요
+  const near = cost === undefined ? [] : rows.filter(r => r.tab === head.tab && (r.tab ? r.cells.slice(keys.length).every(c => !c) : keys.length === 2 && r.cells.length === 2));
+  const no = serialCell(near, keys);
+  const table = near.filter(({ cells }) => no < 0 || isNo(cells[no] || '') || /^\d{4,7}$/.test(cells[no] || '')
+    || !cells.some((c, i) => !MONEY_HEADS.includes(keys[i]) && isSerial(c)));
+  const twins = keys.flatMap((k, i) => (k === 'serial' ? [i] : []));
+  return {
+    table,
+    got: table.map(({ cells }) => {
+      if (no < 0) return { why: "번호 칸을 못 찾았어요. 머리줄을 '일련번호'로 고쳐 붙여 주세요" };
+      if (keys[no] === 'serial' && new Set(twins.map(i => oneNumber(cells[i] || '')).filter(Boolean)).size > 1) {
+        return { why: `번호 칸이 여러 개라(${twins.map(i => head.cells[i]).join(' · ')}) 넣지 않았어요. 하나만 남기고 붙여 주세요` };
+      }
+      if (!/\d/.test(cells[no] || '')) return { why: NO_NUMBER };
+      return cells[cost] ? put(cells[no], cells[cost], unit) : { why: NO_WON };
+    }),
+  };
+}
+
+/** 입고가라고 적은 말과, 그 말이 아닌 금액의 이름(출고가 155만). '총 입고가'처럼 다른 뜻이 붙은 말은 빼요. */
+const COST = /(?<![가-힣]|(?:총|합계|기존|이전|종전|예상) ?)((?:입고|매입|사입) ?(?:단가|금액|원가|가격?)|원가)(?:은|는|이|가)?(?![가-힣])(?: ?(\([^()\t]*\)))? ?(?:[:=]|-(?= ))? ?\t?/g;
+const OTHER = new RegExp(`(?:[가-힣]*(?:출고|판매|소비자|공시|지원|추지|할부|정산|리베|기기|요금|시세|보조|위약|차액|마진|합계)[가-힣]*|[가-힣]+(?:가격?|단가|[금가]액|원금|원가|대금|값))(?:은|는)? ?[:=]? ?\\t?${WON}`, 'g');
+/** 금액 바로 뒤에 붙여 적어도 되는 말. */
+const ENDS = /^(?:입니다|이에요|이예요|예요|이요|이고요?|이며|임|에|으로|로|이|은|는|정|씩|짜리)?(?=[\s,./|;:()]|$)/;
+const CHANGE = /에서|부터|까지|[→⇒➡▶↑↓~]|[-=]>|인하|할인|인상|하락|상승|변경|정정|차감|추가|이상|이하|미만|초과|예정|협의|아니|아님|아닌/;
+
+/** 줄 안에 '입고가 125만'처럼 적은 금액 → 답. 입고가라는 말이 없는 줄이면 null이에요. */
+function bySaying(line, unit) {
+  const said = [...line.matchAll(COST)].map(m => {
+    const rest = line.slice(m.index + m[0].length);
+    const won = ((new RegExp(`^${WON}`).exec(rest) || [''])[0]).replace(/[.,]+$/, '');
+    return { word: m[1], all: m[0] + won, won: won.trim(), tail: rest.slice(won.length).split('\t')[0], unit: unitSaid(m[2] || '') ?? unit };
+  });
+  if (!said.length) return null;
+  const more = said.reduce((s, x) => s.replace(x.all, ' | '), line);
+  const left = more.replace(OTHER, ' | ');
+  // 끝이 00인 일곱 자리는 금액일 때가 많아서, 다른 번호가 있으면 번호로 안 세요
+  const serials = [...new Set(left.split(/[\s,/|:()]+/).filter(isSerial).map(n => oneNumber(n)))];
+  const [number, ...others] = serials.some(n => !/^\d{5}00$/.test(n)) ? serials.filter(n => !/^\d{5}00$/.test(n)) : serials.length ? serials : [oneNumber(left)];
+  if (!number || others.length) return { why: serials.length || numbersIn(left).some(isSerial) ? WHICH_NO : NO_NUMBER };
+  // 매입가 · 원가가 같이 있어도 입고가라고 적은 것이 먼저예요
+  const exact = said.filter(x => /^입고 ?가$/.test(x.word));
+  const costs = (exact.length ? exact : said).filter(x => x.won);
+  const loose = [...left.matchAll(new RegExp(`(?<![\\d.,A-Za-z가-힣-])${WON}(?![\\dA-Za-z-])`, 'g'))].map(m => m[0].trim())
+    .filter(w => oneNumber(w) !== number && !DATE.test(w)).map(w => readWon(w.replace(/[.,]+$/, ''))).filter(v => v >= COST_LOW && v <= COST_HIGH);
+  if (!costs.length) return { why: loose.length ? WHICH_WON : NO_WON };
+  const wons = new Set(loose);
+  for (const x of costs) {
+    const near = x.tail.split(' ').slice(0, 3).join(' ');
+    const glued = `${x.won}${/^\S*/.exec(x.tail)[0]}`;
+    const change = CHANGE.exec(near);
+    if (change) return { why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
+    x.v = wonIn(x.won, x.unit);
+    if (x.v === null || !ENDS.test(x.tail)) return { why: notRead(glued) };
+    wons.add(x.v);
+  }
+  // '최종입고가 125만'처럼 앞에 말이 붙은 입고가가 또 있으면 어느 것이 맞는지 몰라요
+  if (wons.size > 1 || /(?:입고|매입|사입) ?(?:가|단가|금액)/.test(more)) return { why: MANY_WON };
+  const [{ won, v }] = costs;
+  return v < COST_LOW && v > 0 && !SAYS_WON.test(won) ? { why: tooSmall(v, '125만처럼 단위까지 적어 붙여 주세요') } : { sent: `${number}\t${v}` };
+}
+
+/**
+ * 머리줄이 없는 두 칸에서 칸의 모양: no 번호 · like 번호 같은 일곱 자리 · won 금액이라고 적은 것 · round 끝이 00인 만 원 넘는 숫자(금액일 때가 많아요) ·
+ * num 다른 숫자(순번 · 0이 빠진 번호 · 줄여 친 금액) · '' 글.
+ */
+function kindOf(cell, unit) {
+  if (!/^\d+$/.test(cell)) return WON_CELL.test(cell) ? 'won' : isNo(cell) ? 'no' : '';
+  if (/^0\d{6}$/.test(cell)) return 'no';
+  const round = unit > 1 ? cell.length < 7 && wonIn(cell, unit) >= COST_LOW : Number(cell) >= COST_LOW && cell.endsWith('00');
+  return round ? 'round' : cell.length === 7 ? 'like' : 'num';
+}
+
+/** 두 칸의 차례: 1 번호 먼저, -1 입고가 먼저, 0 몰라요. 입고가 먼저는 금액이 뚜렷할 때만이에요(앞 칸의 작은 숫자는 순번 · 용량이에요). */
+function orderOf([a, b]) {
+  const no = ['no', 'like', 'num'], won = ['won', 'round'];
+  if (no.includes(a) && (won.includes(b) || (b === 'num' && a !== 'num'))) return 1;
+  return won.includes(a) && no.includes(b) ? -1 : 0;
+}
+
+/** 두 칸의 차례를 모르거나 넣을 수 없는 까닭. */
+function whyNot([a, b], [x, y]) {
+  const isNumber = k => k === 'no' || k === 'like';
+  if (isNumber(x) && isNumber(y)) return WHICH_NO;
+  if (isNumber(y) || isNumber(x)) {
+    const other = isNumber(y) ? a : b;
+    if (!/\d/.test(other)) return NO_WON;
+    if (DATE.test(other)) return aDate(other);
+    return Number(other) < COST_LOW ? tooSmall(Number(other), WITH_HEAD) : WHICH_CELL;
+  }
+  return x === 'num' || y === 'num' || (x === 'round' && y === 'round') ? WHICH_CELL : NO_NUMBER;
+}
+
+/** 머리줄이 없는 줄들: 번호와 금액 두 칸이거나, 줄 안에 입고가라고 적은 금액만 넣어요. wide: 세 칸이 넘는 시트예요(빈 칸도 칸이에요). */
+function byPair(rows, unit, wide) {
+  const kinds = rows.map(r => (r.cells.length === 2 ? r.cells.map(c => kindOf(c, unit)) : null));
+  const orders = kinds.map(k => (k ? orderOf(k) : 0));
+  const turn = orders.includes(1) - orders.includes(-1);
+  return rows.map(({ tab, said, cells }, i) => {
+    const got = bySaying(said, unit);
+    if (got) return got;
+    if (tab && (wide || cells.length > 2)) {
+      const mine = cells.filter(c => isNo(c) || /^\d{4,7}$/.test(c));
+      if (!mine.length) return { why: NO_NUMBER };
+      return { why: cells.filter(c => mine.includes(c) || (readWon(c) >= COST_LOW && readWon(c) <= COST_HIGH)).length > 1 ? WHICH_WON : NO_WON };
+    }
+    if (cells.length > 2 && cells.some(isSerial)) return { why: WHICH_WON };
+    if (cells.length !== 2) return { sent: cells.join('\t') };
+    const [a, b] = cells;
+    if (!a || !b) return { why: a && kinds[i][0] !== 'won' ? NO_WON : NO_NUMBER };
+    // 글이 섞였으면 서버가 까닭을 말해요(T101 ⇥ 없음). 우리말뿐인 앞 칸은 이름표나 합계예요
+    if (!kinds[i][1] || (!kinds[i][0] && !/[가-힣]/.test(a))) return put(a, b, unit);
+    // 끝이 00인 번호는 금액처럼 보여요: 다른 줄의 차례를 보고 알아요
+    const seven = cell => /^\d{7}$/.test(cell);
+    const order = orders[i] || (turn > 0 && kinds[i][0] === 'round' && seven(a) && ['won', 'round'].includes(kinds[i][1]) ? 1 : 0)
+      || (turn < 0 && kinds[i][1] === 'round' && seven(b) && ['won', 'round'].includes(kinds[i][0]) ? -1 : 0);
+    if (!order) return { why: whyNot(cells, kinds[i]) };
+    const [number, cell] = order > 0 ? [a, b] : [b, a];
+    if (DATE.test(cell)) return { why: aDate(cell) };
+    if (order < 0 && unit === 1 && !SAYS_WON.test(cell) && readWon(cell) < COST_LOW && readWon(cell) !== null) return { why: tooSmall(readWon(cell), WITH_HEAD) };
+    return put(number, cell, unit);
+  });
+}
+
+/** 번호나 금액 하나만 든 글인지. 칸 안에 붙이면 줄에 채워 넣는 것이라 그 자리에 그대로 들어가야 해요. */
+export const isOneCell = said => !/[\n\t]/.test(said.trim()) && (!/\s/.test(said.trim()) || readWon(said) !== null);
+
+/**
+ * 붙여넣기 칸의 글(value)에서 고른 자리(from~to)에 said를 넣은 글 → {value, at: 커서 자리}. 붙인 글마다 빈 줄로 나눠요: 앞 줄 끝에 이어 붙지 않고,
+ * 다른 시트의 줄을 앞 표의 머리줄로 읽지 않아요.
+ */
+export function pasteInto(value, from, to, said) {
+  const rows = said.replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
+  const before = value.slice(0, from).replace(/\n+$/, '');
+  const after = value.slice(to).replace(/^\n+/, '');
+  const head = `${before && `${before}\n\n`}${rows}\n`;
+  return { value: head + (after && `\n${after}`), at: head.length };
+}
+
+/**
+ * 붙인 글 → {text, bad}. text는 서버가 읽는 '번호 ⇥ 입고가' 글이에요: 줄 자리는 그대로고, 머리줄과 안 넣는 줄은 빈 줄이에요. bad는 안 넣은 줄
+ * {line, why}예요. 서버가 못 읽는 줄은 서버가 까닭을 말하게 그대로 보내요. 빈 줄로 나눈 글은 따로 붙인 글이라 앞의 머리줄 · 단위를 안 써요.
+ */
+export function costPlan(text) {
+  const lines = linesOf(text);
+  const parts = [{ head: null, unit: null, rows: [] }];
+  for (const r of lines) {
+    const now = parts.at(-1);
+    if (!r.cells.length) {
+      if (now.rows.length) parts.push({ head: null, unit: null, rows: [] });
+      continue;
+    }
+    if (!r.cells.some(Boolean)) continue;
+    const head = headOf(r);
+    const unit = head ? null : unitLine(r);
+    if (head) parts.push({ head, unit: now.unit, rows: [] });
+    else if (unit !== null) now.unit = unit;
+    else now.rows.push(r);
+  }
+  const sent = lines.map(() => '');
+  const bad = [];
+  const done = (rows, got) => got.forEach((g, i) => {
+    if (g.why) bad.push({ line: rows[i].line, why: g.why });
+    else sent[rows[i].line - 1] = g.sent;
+  });
+  for (const { head, unit: above, rows } of parts) {
+    const unit = head?.unit ?? above ?? 1;
+    const why = (head && head.why) || (Number.isNaN(unit) ? NO_UNIT : null);
+    if (why) {
+      done(rows, rows.map(() => ({ why })));
+      continue;
+    }
+    const { table, got } = head ? byHead(rows, head, unit) : { table: [], got: [] };
+    const loose = rows.filter(r => !table.includes(r));
+    done(table, got);
+    done(loose, byPair(loose, unit, loose.concat(head || []).some(r => r.tab && r.cells.length > 2)));
+  }
+  // 고쳐서 다시 붙인 글이 뒤에 있을 수 있어요: 서버는 먼저 나온 금액을 넣어서 여기서 막아요
+  const wons = new Map();
+  sent.forEach((said, i) => {
+    const [number, won] = said.split('\t');
+    if (won === undefined) return;
+    const key = number.replace(/[\s-]/g, '').toUpperCase();
+    wons.set(key, [...(wons.get(key) || []), { i, won }]);
+  });
+  for (const list of wons.values()) {
+    const many = [...new Set(list.map(x => x.won))];
+    if (many.length < 2) continue;
+    for (const { i } of list) {
+      sent[i] = '';
+      bad.push({ line: i + 1, why: `같은 번호에 입고가가 여러 개예요(${many.map(w => (/^\d+$/.test(w) ? fmtWon(Number(w)) : w)).join(' · ')}). 하나만 남기고 붙여 주세요` });
+    }
+  }
+  return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line) };
+}
+
+/** 못 찾은 번호(4~6자리 숫자) 앞에 시트가 지운 0을 채운 글. 채울 것이 없으면 받은 글 그대로예요. */
+export function zeroFilled(text, missing) {
+  const short = missing.filter(n => /^\d{4,6}$/.test(n));
+  return text.split('\n').map(line => (short.includes(line.split('\t')[0]) ? line.padStart(line.length + 7 - line.indexOf('\t'), '0') : line)).join('\n');
+}
+
+/** 못 읽은 줄 [{line, why}]의 글. 까닭이 같은 줄이 이어지면 한 줄로 말해요. */
+export function badTexts(bad) {
+  const runs = [];
+  for (const { line, why } of [...bad].sort((a, b) => a.line - b.line)) {
+    const last = runs.at(-1);
+    if (last && last.why === why && last.to === line - 1) last.to = line;
+    else runs.push({ from: line, to: line, why });
+  }
+  return runs.map(r => `${r.from === r.to ? r.from : `${r.from}~${r.to}`}번째 줄: ${r.why}`);
+}

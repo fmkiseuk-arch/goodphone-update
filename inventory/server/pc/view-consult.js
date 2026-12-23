@@ -299,6 +299,9 @@ export function consultClear() {
   if (PB) PB.reset();
 }
 
+/** 상담을 적는 중인지: 단말이나 유선 상품을 골랐거나 담은 견적이 있어요. 찍개 · 붙이기가 화면을 옮겨도 되는지 봐요(app.js). */
+export const consultStarted = () => Boolean(S && (S.devc || S.inet || S.tv)) || cartClean(tabStore.read(CART_KEY)).length > 0;
+
 const newId = p => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** 화면 한 벌: 머리(자료 기준·새 자료 띠) · 입력 카드(맨 위 불러오기) · 오른쪽(월 납부 띠 · 담은 견적 · 결과 · 자세히). */

@@ -654,6 +654,85 @@ test('cost_paste_keeps_leftovers_when_new_list_fails', async () => {
   });
 });
 
+// ── 시트의 줄을 통째로 붙인 원가 (설계 2026-12-23 4-3) ────────────────────────
+
+const COST_SHEET = '모델\t일련번호\t출고가\t입고가\n가상폰 A\tT000000\t1000000\t95만\n가상폰 A\tT000009\t1000000\t950,000\n합계\t\t2000000\t1900000\n합계\t\t1\t1';
+const costPaste = page => page.sends().filter(c => c.path === '/cost-wait/paste').map(c => c.body);
+
+test('cost_paste_reads_whole_rows_and_sends_only_number_and_cost', async () => {
+  await withPage(pasteRoute(), async page => {
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('textarea'), COST_SHEET);
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    const sent = '\nT000000\t950000\nT000009\t950000\n\n';
+    assert.deepEqual(costPaste(page), [{ text: sent, apply: false }]);
+    const result = page.root.querySelector('div.paste-result');
+    assert.equal(result.querySelector('p').textContent, '맞음 1 · 이미 있음 0 · 못 찾음 1 · 못 읽음 2');
+    assert.deepEqual(result.querySelectorAll('li').map(li => li.textContent), ['4~5번째 줄: 번호가 없어요']);
+    // 붙인 글은 칸에 그대로 두고, [넣기]는 미리 본 것만 보내요. 못 넣은 줄은 넣은 뒤에도 남아요.
+    assert.equal(page.root.querySelector('textarea').value, COST_SHEET);
+    await page.click(result.querySelectorAll('button').pop());
+    await page.settle();
+    assert.deepEqual(costPaste(page)[1], { text: sent, apply: true });
+    assert.deepEqual(page.root.querySelectorAll('li').map(li => li.textContent), ['4~5번째 줄: 번호가 없어요']);
+  });
+});
+
+test('cost_paste_refuses_money_that_may_not_be_the_cost', async () => {
+  const none = { applied: false, matched: [], has_value: [], not_found: [], bad_lines: [] };
+  await withPage(costRoute(1, (method, path) => (path === '/cost-wait/paste' ? { status: 200, data: none } : null)), async page => {
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('textarea'), '일련번호\t출고가\nT000000\t1000000');
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    assert.deepEqual(costPaste(page), [{ text: '\n', apply: false }]);
+    const result = page.root.querySelector('div.paste-result');
+    assert.deepEqual(result.querySelectorAll('li').map(li => li.textContent),
+      ["2번째 줄: 머리줄에 입고가가 없어서 넣지 않았어요(출고가). 입고가가 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요"]);
+    assert.equal(result.querySelectorAll('button').length, 0, '넣을 것이 없는데 [넣기]가 있어요');
+  });
+});
+
+test('cost_paste_previews_as_soon_as_it_is_pasted', async () => {
+  await withPage(pasteRoute(), async page => {
+    await renderCost(page.root, CTX);
+    const box = page.root.querySelector('textarea');
+    box.value = 'T000000\t950000';
+    box.dispatchEvent({ type: 'input', bubbles: true, inputType: 'insertFromPaste' });
+    await page.settle();
+    assert.deepEqual(costPaste(page), [{ text: 'T000000\t950000', apply: false }], '붙이기만 했는데 넣었거나, 미리 보기가 안 나왔어요');
+    assert.ok(page.button('넣기', page.root.querySelector('div.paste-result')));
+  });
+});
+
+// 엑셀이 앞의 0을 지운 갤럭시 번호: 적힌 그대로 없으면 0을 채운 번호로 한 번 더 찾아봐요. 넣기 전에 사람이 봐요.
+test('cost_paste_looks_again_with_the_lost_zeros', async () => {
+  const answer = text => {
+    const lines = text.split('\n').filter(Boolean).map(l => l.split('\t'));
+    const has = ([number]) => number === '0012345';
+    return {
+      status: 200,
+      data: {
+        applied: false, has_value: [], bad_lines: [], not_found: lines.filter(l => !has(l)).map(([n]) => n),
+        matched: lines.filter(has).map(([number, cost]) => ({ unit_id: 100, number, cost: Number(cost), release_price: null })),
+      },
+    };
+  };
+  await withPage(costRoute(1, (method, path, sent) => (path === '/cost-wait/paste' ? answer(sent.text) : null)), async page => {
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('textarea'), '12345\t950000\n101\t950000\n7777\t950000');
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    assert.deepEqual(costPaste(page).map(b => b.text), ['12345\t950000\n101\t950000\n7777\t950000', '0012345\t950000\n101\t950000\n0007777\t950000']);
+    const rows = page.root.querySelector('div.paste-result').querySelectorAll('tr').map(tr => tr.textContent).slice(1);
+    assert.deepEqual(rows, ['0012345950,000원맞음 · 앞의 0을 채워 찾았어요', '101못 찾음 · 앞의 0이 빠졌을 수 있어요', '0007777못 찾음']);
+    await page.click(page.button('넣기', page.root.querySelector('div.paste-result')));
+    await page.settle();
+    assert.deepEqual(costPaste(page).at(-1), { text: '0012345\t950000\n101\t950000\n0007777\t950000', apply: true });
+  });
+});
+
 // ── 엑셀에서 앞의 0이 빠진 번호 (최종 점검 PCSTOCK-7) ─────────────────────────
 
 test('short_number_not_found_hints_at_lost_zero', async () => {
