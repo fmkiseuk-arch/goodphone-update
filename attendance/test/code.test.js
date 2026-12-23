@@ -314,6 +314,11 @@ test('시급이 비어 있을 때 적힌 지각은 차감 참고액이 0원이�
   assert.deepEqual(ex.rowDisplay(2).slice(0, 2), ['김민우', '왕십리']);
   assert.match(ex.rowDisplay(1)[11], /참고 숫자예요/);
   assert.match(ex.rowDisplay(2)[11], /시급이 비어 있을 때 적힌 지각·조퇴는 차감 참고액이 0원이에요: 김민우 2일\. [\s\S]*\[직원\] 탭[\s\S]*시급/);
+  // 사장님이 [출퇴근기록]에서 차감액을 0으로 고쳐 봐준 날은 시급이 비어 있던 날이 아니에요
+  const log = g.sheet('출퇴근기록'), at18 = g.gs.findLog_(log, '2026-11-18', '김민우').row;
+  log.getRange(at18, 11).setValue(0);
+  assert.deepEqual([who('김민우').deduct, who('김민우').store], [0, '왕십리 · 시급 빈칸 2일']);
+  assert.deepEqual(whys().map((x) => x[1]), ['16', '17']);
   // 아무도 시급을 안 쓰는 가게에는 안 떠요
   for (const n of ['김민우', '이지은', '박점장', '최유나']) wage(n, '');
   assert.equal(who('김민우').store, '왕십리');
@@ -1092,6 +1097,36 @@ test('아직 아무도 안 받은 대타: 요청한 뒤 지원을 정하거나 �
   assert.equal(w.card().what, '가산 12:00-21:00');
   w.ok();
   assert.deepEqual([mark(w.g, '박점장', COVER), w.rows('박점장')[0][1]], ['대타 가산', '12:00-21:00']);
+});
+
+test('지원 가기로 한 사람이 그날 대타를 맡으면 칸의 지원 매장이 대타로 바뀌어요: 출근 알림이 대타로 일할 매장이고, 지원이 빠진다고 승인하는 사람에게 알려요', () => {
+  const cases = [
+    // [누가, PIN, 텔레그램, 그 사람 칸, 요청한 사람(김민우) 칸, 승인 뒤 칸, 그날 일할 매장, 알림 때, 출근 시간]
+    ['박점장', BOSS_PIN, '9005', '가산', '', '대타', '왕십리', '09:45', '10:00'],
+    ['최유나', '1357', '9006', '왕십리', '가산', '대타', '가산', '11:45', '12:00'],
+  ];
+  for (const [name, pin, chat, was, askCell, cell, at, t, start] of cases) {
+    const w = coverWorld(askCell), g = w.g;
+    g.gs.setMark_(COVER, name, () => was);
+    w.ask();
+    w.take(name, pin);
+    assert.match(sentTo(g, '555').at(-1), new RegExp(was + ' 지원은 빠져요'), '수락 알림');
+    assert.match(w.card().note, new RegExp(was + ' 지원은 빠져요'), '승인 카드');
+    w.ok();
+    assert.equal(mark(g, name, COVER), cell);
+    g.setKst(COVER + ' ' + t);
+    g.gs.MEMO_ = {};
+    g.gs.checkMissing();
+    assert.match(sentTo(g, chat).at(-1), new RegExp('오늘 ' + start + ' 출근 \\(' + at + '\\)'));
+  }
+  // 지원 가던 매장의 대타를 맡으면 그대로 그 매장이라 빠지는 지원이 없어요
+  const w = coverWorld('가산'), g = w.g;
+  g.gs.setMark_(COVER, '박점장', () => '가산');
+  w.ask();
+  w.take('박점장', BOSS_PIN);
+  assert.doesNotMatch(sentTo(g, '555').at(-1) + w.card().note, /지원은 빠져요/);
+  w.ok();
+  assert.equal(mark(g, '박점장', COVER), '대타 가산');
 });
 
 test('이미 받은 대타: 받은 뒤에 요청한 사람이 지원을 가거나 지점을 옮겨도(예약한 이동이 끝난 뒤에 승인해도) 동료가 받은 매장·시간 그대로예요', () => {
@@ -2540,6 +2575,37 @@ test('하루 마감 정리: 못 한 밤을 뒤늦게 할 때 그사이 지점을
   // 새 매장에서 찍은 뒤에 그날부터 옮긴 걸로 넣은 날(기록 줄에 적힌 소속은 예전 매장)은 새 매장 사람이에요: 쉰 왕십리를 연 걸로 안 보고, 지원 근무도 아니에요
   const same = night('2026-12-25', '2026-12-25', ['2026-12-25 23:35'], '박점장', true);
   assert.deepEqual([same.결근, same.요약.some((x) => /^지원 근무/.test(x))], ['이지은,최유나', false]);
+});
+
+test('공휴일: 다른 매장에 지원 간 사람이 있어도 아무도 안 온 자기 매장은 쉰 매장이고, 지원·대타로 적힌 사람은 그날 일할 매장이 열었는지로 봐요', () => {
+  const day = '2026-11-20';
+  const world = (cells, ins) => { // cells: 휴무표 칸, ins: [이름, PIN, 찍은 곳] → 밤 마감 뒤 [칸들, 확인할 것에 남는 사람]
+    const g = v3();
+    tgOn(g, { 김민우: '9002', 박점장: '9005' });
+    g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+    g.gs.setSetting_('공휴일추가', day + ' 회사창립일');
+    for (const [n, c] of Object.entries(cells)) g.gs.setMark_(day, n, () => c);
+    g.setKst(day + ' 11:50');
+    for (const [n, pin, pos] of ins) punch(g, n, pin, 'in', { ...pos, acc: 10 });
+    g.setKst(day + ' 12:20');
+    g.gs.MEMO_ = {};
+    g.gs.checkMissing();
+    const day1 = ['9002', '9005'].map((c) => sentTo(g, c).filter((x) => /아직 출근을 안 찍었어요/.test(x)).length);
+    g.setKst(day + ' 23:35');
+    g.gs.MEMO_ = {};
+    g.gs.checkMissing();
+    const g2 = g.gs.keptDays_('2026-11');
+    return { cells: ['김민우', '박점장', '최유나'].map((n) => mark(g, n, day)), missed: day1, kept: plain(g2).map((k) => k.name), said: sentTo(g, '9002').filter((x) => /출퇴근 기록이 없어요/.test(x)).length };
+  };
+  // 왕십리는 쉬고 김민우만 가산에 지원을 갔어요: 왕십리 사람들은 결근?이 아니에요
+  const a = world({ 김민우: '가산' }, [['김민우', '0123', GASAN], ['최유나', '1357', GASAN]]);
+  assert.deepEqual([a.cells, a.missed, a.kept], [['가산', '', ''], [0, 0], []]);
+  // 가산은 열었는데 지원 가기로 한 김민우가 안 왔어요: 본인에게 알리고 [확인할 것]에 남아요
+  const b = world({ 김민우: '가산' }, [['최유나', '1357', GASAN]]);
+  assert.deepEqual([b.cells, b.missed, b.kept, b.said], [['가산', '', ''], [1, 0], ['김민우'], 1]);
+  // 왕십리는 열고 가산은 쉬었어요: 가산에 가기로 했던 김민우는 결근이 아니에요
+  const c = world({ 김민우: '가산' }, [['박점장', BOSS_PIN, NEAR]]);
+  assert.deepEqual([c.missed, c.kept, c.said], [[0, 0], [], 0]);
 });
 
 test('요청을 거절할 때도 공휴일에 연 매장은 그날 소속으로 봐요: 그 뒤에 지점을 옮긴 사람이 있어도 쉰 매장 직원은 결근?이 아니고, 연 매장에 안 나온 사람은 결근?이에요', () => {
@@ -7061,6 +7127,50 @@ test('휴가 종류와 여러 날 신청: 휴가·병가·경조·예비군, 며
 });
 
 /* ───── 3차: 대신 찍기, 자동 올림, 퇴근 알림, 지각 사유, 외근 요청, 알림 단추 ───── */
+
+test('출근을 대신 찍었거나 정정으로 넣은 지원 날: 본인이 지원 간 매장에서 퇴근을 찍으면 그 매장 시간으로 다시 세요', () => {
+  const g = v3();
+  g.gs.adminSetPlace('582941', '가산', GASAN.lat, GASAN.lng);
+  const row = (date) => { g.gs.MEMO_ = {}; g.gs.GRID_ = {}; const v = g.gs.findLog_(g.sheet('출퇴근기록'), date, '김민우').vals; return [v[3], v[4], v[7], v[8], v[10], v[14]].map(String); };
+  const away = ['12:00', '21:00', '', '', '', '가산'];
+  // 대신 찍기: 어느 매장인지 몰라서 자기 매장 시간(10시)으로 지각이 적혔다가, 가산에서 퇴근을 찍으면 고쳐져요
+  g.setKst('2026-11-16 11:55');
+  assert.equal(plain(g.gs.proxyPunch('582941', '김민우', 'in', '폰 방전')).proxy.late, 115);
+  g.setKst('2026-11-16 21:02');
+  assert.equal(punch(g, '김민우', '0123', 'out', { ...GASAN, acc: 10 }).late, 0);
+  assert.deepEqual(row('2026-11-16'), away);
+  assert.equal(mark(g, '김민우', '2026-11-16'), '가산', '지원 간 날로 세요');
+  // 정정으로 넣은 출근도 같아요
+  g.setKst('2026-11-17 13:00');
+  req(g, '김민우', '0123', 'fix', { date: '2026-11-17', type: 'in', time: '11:55', reason: '깜빡함', to: 'admin' });
+  g.gs.adminRequest('582941', reqRows(g).at(-1)[0], true);
+  g.setKst('2026-11-17 21:05');
+  punch(g, '김민우', '0123', 'out', { ...GASAN, acc: 10 });
+  assert.deepEqual(row('2026-11-17'), away);
+  // 자정을 넘긴 퇴근은 어제 줄을 고쳐요
+  g.setKst('2026-11-18 11:50');
+  g.gs.proxyPunch('582941', '김민우', 'in', '폰 방전');
+  g.setKst('2026-11-19 00:20');
+  punch(g, '김민우', '0123', 'out', { ...GASAN, acc: 10 });
+  assert.deepEqual(row('2026-11-18'), away);
+  assert.deepEqual([mark(g, '김민우', '2026-11-18'), mark(g, '김민우', '2026-11-19')], ['가산', '']);
+  // 자기 매장에서 퇴근했으면 자기 매장 시간 그대로예요
+  g.setKst('2026-11-20 10:07');
+  g.gs.proxyPunch('582941', '김민우', 'in', '폰 방전');
+  g.setKst('2026-11-20 20:01');
+  punch(g, '김민우', '0123', 'out');
+  assert.deepEqual(row('2026-11-20'), ['10:00', '20:00', '7', '', '1,400', '왕십리']);
+  assert.equal(mark(g, '김민우', '2026-11-20'), '10:07');
+  // 아침에는 자기 매장에 있다가 저녁에만 가산에 간 날: 가산 시간(12:00-21:00)으로 세면 조퇴가 더 길어지니 그대로 두고, 나중에 다시 세도 같아요
+  g.setKst('2026-11-23 10:30');
+  g.gs.proxyPunch('582941', '김민우', 'in', '폰 방전');
+  g.setKst('2026-11-23 20:05');
+  punch(g, '김민우', '0123', 'out', { ...GASAN, acc: 10 });
+  const kept = ['10:00', '20:00', '30', '', '6,000', ''];
+  assert.deepEqual(row('2026-11-23'), kept);
+  g.gs.resyncLog_(g.gs.settings_(), '2026-11-23', '김민우');
+  assert.deepEqual(row('2026-11-23'), kept);
+});
 
 test('대신 찍어 주기: 점장은 자기 매장 직원만, 이유가 기록·의심기록에 남고 사장님께 알림', () => {
   const g = v3({ email: 'owner@example.com' });

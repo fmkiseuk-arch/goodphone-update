@@ -322,6 +322,18 @@ test('ledger_add: cleared_row_gets_formulas_back — 손님 줄을 칸까지 통
   assert.equal(formulaAt(sh, 4, colOf('할부원금', heads)), won, '위 손님 줄은 그대로');
 });
 
+test('ledger_add: typed_over_formula_comes_from_rows_above — 바로 윗줄의 할부원금 식을 숫자로 덮어 썼어도 그 위 줄들의 식을 옮겨요(바로 윗줄이 빈칸인 칸은 그대로 비워요)', () => {
+  const g = world();
+  const heads = HEADS.concat(['할부원금', '상품권']);
+  const won = '=R[0]C[-2]*10';
+  const rows = RIDS.map((_, i) => custRow(i).concat([i === 3 ? 350000 : won, i === 1 || i === 2 ? '=R[0]C[-1]/100' : '']));
+  const sh = ledger(g, { heads, rows }).getSheetByName(TAB);
+  setLedger(g);
+  assert.deepEqual([plain(add(g)).row, plain(add(g, { rid: 'f1a2b3c4' })).row], [6, 7]);
+  assert.deepEqual([6, 7].map((r) => [formulaAt(sh, r, colOf('할부원금', heads)), formulaAt(sh, r, colOf('상품권', heads))]), [[won, ''], [won, '']], '다음 손님 줄도 같아요');
+  assert.equal(at(sh, 5, '할부원금', heads), 350000, '덮어 쓴 줄은 그대로');
+});
+
 test('ledger_add: text_cells_get_at_format — 글 칸은 @, 정수 칸은 서식 그대로 숫자', () => {
   const g = world();
   const heads = HEADS.map((h) => (h === '대리인/대표 연락처' ? '출고가' : h));
