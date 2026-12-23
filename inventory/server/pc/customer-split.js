@@ -108,36 +108,61 @@ function swapped(guest, now) {
 // ── 누구의 글인지 ──
 // 빈칸과 기호는 몇 개까지만 봐요({0,9} · {0,20}): 시트의 빈 칸 수천 개가 이어진 글에서 화면이 멈추지 않게요.
 // 이름표의 낱말은 글자 사이를 띄어 적기도 해요(법 인 등 록 번 호).
+// 시트의 두 칸을 한 칸으로 합치면 그 줄의 값이 다 옆 머리글로 밀려요: 탭을 넘어 합치는 것은 칸이 둘뿐인 줄(이름표 ⇥ 값)에서만이에요.
 
 const ID13 = '\\d{6}\\s?-?\\s?\\d{7}(?!\\d)';
-const NO = '(?:등 ?록 ?)?번 ?호';
+const NO = '(?:등 ?[록기] ?)?번 ?호';
 /** '법인(등록)번호'라고 적은 이름표. */
 const CORP = `법 ?인 ?${NO}`;
 /** 법인번호의 앞자리(등기소의 번호예요). */
 const CORP_HEAD = /^(?:1[1-9]|2[0-2])/;
-/** 번호 앞에 적은 법인번호 이름표: '등록번호(법인)' · '법인 110111-…'도요. 뒤에 괄호 속 말이 붙기도 해요((필수) · (13자리)). */
-const CORP_LABEL = `(?:${CORP}|${NO} ?\\( ?법 ?인 ?\\)|(?<![가-힣])법 ?인)(?: ?\\([^)\\n]{0,12}\\))?`;
-/** 그 이름표부터 번호 바로 앞까지: 사이에 줄표 · 화살표 · 괄호 · '는'이 끼어도, 이름표만 적은 줄 아래여도(빈 줄이 있어도) 법인번호예요. */
-const CORP_AHEAD = new RegExp(`(?:^[^\\d가-힣A-Za-z\\n\\t]{0,9}(?:\\d{1,2}[.)] ?)?${CORP_LABEL}[^\\d가-힣A-Za-z\\n]{0,20}\\n[^\\d가-힣A-Za-z]{0,20}|${CORP_LABEL}[은는]?(?: ?no\\.?)?[^\\d가-힣A-Za-z\\n]{0,20})(?=${ID13})`, 'gim');
+const CORP_ID = `(?=1[1-9]|2[0-2])${ID13}`;
+/** 이름표 뒤에 더 붙는 말((필수) · (13자리) · 13자리). */
+const MORE = '(?: ?(?:\\([^)\\n]{0,12}\\)|13 ?자리))?';
+/** 번호 앞에 적은 법인번호 이름표: '등록번호(법인)'도요. */
+const CORP_LABEL = `(?:${CORP}|${NO} ?[([] ?법 ?인 ?[)\\]])${MORE}`;
+/** '법인'이라고만 적은 말. 고객 유형일 수 있어서, 번호가 법인번호의 앞자리일 때만 이름표예요. */
+const CORP_WORD = `(?<![가-힣]|개인[/·,|])법 ?인${MORE}`;
+/** 그 이름표부터 번호 바로 앞까지. gap은 그 사이, end는 번호 뒤에 오는 것이에요. */
+const corpTo = (gap, end = '') => `(?:${CORP_LABEL}${gap}(?=${ID13}${end})|${CORP_WORD}${gap}(?=${CORP_ID}${end}))`;
+/** 이름표만 적은 줄 아래(빈 줄이 있어도), 두 열로 내려오는 시트의 옆 칸, 같은 칸의 뒤: 사이에 줄표 · 화살표 · 괄호 · '는'이 끼어도 법인번호예요. */
+const CORP_AHEAD = new RegExp([
+  `^[^\\d가-힣A-Za-z\\n\\t]{0,9}(?:\\d{1,2}[.)] ?)?${corpTo('[^\\d가-힣A-Za-z\\n]{0,20}\\n[^\\d가-힣A-Za-z]{0,20}')}`,
+  `^[^\\d가-힣A-Za-z\\n]{0,9}(?:\\d{1,2}[.)] ?)?${corpTo('[^\\d가-힣A-Za-z\\n]{0,20}', '[^\\t\\n]{0,99}[^\\S\\n]{0,20}$')}`,
+  corpTo('[은는]?(?: ?no\\.?)?[^\\d가-힣A-Za-z\\n\\t]{0,20}'),
+].join('|'), 'gim');
 /** 번호를 먼저 적은 것(110111-… (법인번호)). 뒤에 번호가 또 오면 그 번호의 이름표예요. */
-const CORP_BEHIND = new RegExp(`(${ID13})[^\\S\\n]{0,3}\\(? ?(?:${CORP}|법 ?인) ?\\)?(?=[^\\S\\n]{0,9}(?:[\\n,/|]|$))(?![^\\d가-힣A-Za-z]{0,20}${ID13})`, 'g');
-/** 주민번호와 법인번호를 같이 적은 이름표(주민번호(법인번호) · 주민번호 또는 법인번호 · 법인/주민번호): 어느 쪽인지는 번호를 봐요. */
+const CORP_BEHIND = new RegExp(`(?:(${ID13})[^\\S\\n\\t]{0,3}\\(? ?${CORP}|(${CORP_ID})[^\\S\\n\\t]{0,3}\\(? ?법 ?인) ?\\)?(?=[^\\S\\n]{0,9}(?:[\\n\\t,/|]|$))(?![^\\d가-힣A-Za-z]{0,20}${ID13})`, 'g');
+/** 시트의 이름표 칸: 말이 더 붙어 있으면(등록번호(법인) · 법인번호(13자리)) splitCustomer가 몰라요. */
+const CORP_CELL = new RegExp(`((?:^|\\t)[^\\d가-힣A-Za-z\\n\\t]{0,9}(?:\\d{1,2}[.)] ?)?)${CORP_LABEL}(?=[^\\d가-힣A-Za-z\\n\\t]{0,9}(?:\\t|$))`, 'gm');
+/** 사람일 수 없는 법인번호: 뒷자리가 0 · 9로 시작하면 1800년대에 태어난 사람이에요. */
+const CORP_SURE = /(?<![\d-])(?:1[1-9]|2[0-2])\d{4} ?-? ?[09]\d{6}(?![\d-])/g;
+/** 주민번호와 법인번호를 같이 적은 이름표(주민번호(법인번호) · 주민번호 또는 법인번호 · 법인/주민번호 · 주민번호(개인/법인)): 어느 쪽인지는 번호를 봐요. */
 const orElse = other => `(?: ?[([][^)\\]\\n\\d]{0,12}${other} ?${NO}[^)\\]\\n\\d]{0,9}[)\\]]| ?(?:[/·,|&-]|또는|혹은|이나|or|및) ?${other} ?${NO}| ?\\( ?${other} ?(?:등 ?록 ?)?\\)(?: ?${NO})?)`;
-const EITHER = new RegExp(`(?:주 ?민|생 ?년 ?월 ?일) ?(?:등 ?록 ?)?(?:번 ?호)?${orElse('법 ?인')}|(?<![가-힣])(?:${CORP}|법 ?인(?:등 ?록)?(?=[(/·|]| 또는| 혹은| or))${orElse('주 ?민')}`, 'gi');
+const OR = ' ?(?:[/·,.|&+-]|또는|혹은|이나|or|및) ?';
+const DUO = `(?:개 ?인용?${OR}법 ?인용?|법 ?인용?${OR}개 ?인용?)`;
+const EITHER = new RegExp([
+  `(?:주 ?민|생 ?년 ?월 ?일) ?(?:등 ?록 ?)?(?:번 ?호)?${orElse('법 ?인')}`, `(?<![가-힣])(?:${CORP}|법 ?인(?:등 ?록)?(?=[(/·|]| 또는| 혹은| or))${orElse('주 ?민')}`,
+  `(?:(?:주 ?민|생 ?년 ?월 ?일) ?(?:${NO})?|${NO}) ?[([] ?${DUO} ?[)\\]]`, `(?<![가-힣])(?:${DUO}|개 ?인 ?\\( ?법 ?인 ?\\)|법 ?인 ?\\( ?개 ?인 ?\\)) ?(?:주 ?민 ?)?${NO}`,
+].join('|'), 'gi');
 /** 회사 이름의 이름표인데 splitCustomer가 모르거나 사람 이름으로 읽는 것들. */
 const FIRM_NAMES = '단 ?체 ?명|상 ?호 ?명|회 ?사 ?명|기 ?업 ?명';
 const FIRM = new RegExp(`(?<![가-힣])(?:${FIRM_NAMES}|(?:법 ?인 ?명|업 ?체 ?명|상 ?호)(?= ?\\( ?(?:${FIRM_NAMES}|명 ?칭|법 ?인 ?명|업 ?체 ?명|상 ?호)))(?: ?\\([가-힣 ]{2,8}\\))?(?![가-힣])`, 'g');
 const FIRM_ADDR = /(?<![가-힣])(?:(?:사 ?업 ?장|본 ?점|본 ?사) ?(?:소 ?재 ?지|주 ?소)|소 ?재 ?지)(?![가-힣])/g;
+/** 그 이름표를 앞의 말(직장 소재지)과 뒤의 쌍점까지. */
+const FIRM_ADDR_TO = new RegExp(`(?:(?<![가-힣])(?:직장|매장|회사|가게|점포|공장|지점|사무실) )?${FIRM_ADDR.source}[^\\S\\n\\t]{0,9}[:=]?[^\\S\\n\\t]{0,9}`, 'g');
 /** 회사 이름만 적은 줄((주)가상상사 · 가상상사 주식회사). */
 const FIRM_LINE = /(?:^|\n)[^\S\n]{0,9}(?:(?:\((?:주|유)\)|주식회사|유한회사)[^\n]{1,30}|[^\n]{1,30}(?:\((?:주|유)\)|주식회사|유한회사))[^\S\n]{0,9}(?=\n|$)/;
 /** 회사의 대표번호(대표번호: 02-…). 앞에 다른 말이 있으면(가상대리점 대표번호) 손님 회사의 것인지 몰라요. */
 const MAIN_LINE = /([가-힣][^\S\n]{0,3})?(대표 ?(?:전화 ?번호|전화|번호))[^\d가-힣\n]{0,9}(0\d{1,2}\)?[ .-]{0,3}\d{3,4}[ .-]{0,3}\d{4})(?!\d)/g;
 /** 대표라는 사람의 전화라고 적은 이름표. 이것이 없으면 '대표번호: 010-…'은 대표의 휴대폰일 수 있어요. */
 const BOSS_LINE = /대표(?:(?:자|이사|님)(?:님|의)?[^\S\n]{0,9}(?:전화|번호|연락|휴대|핸드|폰)|[^\S\n]{0,9}(?:연락|휴대|핸드|폰))/;
-/** 두 열로 내려오는 시트의 '관계 ⇥ 모' · '신청인 ⇥ 본인': 머리줄이 아니라 이름표와 값이에요. */
-const TIE_CELLS = /((?:^|\t)[^\S\n]{0,9}(?:[가-힣]{1,9} ?)?(?:관계|신청[자인]|명의자|가입자|개통자|예금주|보호자|대리인))[^\S\n]{0,9}\t[^\S\n]{0,9}(모친?|부친?|부모|엄마|아빠|어머[니님]|아버[지님]|친권자|(?:법정 ?)?대리인|보호자|대표(?:자|이사)?|본인)(?=[^\S\n]{0,9}(?:[\t\n]|$))/gm;
-/** 미성년자의 글에서만: 학생 · 아이는 손님이고, 학부모는 보호자예요. 부모 대신 온 할머니 · 할아버지도요('학생 할인' · '할머니 댁으로'는 아니에요). */
-const LABELED = '(?=\\s?(?:이름|성함|성명|연락처|전화|휴대폰|핸드폰|번호|주민|생년월일)|\\s{0,9}[:=]|\\s(?!요금|할인|댁|집|(?:명의|전용)(?![가-힣]))[가-힣]{2,4}\\s{0,9}(?:\\d{6}|01\\d))';
+/** 시트에서 옆 칸이 값인 이름표(관계 ⇥ 모 · 신청인 ⇥ 본인)와 그 값, 머리글 아래에 오는 관계. */
+const TIE_LABEL = /^\s{0,9}(?:[가-힣]{1,9} ?)?(?:관계|신청[자인]|명의자|가입자|개통자|예금주|보호자|대리인)\s{0,9}$/;
+const TIE_VALUE = /^\s{0,9}(?:모친?|부친?|부모|엄마|아빠|어머[니님]|아버[지님]|친권자|(?:법정 ?)?대리인|보호자|대표(?:자|이사)?|본인)\s{0,9}$/;
+const TIE_UNDER = /^\s{0,9}(?:모친?|부친?|부모|엄마|아빠|어머[니님]|아버[지님]|본인)\s{0,9}$/;
+/** 미성년자의 글에서만: 학생 · 아이는 손님이고, 학부모는 보호자예요. 부모 대신 온 할머니 · 할아버지도요('학생 할인' · '할머니 댁으로' · '할머니 명의로'는 아니에요). */
+const LABELED = '(?=\\s?(?:이름|성함|성명|연락처|전화|휴대폰|핸드폰|번호|주민|생년월일)|\\s{0,9}[:=]|\\s(?!요금|할인|댁|집|(?:명의|전용)의?(?![가-힣])|[가-힣]{1,3}로(?![가-힣]))[가-힣]{2,4}\\s{0,9}(?:\\d{6}|01\\d))';
 const PUPIL = new RegExp(`(?<![가-힣])(?:학생|아이)${LABELED}`, 'g');
 const GRAND = new RegExp(`(?<![가-힣])((?:외|친)?할(?:머니|머님|아버지|아버님))${LABELED}`, 'g');
 const PARENT = /대리인|보호자|부모|친권|모친|부친|엄마|아빠|어머[니님]|(?<!할)아버[지님]/;
@@ -150,14 +175,67 @@ const quote = name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** 임시 · 안심번호와 그 이름표. 손님의 전화가 아니에요. */
 const SAFE_NO = /[([]?(임시|안심)\s?(?:전화\s?)?번호[^\S\n]{0,9}[:=(]?[^\S\n]{0,9}(0\d{2,3}[-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|\d[\d-]*)[)\]]?/g;
 
+/**
+ * 이름표 없이 적은 틀림없는 법인번호(CORP_SURE)에 이름표를 달아요: splitCustomer는 그런 번호를 이름표가 있어야 읽어요. 계좌이거나 다른 이름표가
+ * 있으면 그대로 두고, 줄표 없이 붙여 적은 것은 다른 번호일 수 있어서 회사의 글일 때만이에요.
+ */
+function sureCorp(plain) {
+  if (plain.search(CORP_SURE) < 0) return plain;
+  const firm = /대표|\((?:주|유)\)|주식회사|유한회사|법인|상호/.test(plain);
+  const account = bare(splitCustomer(plain).values.account);
+  const NAMED = /(?:주 ?민|등 ?[록기]|법 ?인 ?번|생 ?년 ?월 ?일)[^\d\n]{0,12}(?:13 ?자리[^\d\n]{0,9})?$/;
+  const rows = plain.split('\n').map(line => line.split('\t'));
+  const named = (i, j) => NAMED.test(rows[i][j - 1] || '') || (rows[i].length > 1 ? rows.slice(0, i).some(row => row.length > 1 && NAMED.test(row[j] || '')) : i > 0 && NAMED.test(rows[i - 1][0]));
+  return rows.map((row, i) => row.map((cell, j) => cell.replace(CORP_SURE, (number, at) => {
+    const before = cell.slice(0, at);
+    return (!firm && !number.includes('-')) || bare(number) === account || NAMED.test(before) || (!/[가-힣A-Za-z\d]/.test(before) && named(i, j)) ? number : `법인번호: ${number}`;
+  })).join('\t')).join('\n');
+}
+
+/**
+ * 시트의 '관계 ⇥ 보호자'가 이름표와 값이면 한 칸으로 합쳐요. 머리글 둘이 나란한 것이면 그대로 둬요(합치면 칸이 밀려요): 아래 칸이 '모'이거나, 칸이
+ * 셋이 넘는 줄인데 그 줄까지 번호를 적은 칸이 없을 때예요.
+ */
+function tieCells(plain) {
+  const rows = plain.split('\n').map(line => line.split('\t'));
+  let filled = false;
+  return rows.map((row, i) => {
+    filled = filled || (row.length > 1 && row.some(cell => /\d{4}/.test(cell)));
+    if (!filled && row.filter(cell => cell.trim()).length > 2) return row.join('\t');
+    const under = rows[i + 1] || [];
+    const cells = [];
+    for (let j = 0; j < row.length; j += 1) {
+      let to = j;
+      if (TIE_LABEL.test(row[j]) && !TIE_UNDER.test(under[j] || '')) do to += 1; while (to < row.length - 1 && !row[to].trim());
+      const tie = to > j && TIE_VALUE.test(row[to] || '');
+      cells.push(tie ? `${row[j].trim()}: ${row[to].trim()}` : row[j]);
+      if (tie) j = to;
+    }
+    return cells.join('\t');
+  }).join('\n');
+}
+
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
-  let plain = joinIds(tidy(text), Number(now.today.slice(0, 4))).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1').replace(FIRM_ADDR, '주소').replace(TIE_CELLS, '$1: $2')
-    .replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
+  let plain = joinIds(tidy(text), Number(now.today.slice(0, 4))).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
+  plain = tieCells(plain).replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
-  // 회사 이름이라고 적은 것은 법인의 글이거나 이름이 따로 없을 때만 손님이에요(다니는 회사일 수 있어요)
-  const job = plain.replace(FIRM, '회사 이름');
-  if (job !== plain) plain = now.kind === '법인' || plain.includes('법인번호: ') || splitCustomer(job).values.name === undefined ? plain.replace(FIRM, '상호') : job;
+  plain = sureCorp(plain);
+  const firm = now.kind === '법인' || corpNumbers(plain).length > 0;
+  // 회사 이름이라고 적은 것은 법인의 글이거나 이름이 따로 없을 때만 손님이에요(다니는 회사일 수 있어요). 어른의 주민번호를 같이 적었으면
+  // 개인사업자라 대표가 손님이고, 미성년자의 글이면 부모의 회사예요
+  if (plain.search(FIRM) >= 0) {
+    const job = plain.replace(FIRM, word => (/^회 ?사 ?명$/.test(word) ? word : '회사 이름'));
+    const own = splitCustomer(job).values;
+    const ids = [own.rrn, own.agent_rrn].filter(Boolean);
+    const person = own.name !== undefined || now.kind === '미성년자' || (ids.some(id => grown(id, now.today)) && !ids.some(id => CORP_HEAD.test(id)));
+    plain = !firm && person ? job : plain.replace(FIRM, '상호');
+  }
+  // 회사의 주소도 같아요: 집 주소가 따로 있으면 모르는 이름표(사업장주소:)로 둬요. 그러면 그 값이 못 넣은 글에 남아요
+  if (plain.search(FIRM_ADDR) >= 0) {
+    const off = plain.replace(FIRM_ADDR_TO, word => `${word.replace(/[\s:=]/g, '')}: `);
+    plain = !firm && splitCustomer(off).values.addr !== undefined ? off : plain.replace(FIRM_ADDR, '주소');
+  }
   if (now.kind === '미성년자') {
     plain = plain.replace(/(?<![가-힣])학부[모형]님?(?!회|모임)/g, '보호자').replace(PUPIL, '자녀');
     const grand = !PARENT.test(plain) && plain.match(GRAND);
@@ -171,12 +249,18 @@ function ready(text, at, now) {
   return at.startsWith('agent') ? plain.replace(TIE, (all, name, rel) => (flat('name', name) === flat('name', now.name) ? all : `${name}(${rel})`)) : plain;
 }
 
-/** 글에서 법인번호라고 적은 번호들(적힌 그대로): ready가 고친 꼴이거나, 표에서 이름표 아래 칸이에요. */
+const cellOf = label => new RegExp(`^[^\\d가-힣A-Za-z]{0,9}(?:\\d{1,2}[.)] ?)?${label}[^\\d가-힣A-Za-z]{0,9}$`);
+const [LABEL_CELL, WORD_CELL, ID_CELL] = [cellOf(CORP_LABEL), cellOf(CORP_WORD), new RegExp(`^\\s{0,9}(${ID13})`)];
+
+/** 글에서 법인번호라고 적은 번호들(적힌 그대로): ready가 고친 꼴이거나, 시트에서 이름표가 위나 왼쪽 칸에 있어요. 구분 칸이 '법인'인 줄의 번호도요. */
 function corpNumbers(plain) {
-  const [head, cell] = [new RegExp(`^[^\\d가-힣A-Za-z]{0,9}${CORP_LABEL}[^\\d가-힣A-Za-z]{0,9}$`), new RegExp(`^\\s{0,9}${ID13}\\s{0,9}$`)];
   const rows = plain.split('\n').map(line => line.split('\t'));
-  const under = rows.slice(1).flatMap((row, i) => row.filter((v, j) => cell.test(v) && head.test(rows[i][j] || '')));
-  return [...new Set([...[...plain.matchAll(new RegExp(`법인번호: (${ID13})`, 'g'))].map(m => m[1]), ...under.map(v => v.trim())])];
+  const cells = rows.flatMap((row, i) => row.map((cell, j) => {
+    const [, number] = cell.match(ID_CELL) || [];
+    const near = number ? [(i && rows[i - 1][j]) || '', row.slice(0, j).filter(v => v.trim()).pop() || ''] : [];
+    return near.some(v => LABEL_CELL.test(v)) || (number && CORP_HEAD.test(number) && [near[0], ...row].some(v => WORD_CELL.test(v))) ? number : '';
+  }));
+  return [...new Set([...[...plain.matchAll(new RegExp(`법인번호: (${ID13})`, 'g'))].map(m => m[1]), ...cells.filter(Boolean)])];
 }
 
 /**
@@ -248,7 +332,7 @@ function readCustomer(text, at, now) {
     missing.add('법인번호');
   }
   let { values, rest } = read;
-  rest = rest.map(line => line.replace(/고객 (?=법인)/g, ''));
+  rest = rest.map(line => line.replace(/고객 (?=법인)/g, '').replace(/(사업장|본[점사]|[가-힣]{2,3})(?=소재지: )|(사업장|본[점사])(?=주소: )/g, '$& '));
   const told = () => ['agent', 'agent_phone', 'agent_rrn'].some(key => values[key] !== undefined);
   const drop = key => {
     const value = values[key];
