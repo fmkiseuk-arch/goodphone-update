@@ -4,9 +4,11 @@
 use super::naming;
 use super::session::PcSession;
 use crate::config::ServerConfig;
+use crate::db::settings;
 use crate::error::{ApiError, Code};
 use crate::events::{Role, OBS_SAME_NUMBER_OTHER_MODEL};
 use crate::intake::names::Finder;
+use crate::intake::usual::Usual;
 use crate::limits::{PHOTO_LOST_MS, RECENT_MS};
 use crate::photos;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
@@ -306,12 +308,13 @@ pub fn batch_row(
     batch_id: &str,
     viewer: &PcSession,
     finder: &mut Finder,
-) -> rusqlite::Result<Option<Value>> {
+) -> Result<Option<Value>, ApiError> {
     let sql = format!("{ROW_SELECT} WHERE b.batch_id = ?1 AND b.deleted = 0");
     let mut row = conn
         .query_row(&sql, [batch_id], |r| row_of(r, viewer))
         .optional()?;
     count_texts(conn, finder, row.as_mut_slice())?;
+    count_carriers(conn, row.as_mut_slice())?;
     Ok(row)
 }
 
@@ -336,6 +339,22 @@ fn count_texts(
         };
         row["marks"]["name_kinds"] = json!(kinds);
         row["marks"]["text_differs"] = json!(differs);
+    }
+    Ok(())
+}
+
+/// 줄마다 확인하기 전에 통신사를 살펴볼 폰의 수를 더해요: 평소와 다른 폰(`marks.carrier_odd`)과 모델로 짐작해 넣은 그대로인 폰
+/// (`marks.carrier_guess`). 확인 화면의 노란 글과 같은 폰이고, '모름'은 `carrier_unknown`이 세요. 같은 거래처 · 모델은 한 번만 물어요.
+fn count_carriers(conn: &Connection, rows: &mut [Value]) -> Result<(), ApiError> {
+    let mut usual = Usual::new(settings::carriers_in(conn)?);
+    for row in rows {
+        let look = match row["batch_id"].as_str() {
+            Some(id) if row["state"] == "pending" => usual.to_look(conn, id)?,
+            _ => Vec::new(),
+        };
+        let (odd, guess): (Vec<_>, Vec<_>) = look.iter().partition(|l| l.expected.is_some());
+        row["marks"]["carrier_odd"] = json!(odd.iter().filter(|l| !l.unknown).count());
+        row["marks"]["carrier_guess"] = json!(guess.len());
     }
     Ok(())
 }
@@ -439,6 +458,7 @@ pub fn batch_view(
             units.push(u);
         }
     }
+    tell_usual_carrier(conn, &mut units)?;
     let (Value::Object(map), Value::Object(more)) = (&mut row, extra) else {
         return Err(ApiError::of(Code::Internal));
     };
@@ -465,6 +485,36 @@ pub fn batch_view(
         Value::Array(events_of_batch(conn, batch_id)?),
     );
     Ok(row)
+}
+
+/// 한 묶음의 폰들(`unit_json`) 가운데 확인하기 전에 통신사를 살펴볼 폰에만 할 말을 더해요: 다르면 견준 것(`carrier_usual`) · 무엇의
+/// 것인지(`carrier_usual_by`) · 평소면 얼마나 늘 그랬는지(`carrier_usual_how`), 모델로 짐작해 넣은 그대로면 `carrier_guess`. 알림일
+/// 뿐 [확인]을 막지 않고, 확인이 끝난 묶음에는 할 일이 없어서 말하지 않아요.
+pub fn tell_usual_carrier(conn: &Connection, units: &mut [Value]) -> Result<(), ApiError> {
+    let Some(first) = units.first() else {
+        return Ok(());
+    };
+    let batch_id: String = conn.query_row(
+        "SELECT batch_id FROM units WHERE unit_id = ?1",
+        [first["unit_id"].as_i64()],
+        |r| r.get(0),
+    )?;
+    let look = Usual::new(settings::carriers_in(conn)?).to_look(conn, &batch_id)?;
+    let mut look: HashMap<_, _> = look.into_iter().map(|l| (l.unit_id, l.expected)).collect();
+    for u in units {
+        match u["unit_id"].as_i64().and_then(|id| look.remove(&id)) {
+            Some(Some(e)) => {
+                u["carrier_usual"] = json!(e.carrier);
+                u["carrier_usual_by"] = json!(e.by);
+                if let Some(how) = e.how {
+                    u["carrier_usual_how"] = json!(how);
+                }
+            }
+            Some(None) => u["carrier_guess"] = json!(true),
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 /// 지난 입고가(화면 U3): 그 묶음 폰들의 모델명(색상과 상관없이)마다, 같은 거래처의 다른 묶음에서 입고가가
@@ -631,7 +681,7 @@ pub fn list(
     now_ms: i64,
     viewer: &PcSession,
     filter: &ListFilter,
-) -> rusqlite::Result<Value> {
+) -> Result<Value, ApiError> {
     let since = now_ms - RECENT_MS;
     let mut args: Vec<i64> = Vec::new();
     let (cond, order) = match state {
@@ -669,7 +719,7 @@ pub fn list(
                 "b.rejected_at DESC, b.batch_id",
             )
         }
-        other => return Err(rusqlite::Error::InvalidParameterName(other.to_string())),
+        other => return Err(rusqlite::Error::InvalidParameterName(other.to_string()).into()),
     };
     let sql = format!("{ROW_SELECT} WHERE b.deleted = 0 AND {cond} ORDER BY {order}");
     let mut batches: Vec<Value> = {
@@ -678,6 +728,7 @@ pub fn list(
         rows.collect::<rusqlite::Result<_>>()?
     };
     count_texts(conn, &mut Finder::new(now_ms), &mut batches)?;
+    count_carriers(conn, &mut batches)?;
     let pending_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM batches WHERE state = 'pending' AND test = 0 AND deleted = 0",
         [],

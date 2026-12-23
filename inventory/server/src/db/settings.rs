@@ -278,6 +278,11 @@ fn idle_minutes(conn: &Connection) -> Result<u64, ApiError> {
     }
 }
 
+/// 지금 DB의 통신사 목록(설정을 들고 다니지 않는 읽기에서 써요. 들고 있으면 `Settings::carriers`).
+pub fn carriers_in(conn: &Connection) -> Result<Vec<String>, ApiError> {
+    text_list(conn, CARRIERS)
+}
+
 fn text_list(conn: &Connection, key: &str) -> Result<Vec<String>, ApiError> {
     let Value::Array(items) = stored(conn, key)? else {
         return Err(broken());

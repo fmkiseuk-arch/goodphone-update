@@ -86,7 +86,12 @@ fn schema_v9_unit_columns_and_model_texts() {
                 "deleted"
             ]
         );
-        for index in ["units_name_key", "units_gtin", "model_texts_model"] {
+        for index in [
+            "units_name_key",
+            "units_gtin",
+            "units_model",
+            "model_texts_model",
+        ] {
             let n: i64 = c
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",

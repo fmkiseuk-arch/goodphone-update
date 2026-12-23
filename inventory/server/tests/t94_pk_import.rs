@@ -513,6 +513,39 @@ fn lists_stay_quiet() {
     assert_eq!(checks["open_count"], 0);
 }
 
+/// 가져온 폰도 거래처 · 모델의 평소 통신사를 알려 줘요(PS2-1). 되돌린 들여오기의 폰은 안 세요.
+#[test]
+fn imported_phones_tell_the_usual_carrier() {
+    let ts = TestServer::start();
+    let h = ts.pc_admin();
+    let usual = || {
+        let of = |path: &str, list: &str| {
+            let v = h.get(path).json();
+            let lines = v[list].as_array().unwrap().iter();
+            let mut all: Vec<Value> = lines
+                .filter(|x| x["name"] == "새거래처" || x["model_name"] == "SM-X100N_256G")
+                .map(|x| x["usual_carrier"].clone())
+                .collect();
+            all.dedup();
+            all
+        };
+        (
+            of("/pc/api/intake/lists", "suppliers"),
+            of("/pc/api/intake/models?q=SM-X100N", "models"),
+        )
+    };
+    let choices = json!({ "stores": { "고객분출": place(&ts, "창동") } });
+    let done = import(&ts, &three(), choices);
+    assert_eq!(usual(), (vec![json!("SKT")], vec![json!("SKT")]));
+    let id = done["import_id"].as_str().unwrap();
+    let r = h.post(&format!("/pc/api/pk-import/{id}/undo"), &json!({}));
+    assert_eq!(r.status, 200, "되돌리기 {}", r.code());
+    let (suppliers, models) = usual();
+    for left in [suppliers, models].concat() {
+        assert_eq!(left, Value::Null, "되돌린 폰을 셌어요");
+    }
+}
+
 #[test]
 fn customer_out_check_says_from_pk() {
     let ts = TestServer::start();

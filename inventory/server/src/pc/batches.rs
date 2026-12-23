@@ -106,7 +106,7 @@ pub async fn list(
     let viewer = g.s;
     let v = st
         .db
-        .read(move |c| Ok(view::list(c, &state, now, &viewer, &filter)?))
+        .read(move |c| view::list(c, &state, now, &viewer, &filter))
         .await?;
     Ok(Out(v))
 }

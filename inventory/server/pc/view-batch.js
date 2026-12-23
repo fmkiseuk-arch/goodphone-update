@@ -7,7 +7,8 @@ import { api } from './api.js';
 import { h, clear, askText, askYes, toast } from './dom.js';
 import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
-  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText, costAskText,
+  unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText, costAskText, usualCarrierText,
+  GUESS_CARRIER,
 } from './logic.js';
 import { landOn, openNaming } from './view-naming.js';
 import {
@@ -23,6 +24,20 @@ const BRAND_TEXT = { samsung: '삼성', apple: '애플' };
 const SHA256 = /^[0-9a-f]{64}$/;
 /** 모델 칸의 작은 글(modelNotes)의 모양. 붙인 글이 있는 표만 비고 칸을 줄여요(style.css). */
 const NOTE_CLASS = { '': 'muted', said: 'muted unit-paste', differs: 'unit-paste differs' };
+
+/** 통신사 칸 밑의 노란 글: 서버가 평소와 다르거나 모델로 짐작한 것이라고 한 폰만이에요. */
+function usualNote(u) {
+  const text = u.carrier_usual ? usualCarrierText(u.carrier_usual, u.carrier_usual_by, u.carrier_usual_how) : u.carrier_guess ? GUESS_CARRIER : '';
+  return h('div', { class: 'unit-usual' }, text ? h('span', { class: 'it-note warn' }, text) : null);
+}
+
+/** 머리의 표시 줄(표시가 없으면 숨어 있어요). */
+function marksLine(v) {
+  const marks = [markText(v.marks), flagText(v.flags)].filter(Boolean).join(' · ');
+  const p = h('p', { class: 'marks' }, `표시: ${marks}`);
+  p.hidden = !marks;
+  return p;
+}
 
 /** 고르기 칸: options = [[값, 글], …]. 값은 글로 넣고 current를 골라 둬요. */
 function selectBox(id, options, current, onChange, disabled) {
@@ -246,10 +261,11 @@ export async function renderBatch(root, ctx) {
     [...tr.children].forEach((td, k) => {
       if (fresh[k] && !td.contains(focused)) td.replaceWith(fresh[k]);
     });
+    tr.querySelector('.unit-usual').replaceWith(usualNote(r)); // 통신사를 고르면 그 칸에 커서가 남아 있어요
     return true;
   }
 
-  /** [확인] 막힘·요약과 기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그 둘만 그려요(커서가 있는 마디는 두어요). */
+  /** [확인] 막힘·요약과 표시·기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그것들만 그려요(커서가 있는 마디는 두어요). */
   async function refreshAside() {
     const gen = ++asideGen;
     let v;
@@ -262,6 +278,8 @@ export async function renderBatch(root, ctx) {
     view.confirm_blockers = v.confirm_blockers;
     view.events = v.events;
     view.last_costs = v.last_costs;
+    view.marks = v.marks;
+    root.querySelector('.marks').replaceWith(marksLine(view));
     if (!barEl.contains(document.activeElement)) redrawBar();
     if (!costsEl.contains(document.activeElement)) {
       const next = drawModelCosts(view);
@@ -587,12 +605,11 @@ export async function renderBatch(root, ctx) {
       place = h('span', { id: 'b-place' }, v.place.name);
     }
 
-    const marks = [markText(v.marks), flagText(v.flags)].filter(Boolean).join(' · ');
     return h('div', { class: 'batch-head' },
       h('h2', {}, `묶음 · ${BATCH_STATE_TEXT[v.state] || v.state}`),
       h('p', { class: 'batch-meta' },
         `${v.registered_by} · ${fmtKst(v.registered_at)} 등록 · 입고일 ${v.in_date} · ${countText(v)}`),
-      marks ? h('p', { class: 'marks' }, `표시: ${marks}`) : null,
+      marksLine(v),
       v.supplier === null && v.supplier_name ? h('p', { class: 'muted' }, `매장이 적은 거래처: ${v.supplier_name} (목록에 없음)`) : null,
       h('div', { class: 'fields' },
         h('div', {}, h('label', { for: 'b-supplier' }, '거래처'), supplierSel),
@@ -736,7 +753,7 @@ export async function renderBatch(root, ctx) {
       numberCell,
       h('td', { class: 'photos' }, photoCell(u.photos)),
       modelCell,
-      h('td', {}, carrierCell),
+      h('td', {}, carrierCell, usualNote(u)),
       h('td', {}, defectCell),
       h('td', {}, costCell),
       h('td', {}, noteCell),

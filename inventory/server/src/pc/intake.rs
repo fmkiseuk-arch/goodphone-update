@@ -19,6 +19,7 @@ use crate::intake::judge::{self, Verdict};
 use crate::intake::names::{self, Ask, Finder, Found};
 use crate::intake::place::{decide_place, place_error, read_att, PlaceIn};
 use crate::intake::register::{self, NewBatch, Outcome, Registrant};
+use crate::intake::usual::Usual;
 use crate::limits::{
     INTAKE_BARCODES_MAX, INTAKE_BODY_MAX, INTAKE_MODELS_MAX, INTAKE_PHOTOS_MAX, UNITS_MAX,
 };
@@ -97,19 +98,32 @@ pub async fn lists(g: SalesGet, State(st): State<St>) -> ApiResult {
     Ok(Out(v))
 }
 
-/// 쓰는 거래처. 기본 통신사가 지금 목록에 없는 글이면 비워요(그대로 보내면 등록이 거절돼요).
+/// 쓰는 거래처. 기본 통신사가 지금 목록에 없는 글이면 비워요(그대로 보내면 등록이 거절돼요). 비었으면 평소 통신사를 채워 주고
+/// 그렇다고 말해요(`default_auto`: 화면은 사람이 정한 기본을 더 믿어요).
 fn suppliers(conn: &Connection, carriers: &[String]) -> rusqlite::Result<Vec<Value>> {
+    let mut usual = Usual::new(carriers.to_vec());
     let mut stmt = conn.prepare(
         "SELECT supplier_id, name, default_carrier FROM suppliers
          WHERE deleted = 0 AND active = 1 ORDER BY name",
     )?;
     let rows = stmt.query_map([], |r| {
         let carrier: Option<String> = r.get(2)?;
-        Ok(json!({
+        let carrier = carrier.filter(|c| carriers.contains(c));
+        let often = usual.often_of_supplier(conn, r.get(0)?)?;
+        let usual = often.as_ref().map(|o| &o.carrier);
+        let mut row = json!({
             "supplier_id": r.get::<_, i64>(0)?,
             "name": r.get::<_, String>(1)?,
-            "default_carrier": carrier.filter(|c| carriers.contains(c)),
-        }))
+            "default_carrier": carrier.as_ref().or(usual),
+            "usual_carrier": usual,
+        });
+        if let Some(often) = &often {
+            row["usual_how"] = json!(often.how);
+            if carrier.is_none() {
+                row["default_auto"] = json!(true);
+            }
+        }
+        Ok(row)
     })?;
     rows.collect()
 }
@@ -137,12 +151,20 @@ pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body
         .map(|(i, row)| unit_of(&format!("rows[{i}]"), row))
         .collect::<Result<Vec<UnitIn>, ApiError>>()?;
     let (test, now) = (g.s.test, st.clock.now_ms());
+    let mut usual = Usual::new(st.settings.carriers());
     let rows = st
         .db
         .read(move |c| {
             let mut finder = Finder::new(now);
             let lines = units.iter().map(|u| told(c, &mut finder, u, test));
-            Ok(lines.collect::<rusqlite::Result<Vec<Value>>>()?)
+            let mut rows = lines.collect::<rusqlite::Result<Vec<Value>>>()?;
+            for row in &mut rows {
+                tell_usual(c, &mut usual, &mut row["model"])?;
+                for hit in row["candidates"].as_array_mut().into_iter().flatten() {
+                    tell_usual(c, &mut usual, hit)?;
+                }
+            }
+            Ok(rows)
         })
         .await?;
     Ok(Out(json!({ "rows": rows })))
@@ -269,6 +291,19 @@ pub(super) fn model_json(m: &ModelHit) -> Value {
     })
 }
 
+/// 모델에 평소 통신사(와 알면 얼마나 늘 그랬는지 `usual_how`)를 더해요. 화면은 사람이 고른 모델을 받은 그대로 들고 있어서, 고를
+/// 후보에도 있어야 통신사가 따라가요.
+fn tell_usual(conn: &Connection, usual: &mut Usual, model: &mut Value) -> rusqlite::Result<()> {
+    if let Some(id) = model["model_id"].as_i64() {
+        let often = usual.often_of_model(conn, id)?;
+        model["usual_carrier"] = json!(often.as_ref().map(|o| &o.carrier));
+        if let Some(often) = often {
+            model["usual_how"] = json!(often.how);
+        }
+    }
+    Ok(())
+}
+
 // ───────── 모델 찾기 ─────────
 
 /// `GET /pc/api/intake/models?q=`: 고를 모델 50개까지, 최근에 들어온 차례.
@@ -282,8 +317,17 @@ pub async fn models(
     };
     let q = q.remove("q").unwrap_or_default();
     let now = st.clock.now_ms();
-    let hits = st.db.read(move |c| Ok(search(c, &q, now)?)).await?;
-    let hits: Vec<Value> = hits.iter().map(model_json).collect();
+    let mut usual = Usual::new(st.settings.carriers());
+    let hits = st
+        .db
+        .read(move |c| {
+            let mut hits: Vec<Value> = search(c, &q, now)?.iter().map(model_json).collect();
+            for hit in &mut hits {
+                tell_usual(c, &mut usual, hit)?;
+            }
+            Ok(hits)
+        })
+        .await?;
     Ok(Out(json!({ "models": hits })))
 }
 
@@ -649,6 +693,7 @@ fn line_of(place: &str, row: &Value, u: &mut UnitIn, office: bool) -> Result<Lin
     }
     u.via = Some(via.to_string());
     u.name_text = name_of(place, row)?;
+    u.carrier_guess = body::flag(given("carrier_guess"), &at("carrier_guess"))?;
     let model_id = match given("model_id") {
         Some(v) => {
             let id = v.as_i64().filter(|id| *id >= 1);

@@ -136,13 +136,13 @@ describe('붙인 폰 알아보기(붙여넣기 입고 PS3)', () => {
   test('손댈 것이 하나도 없는 확인 대기 묶음', () => {
     const row = (o = {}, marks = {}) => ({
       mine: false, supplier: { supplier_id: 1, name: '가상대리점' }, flags: [], declared_count: 2, unit_count: 2, ...o,
-      marks: { new_model: 0, name_kinds: 0, text_differs: 0, manual: 0, carrier_unknown: 0, cost_wait: 0, cost_left: 0, photos_want: 0, photos_have: 0, sold_unconfirmed: 0, out_before: 0, ...marks },
+      marks: { new_model: 0, name_kinds: 0, text_differs: 0, manual: 0, carrier_unknown: 0, carrier_odd: 0, carrier_guess: 0, cost_wait: 0, cost_left: 0, photos_want: 0, photos_have: 0, sold_unconfirmed: 0, out_before: 0, ...marks },
     });
     assert.equal(X.nothingLeft(row()), true);
     // [확인]이 채울 입고가와 다 온 사진은 손댈 것이 아니에요
     assert.equal(X.nothingLeft(row({}, { cost_wait: 2, photos_want: 2, photos_have: 2 })), true);
     for (const o of [{ mine: true }, { supplier: null }, { flags: ['place_guess'] }, { unit_count: 1 }]) assert.equal(X.nothingLeft(row(o)), false, JSON.stringify(o));
-    for (const m of [{ new_model: 1, name_kinds: 1 }, { text_differs: 1 }, { manual: 1 }, { carrier_unknown: 1 }, { cost_wait: 2, cost_left: 1 }, { photos_want: 2, photos_have: 1 }, { sold_unconfirmed: 1 }, { out_before: 1 }]) {
+    for (const m of [{ new_model: 1, name_kinds: 1 }, { text_differs: 1 }, { manual: 1 }, { carrier_unknown: 1 }, { carrier_odd: 1 }, { carrier_guess: 1 }, { cost_wait: 2, cost_left: 1 }, { photos_want: 2, photos_have: 1 }, { sold_unconfirmed: 1 }, { out_before: 1 }]) {
       assert.equal(X.nothingLeft(row({}, m)), false, JSON.stringify(m));
     }
   });

@@ -18,7 +18,7 @@ import {
   costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
 } from '../logic.js';
 import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText, slipsMoreText } from '../logic.js';
-import { leaveAsk, supplierBody } from '../logic.js';
+import { leaveAsk, supplierBody, usualCarrierText } from '../logic.js';
 
 test('titleFor: 확인 대기 수가 제목이 돼요', () => {
   assert.equal(titleFor(3), '(3) 확인 대기');
@@ -544,6 +544,9 @@ test('markText: 0이 아닌 표시만', () => {
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 0 }), '');
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 3 }),
     '원가 대기 3');
+  assert.equal(markText({ carrier_unknown: 1, carrier_odd: 1, carrier_guess: 2, cost_wait: 3 }),
+    '통신사 모름 1대 · 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 2대 · 원가 대기 3');
+  assert.equal(markText({ carrier_odd: 0, carrier_guess: 0 }), '');
 });
 
 test('flagText·countText·supplierText·receiveText·stateText', () => {
@@ -565,6 +568,12 @@ test('flagText·countText·supplierText·receiveText·stateText', () => {
   assert.equal(stateText('rejected'), '반려');
   assert.equal(carrierText('unknown'), '모름');
   assert.equal(carrierText('KT'), 'KT');
+});
+
+test('usualCarrierText: 통신사가 평소와 다를 때의 말', () => {
+  assert.equal(usualCarrierText('LG U+', 'supplier'), '이 거래처는 지금까지 늘 LG U+였어요');
+  assert.equal(usualCarrierText('자급제', 'model'), '이 모델은 지금까지 늘 자급제였어요');
+  assert.equal(usualCarrierText('알뜰폰', 'model'), '이 모델은 지금까지 늘 알뜰폰이었어요');
 });
 
 test('modelText·appModelText', () => {

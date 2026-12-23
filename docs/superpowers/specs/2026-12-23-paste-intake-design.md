@@ -89,6 +89,7 @@ ALTER TABLE units ADD COLUMN name_text TEXT; -- 같이 붙여 넣은 모델 글(
 ALTER TABLE units ADD COLUMN name_key TEXT;  -- name_text를 다듬은 열쇠(3-2의 key_of)
 CREATE INDEX units_name_key ON units(name_key) WHERE name_key IS NOT NULL;
 CREATE INDEX units_gtin ON units(gtin) WHERE gtin IS NOT NULL;
+CREATE INDEX units_model ON units(model_id, confirmed_at) WHERE model_id IS NOT NULL;  -- 모델의 평소 통신사(3-3)
 CREATE TABLE model_texts (                   -- 사람이 골라 준 모델 글 → 모델
   key        TEXT PRIMARY KEY,               -- 다듬은 글
   text       TEXT NOT NULL,                  -- 처음 본 글 그대로
@@ -160,7 +161,7 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 ### 3-3. `GET /pc/api/intake/lists` (직원 · 개통실 · 관리자)
 
 ```json
-{ "role": "staff", "suppliers": [{"supplier_id":1,"name":"…","default_carrier":"SKT"}],
+{ "role": "staff", "suppliers": [{"supplier_id":1,"name":"…","default_carrier":"SKT","default_auto":true,"usual_carrier":"SKT","usual_how":"all"}],
   "carriers": ["SKT","KT","LG U+","자급제"], "receive_methods": ["parcel","quick","direct","other"],
   "places": [{"place_id":1,"name":"…"}],
   "work": {"working":true,"place_id":1,"place_name":"…"},
@@ -171,6 +172,16 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 거래처 · 위치는 쓰는 것만, `receive_methods`는 지금 `/pc/api/lists`와 같은 글 목록이에요(화면 글은 `receiveMethodText`). `work`는 직원만 있고(`work::sure` + `work::view`), 개통실 · 관리자는 `null`이며
 `default_place_id`(`work::default_place_id`, 관리자는 본점)가 있어요. `names`는 살아 있는 모델명과 펫네임이에요. 값(출고가)은 없어요.
 
+**평소 통신사**(`src/intake/usual.rs`): 통신사는 거래처로 정해져요. 그래서 거래처를 먼저 보고, 거래처로 모를 때만 모델을 봐요. 한 번이라도 재고가
+된 폰(폰클에서 가져온 것도. 확인 대기만 있던 것 · 반려 · 뺀 것 · 시험은 빼고)을 새로 확인한 것부터 30대 보고, 설정의 통신사 목록에 있는 것만 세요
+('모름'은 안 세요). 모두 같으면 그것, 10대 이상이고 90% 이상이 같으면 그것, 아니면 모름(`null`)이에요.
+
+- `usual_carrier`는 그 거래처의 평소 통신사예요. 알면 얼마나 늘 그랬는지 `usual_how`도 있어요: `few` 10대가 안 돼요 · `all` 10대부터이고 모두
+  같아요 · `most` 10대부터인데 다른 것도 섞였어요. 화면은 `all`일 때만 '늘'이라고 말해요.
+- `default_carrier`는 [거래처 관리]에서 사람이 정한 것이고, 비었으면(목록에 없는 글이어도) 평소 것을 채워 주고 그렇다고 `default_auto`(참)로
+  말해요(화면은 사람이 정한 기본을 더 믿어요). [거래처 관리]가 읽는 주소(`/pc/api/suppliers`)는 사람이 정한 값 그대로예요: 배운 값은 어디에도
+  저장하지 않아요.
+
 ### 3-4. `POST /pc/api/intake/read` (읽기로 쳐요 · 쓰기 멈춤에도 돼요)
 
 `{"rows":[{"brand","number","raw","format","gtin","gtin_doubt","code","code_one_colour","name"}]}` 1~500줄(뒤의 여섯은 없어도
@@ -179,7 +190,7 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 ```json
 { "rows": [{ "brand":"apple","number":"QW3RT5YU8P","verdict":"new","message":null,
   "where":null, "group":"text:UIP17PR256실버",
-  "model":{"model_id":7,"model_name":"…","pet_name":"…","colour":"실버","capacity":"256G"},
+  "model":{"model_id":7,"model_name":"…","pet_name":"…","colour":"실버","capacity":"256G","usual_carrier":"KT"},
   "how":"name", "candidates":[], "suggest":null, "kind_warn":false }] }
 ```
 
@@ -190,10 +201,12 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 - `group`: 한 번 고르면 같이 바뀌는 묶음 이름. `gtin:<13자리>`(의심이 아닐 때) → `code:<코드>`(한 색) → `text:<글 열쇠>`(기억할 만한
   글) → `null`.
 - 관찰 기록(`observe`)은 남기지 않아요.
+- `model`과 `candidates`의 모델마다 `usual_carrier`(그 모델 · 색의 평소 통신사, 3-3의 셈. 모르면 `null`)와, 알면 `usual_how`가 있어요. 한 요청에 같은
+  모델은 한 번만 물어요.
 
 ### 3-5. `GET /pc/api/intake/models?q=` (직원 · 개통실 · 관리자)
 
-`{"models":[{model_id, model_name, pet_name, colour, capacity}]}` 50개까지. 낱말마다 모델명 · 펫네임 · 용량 · 색 가운데 하나에 있어야
+`{"models":[{model_id, model_name, pet_name, colour, capacity, usual_carrier}]}` 50개까지(`usual_carrier` · `usual_how`는 3-4와 같아요). 낱말마다 모델명 · 펫네임 · 용량 · 색 가운데 하나에 있어야
 해요(지금 `models::search`의 규칙). 낱말은 앞에서부터 8개, 낱말마다 앞 120자만 봐요(너무 긴 글은 빈 목록). `q`가 비면 최근에 들어온
 차례예요. 값은 없어요.
 
@@ -234,7 +247,7 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 { "batch_id":"<uuid v4>", "supplier_id":1, "supplier_name":null, "receive_method":"parcel",
   "tracking_no":null, "note":null, "place_id":null, "place_reason":null, "rebind":["gtin:8806…"],
   "units":[{ "brand","number","via","raw","format","gtin","gtin_doubt","code","code_one_colour","name",
-             "model_id", "picked", "new_model", "carrier","defect","note","cost" }] }
+             "model_id", "picked", "new_model", "carrier","carrier_guess","defect","note","cost" }] }
 ```
 
 - 모르는 칸은 무시하고, 글 길이 · 번호 · 통신사 · 거래처 규칙은 지금 등록(`body.rs` · `register.rs`)과 같아요. `via`는 네 값 가운데
@@ -252,6 +265,8 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 - 저절로 기억하는 글은 세대 · 용량 · 색을 다 말하고 그 말이 고른 모델과 같은 것만이에요. 이름 · 색이 다른 글은 `rebind`에 있을 때만
   기억해요. 빠진 말이 있거나 모르는 말(사람 이름 · 동네 · 매장)이 남은 글은 `rebind`에 있어도 기억하지 않고 폰마다 물어요.
 - `cost`는 개통실 · 관리자 것만 쓰고(0~100,000,000, `cost_set` 기록), 직원 것은 버려요.
+- `carrier_guess`(참)는 화면이 거래처로 몰라서 모델로 짐작한 통신사라는 말이에요. 그 폰의 등록 기록(`batch_registered`의 `data`)에 그 통신사를 적어
+  둬요: 확인 화면은 지금 통신사가 그것 그대로일 때만 짐작이라고 말해요(4-6).
 - 답: 지금 등록 답 + `{"state":"pending","can_confirm":bool}`. 같은 `batch_id`면 처음 답이에요. 막힌 번호가 있으면 409
   `batch_blocked` + `units`(아무것도 안 넣어요).
 - 앱 판 칸(`app_version`)에는 `pc`를 적어요.
@@ -285,7 +300,10 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 
 ### 3-9. 앱에서 오는 폰 (`/api/v1/batches` · `/api/v1/check`)
 
-폰 한 대에 `via`(`paste`만) · `name_text`(120자까지)를 받아요. 없으면 지금과 같아요. 모델은 3-2로 찾아요. 앱에 가는 답의 모양은 그대로예요.
+폰 한 대에 `via`(`paste`만) · `name_text`(120자까지)를 받아요. 없으면 지금과 같아요. 모델은 3-2로 찾아요. 앱에 가는 답의 모양은 그대로고,
+평소 통신사만 더해요: `check` 답의 폰마다 `usual_carrier`(그 모델의 것, 모델이나 통신사를 모르면 `null`), 앱이 받는 목록(`/api/v1/lists`)의 거래처는
+3-3과 같은 `default_carrier` · `usual_carrier`(`default_auto` · `usual_how`는 없어요). 앞서 나간 앱은 모르는 칸을 무시해요. 다만 앞서 나간 앱은 기본
+통신사가 있는 거래처에서 없는 거래처로 바꾸면 앞 거래처의 통신사가 남아요. 평소 것이 채워지면 그런 일이 잦아져서, 서버와 새 앱은 같은 날 올려요.
 
 ### 3-10. 화면 파일
 
@@ -303,8 +321,8 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
 
 1. **큰 칸** `#intake-text`. 열면 커서가 있어요. 흐린 글 "여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기".
    붙이면 바로 읽고 칸을 비워요. 사람이 친 글은 Enter로 읽어요(찍개는 Enter까지 쳐요). 옆에 [사진으로 입고] · [비우기].
-2. **거래처 · 통신사 · 받은 방법 · 매장** 한 줄. 거래처는 글에서 찾은 것 → 지난번에 쓴 것(이 PC의 이 사람). 통신사는 줄에 적힌 것 →
-   고른 것 → 거래처의 기본 통신사 → 지난번 것. 직원의 매장은 오늘 근무 매장이 글로 보이고 [매장이 달라요]로만 바꿔요(사유 꼭).
+2. **거래처 · 통신사 · 받은 방법 · 매장** 한 줄. 거래처는 글에서 찾은 것 → 지난번에 쓴 것(이 PC의 이 사람). 통신사는 아래에 따로 적었어요.
+   직원의 매장은 오늘 근무 매장이 글로 보이고 [매장이 달라요]로만 바꿔요(사유 꼭).
    운송장 번호는 글에서 찾으면 저절로, 아니면 [더 적기] 안에 있어요(운송장 · 비고).
 3. **골라 주세요** (모르는 이름 · 상품 바코드가 있을 때만): 묶음(`group`)마다 한 줄. 붙인 글이나 바코드, 몇 대인지, 후보 단추들,
    찾기 칸, 개통실 · 관리자는 [새 모델 만들기](`suggest` · `split_name`으로 채워 둠). 한 번 고르면 같은 묶음이 모두 바뀌어요.
@@ -315,13 +333,34 @@ CREATE INDEX model_texts_model ON model_texts(model_id);
      있어요".
    - 노란 글: 앞의 0을 채움 "앞의 0이 빠진 것 같아 채웠어요", 금액일 수도 "금액일 수도 있어요. 번호가 맞나요?", 위 줄 모델로 봄 "위 줄 모델로
      봤어요"(`name`이 비었으면 "위 줄의 모델을 못 읽었어요. 모델을 골라 주세요"), 물어볼 것(`ask`) "확인이 필요해요. 원래 글을 보고 맞으면 넣어 주세요", 직접 친 번호 "직접 친 번호예요. 한 번 더 봐 주세요", 번호와 모델이 어긋남 "번호는 아이폰인데 모델은 갤럭시예요"(반대도).
+     통신사의 노란 글은 아래에 따로 적었어요.
    - 예전에 나갔거나 반려된 번호는 지금 글 그대로 보여 주고 막지 않아요.
 5. **못 읽은 줄**: 줄 글과 까닭("자릿수가 달라요" · "번호가 없어요" · "이미 나간 폰이에요"), [지우기]. 글에 적힌 대수와 읽은 대수가 다르면
    "글에는 12대라고 적혀 있는데 11대를 읽었어요".
 6. **[입고 완료 (n대)]** (Ctrl+Enter). 거래처 · 통신사가 비면 그 칸으로 커서를 옮기고 까닭을 말해요. 한 번에 여러 거래처 · 매장이 섞여
-   있으면 거래처와 매장마다 묶음 하나씩 넣어요.
-7. **결과**: "○○ 12대 · △△점 — 확인 대기에 들어갔어요". 개통실 · 관리자는 [묶음 보기], 직원은 "개통실이 확인하면 재고가 돼요". 목록은 비고
-   큰 칸에 커서가 돌아가서 바로 다음 것을 붙일 수 있어요. 못 넣은 묶음은 목록에 그대로 남고 까닭이 보여요.
+   있으면 거래처와 매장마다 묶음 하나씩 넣어요. 번호를 보는 중에 누르면 다 본 뒤에 이어서 넣는데, 그사이 못 넣는 번호 · 노란 글이 생기거나 통신사가
+   새로 정해졌으면 넣지 않고 보여 줘요.
+7. **결과**: "○○ 12대 · △△점 — 확인 대기에 들어갔어요". 개통실 · 관리자는 [묶음 보기]이고, 바로 확인할 수 있으면(답의
+   `can_confirm`) [묶음 보고 확인하기], 내가 넣어서 못 하면 "내가 넣은 묶음이라 다른 개통실 분이나 관리자가 [확인]해요"가 붙어요. 직원은 "개통실이 확인하면 재고가 돼요". 목록은 비고
+   큰 칸에 커서가 돌아가서 바로 다음 것을 붙일 수 있어요. 못 넣은 묶음은 목록에 그대로 남고 까닭이 보여요. 다시 보내 받은 답이라 그사이 다른 분이
+   확인했으면 "이미 확인돼서 재고가 됐어요", 반려했으면 빨간 글로 "그사이 반려됐어요. 까닭을 봐 주세요"(직원은 "까닭은 개통실에 물어봐 주세요")예요.
+   답의 `state`로 말해요.
+
+통신사(`intake-list.js carriersOf` · `oddCarrier`):
+
+- **차례**: 줄에 적히거나 줄에서 고른 것 → 위에서 고른 것 → 사람이 정한 거래처의 기본 → 이 거래처에 지난번에 넣은 것 → 거래처의 평소 → 이 모델의 평소 →
+  다른 거래처에 지난번에 넣은 것. 지난번에 넣은 것(이 PC의 이 사람이 맨 마지막에 넣은 거래처 하나만 알아요)은 사람이 보고 넣은 것이라 평소보다
+  먼저예요: 고쳐 넣은 다음 묶음이 고치기 전으로 돌아가지 않아요. 묶음이 들어갈 때마다 거래처 목록을 조용히 다시 받아서 평소도 새것이에요.
+- **모델로 짐작하기**: 한 거래처의 폰은 통신사가 하나라서, 그 거래처 폰들의 모델이 모두 한 통신사를 가리킬 때만 채우고 "거래처로는 몰라서 모델로
+  짐작했어요. 통신사가 맞나요?"라고 해요. 갈리면 비워 두고 물어요.
+- **글에 통신사 말이 있는데 어느 폰의 것인지 모르거나 못 읽었으면**(`통신사: 알뜰` · 글 아래의 "이번 건 KT로 넣어 주세요") 저절로 채우지 않고 "글에
+  KT가 적혀 있어요. 통신사를 골라 주세요"라고 해요. 그 말이 채울 것과 같으면 물을 것이 없어요. 사람이 고른 것이 그 말과 다르면 "글에 KT가 적혀
+  있어요. 통신사가 맞나요?". 번호가 있는 줄의 말은 그 줄의 폰에만, 거래처 이름 속의 통신사 말은 세지 않아요.
+- **위에서 고르면**, 비어 있던 줄이 있을 때는 그 줄과 짐작(모델 · 지난번 것)이던 줄에 들어가고 글에 적혔거나 사람 · 거래처로 정해진 줄은 그대로예요.
+  비어 있던 줄이 없으면 모두 바꿔요. 거래처나 모델을 바꾸면 따라 바뀌거나 비고 그렇다고 말해요(사람이 통신사를 고른 줄은 그대로). 못 들어가고 돌아온 줄도요.
+- **노란 글**: 적히거나 고르거나 지난번에 넣은 통신사가 사람이 정한 기본과 다르면 "이 거래처의 기본은 KT예요", 기본이 없는데 평소와 다르면 "이
+  거래처는 지금까지 늘 LG U+였어요", 거래처로 모르면 "이 모델은 지금까지 늘 LG U+였어요". '늘'은 `usual_how`가 `all`일 때만이고, `most`는 "지금까지
+  거의 LG U+였어요", `few`는 "지난번에 LG U+였어요"예요.
 
 움직임:
 
@@ -380,11 +419,18 @@ unsure: [{ name, count }] }`만 불러요(`photos`는 읽은 사진마다 한 �
 - **글과 다른 모델**: 글이 말하는 세대 · 용량 · 색이 붙은 모델과 다르면 그 줄에 노란 바탕으로 "글과 다른 모델이에요 · 붙인 글: …"(묶음 답의
   `text_differs`: 그런 폰의 `unit_id`들), 목록과 표시 줄에 "글과 다른 모델 1대"(`marks.text_differs`, 확인 대기만 세요). 덜 적었을 뿐인
   글과, 사람이 그 모델이라고 기억시킨 글은 아니에요.
+- **평소와 다른 통신사**: 통신사 칸 밑에 4-1과 같은 노란 글이에요. 묶음 답과 폰 고치기 답의 폰에, 다를 때만 `carrier_usual`(견준 통신사) ·
+  `carrier_usual_by`(`default` 사람이 정한 거래처의 기본 · `supplier` 거래처의 평소 · `model` 모델의 평소, 이 차례로 처음 아는 것) ·
+  `carrier_usual_how`(평소면 `usual_how`)가 와요. 모델로 짐작해 넣은 통신사(3-7) 그대로고 거래처로 아직 모르면 `carrier_guess`(참)가 와서 "거래처로는
+  몰라서 모델로 짐작했어요. 통신사가 맞나요?"예요. 이 묶음의 폰은 평소로 세지 않아요. [확인]을 막지 않고, 확인이 끝났거나 반려한 묶음에는 할 일이 없어서
+  말하지 않아요(통신사를 바꾼 거래처의 옛 묶음마다 뜨면 거짓말이 돼요).
 - **손입력**: 손으로 친 번호(`via`가 `typed`이거나, 없고 `read`가 `manual`)와 고친 번호(`corrected`)만이에요. 나머지는 "붙여넣음" · "사진" ·
   "찍음"으로 적고, 묶음 목록과 위 표시 줄(`marks.manual`)에서도 세지 않아요.
-- **표시 줄**: 폰 수가 아니라 글의 가짓수로 "모델 이름 붙일 것 2가지"(`marks.name_kinds`). 손댈 것이 없는 묶음은 목록에서 "바로 확인하면 돼요"예요
-  (확인해도 비어 있을 입고가가 있거나(`marks.cost_left`) 글과 다른 모델이 있으면 아니에요).
-- **[이름 붙이기] 창**: `GET /pc/api/units/{unit_id}/model`(개통실 · 관리자) → `{candidates, suggest, pet_name, warn}`(모양은 3-4와 같고, 지금 붙은
+- **표시 줄**: 폰 수가 아니라 글의 가짓수로 "모델 이름 붙일 것 2가지"(`marks.name_kinds`). 통신사의 노란 글이 있는 폰은 "통신사가 평소와 달라요
+  1대"(`marks.carrier_odd`, '모름'은 "통신사 모름"으로 따로 세요)와 "통신사를 모델로 짐작했어요 2대"(`marks.carrier_guess`)로 목록과 위 표시 줄에서도 세고,
+  폰 한 대를 고치면 바로 따라 바뀌어요. 손댈 것이 없는 묶음은 목록에서 "바로 확인하면 돼요"예요(이런 폰이나 글과 다른 모델이 있거나, 확인해도 비어
+  있을 입고가가 있으면(`marks.cost_left`) 아니에요).
+- **[이름 붙이기] 창**: `GET /pc/api/units/{unit_id}/model`(개통실 · 관리자) → `{candidates, suggest, pet_name, warn}`(모양은 3-4와 같고(`usual_carrier`는 없어요), 지금 붙은
   모델은 빼요. `pet_name`은 글에 적힌 폰 이름).
   - 후보는 창 맨 위에 이름마다 한 줄이고 색을 누르면 바로 붙어요. 찾기 칸에서 ↓로 내려가 고를 수 있어요. 직접 찾은 뒤의 ↓는 찾은 것으로 가고,
     위의 후보로는 ↑로 가요. 글이 어느 폰인지 말하지 않을 때만 최근에 들어온 모델이 나와요. 고를 모델이 없으면 커서가 '새로 만들기'로 가요.

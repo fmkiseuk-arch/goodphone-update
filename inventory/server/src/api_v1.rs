@@ -7,6 +7,7 @@ use crate::error::ApiError;
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiResult, Out};
 use crate::intake::body::RECEIVE_METHODS;
+use crate::intake::usual::usual_carrier_of_supplier;
 use crate::intake::{check, register};
 use crate::limits::DRAIN_MAX;
 use crate::work::{self, Source};
@@ -193,7 +194,8 @@ async fn me(_: Gate, key: Key, State(st): State<St>) -> ApiResult {
 }
 
 /// `GET /api/v1/lists`(약속 2-2): 사용 중인 거래처(이름 순)·위치(순서 값, 같으면 이름 순), 수령 방법,
-/// 통신사(설정). 거래처의 기본 통신사가 지금 통신사 목록에 없으면 `null`이에요. 이름 순은 SQLite의 기본(바이트) 순이에요.
+/// 통신사(설정). 거래처의 기본 통신사가 비었거나 지금 통신사 목록에 없으면 평소 통신사(`usual_carrier`, 모르면 `null`)로 채워요. 이름
+/// 순은 SQLite의 기본(바이트) 순이에요.
 async fn lists(_: Gate, _: Key, State(st): State<St>) -> ApiResult {
     let carriers = st.settings.carriers();
     let known = carriers.clone();
@@ -209,10 +211,12 @@ async fn lists(_: Gate, _: Key, State(st): State<St>) -> ApiResult {
                 .query_map([], |r| {
                     let carrier: Option<String> = r.get(2)?;
                     let carrier = carrier.filter(|c| known.contains(c));
+                    let usual = usual_carrier_of_supplier(c, r.get(0)?, &known)?;
                     Ok(json!({
                         "supplier_id": r.get::<_, i64>(0)?,
                         "name": r.get::<_, String>(1)?,
-                        "default_carrier": carrier,
+                        "default_carrier": carrier.or(usual.clone()),
+                        "usual_carrier": usual,
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<Value>>>()?;

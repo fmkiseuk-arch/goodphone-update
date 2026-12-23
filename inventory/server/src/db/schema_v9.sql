@@ -9,6 +9,7 @@ ALTER TABLE units ADD COLUMN name_text TEXT;     -- 같이 붙여 넣은 모델 
 ALTER TABLE units ADD COLUMN name_key TEXT;      -- name_text를 다듬은 열쇠(intake/names.rs key_of)
 CREATE INDEX units_name_key ON units(name_key) WHERE name_key IS NOT NULL;
 CREATE INDEX units_gtin ON units(gtin) WHERE gtin IS NOT NULL;
+CREATE INDEX units_model ON units(model_id, confirmed_at) WHERE model_id IS NOT NULL;  -- 모델의 평소 통신사(intake/usual.rs)
 
 CREATE TABLE model_texts (                       -- 사람이 골라 준 모델 글 → 모델
   key         TEXT PRIMARY KEY,                  -- key_of(글)

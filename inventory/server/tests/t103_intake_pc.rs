@@ -93,10 +93,10 @@ fn app_pasted_unit_finds_its_model_by_name() {
     assert_eq!(
         r.json()["units"],
         json!([
-            {"brand": "apple", "number": "GPTEST0001", "verdict": "new", "model": model},
-            {"brand": "apple", "number": "GPTEST0002", "verdict": "new", "model": null},
+            {"brand": "apple", "number": "GPTEST0001", "verdict": "new", "model": model, "usual_carrier": null},
+            {"brand": "apple", "number": "GPTEST0002", "verdict": "new", "model": null, "usual_carrier": null},
         ]),
-        "답의 모양은 지금과 같아요"
+        "답의 모양은 지금과 같고 평소 통신사만 더해요"
     );
     assert_eq!(r.json()["counts"]["new_model"], 1);
 
@@ -213,7 +213,7 @@ fn app_bodies_without_the_new_cells_work_as_before() {
     let r = app_check(&app, vec![old.clone(), new.clone()]);
     assert_eq!(
         r.json()["units"][0],
-        json!({"brand": "apple", "number": "GPTEST0001", "verdict": "new", "model": null})
+        json!({"brand": "apple", "number": "GPTEST0001", "verdict": "new", "model": null, "usual_carrier": null})
     );
     assert_eq!(r.json()["units"][1]["model"]["colour"], "실버");
     assert_eq!(app_register(&ts, &app, vec![old, new]).status, 200);
@@ -318,9 +318,9 @@ fn read(h: &Http, rows: Vec<Value>) -> Vec<Value> {
     out
 }
 
-/// 읽기 · 찾기 답의 모델.
+/// 읽기 · 찾기 답의 모델(평소 통신사는 t104가 봐요).
 fn model_json(id: i64, colour: &str) -> Value {
-    json!({"model_id": id, "model_name": PRO, "pet_name": "아이폰 17 프로", "colour": colour, "capacity": "256G"})
+    json!({"model_id": id, "model_name": PRO, "pet_name": "아이폰 17 프로", "colour": colour, "capacity": "256G", "usual_carrier": null})
 }
 
 #[test]
@@ -346,7 +346,7 @@ fn intake_lists_for_each_role() {
     for (role, h) in everyone(&ts) {
         let v = ok(&h.get("/pc/api/intake/lists"));
         assert_eq!(v["role"], role);
-        let supplier = |id: i64, name: &str, carrier: Value| json!({"supplier_id": id, "name": name, "default_carrier": carrier});
+        let supplier = |id: i64, name: &str, carrier: Value| json!({"supplier_id": id, "name": name, "default_carrier": carrier, "usual_carrier": null});
         assert_eq!(
             v["suppliers"],
             json!([
@@ -2007,6 +2007,8 @@ fn intake_office_and_admin_register() {
             v["can_confirm"], can,
             "내가 넣은 묶음은 다른 사람이 확인해요"
         );
+        // 답을 못 받아 같은 묶음을 다시 보내도 같은 말이에요
+        assert_eq!(ok(&put(&h, &b))["can_confirm"], can);
         let gen = batch_cells(&ts, &b, "reg_gen").remove(0);
         assert_eq!(gen == t(""), gen_blank);
         assert_eq!(
@@ -3389,7 +3391,7 @@ fn the_naming_window_gets_what_the_intake_screen_gets() {
         v["warn"],
         "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"
     );
-    assert_eq!(v["candidates"], intake[3]["candidates"]);
+    assert_eq!(v["candidates"], json!([hit]));
 
     // 이름 바꾸기: 지금 붙은 모델은 단추로 다시 보이지 않아요
     ok(&name_unit(&ts, &office, "1000001", black, false));

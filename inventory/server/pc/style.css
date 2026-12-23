@@ -205,6 +205,8 @@ table.units td input[type="text"] { min-width: 90px; }
 .unit-said { max-width: 230px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 /* 글과 다른 모델이 붙은 줄: 모르고 [확인]하면 틀린 재고가 돼서, 줄여 적었을 뿐인 흐린 글과 다르게 보여요. */
 .unit-said.differs { padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; font-weight: 600; }
+/* 통신사가 평소와 다르다는 글: 칸이 넓어지지 않게 줄을 바꿔요. */
+.unit-usual { max-width: 130px; }
 .state { color: var(--bad); font-weight: 600; }
 img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; }
 img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }

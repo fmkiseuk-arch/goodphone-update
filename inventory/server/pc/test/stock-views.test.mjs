@@ -1481,6 +1481,82 @@ test('batch_redraw_untouched_box_follows_the_server', async () => {
   });
 });
 
+test('batch_carrier_note_says_the_usual_one', async () => {
+  // PS2-3: 통신사가 평소와 다르다고 서버가 말한 폰만 그 칸에 노란 글이 보여요. 통신사를 고르면 커서가 그 칸에 남아 있어도 그 글과 위의 표시 줄이
+  // 바로 맞고, 거래처를 바꾸면 그 답대로 다시 보여요.
+  const { renderBatch } = await import('../view-batch.js');
+  const lists = { receive_methods: ['parcel'], carriers: ['SKT', 'KT', 'LG U+'], places: [], payment_methods: [] };
+  const suppliers = [{ supplier_id: 5, name: '가상대리점', active: true, cost_rule: null, default_carrier: null }];
+  const usual = (carrier, by, how) => ({ carrier_usual: carrier, carrier_usual_by: by, carrier_usual_how: how });
+  let first = { carrier: 'KT', ...usual('LG U+', 'supplier', 'all') };
+  const now = () => pendingBatch([
+    pendingUnit(1, MODEL_A, first), pendingUnit(2, MODEL_A), pendingUnit(3, MODEL_B, { carrier: 'unknown', ...usual('KT', 'model', 'few') }),
+    pendingUnit(4, MODEL_B, { carrier: 'KT', carrier_guess: true }),
+  ], { marks: { carrier_odd: first.carrier_usual ? 1 : 0, carrier_guess: 1 } });
+  const live = liveBatch(now, (method, path, sent) => {
+    if (path === '/units/1') first = { ...sent, ...(sent.carrier === 'LG U+' ? {} : usual('LG U+', 'supplier', 'most')) };
+    else first = { carrier: first.carrier, carrier_usual: 'KT', carrier_usual_by: 'default' };
+    return { status: 200, data: path === '/units/1' ? now().units[0] : now() };
+  });
+  await withPage((method, path, sent) => {
+    if (path === '/lists') return { status: 200, data: lists };
+    if (path === '/suppliers') return { status: 200, data: { suppliers } };
+    return live(method, path, sent);
+  }, async page => {
+    page.root.isConnected = true; // 표 밖(표시 줄)은 이 화면이 아직 떠 있을 때만 다시 그려요.
+    await renderBatch(page.root, BATCH_CTX);
+    const notes = () => [1, 2, 3, 4].map(n => page.root.querySelectorAll(`tr[data-unit="${n}"] .it-note`).map(el => [el.textContent, el.classList.contains('warn')]));
+    const pick = async (id, value) => {
+      const sel = page.root.querySelector(id);
+      sel.focus();
+      sel.value = value;
+      sel.dispatchEvent({ type: 'change' });
+      await page.settle();
+      return sel;
+    };
+    const marks = () => page.root.querySelector('.marks').textContent;
+    const rest = [[], [['이 모델은 지난번에 KT였어요', true]], [['거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?', true]]];
+    assert.deepEqual(notes(), [[['이 거래처는 지금까지 늘 LG U+였어요', true]], ...rest]);
+    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 1대');
+    const sel = await pick('#u1-carrier', 'LG U+');
+    assert.equal(globalThis.document.activeElement, sel, '고르던 칸을 화면에서 뗐어요');
+    assert.deepEqual(notes(), [[], ...rest]);
+    assert.equal(marks(), '표시: 통신사를 모델로 짐작했어요 1대');
+    await pick('#u1-carrier', 'SKT');
+    assert.deepEqual(notes()[0], [['이 거래처는 지금까지 거의 LG U+였어요', true]]);
+    assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 모델로 짐작했어요 1대');
+    await pick('#b-supplier', '5');
+    assert.deepEqual(notes()[0], [['이 거래처의 기본은 KT예요', true]]);
+  });
+});
+
+test('batch_marks_line_follows_a_fix', async () => {
+  // PS2-3: 하나 남은 표시를 고치면 위의 표시 줄이 없어지고, 표시가 새로 생기면 나타나요. 다시 그리지 않는 고침(폰 한 대)에서도요.
+  const { renderBatch } = await import('../view-batch.js');
+  const lists = { receive_methods: ['parcel'], carriers: ['SKT', 'KT'], places: [], payment_methods: [] };
+  let carrier = 'KT';
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A, { carrier })], { marks: { carrier_odd: carrier === 'KT' ? 1 : 0 } });
+  const live = liveBatch(now, (method, path, sent) => {
+    carrier = sent.carrier;
+    return { status: 200, data: now().units[0] };
+  });
+  await withPage((method, path, sent) => (path === '/lists' ? { status: 200, data: lists } : live(method, path, sent)), async page => {
+    page.root.isConnected = true;
+    await renderBatch(page.root, BATCH_CTX);
+    const shown = () => page.root.querySelectorAll('.marks').filter(p => !p.hidden).map(p => p.textContent);
+    const pick = async value => {
+      const sel = page.root.querySelector('#u1-carrier');
+      sel.value = value;
+      sel.dispatchEvent({ type: 'change' });
+      await page.settle();
+      return shown();
+    };
+    assert.deepEqual(shown(), ['표시: 통신사가 평소와 달라요 1대']);
+    assert.deepEqual(await pick('SKT'), []);
+    assert.deepEqual(await pick('KT'), ['표시: 통신사가 평소와 달라요 1대']);
+  });
+});
+
 test('batch_redraw_keeps_the_picked_bulk_carrier', async () => {
   // LEFT-3: 통신사를 고르고 누르기 바로 전에 앞선 저장의 답이 오면 화면을 다시 그리며 [통신사 한꺼번에]가 처음 값으로 돌아가서, 그대로 누르면
   // 엉뚱한 통신사가 들어갔어요. 고른 통신사와 '모름만'은 넣을 때까지 남고, 넣으면 처음 값이에요.
@@ -3513,11 +3589,16 @@ test('pending_list_says_when_nothing_is_left_to_do', async () => {
     listRow('c', { supplier, marks: {}, flags: ['place_guess'] }),
     // 모델은 다 붙었어도 글과 다른 것이 있으면 바로 확인하라고 하지 않아요
     listRow('d', { supplier, marks: { text_differs: 3 } }),
+    // 열어 보면 노란 글이 있는 묶음이에요
+    listRow('e', { supplier, marks: { carrier_odd: 1 } }),
+    listRow('f', { supplier, marks: { carrier_guess: 2 } }),
   ];
   const marks = page => page.root.querySelector('table.list').querySelectorAll('tr.click').map(tr => tr.children[6].textContent);
   await withPage(listRoute(() => rows), async page => {
     await renderList(page.root, { ...LIST_CTX, tab: 'pending' });
-    assert.deepEqual(marks(page), ['모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대']);
+    assert.deepEqual(marks(page), [
+      '모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대', '통신사가 평소와 달라요 1대', '통신사를 모델로 짐작했어요 2대',
+    ]);
   });
   // 이미 확인한 묶음에는 그 말이 없어요.
   await withPage(listRoute(() => rows), async page => {

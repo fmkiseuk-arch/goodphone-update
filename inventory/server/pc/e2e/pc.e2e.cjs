@@ -4772,6 +4772,98 @@ async function main() {
       const done = (await unitsNow()).map(u => `${u.number} ${u.model.model_name} ${u.model.colour} ${u.state} ${u.cost}`).join(' · ');
       check(done === '7700101 SM-S942N_256G 블랙 stock 880000 · 7700102 SM-S942N_256G 블랙 stock 900000 · 7700103 SM-S942N_256G 블랙 stock 920000'
         + ' · 7700104 SM-S942N_256G 블랙 stock 930000 · GPTEST0001 UIP17PR-256 실버 stock 1200000 · GPTEST0002 UIP17PR-256 실버 stock 1210000', `확인한 묶음이 ${done}예요`);
+
+      step = '12-4-2. 붙여넣기 입고: 확인된 폰이 있는 거래처면 통신사까지 저절로 채워져서 붙이고 Ctrl+Enter로 끝, 짐작했거나 평소와 다르면 노란 글';
+      const call = (method, at, body) => ob.evaluate(async a => {
+        const r = await fetch(`/pc/api${a.at}`, {
+          method: a.method, cache: 'no-store', ...(a.body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a.body) } : {}),
+        });
+        if (!r.ok) throw new Error(`${a.method} ${a.at.split('/')[1]} ${r.status}`);
+        return r.json();
+      }, { method, at, body });
+      for (const name of ['가상평소거래처', '가상짐작거래처']) await call('POST', '/suppliers', { name, cost_rule: 'cost_wait' });
+      const pendingOf = async who => {
+        const { batches } = await call('GET', '/batches?state=pending');
+        return Promise.all(batches.filter(b => b.supplier && b.supplier.name === who).map(b => call('GET', `/batches/${b.batch_id}`)));
+      };
+      await staff.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+      const quick = await staff.context.newPage();
+      quick.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      const openIntake = async () => {
+        await quick.goto(`${base}/pc/#intake`);
+        await quick.reload();
+        await quick.locator('#intake-supplier option', { hasText: '가상평소거래처' }).waitFor({ state: 'attached' });
+        await quick.locator('#intake-text').click();
+      };
+      // 붙이고 Ctrl+Enter 한 번. 누르기 전에 위 칸과 줄이 다 채워져 있어야 해요.
+      const pasteAndGo = async (text, note = '', who = '가상평소거래처', carrier = 'LG U+') => {
+        await paste(quick, text);
+        await quick.locator('tr[data-row]:not(.wait)').waitFor();
+        const seen = await quick.evaluate(() => {
+          const picked = css => document.querySelector(css).selectedOptions[0].textContent;
+          return [picked('#intake-supplier'), document.querySelector('.it-model').textContent, picked('.it-carrier'), picked('#intake-carrier'), document.querySelector('.it-notes').textContent].join('/');
+        });
+        check(seen === `${who}/UIP17PR-256 · 아이폰 17 프로 · 실버/${carrier}/${carrier}/${note}`, `붙인 뒤 채워진 것이 '${seen}'예요`);
+        await quick.keyboard.press('Control+Enter');
+        await quick.locator('tr[data-row]').waitFor({ state: 'detached' });
+      };
+      const phone = 'UIP17PR-256 (아이폰 17 프로 256G) 실버';
+      await openIntake();
+      // 처음 보는 거래처는 모델로 짐작하고 그렇다고 말해요(이 모델은 앞에서 SKT로 들어왔어요).
+      const guess = '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?';
+      await pasteAndGo(`거래처: 가상짐작거래처\n${phone}\tGPTEST0007`, guess, '가상짐작거래처', 'SKT');
+      // 통신사를 적어서 넣으면 다음 묶음도 그 통신사예요(모델로 짐작한 것으로 돌아가지 않아요).
+      const odd = '이 모델은 지난번에 SKT였어요';
+      await pasteAndGo(`거래처: 가상평소거래처\n${phone}\tGPTEST0003\tLG U+`, odd);
+      await pasteAndGo(`${phone}\tGPTEST0006`, odd);
+      // 확인 대기 목록도 같은 말을 해요('바로 확인하면 돼요'가 아니에요).
+      await ob.goto(`${base}/pc/#pending`);
+      const marksOf = who => ob.locator('table.list tbody tr', { hasText: who }).locator('td:last-child');
+      await marksOf('가상짐작거래처').waitFor();
+      const marks = [...await marksOf('가상짐작거래처').allTextContents(), ...await marksOf('가상평소거래처').allTextContents()].join('/');
+      check(marks === `통신사를 모델로 짐작했어요 1대 · 원가 대기 1${'/통신사가 평소와 달라요 1대 · 원가 대기 1'.repeat(2)}`, `확인 대기 목록의 표시가 '${marks}'예요`);
+      /** 확인 화면의 통신사 칸 밑에 그 노란 글이 있고, 흔한 화면 폭에서 표가 옆으로 밀리지 않는지. */
+      const noted = async text => {
+        await ob.locator('table.units .unit-usual .it-note.warn', { hasText: text }).waitFor();
+        for (const width of [1280, 1366]) {
+          await ob.setViewportSize({ width, height: 900 });
+          check(!(await ob.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector('.scroll').scrollWidth > document.querySelector('.scroll').clientWidth)),
+            `폭 ${width}에서 노란 글(${text}) 때문에 폰 표가 옆으로 밀려요`);
+        }
+      };
+      const [guessed] = await pendingOf('가상짐작거래처');
+      await ob.goto(`${base}/pc/#batch/${encodeURIComponent(guessed.batch_id)}`);
+      await noted(guess);
+      await call('POST', `/batches/${guessed.batch_id}/reject`, { reason: '시험' });
+      // 개통실이 확인하면 그 거래처의 평소 통신사가 돼요.
+      for (const b of await pendingOf('가상평소거래처')) {
+        await call('PATCH', `/units/${b.units[0].unit_id}`, { cost: 1200000 });
+        await call('POST', `/batches/${b.batch_id}/confirm`, {});
+      }
+      await openIntake();
+      await pasteAndGo(`거래처: 가상평소거래처\n${phone}\tGPTEST0004`);
+      // 거래처를 안 적으면 지난번 거래처와 그 거래처의 통신사예요.
+      await pasteAndGo(`${phone}\tGPTEST0005`);
+      await quick.close();
+      await staff.context.clearPermissions();
+      const quickly = await pendingOf('가상평소거래처');
+      const told = quickly.map(b => `${b.units[0].number} ${b.units[0].carrier}`).sort().join(' · ');
+      check(told === 'GPTEST0004 LG U+ · GPTEST0005 LG U+', `저절로 채워 넣은 묶음이 '${told}'예요`);
+
+      // 개통실 확인 화면: 통신사를 평소와 다르게 고치면 그 칸 밑에 노란 글이 뜨고(표가 옆으로 밀리지 않아요), 되돌리면 없어져요.
+      await ob.goto(`${base}/pc/#batch/${encodeURIComponent(quickly[0].batch_id)}`);
+      const carrierSel = ob.locator('table.units select[id$="-carrier"]');
+      const anyNote = ob.locator('table.units .unit-usual .it-note');
+      const markLine = ob.locator('.marks', { hasText: '통신사가 평소와 달라요 1대' });
+      await carrierSel.waitFor();
+      check((await anyNote.count()) + (await markLine.count()) === 0, '통신사가 평소와 같은데 노란 글이나 표시가 있어요');
+      await carrierSel.selectOption('KT');
+      await noted('이 거래처는 지난번에 LG U+였어요');
+      await markLine.waitFor();
+      await carrierSel.selectOption('LG U+');
+      await anyNote.waitFor({ state: 'detached' });
+      await markLine.waitFor({ state: 'detached' });
+      for (const b of quickly) await call('POST', `/batches/${b.batch_id}/reject`, { reason: '시험' });
       await ob.close();
     }
 

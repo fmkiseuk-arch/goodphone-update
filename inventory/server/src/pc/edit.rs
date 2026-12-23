@@ -400,7 +400,10 @@ pub async fn patch_unit(
         .db
         .write(move |tx| {
             apply_unit_patch(tx, unit_id, p, &actor, now)?;
-            view::unit_json(tx, &st2.cfg, unit_id, now)?.ok_or_else(|| ApiError::of(Code::NotFound))
+            let unit = view::unit_json(tx, &st2.cfg, unit_id, now)?;
+            let mut unit = unit.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            view::tell_usual_carrier(tx, std::slice::from_mut(&mut unit))?;
+            Ok(unit)
         })
         .await?;
     Ok(Out(v))

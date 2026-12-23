@@ -485,6 +485,9 @@ fn write_rows(
                 params![unit_id, p.sha256, p.kind],
             )?;
         }
+        // 짐작한 통신사를 적어 둬요: 확인 화면은 지금 통신사가 이것 그대로일 때만 짐작이라고 말해요(`usual::LOOK_SQL`).
+        let guess = u.carrier.as_ref().filter(|c| u.carrier_guess && *c != "unknown");
+        let guess = guess.map(|carrier| json!({ "carrier_guess": carrier }));
         events::append(
             tx,
             &NewEvent {
@@ -495,7 +498,7 @@ fn write_rows(
                 actor: &actor,
                 place_id: Some(n.place_id),
                 reason: None,
-                data: None,
+                data: guess.as_ref(),
                 obs_key: None,
             },
         )?;

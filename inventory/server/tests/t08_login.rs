@@ -1289,7 +1289,10 @@ fn lists_shape_and_order() {
         .collect();
     assert_eq!(names, ["가시험거래처", "시험거래처", "하시험거래처"]);
     for s in suppliers {
-        assert_eq!(keys(s), ["default_carrier", "name", "supplier_id"]);
+        assert_eq!(
+            keys(s),
+            ["default_carrier", "name", "supplier_id", "usual_carrier"]
+        );
         assert_eq!(
             s["supplier_id"],
             seed::supplier_id(&ts, s["name"].as_str().unwrap())

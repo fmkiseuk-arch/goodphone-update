@@ -470,6 +470,20 @@ export function carrierText(carrier) {
   return carrier === 'unknown' ? '모름' : String(carrier ?? '');
 }
 
+/** 거래처로 몰라서 모델의 평소 통신사로 채운 폰의 말. */
+export const GUESS_CARRIER = '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?';
+
+/**
+ * 통신사가 평소(usual)와 다를 때의 말. by: 무엇과 다른지 'default'(사람이 정한 거래처의 기본) · 'supplier'(거래처의 평소) · 'model'(모델의 평소).
+ * how: 'most'면 다른 것도 섞여 있었고, 'few'면 아직 몇 대뿐이라 '늘'이라고 하지 않아요.
+ */
+export function usualCarrierText(usual, by, how = 'all') {
+  const end = iga(usual) === '이';
+  if (by === 'default') return `이 거래처의 기본은 ${usual}${end ? '이에요' : '예요'}`;
+  const often = { few: '지난번에', most: '지금까지 거의' }[how] || '지금까지 늘';
+  return `이 ${by === 'supplier' ? '거래처는' : '모델은'} ${often} ${usual}${end ? '이었어요' : '였어요'}`;
+}
+
 /**
  * 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 모델 이름 붙일 것 2가지 · 글과 다른 모델 1대 · 손입력 1 · 통신사 모름 2대 ·
  * 사진 1/2 · 원가 대기 3'(0은 빼요). 이름은 폰 수가 아니라 글의 가짓수예요: 같은 글의 폰에는 한 번에 붙일 수 있어요.
@@ -483,6 +497,8 @@ export function markText(marks) {
   if (m.text_differs) out.push(`글과 다른 모델 ${m.text_differs}대`);
   if (m.manual) out.push(`손입력 ${m.manual}`);
   if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
+  if (m.carrier_odd) out.push(`통신사가 평소와 달라요 ${m.carrier_odd}대`);
+  if (m.carrier_guess) out.push(`통신사를 모델로 짐작했어요 ${m.carrier_guess}대`);
   if (m.photos_want > 0) out.push(`사진 ${m.photos_have ?? 0}/${m.photos_want}`);
   if (m.cost_wait) out.push(`원가 대기 ${m.cost_wait}`);
   return out.join(' · ');
@@ -1402,7 +1418,7 @@ export function sameJson(a, b) {
 }
 
 /** 받침이 있으면 '이', 없으면 '가'(한글이 아닌 끝 글자는 '이(가)'). */
-function iga(word) {
+export function iga(word) {
   const c = word.charCodeAt(word.length - 1);
   if (c < 0xac00 || c > 0xd7a3) return '이(가)';
   return (c - 0xac00) % 28 ? '이' : '가';

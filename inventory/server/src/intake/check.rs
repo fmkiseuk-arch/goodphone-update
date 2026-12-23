@@ -4,6 +4,7 @@
 use super::body::{self, UnitIn};
 use super::judge::{self, Judged, Verdict};
 use super::names::Finder;
+use super::usual::Usual;
 use crate::auth::key::{Key, Scope};
 use crate::error::{ApiError, Code};
 use crate::http::gate::GateRead;
@@ -18,6 +19,8 @@ use serde_json::{json, Value};
 /// 한 번의 읽기로 얻는 것: 판정들과 보낸 사람의 기록용 정보.
 struct Checked {
     judged: Vec<(UnitIn, Judged)>,
+    /// 폰마다 그 모델의 평소 통신사(모델을 모르면 없음).
+    usual: Vec<Option<String>>,
     display: String,
     place_id: Option<i64>,
 }
@@ -51,13 +54,17 @@ pub async fn check(
     let person = key.person()?.clone();
     let now = st.clock.now_ms();
     let read_units = units.clone();
+    let mut usual = Usual::new(st.settings.carriers());
     let checked = st
         .db
         .read(move |c| {
             let mut judged = Vec::with_capacity(read_units.len());
+            let mut carriers = Vec::with_capacity(read_units.len());
             let mut finder = Finder::new(now);
             for u in read_units {
                 let j = judge::judge(c, &mut finder, &u, person.test, true)?;
+                let model = j.model.as_ref().map(|m| usual.of_model(c, m.model_id));
+                carriers.push(model.transpose()?.flatten());
                 judged.push((u, j));
             }
             let seen = work::stored(c, &person.name, now)?;
@@ -72,6 +79,7 @@ pub async fn check(
                 work::display(c, person.home_store.as_deref(), &person.name, seen.as_ref())?;
             Ok(Checked {
                 judged,
+                usual: carriers,
                 display,
                 place_id,
             })
@@ -114,7 +122,8 @@ pub async fn check(
     let lines: Vec<Value> = checked
         .judged
         .iter()
-        .map(|(u, j)| {
+        .zip(&checked.usual)
+        .map(|((u, j), usual)| {
             counts[j.verdict as usize] += 1;
             let mut line = judge::line(u, j);
             match &j.model {
@@ -124,6 +133,7 @@ pub async fn check(
                     line["model"] = Value::Null;
                 }
             }
+            line["usual_carrier"] = json!(usual);
             line
         })
         .collect();

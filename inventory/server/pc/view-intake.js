@@ -273,7 +273,7 @@ function build(root, ctx) {
     acts: h('span', { class: 'it-acts' }),
     lists: h('p', { class: 'notice bad it-lists' }),
     supplier: select({ id: 'intake-supplier' }, pickSupplier),
-    supplierName: text('intake-supplier-name', 60, v => { S.named = v; L.renameSupplier(S.list, v, env()); draw(); }),
+    supplierName: text('intake-supplier-name', 60, v => { S.named = v; L.renameSupplier(S.list, v, env()); sayFollowed(); draw(); }),
     carrier: select({ id: 'intake-carrier' }, v => choose(cur.carrier, 'carrier', v, carrierText(v))),
     method: select({ id: 'intake-method' }, v => { S.list.head.method = v; draw(); }),
     today: h('p', { class: 'it-today' }),
@@ -374,7 +374,7 @@ function undoOne() {
 /** 단추 하나로 목록을 바꾸는 일: 바꾸고, 알리고, 되돌릴 수 있게 해요. */
 function doBack(what, run, text) {
   const { out, token } = L.track(S.list, run);
-  sayBack(text(out), what, token);
+  sayBack([text(out), followedText()].filter(Boolean).join(' · '), what, token);
   changed();
 }
 
@@ -386,13 +386,17 @@ function drawSay() {
 
 // ───────── 위 줄(거래처 · 통신사 · 받은 방법 · 매장) ─────────
 
+const EMPTIED = '통신사는 비었으니 다시 골라 주세요';
+/** 다른 것을 따라 바뀐 통신사들의 말(비게 됐으면 ''). */
+const carriersText = carriers => (!carriers.length ? '' : carriers.includes('') ? EMPTIED : `통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`);
+
 function setHead(key, value, text) {
   if (key !== 'carrier') S.turn = null;
-  const { had, filled, carriers } = L.setHead(S.list, key, value, env());
-  const also = !carriers.length ? '' : carriers.includes('') ? '통신사는 비었으니 다시 골라 주세요' : `통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`;
+  const { had, filled, guessed, carriers } = L.setHead(S.list, key, value, env());
+  const also = carriersText(carriers);
   const bits = (...all) => all.filter(Boolean).join(' · ');
   if (filled) {
-    say(bits(`비어 있던 ${filled}대만 ${text}(으)로 넣었어요. 정해져 있던 ${had.length}대는 그대로예요`, also), ['모두 바꾸기', () => { setHead(key, value, text); cur.box.focus(); }]);
+    say(bits(`비어 있${guessed ? '거나 짐작했' : ''}던 ${filled}대만 ${text}(으)로 넣었어요. 정해져 있던 ${had.length}대는 그대로예요`, also), ['모두 바꾸기', () => { setHead(key, value, text); cur.box.focus(); }]);
   } else if (had.length) {
     say(bits(`목록의 ${had.length}대도 ${text}(으)로 바꿨어요`, also), ['앞으로 넣는 것만', () => {
       L.putBack(S.list, key, had);
@@ -553,6 +557,7 @@ function drawHead() {
 function drawRows() {
   const e = env();
   const { list } = S;
+  const of = L.carriersOf(list, e);
   cur.empty.hidden = list.rows.length > 0;
   cur.scroll.hidden = !list.rows.length;
   const { open } = cur;
@@ -581,7 +586,7 @@ function drawRows() {
       if (!model && row.name && !wait && edit) el.append(h('span', { class: 'muted it-said' }, row.name));
     });
     const sel = carrier.children[0];
-    options(sel, [['', '통신사'], ...e.carriers.map(c => [c, c]), ['unknown', '모름']], L.carrierOfRow(list, row, e));
+    options(sel, [['', '통신사'], ...e.carriers.map(c => [c, c]), ['unknown', '모름']], L.carrierOfRow(list, row, e, of));
     sel.disabled = !edit;
     own.hidden = !owns.length;
     for (const el of own.children) {
@@ -591,7 +596,7 @@ function drawRows() {
       options(el, o.rows, o.of(row));
       el.disabled = !edit;
     }
-    const said = L.notesOf(list, row, e);
+    const said = L.notesOf(list, row, e, of);
     patch(notes, [said, row.look === 'fail'], el => {
       el.append(...said.map(n => h('span', { class: `it-note ${n.tone}` }, n.text)));
       if (row.look === 'fail' && !locked) el.append(button('다시', { class: 'link', 'data-act': 'again' }, () => { L.askAgain(S.list); changed(); }));
@@ -657,6 +662,31 @@ function removeRow(id, ev) {
 
 // ───────── 모델 고르기 ─────────
 
+/** 고른 모델이나 바꾼 거래처, 다시 받은 거래처 목록을 따라 통신사가 보이던 것과 달라졌으면 그 말. 없으면 ''. 다시 그리기 전에 물어요: 칸에는 아직 앞의 것이 있어요. */
+function followedText() {
+  const e = env();
+  // 비었다고 말해 둔 것이 다시 찼으면 그것도 말해야, 비었다는 말이 안 남아요
+  const emptied = S.say.text.startsWith(EMPTIED);
+  const of = L.carriersOf(S.list, e);
+  const moved = [...cur.rows.querySelectorAll('tr[data-row]')].flatMap(tr => {
+    const was = tr.querySelector('.it-carrier').value;
+    const row = rowOf(Number(tr.dataset.row));
+    const now = L.carrierOfRow(S.list, row, e, of);
+    return (was || emptied) && was !== now && !row.carrier ? [now] : [];
+  });
+  return carriersText([...new Set(moved)]);
+}
+
+/** 그 말을 지금 말 앞에 해요. 앞서 한 이 말은 새것으로 바꿔요: 고를 때마다 길어지지 않게. */
+function sayFollowed() {
+  const also = followedText();
+  if (!also) return;
+  const { base = S.say.text } = S.say;
+  S.say.text = base;
+  sayFirst(also);
+  S.say.base = base;
+}
+
 /** 고른 뒤: 글쇠로 골랐고 더 고를 것이 있으면 다음 것으로, 아니면 큰 칸으로 커서가 가요. */
 function afterPick(byKey) {
   changed();
@@ -685,7 +715,7 @@ function makeGroup(g, key) {
     candidates: g.candidates, suggest: g.suggest, split: g.split, said: g.kind === 'text' ? g.label : '', canMake: office(), onScan: text => take(text, 'scan'),
     onPick: (choice, byKey) => {
       L.pickGroup(S.list, g.key, choice);
-      say(`${label} → ${L.modelLine(choice.model || choice.new_model)}`);
+      say([`${label} → ${L.modelLine(choice.model || choice.new_model)}`, followedText()].filter(Boolean).join(' · '));
       afterPick(byKey);
     },
   });
@@ -745,10 +775,12 @@ function pickedRow(id, choice, byKey) {
   }
   if (group && (!had || had.from === 'pin')) {
     L.pickGroup(list, group, choice);
+    sayFollowed();
     afterPick(byKey);
     return;
   }
   L.pickRow(list, id, choice, 'row');
+  sayFollowed();
   const n = L.sameGroup(list, id);
   const all = (scope) => () => L.pickRow(list, id, choice, scope);
   const blanks = L.blanksLike(list, id);
@@ -767,6 +799,7 @@ function pickedRow(id, choice, byKey) {
 function askMore(id, text, acts) {
   const done = run => {
     if (run) run();
+    sayFollowed();
     cur.open = null;
     changed();
     cur.box.focus();
@@ -820,7 +853,7 @@ function pinTo(choice) {
   say(`모델을 고정했어요: ${L.modelLine(choice.model || choice.new_model)}`, ...asks.map(([brand, ids]) => [`모델 없는 ${L.KIND_TEXT[brand][0]} ${ids.length}대에도`, () => {
     L.pickRows(S.list, ids, choice);
     L.setPin(S.list, choice, brand);
-    say(`${ids.length}대에도 붙였어요`);
+    say([`${ids.length}대에도 붙였어요`, followedText()].filter(Boolean).join(' · '));
     changed();
     cur.box.focus();
   }]));
@@ -969,6 +1002,13 @@ function drawBad() {
 const unsureSends = () => S.list.sends.filter(s => s.state === 'unsure');
 const count = sends => sends.reduce((n, s) => n + s.count, 0);
 const sendText = s => `${s.supplierName} ${s.count}대${s.placeName ? ` · ${s.placeName}` : ''}`;
+/** 서버의 답이 말하는 묶음의 지금. 다시 보내 받은 답이면 그사이 다른 분이 이미 확인하거나 반려했을 수도 있어요. */
+function stateText(r) {
+  if (r.state === 'confirmed') return '이미 확인돼서 재고가 됐어요';
+  if (r.state === 'rejected') return `그사이 반려됐어요. ${office() ? '까닭을 봐 주세요' : '까닭은 개통실에 물어봐 주세요'}`;
+  const mine = r.can_confirm === false ? ' 내가 넣은 묶음이라 다른 개통실 분이나 관리자가 [확인]해요' : '';
+  return `확인 대기에 들어갔어요.${office() ? mine : ' 개통실이 확인하면 재고가 돼요'}`;
+}
 
 /** 묶음들의 이름을 적는 일: 매장이 섞였으면 매장까지 적어요. */
 function naming(parts) {
@@ -1010,7 +1050,7 @@ function drawBar() {
   patch(cur.result, [lines, sum.send], el => {
     for (const r of lines) {
       el.append(h('p', { class: `notice ${r.tone}` }, r.open ? r.all : r.text, ' ',
-        r.batch && office() ? h('a', { href: `#batch/${r.batch}` }, '묶음 보기') : null,
+        r.batch && office() ? h('a', { href: `#batch/${r.batch}` }, r.can ? '묶음 보고 확인하기' : '묶음 보기') : null,
         r.fold ? button('자세히', { class: 'link', 'data-act': 'unfold' }, () => { S.readTo = S.list.seq; draw(); }) : null,
         r.all && !r.open ? button('모두 보기', { class: 'link', 'data-act': 'all' }, () => { r.open = true; draw(); }) : null,
         r.again && sum.send ? button(`나머지 ${sum.send}대 넣기`, { 'data-act': 'rest' }, go) : null,
@@ -1124,7 +1164,8 @@ function flash(id) {
 
 // ───────── 서버에 묻기 ─────────
 
-async function loadLists() {
+/** quiet: 넣은 뒤에 새로 확인된 것(거래처의 평소 통신사 · 새 거래처)을 알려고 받아요. 못 받아도 앞에 받은 것으로 할 수 있어서 말하지 않아요. */
+async function loadLists({ quiet = false } = {}) {
   const g = gen;
   // 앞에 부른 것의 늦은 답이나 실패가 새로 받은 목록을 덮지 않게, 마지막에 부른 것만 써요
   const n = S.asked += 1;
@@ -1137,9 +1178,10 @@ async function loadLists() {
     S.lists = got;
     S.listsErr = '';
     L.defaults(S.list, env());
+    if (onScreen()) sayFollowed();
   } catch (e) {
     if (old()) return;
-    S.listsErr = e.message;
+    if (!quiet) S.listsErr = e.message;
   }
   S.loading = false;
   drain();
@@ -1663,18 +1705,29 @@ function cellOf(at) {
   return el && !el.closest('[hidden]') ? el : cur.box;
 }
 
+/** 다른 칸을 적거나 큰 칸에 찍고 있는지: 그러면 답이 와도 커서를 안 가져가요. */
+function busy() {
+  const at = document.activeElement;
+  return typing(at) && (at !== cur.box || Boolean(cur.box.value));
+}
+
 /** 보는 중에 누른 [입고 완료]를 이어서 해요. 누른 뒤에 바뀐 것이나 새로 볼 것이 있으면, 사람이 못 본 채 들어가지 않게 멈추고 말해요. */
 function goOn() {
   const { wish, list } = S;
   if (!wish || S.sending || L.tally(list).wait) return;
   S.wish = null;
   const news = L.alarms(list, env()).filter(a => !wish.seen.has(String(a)));
-  const bits = [['out', '못 넣는 번호'], ['model', '모델을 모르는 번호'], ['warn', '다시 볼 번호']]
-    .map(([kind, text]) => [text, new Set(news.filter(([k]) => k === kind).map(([, id]) => id)).size]).filter(([, n]) => n).map(([text, n]) => `${text} ${n}대`);
+  // 통신사가 새로 정해지면 노란 글도 같이 달라져요. 한 번호를 두 번 세지 않아요
+  const moved = new Set(news.filter(([k]) => k === 'carrier').map(([, id]) => id));
+  const bits = [['out', '못 넣는 번호'], ['model', '모델을 모르는 번호'], ['carrier', '통신사가 새로 정해진 번호'], ['warn', '다시 볼 번호']]
+    .map(([kind, text]) => [text, new Set(news.filter(([k, id]) => k === kind && !(k === 'warn' && moved.has(id))).map(([, id]) => id)).size]).filter(([, n]) => n).map(([text, n]) => `${text} ${n}대`);
   const why = wish.made !== L.madeUp(list) ? '누른 뒤에 바뀐 것이' : bits.length ? `${bits.join(' · ')}가` : '';
-  if (!why) { send(L.startSends(list, env(), () => crypto.randomUUID())); return; }
-  say(`${why} 있어서 아직 안 넣었어요. 목록을 보고 다시 눌러 주세요`);
+  // 다 봐도 통신사가 비었을 수 있어요
+  const lack = why ? null : L.lacking(list, env());
+  if (!why && !lack) { send(L.startSends(list, env(), () => crypto.randomUUID())); return; }
+  say(lack ? lack.text : `${why} 있어서 아직 안 넣었어요. 목록을 보고 다시 눌러 주세요`);
   if (!onScreen()) toast(S.say.text);
+  else if (lack && !busy()) cellOf(lack.at).focus();
 }
 
 /** 서버가 안 받은 까닭 {text, at: 고칠 칸, listed: 서버의 목록이 바뀐 것인지}. */
@@ -1709,13 +1762,17 @@ async function send(sends) {
     try {
       const r = await api('POST', '/intake', s.body, { keepScreen: true, timeoutMs: SEND_MS });
       if (g !== gen) return;
-      ok += s.count;
-      S.last = L.lastOf(s);
-      keep(pc, LAST_KEY + S.who, JSON.stringify(S.last));
+      const no = r.state === 'rejected';
+      // 반려된 것은 잘못 넣은 것일 수 있어서 지난번 것으로 기억하지 않아요
+      if (!no) {
+        ok += s.count;
+        S.last = L.lastOf(s);
+        keep(pc, LAST_KEY + S.who, JSON.stringify(S.last));
+      }
       L.doneSend(S.list, s.batch_id);
       const place = r.place && r.place.name ? r.place.name : s.placeName;
       stale ||= place !== s.placeName;
-      S.results.push({ tone: 'ok', batch: s.batch_id, count: s.count, text: `${sendText({ ...s, placeName: place })} — 확인 대기에 들어갔어요.${office() ? '' : ' 개통실이 확인하면 재고가 돼요'}` });
+      S.results.push({ tone: no ? 'bad' : 'ok', batch: s.batch_id, can: r.can_confirm === true, count: s.count, text: `${sendText({ ...s, placeName: place })} — ${stateText(r)}` });
     } catch (e) {
       if (g !== gen) return;
       if (L.unsureError(e, s.tries - 1)) {
@@ -1735,8 +1792,8 @@ async function send(sends) {
   }
   S.sending = false;
   finish(ok, ctx, at);
-  if (stale) loadLists();
   if (ended) window.dispatchEvent(new Event('gp-logout'));
+  else if (stale || ok) loadLists({ quiet: !stale });
 }
 
 function finish(ok, ctx, fix) {
@@ -1754,9 +1811,7 @@ function finish(ok, ctx, fix) {
   sayFirst([ok ? `${ok}대를 넣었어요` : '', ...left, unsure.length ? '답을 못 받았어요. [다시 보내기]를 눌러 주세요' : S.results.some(r => r.tone === 'bad') ? '안 들어간 것이 있어요. 까닭은 아래에 있어요' : ''].filter(Boolean).join('. '));
   changed();
   if (!onScreen()) return;
-  // 그사이 다른 칸을 적거나 찍고 있으면 커서를 안 가져가요
-  const at = document.activeElement;
-  if (typing(at) && (at !== cur.box || cur.box.value)) return;
+  if (busy()) return;
   cellOf(fix || (S.other && S.list.head.place === null ? 'place' : 'text')).focus();
 }
 

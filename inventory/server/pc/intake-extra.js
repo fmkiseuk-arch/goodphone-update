@@ -127,7 +127,7 @@ export function newModelOf(u, hints) {
  */
 export function nothingLeft(row) {
   const m = row.marks || {};
-  const hand = ['new_model', 'text_differs', 'manual', 'carrier_unknown', 'cost_left', 'sold_unconfirmed', 'out_before'];
+  const hand = ['new_model', 'text_differs', 'manual', 'carrier_unknown', 'carrier_odd', 'carrier_guess', 'cost_left', 'sold_unconfirmed', 'out_before'];
   return !row.mine && Boolean(row.supplier) && !(row.flags || []).length && row.unit_count === row.declared_count
     && hand.every(key => !m[key]) && (m.photos_have || 0) >= (m.photos_want || 0);
 }

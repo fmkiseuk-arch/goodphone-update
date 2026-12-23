@@ -9,3 +9,4 @@ pub mod names;
 pub mod place;
 pub mod receipt;
 pub mod register;
+pub mod usual;
