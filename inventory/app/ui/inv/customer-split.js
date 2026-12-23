@@ -52,7 +52,8 @@ const SPLIT_ID = new RegExp(`(앞${SP}(?:[6여]${SP}섯?${SP})?(?:번호|자리)
 export function joinIds(plain, year, guest = false) {
   const cols = serialCols(plain);
   return plain.replace(SPLIT_ID, (all, ahead = '', century, yy, m1, d1, m2, d2, gap, tail, at) => {
-    const said = guest || ahead || /[앞뒤뒷끝생자주)]|다시|나머지/.test(gap) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
+    // '(25.12.01) 3234567' · '25.12.01(월) 3234567'의 괄호는 생일이라는 말이 아니에요. 24 ~ 29년이면 폰이 들어온 날이에요
+    const said = guest || ahead || /[앞뒤뒷끝생]|다시|나머지|주민|자리/.test(gap) || (/[자주)]/.test(gap) && !/^2[4-9]/.test(yy)) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
     const age = year - yy - (century ? century * 100 : '1256'.includes(tail[0]) ? 1900 : 2000);
     const alive = said ? age >= 0 && age < 100 : age > 6 && age < 100 && /^(?:[^\S\n]*[-._/~·ㅡ,|]?[^\S\n]*| *[-ㅡ] *\n *)$/.test(gap) && (!century || (century === '19') === '1256'.includes(tail[0]));
     if (/\d$/.test(tail) && (!alive || inSerial(plain, gap, at + all.length, cols))) return all;
