@@ -187,9 +187,11 @@ function byHead(rows, head, unit) {
   const table = near.filter(({ cells }) => no < 0 || likeNo(cells[no] || '')
     || !cells.some((c, i) => !MONEY_HEADS.includes(keys[i]) && isSerial(c)));
   const twins = keys.flatMap((k, i) => (k === 'serial' ? [i] : []));
+  // 부가세 이야기를 적는 칸(부가세 포함 여부 · VAT포함가). 출고가(VAT포함)는 다른 금액이에요
+  const taxes = head.cells.map((c, i) => i !== cost && c.match(VAT) && !c.match(NAMED));
   // 'VAT포함가' 칸의 금액이 더 크면 입고가 칸은 부가세를 뺀 금액이에요
   const wonAt = (r, i) => wonIn(r.cells[i] || '', unit);
-  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => c.match(VAT) && /포함/.test(c) && !c.match(NAMED)
+  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => taxes[i] && /포함/.test(c)
     && table.some(r => wonAt(r, cost) !== null && wonAt(r, i) > wonAt(r, cost)));
   return {
     table,
@@ -201,8 +203,8 @@ function byHead(rows, head, unit) {
       if (!/\d/.test(cells[no] || '')) return { why: NO_NUMBER };
       if (!cells[cost]) return { why: NO_WON };
       if (full) return { why: `입고가 칸이 여러 개라(${head.cells[cost]} · ${full}) 넣지 않았어요. 하나만 남기고 붙여 주세요` };
-      // 비고 칸의 'VAT별도'와 부가세 칸의 '별도'는 그 폰의 입고가 이야기예요
-      const less = cells.some((c, i) => taxOut(c) || (LESS.test(c) && (head.cells[i] || '').match(VAT)));
+      // 비고 칸의 'VAT별도'와 부가세 칸의 '별도' · 'X' · '아니오'는 그 폰의 입고가 이야기예요
+      const less = cells.some((c, i) => taxOut(c) || (taxes[i] && !WON_CELL.test(c) && (LESS.test(c) || taxOut(`부가세 포함 ${c}`))));
       return less ? { why: LESS_WON } : put(cells[no], cells[cost], unit);
     }),
   };
@@ -238,7 +240,7 @@ const VAT_IN = /^(?:[은는이가도를]|까지)?[^가-힣A-Z\d]*(?:10 ?(?:%|프
  */
 const NOT_IN = [
   /^(?:[^,./|()<>[\]\t!~;·]{0,20}?|\s?[(/·:]\s?)(?:(?<!(?:[가-힣]폰|리퍼|중고|개통|개봉|사용|반품|교환|환불|유심|박스|불량|파손)[은는이가을를도]? ?)(?:안 ?[되된될됨됩됐돼한하했함해합할들시넣]|못|아[니닌님닙녜녀녔냐뇨])|않|\?)/,
-  /^\s?[(/·:]?\s?(?:(?:[X×✕❌]|NO?)(?![A-Z0-9])|(?:[되하]기 ?)?이?전(?![체부액화산달송국표용문]|시(?!세)|자(?!급))|시(?!세(?!금)|작가|리즈|[켰킨켜킴트])|[가-힣]{1,3}야 ?[되돼됩하해합]|[할될](?![인부당])|[했됐]을|[되하이]시?면|[되하][실려]|(?:[된한]다|이라)면|일 ?(?:때|경우)|인 ?경우|여부|유무|인[지가]|없|별도|제외|미포함|불포함)/i,
+  /^\s?[(/·:]?\s?(?:(?:[X×✕❌]|NO?|FALSE)(?![A-Z0-9])|(?:[되하]기 ?)?이?전(?![체부액화산달송국표용문]|시(?!세)|자(?!급))|시(?!세(?!금)|작가|리즈|[켰킨켜킴트])|[가-힣]{1,3}야 ?[되돼됩하해합]|[할될](?![인부당])|[했됐]을|[되하이]시?면|[되하][실려]|(?:[된한]다|이라)면|일 ?(?:때|경우)|인 ?경우|여부|유무|인[지가]|없|별도|제외|미포함|불포함)/i,
   // 포함하려는 사람에게 하는 말(포함은 · 포함 원하시면)이거나 아직 안 정한 말(포함 미정 · 포함 확인 필요)
   /^은(?![색행])|^(?:[을를]|으로)? ?(?:원하|원할|희망|필요|요청|미정|예정|불가|가능|협의|확인(?! ?(?:했|됐|완료)))|^(?:으로|해서|하여) ?[가-힣]{1,3}면/,
   // 포함한 금액을 따로 적었거나(포함 308,000원) 10%를 더하라는 말. 제 이름이 있는 금액(출고가 155만 · 배송비 4천원)은 아니에요
