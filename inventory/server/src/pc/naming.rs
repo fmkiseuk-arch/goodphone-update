@@ -452,6 +452,46 @@ fn forget_key(
     Ok(())
 }
 
+/// 라벨 · 코드를 잊어요. 그 덕분에 제 상품 바코드(다른 모델의 것)를 안 따라가던 폰은 어느 묶음에 있든 그 바코드를 의심으로 남겨요: 그냥 두면 다음에 그
+/// 바코드로 이름을 붙일 때 말없이 따라가요.
+fn forget_keys(
+    tx: &Transaction,
+    finder: &mut Finder,
+    keys: &[(String, String)],
+    actor: &Actor,
+    now: i64,
+) -> rusqlite::Result<()> {
+    let of = |what: &str| -> String {
+        let keys = keys.iter().filter(|(kind, _)| kind == what);
+        json!(keys.map(|(_, key)| key).collect::<Vec<_>>()).to_string()
+    };
+    let units = held(
+        tx,
+        "gtin_doubt = 0 AND deleted = 0
+         AND (label_key IN (SELECT value FROM json_each(?1))
+              OR code IN (SELECT value FROM json_each(?2)))
+         AND EXISTS(SELECT 1 FROM model_keys k WHERE k.kind = 'gtin' AND k.key = units.gtin
+                    AND k.deleted = 0 AND k.model_id IS NOT units.model_id)",
+        [of("label_key"), of("code")],
+    )?;
+    // 라벨이 같은 폰이 여럿이라, 하나라도 잊기 전에 다 봐야 해요
+    let mut apart = Vec::new();
+    for u in units {
+        if u.by_box(tx, finder)?.1.is_some() {
+            apart.push(u);
+        }
+    }
+    for key in keys {
+        forget_key(tx, key, actor, now)?;
+    }
+    for u in apart {
+        if u.by_box(tx, finder)?.1.is_none() {
+            tx.execute("UPDATE units SET gtin_doubt = 1 WHERE unit_id = ?1", [u.unit_id])?;
+        }
+    }
+    Ok(())
+}
+
 /// 상품 바코드를 `from`에서 `model`로 옮긴 폰(`unit`)이에요. 그 바코드로 온 폰들에서 `from`으로 같이 배운 코드와 라벨도 바로잡고, 옮긴 것을 돌려줘요:
 /// 그것들이 상품 바코드를 이겨서(`Finder::by_keys`) 남겨 두면 뒤에 오는 같은 폰이 도로 `from`이 돼요. 이 폰에도 적힌 코드는 옮겨요(PC로 온 폰은 한 색뿐인
 /// 코드인지 몰라서 `unit_keys`에 없어요). 나머지는 잊기만 해요: 이 바코드가 옆 상자의 것이었던 폰의 제 라벨일 수도 있어요. 상자에 `model`과 다른 기종이
@@ -478,6 +518,7 @@ fn settle_gtin(
         }
     }
     bind_keys(tx, &moved, model.model_id, true, actor, now)?;
+    let mut wrong = Vec::new();
     for u in held(tx, "gtin = ?1 AND gtin_doubt = 0", [gtin])? {
         let box_keys = u.barcodes();
         if names::of_next_box(model, &u.brand, &box_keys) {
@@ -489,11 +530,12 @@ fn settle_gtin(
             };
             if let Some((on, ..)) = bound_to(tx, kind, key)? {
                 if old(on)? {
-                    forget_key(tx, &(kind.to_string(), key.to_string()), actor, now)?;
+                    wrong.push((kind.to_string(), key.to_string()));
                 }
             }
         }
     }
+    forget_keys(tx, finder, &wrong, actor, now)?;
     Ok(moved)
 }
 
@@ -1522,9 +1564,12 @@ fn name_in(
     for other in others.into_iter().map(Held::reopened) {
         let mut same = other.unit_keys();
         same.retain(|k| like.contains(k));
-        // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요
+        // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요. 들어올 때 서버가 의심했으면 그 라벨을 그사이 잊었을
+        // 수도 있어서, 벌써 이름이 있는 폰은 제 라벨이 그 모델이라고 할 때만 따라가요
         let next = other.by_box(tx, &mut finder)?.1;
-        same.retain(|(kind, _)| kind != "gtin" || next.is_none());
+        let own = Keys { gtin_doubt: true, ..other.barcodes() };
+        let unsure = other.unsettled && other.model_id.is_some() && models::find_by_keys(tx, &own)?.is_none();
+        same.retain(|(kind, _)| kind != "gtin" || next.is_none() && !unsure);
         // [이 폰만 이름 붙이기]는 이미 이름이 있는 폰을 안 바꿔요. 그렇게 따로 붙인 폰도 다른 폰을 따라가지 않아요
         same.retain(|_| !other.only && !(leave && other.model_id.is_some()));
         let coded = same.iter().any(|(kind, _)| kind != TEXT);

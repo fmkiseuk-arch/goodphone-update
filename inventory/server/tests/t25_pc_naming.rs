@@ -519,6 +519,135 @@ fn moving_a_barcode_leaves_a_phone_named_by_its_own_label() {
     assert_eq!(v["applied_unit_ids"], json!([two]));
     assert_eq!([one, two].map(|u| model_of(&ts, u)), [Some(black), Some(grey)]);
     assert_eq!((key_model(&ts, "gtin", GTIN), key_model(&ts, "label_key", "SM-A175NZKA")), (Some(grey), None));
+    // 라벨을 잊었어도 그 바코드로는 다시 안 따라가요
+    assert!(doubted(&ts, one) && !doubted(&ts, two));
+    let v = name(&h, two, &json!({ "model_id": grey })).json();
+    assert_eq!((&v["applied_unit_ids"], model_of(&ts, one)), (&json!([two]), Some(black)));
+}
+
+/// 상품 바코드를 옮긴 뒤예요. 제 라벨 때문에 안 따라간 폰은 그 라벨을 잊은 뒤에 누가 무엇을 다시 눌러도 처음 색 그대로예요. 바코드를 다른 묶음에서
+/// 옮겼어도, [확인]이 끝난 재고여도, 아이폰이어도 같아요. 그 폰의 색을 사람이 답할 때까지는 '바코드와 다른 모델'이라고 알려요.
+#[test]
+fn a_moved_barcode_never_takes_the_phone_it_left() {
+    for case in 0..8 {
+        let [confirmed, elsewhere, iphone] = [1, 2, 4].map(|bit| case & bit != 0);
+        let what = format!("확인 {confirmed}, 다른 묶음 {elsewhere}, 아이폰 {iphone}");
+        let ts = TestServer::start();
+        let model = |name: &str, colour: &str| seed::model(&ts, name, colour, None, None);
+        let (code, [mine, theirs]) = match iphone {
+            true => ("UIP17PR-256", ["실버", "딥블루"]),
+            false => ("SM-A175N_128G", ["블랙", "그레이"]),
+        };
+        let (first, second) = (model(code, mine), model(code, theirs));
+        let renamed = model(&format!("{code}-NEW"), theirs);
+        let (label, numbers) = match iphone {
+            true => ("MZ001KH/A", ["GPTEST0001", "GPTEST0002", "GPTEST0003", "GPTEST0004"]),
+            false => ("SM-A175NZKA", ["0000001", "0000002", "0000003", "0000004"]),
+        };
+        let phone = |number: &str| {
+            let mut unit = boxed(number, Value::Null);
+            unit["brand"] = json!(if iphone { "apple" } else { "samsung" });
+            unit
+        };
+        let mut own = phone(numbers[0]);
+        own["label_key"] = json!(label);
+        if iphone {
+            own["app_model"] = json!({ "model": "아이폰 17 Pro", "colour": mine, "capacity": "256GB" });
+        } else {
+            own["code"] = json!("SMA175AK");
+            own["code_one_colour"] = json!(true);
+        }
+        let batch = ts.app_batch("김시험", "0420", vec![own, phone(numbers[1]), phone(numbers[2])]);
+        let all = [0, 1, 2].map(|i| unit_id(&ts, numbers[i]));
+        let [one, two, three] = all;
+        let now = || all.map(|u| model_of(&ts, u));
+        let h = ts.pc_office("박시험");
+        assert_eq!(name(&h, one, &json!({ "model_id": first })).status, 200, "{what}");
+        assert_eq!(now(), [Some(first); 3], "{what}");
+        let state = if confirmed { "stock" } else { "pending" };
+        if confirmed {
+            let r = h.post(&format!("/pc/api/batches/{batch}/confirm"), &json!({}));
+            assert_eq!(r.status, 200, "{what}: {}", r.code());
+        }
+        if elsewhere {
+            ts.app_batch("이시험", "1357", vec![phone(numbers[3])]);
+            let four = unit_id(&ts, numbers[3]);
+            let r = name(&h, four, &json!({ "model_id": second, "gtin": "move" }));
+            assert_eq!(r.status, 200, "{what}: {}", r.code());
+            assert_eq!(now(), [Some(first); 3], "{what}");
+        }
+        assert_eq!(doubted(&ts, one), elsewhere, "{what}");
+        let was = json!({ "model_id": first, "state": state });
+        let presses = [
+            (two, json!({ "model_id": second, "gtin": "move", "was": was }), second),
+            (two, json!({ "model_id": second, "gtin": "move", "was": was }), second),
+            (two, json!({ "model_id": second, "was": was }), second),
+            (three, json!({ "model_id": second }), second),
+            (two, json!({ "model_id": renamed }), renamed),
+            (three, json!({ "model_id": second }), second),
+        ];
+        for (i, (unit, said, after)) in presses.into_iter().enumerate() {
+            let r = name(&h, unit, &said);
+            assert_eq!(r.status, 200, "{what} {i}: {}", r.code());
+            assert_eq!(r.json()["applied_unit_ids"], json!([two, three]), "{what} {i}");
+            assert_eq!(now(), [Some(first), Some(after), Some(after)], "{what} {i}");
+        }
+        assert_eq!(key_model(&ts, "label_key", label), None, "{what}");
+        if confirmed {
+            continue;
+        }
+        let differs = || h.get(&format!("/pc/api/batches/{batch}")).json()["key_differs"].clone();
+        assert_eq!(differs(), json!([one]), "{what}");
+        // 처음 색이 맞다고 다시 고르면 묻지 않고 제 라벨을 다시 배워요
+        let r = name(&h, one, &json!({ "model_id": first }));
+        assert_eq!((r.status, &r.json()["applied_unit_ids"]), (200, &json!([one])), "{what}");
+        assert_eq!((differs(), key_model(&ts, "label_key", label)), (json!([]), Some(first)), "{what}");
+        assert_eq!(now(), [Some(first), Some(second), Some(second)], "{what}");
+    }
+}
+
+/// 라벨이 같은 폰이 다른 묶음에 제 색과 다른 상품 바코드(옆 상자의 것)를 달고 있어요. 여기서 그 라벨을 잊어도 그 폰은 그 바코드를 따라가지 않아요. 그 바코드를
+/// 들어온 뒤에 알았어도(`false`), 들어올 때 서버가 벌써 의심했어도(`true`) 같아요.
+#[test]
+fn forgetting_a_label_elsewhere_does_not_hand_the_phone_to_its_barcode() {
+    for known in [false, true] {
+        let ts = TestServer::start();
+        let (grey, black) = models(&ts);
+        let blue = seed::model(&ts, "SM-A175N_128G", "라이트 블루", None, None);
+        let theirs = "8800000000039";
+        let phone = |number: &str, label: Value| {
+            let mut unit = boxed(number, Value::Null);
+            unit["gtin"] = json!(theirs);
+            unit["label_key"] = label;
+            unit
+        };
+        ts.app_batch("김시험", "0420", vec![labelled("0000001", "SMA175AK", "SM-A175NZKA")]);
+        let h = ts.pc_office("박시험");
+        assert_eq!(name(&h, unit_id(&ts, "0000001"), &json!({ "model_id": black })).status, 200);
+        if known {
+            seed::model_key(&ts, "gtin", theirs, grey);
+        }
+        let units = vec![phone("0000002", json!("SM-A175NZKA")), phone("0000003", Value::Null)];
+        let batch = ts.app_batch("이시험", "1357", units);
+        let [one, two] = ["0000002", "0000003"].map(|n| unit_id(&ts, n));
+        if !known {
+            assert_eq!(name(&h, two, &json!({ "model_id": grey })).status, 200);
+        }
+        let now = || [one, two].map(|u| model_of(&ts, u));
+        assert_eq!((now(), doubted(&ts, one)), ([Some(black), Some(grey)], known));
+
+        ts.app_batch("박시험", "735190", vec![boxed("0000004", Value::Null)]);
+        let r = name(&h, unit_id(&ts, "0000004"), &json!({ "model_id": blue, "gtin": "move" }));
+        assert_eq!(r.status, 200, "{}", r.code());
+        assert_eq!(key_model(&ts, "label_key", "SM-A175NZKA"), None);
+        let renamed = seed::model(&ts, "SM-A175N_128G-NEW", "그레이", None, None);
+        for model in [grey, renamed] {
+            let v = name(&h, two, &json!({ "model_id": model })).json();
+            assert_eq!((&v["applied_unit_ids"], now()), (&json!([two]), [Some(black), Some(model)]), "{known}");
+        }
+        let v = h.get(&format!("/pc/api/batches/{batch}")).json();
+        assert_eq!(v["key_differs"], json!([one]), "{known}");
+    }
 }
 
 /// 옆 상자의 바코드를 달고 와서 먼저 이름이 붙은 폰이 있었어요. 그 바코드를 제 기종으로 옮겨도, 그 폰에서 배운 제 라벨과 코드는 그대로예요.
