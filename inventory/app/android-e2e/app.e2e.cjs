@@ -715,31 +715,6 @@ async function login() {
 async function debugStage() {
   if (!await step('나0 시험 판이 깔리고 웹뷰에 붙어요', debugStart)) return;
 
-  // [재 보기] 남기지 않아요: 비밀번호 칸이 <form> 밖이던 옛 모양과 지금 모양에서, 새로 그린 화면을 처음 누르면 키보드가 뜨는지
-  if (web.version >= 126) await step('나13 재 보기: 첫 누름의 키보드 — 옛 모양과 새 모양', async () => {
-    const seen = { 옛: [], 새: [] };
-    for (let i = 0; i < 5; i += 1) {
-      for (const way of ['옛', '새']) {
-        await phone.hideKeyboard();
-        await web.page.reload();
-        await until('새로 그린 화면', () => web.page.eval(() => window.__gpWatch && document.body && document.body.dataset.invReady === '1'), 60_000);
-        if (way === '옛') await web.page.eval(() => { for (const f of document.querySelectorAll('form')) f.replaceWith(...f.childNodes); });
-        await sleep(5_000);
-        const at = Date.now();
-        await into('#login-name', '이름 칸')();
-        const up = await until('키보드', () => phone.keyboard(), 5_000).then(() => Date.now() - at, () => null);
-        seen[way].push(up === null ? '안 뜸' : `${(up / 1000).toFixed(1)}초`);
-        say(`  ${i + 1}번째 ${way} 모양: ${seen[way].at(-1)}`);
-      }
-    }
-    say(`  옛 모양: ${seen.옛.join(' · ')}`);
-    say(`  새 모양: ${seen.새.join(' · ')}`);
-    await phone.hideKeyboard();
-    await web.page.reload();
-    await until('새로 그린 화면', () => web.page.eval(() => window.__gpWatch && document.body && document.body.dataset.invReady === '1'), 60_000);
-    await sleep(5_000);
-  });
-
   await step('나2 로그인 화면: 키보드가 비밀번호 칸을 안 가리고, 내려가면 화면이 돌아오고, 시스템 막대에 글자가 안 가려요', async () => {
     await bars('로그인 화면');
     const before = await place();
