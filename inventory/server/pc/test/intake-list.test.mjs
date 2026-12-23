@@ -3286,24 +3286,29 @@ test('lacking: 보는 중인 번호의 통신사는 모델을 알면 채워질 �
   }
 });
 
-test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에 한 번만 물어요. 못 넣는 번호와 이미 물은 번호는 안 물어요', () => {
+test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에 물어요. 답할 때까지 또 묻고, 답한 번호와 못 넣는 번호는 안 물어요', () => {
   const long = (list, text) => L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
   const ask = list => { const { ids, cancel } = L.takeDoubted(list); return [ids.map(id => list.rows.find(r => r.id === id).number), cancel]; };
   const list = L.newList();
   long(list, `UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 실버 ${APPLE2} SKT 취소\nS26 256 블랙 1234567 반품\nS26 256 블랙 7654321 취소`);
   look(list, r => (r.number === '7654321' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : {}));
-  assert.deepEqual(ask(list), [[APPLE2, '1234567'], true]);
+  // 보여 주기만 한 것은 답이 아니에요: 답하기 전에 또 누르거나 화면을 새로 열어도 물어요
+  const again = l => L.unpack(L.pack(l, '김가상'), '김가상');
+  for (const l of [list, list, again(list)]) assert.deepEqual(ask(l), [[APPLE2, '1234567'], true]);
+  L.answered(list, [row(list, APPLE2).id]);
+  assert.deepEqual(ask(list), [['1234567'], true]);
+  L.answered(list, L.takeDoubted(list).ids);
   assert.deepEqual(ask(list)[0], []);
-  // 화면을 새로 열면 물어보던 말이 없어져서, 답을 못 들은 채 들어가지 않게 한 번 더 물어요
-  const open = L.unpack(L.pack(list, '김가상'), '김가상');
-  assert.deepEqual(ask(open), [[APPLE2, '1234567'], true]);
-  // 넣었는데 안 들어가서 돌아온 것은 다시 안 물어요. 뒤에 붙인 것만 물어요
+  // 답한 것은 새로 열어도, 넣었는데 안 들어가서 돌아와도 다시 안 물어요. 뒤에 붙인 것만 물어요
+  const open = again(list);
+  assert.deepEqual(ask(open)[0], []);
   L.setHead(open, 'supplier', { id: 1 }, ENV);
   const [send] = L.startSends(open, ENV, uuid);
   L.releaseSend(open, send.batch_id);
   assert.deepEqual(ask(open)[0], []);
   long(open, `UIP17PR-256 실버 ${APPLE2} SKT 취소\nUIP17PR-256 실버 ${APPLE3} SKT 교환`);
   assert.deepEqual(ask(open), [[APPLE3], true]);
+  L.answered(open, L.takeDoubted(open).ids);
   // 목록에 있던 폰을 취소한다는 글이 뒤에 와도 노란 글이 붙고 물어요
   assert.equal(texts(open, APPLE1), '');
   long(open, `${APPLE1} 취소요`);
@@ -3317,6 +3322,51 @@ test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에
   const waits = L.newList();
   L.addRead(waits, L.keepable(`UIP17PR-256 실버 ${APPLE1} SKT 취소`, false), 'paste', ENV);
   assert.deepEqual(ask(waits), [[APPLE1], true]);
+});
+
+test('doubted: 취소 · 반품 같은 말이 있다고 하는 것은 그 폰의 줄이나 비고에 있을 때만이에요. 안내나 다른 줄의 말이면 단정하지 않아요', () => {
+  const ask = (...texts) => {
+    const list = L.newList();
+    for (const text of texts) L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
+    const { ids, cancel } = L.takeDoubted(list);
+    return [ids.map(id => list.rows.find(r => r.id === id).number), cancel, list];
+  };
+  for (const [text, numbers, cancel] of [
+    ['SM-S942N 블랙 4100101\n박스번호 4100102\n교환 반품 불가합니다', ['4100102'], false],
+    ['SM-S942N 블랙 4100101\n박스번호 4100102 취소\n교환 반품 불가합니다', ['4100102'], true],
+    ['단가 정정해서 다시 보내요\nSM-S942N 블랙 4100101\nSM-S942N 블랙 4100102 취소', ['4100101', '4100102'], false],
+    ['오늘 판매분\nSM-S942N 블랙 4100101\nSM-S942N 블랙 4100102\n반품은 7일 안에 해 주세요', ['4100101', '4100102'], false],
+    // 앞의 0이 빠진 번호도, 같은 번호를 아래에 또 적어 취소한 것도 그 폰의 말이에요
+    ['SM-S942N 블랙 4100101\nSM-S942N 블랙 410033 취소', ['0410033'], true],
+    ['SM-S942N 블랙 4100101\nSM-S942N 블랙 4100102\n4100102 취소', ['4100102'], true],
+    // 하나라도 까닭을 모르면 모두를 단정하지 않아요
+    ['SM-S942N 블랙 4100101 취소\n박스번호 4100102', ['4100101', '4100102'], false],
+  ]) assert.deepEqual(ask(text).slice(0, 2), [numbers, cancel], text);
+  // 500대를 넘겨 나눠 읽은 글의 뒤쪽 폰도 제 줄을 봐요
+  const many = Array.from({ length: 700 }, (_, i) => `SM-S942N 블랙 ${4100001 + i}${i === 650 ? ' 취소' : ''}`);
+  assert.deepEqual(ask(['박스번호 5100001', ...many].join('\n')).slice(0, 2), [['5100001', '4100651'], false]);
+  assert.deepEqual(ask(many.join('\n')).slice(0, 2), [['4100651'], true]);
+  // 다른 까닭으로 물었던 폰을 취소한다는 글이 뒤에 오면, 이미 답했어도 다시 물어요
+  const [, , list] = ask('박스번호 4100102\n교환 반품 불가합니다');
+  L.answered(list, L.takeDoubted(list).ids);
+  const { token } = L.track(list, () => L.addRead(list, L.readLong('4100102 취소요', OPT), 'paste', ENV));
+  assert.deepEqual([L.takeDoubted(list).ids.length, L.takeDoubted(list).cancel], [1, true]);
+  // 그 글을 되돌리면 앞의 답 그대로예요
+  L.undo(list, token);
+  assert.equal(L.takeDoubted(list).ids.length, 0);
+});
+
+test('doubted: 시트의 비고 · 메모 칸에 적힌 취소 · 반품도 물어요. 교환 불가처럼 조건을 적은 말은 안 물어요', () => {
+  const ask = (note, head = '비고') => {
+    const list = L.newList();
+    L.addRead(list, L.readLong(`모델명\t색상\t일련번호\t${head}\nSM-S942N\t블랙\t4100101\t\nSM-S942N\t블랙\t4100102\t${note}`, OPT), 'paste', ENV);
+    const { ids, cancel } = L.takeDoubted(list);
+    assert.deepEqual([list.rows.length, row(list, '4100102').note], [2, note], '비고 글은 적힌 그대로예요');
+    return ids.length ? [ids.map(id => list.rows.find(r => r.id === id).number).join(), cancel] : [];
+  };
+  for (const head of ['비고', '메모', '특이사항', '참고']) assert.deepEqual(ask('취소', head), ['4100102', true], head);
+  for (const note of ['반품', '취소 요청', '취소했어요', '고객 취소', '고객취소', '개통취소', '단순반품', '반품 예정', '박스 없음, 취소', '취소(박스 없음)', '교품', '교환', '교환 요청', '17프로로 교환', 'S26으로 교환', '회수', '보류', '분실', '박스 분실, 취소', '입고 제외']) assert.deepEqual(ask(note), ['4100102', true], note);
+  for (const note of ['교환 불가', '반품 불가', '교환반품불가', '교환 · 반품 불가', '14일 이내 반품 가능', '교환 7일 이내', '교환권 증정', '취소 시 연락', '개통취소 시 연락', '취소 없음', '회수용 박스', '박스 분실', '충전기 제외', '분실보험 가입', 'VAT 제외', '정정발행', '급함', '박스훼손']) assert.deepEqual(ask(note), [], note);
 });
 
 test('alarms: 누른 뒤에 온 답으로 통신사가 바뀌거나 짐작한 것이 되면 새로 볼 것으로 나와요. 못 넣는 번호의 것은 안 나와요', () => {

@@ -3873,6 +3873,15 @@ async function main() {
       await p.getByRole('button', { name: '같이 넣기', exact: true }).waitFor({ timeout: 5_000 });
       const asks = await p.locator('#intake-status').textContent();
       check(asks === '아직 안 넣었어요. 취소 · 반품 같은 말이 있는 폰이 1대 있어요. 같이 넣을까요?' && await seen('4100125') && sends === 0, `넣기 전에 묻는 말이 '${asks}'이고 등록이 ${sends}번 갔어요`);
+      // 답하기 전에 더 붙이면 묻던 말이 없어져요. 다시 누르면 그냥 넣지 않고 또 물어요
+      await p.evaluate(t => navigator.clipboard.writeText(t), 'SM-S942N_256G 블랙 4100199 SKT');
+      await p.keyboard.press('Control+V');
+      await p.locator('#intake-go', { hasText: '입고 완료 (41대)' }).waitFor();
+      check(!(await p.locator('#intake-status').textContent()).includes('같이 넣을까요'), '더 붙였는데 앞의 물음이 그대로 있어요');
+      await p.keyboard.press('Control+Enter');
+      await p.getByRole('button', { name: '빼고 넣기', exact: true }).waitFor({ timeout: 5_000 });
+      const again = await p.locator('#intake-status').textContent();
+      check(again === asks && sends === 0, `답을 못 들은 폰이 있는데 다시 묻는 말이 '${again}'이고 등록이 ${sends}번 갔어요`);
       await p.getByRole('button', { name: '비우기', exact: true }).click();
       await p.waitForFunction(() => !document.querySelector('.it-table .number'));
       check(await p.locator('.it-yellow').isHidden() && sends === 0, `목록을 비웠는데 노란 글을 세고 있거나 등록이 ${sends}번 갔어요`);

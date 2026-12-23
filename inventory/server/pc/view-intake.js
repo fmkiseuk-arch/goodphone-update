@@ -21,6 +21,8 @@ const PHOTO_MS = 30_000;
 const PHOTO_MAX = 20;
 const CODE_MAX = 200;
 const FLASH_MS = 1_500;
+/** 넣을지 묻는 말이 떠 있을 때, 앞서 누르고 이만큼도 안 쉬고 또 누른 Ctrl+Enter는 답이 아니에요: 볼 틈 없이 들어가지 않게요. */
+const ASK_MS = 700;
 /** 다른 묶음도 똑같이 안 될 까닭: 뒤의 묶음은 보내지 않아요. */
 const STOP = new Set(['not_working', 'place_unmapped']);
 /** 서버가 안 받은 칸(오류의 field) → [이름, 위 줄의 자리]. CELLS는 폰마다의 칸이에요. */
@@ -296,7 +298,7 @@ function build(root, ctx) {
     groups: h('section', { id: 'intake-groups', class: 'it-groups', 'aria-label': '골라 주세요' }),
     groupRows: h('div', {}),
     groupsMore: h('p', { class: 'it-groups-more' }, button('', { class: 'link' }, () => { cur.allGroups = true; draw(); })),
-    allGroups: false, most: GROUPS_MAX, shot: null, yellows: [], yellowAt: 0,
+    allGroups: false, most: GROUPS_MAX, shot: null, yellows: [], yellowAt: 0, pressed: 0,
     rows: h('tbody', {}),
     open: null, pinBox: null, choosing: null,
     bad: h('section', { id: 'intake-bad', class: 'it-bad', 'aria-label': '못 읽은 줄' }),
@@ -363,10 +365,10 @@ function say(text, ...acts) {
 
 /** 저절로 온 말. 그사이 뜬 말에 단추([되돌리기] 등)가 있으면 그 말과 단추를 뒤에 그대로 둬요. */
 function sayFirst(text) {
-  const { text: was, acts, yellow } = S.say;
+  const { text: was, acts, yellow, asked } = S.say;
   const both = acts.length > 0 && !acts.includes(STOP_SHOTS);
   say([text, both ? was : ''].filter(Boolean).join(' · '), ...acts.filter(a => a !== STOP_SHOTS));
-  if (both) S.say.yellow = yellow;
+  if (both) Object.assign(S.say, { yellow, asked });
 }
 
 /** 되돌릴 수 있는 일을 한 뒤의 말. back은 되돌리는 일이나 L.track이 준 것이고, 바뀐 것이 없었으면(null) 단추도 없어요. */
@@ -1293,10 +1295,10 @@ function followLast(last, now) {
 function sayOut(out) {
   if (!out.length) return;
   const why = out.length > 1 ? `${out.length}대는 못 넣어요. 까닭은 목록에 있어요` : `${out[0].number}은(는) 못 넣어요: ${L.notesOf(S.list, out[0], env())[0].text}`;
-  const { text, of, acts, yellow } = S.say;
+  const { text, of, acts, yellow, asked } = S.say;
   const wrong = !text || out.some(r => r.number === of);
   say(wrong ? why : `${text} · ${why}`, ...acts);
-  if (!wrong) Object.assign(S.say, { of, yellow });
+  if (!wrong) Object.assign(S.say, { of, yellow, asked });
 }
 
 /** 새 줄을 서버에 물어요(3-4). 한 번에 하나만 묻고, 그사이 온 줄은 답을 받은 뒤 한꺼번에 물어요. */
@@ -1732,7 +1734,10 @@ function onKey(ev) {
   if (!onScreen() || dialogOpen()) return;
   if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
-    if (!ev.repeat) go();
+    if (ev.repeat) return;
+    const quick = S.say.asked && ev.timeStamp - cur.pressed < ASK_MS;
+    cur.pressed = ev.timeStamp;
+    if (!quick) go();
     return;
   }
   // 떠 있는 [되돌리기]의 글쇠예요. 치던 글이 있으면 브라우저가 그 글을 되돌리게 둬요
@@ -1849,12 +1854,15 @@ function go() {
     say(`아직 안 넣었어요. ${typo.text}`, ...typo.acts);
     return;
   }
+  // 물음이 그대로 떠 있을 때 또 누른 것은 같이 넣으라는 답이에요
+  if (S.say.asked) L.answered(S.list, S.say.asked);
   const { ids, cancel } = L.takeDoubted(S.list);
   if (ids.length) {
     S.wish = null;
     cur.box.focus();
     draw();
-    say(`아직 안 넣었어요. ${cancel ? '취소 · 반품 같은 말이 있는' : '원래 글을 한 번 더 봐야 할'} 폰이 ${ids.length}대 있어요. 같이 넣을까요?`, ['빼고 넣기', () => leaveOut(ids)], ['같이 넣기', () => { cur.box.focus(); go(); }]);
+    say(`아직 안 넣었어요. ${cancel ? '취소 · 반품 같은 말이 있는' : '원래 글을 한 번 더 봐야 할'} 폰이 ${ids.length}대 있어요. 같이 넣을까요?`, ['빼고 넣기', () => leaveOut(ids)], ['같이 넣기', () => { L.answered(S.list, ids); cur.box.focus(); go(); }]);
+    S.say.asked = ids;
     show(ids[0]);
     flash(ids[0]);
     return;
@@ -1869,6 +1877,7 @@ function go() {
 
 /** 물은 폰들을 빼고 넣어요. 뺀 번호는 넣은 결과에 적어요. 넣을 것이 안 남으면 빼기만 하고, 되돌릴 수 있어요. */
 function leaveOut(ids) {
+  L.answered(S.list, ids);
   const gone = ids.map(id => [rowOf(id), L.removeRow(S.list, id)]).filter(([, token]) => token);
   cur.box.focus();
   if (L.tally(S.list).send) {

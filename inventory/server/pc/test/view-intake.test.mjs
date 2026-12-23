@@ -4331,10 +4331,113 @@ test('send: 물을 폰뿐이면 [빼고 넣기]는 빼기만 하고 되돌릴 �
     assert.equal(page.posts('/intake')[0].body.units.length, 2);
     assert.doesNotMatch(page.text('#intake-result'), /뺀 번호/);
   });
+  // 그런 말이 안내에만 있어도 그래요
+  for (const more of ['', '\n교환 반품 불가합니다']) {
+    await withPage(server({ see: byName }), async page => {
+      await page.paste(`가상거래처\nSM-S942N 블랙 4100101\n박스번호 4100102${more}`);
+      await page.click(page.go());
+      assert.equal(page.status(), '아직 안 넣었어요. 원래 글을 한 번 더 봐야 할 폰이 1대 있어요. 같이 넣을까요?');
+    });
+  }
+});
+
+/** 두 번째 폰에 '취소'가 있는 두 대. */
+const CANCELLED = '가상거래처\nSM-S942N 블랙 4400001\nSM-S942N 블랙 4400002 취소';
+const askSaid = n => `아직 안 넣었어요. 취소 · 반품 같은 말이 있는 폰이 ${n}대 있어요. 같이 넣을까요?`;
+const sentNumbers = page => page.posts('/intake').map(c => c.body.units.map(u => u.number));
+
+test('send: 묻는 말에 답하기 전에 더 찍거나 붙이거나 통신사를 고르면, 다음 [입고 완료]가 답을 못 들은 폰을 모두 다시 물어요', async () => {
+  for (const [n, left, more] of [
+    [1, ['4400001', APPLE1], page => page.scan(APPLE1)],
+    [2, ['4400001'], page => page.paste('SM-S942N 블랙 4400003 반품')],
+    [1, ['4400001'], page => page.choose(page.$('#intake-carrier'), 'KT')],
+  ]) {
+    await withPage(server({ see: byName }), async page => {
+      const press = async () => { page.rest(1000); page.key('Enter', { ctrlKey: true }); await page.settle(); };
+      await page.paste(CANCELLED);
+      await press();
+      assert.equal(page.status(), askSaid(1));
+      await more(page);
+      await page.settle();
+      await press();
+      assert.deepEqual([page.status(), sentNumbers(page)], [askSaid(n), []], '답을 못 들은 폰을 넣었어요');
+      await page.click(page.button('빼고 넣기'));
+      assert.deepEqual(sentNumbers(page), [left]);
+      assert.ok(page.text('#intake-result').includes(`뺀 번호 ${n}대: ${n > 1 ? '4400002, 4400003' : '4400002'} — [빼고 넣기]로 뺐어요`));
+    });
+  }
+  // [같이 넣기]라고 답한 폰은, 큰 칸에 남은 글을 먼저 읽느라 그때 못 넣었어도 다시 안 물어요
   await withPage(server({ see: byName }), async page => {
-    await page.paste('가상거래처\nSM-S942N 블랙 4100101\n박스번호 4100102');
+    await page.paste(CANCELLED);
     await page.click(page.go());
-    assert.equal(page.status(), '아직 안 넣었어요. 원래 글을 한 번 더 봐야 할 폰이 1대 있어요. 같이 넣을까요?');
+    page.keys('SM-S942N 블랙 4400003', 180);
+    await page.click(page.button('같이 넣기'));
+    assert.deepEqual([page.status(), sentNumbers(page)], ['큰 칸에 남은 글을 먼저 읽었어요. 목록을 보고 다시 눌러 주세요', []]);
+    await page.click(page.go());
+    assert.deepEqual(sentNumbers(page), [['4400001', '4400002', '4400003']]);
+  });
+});
+
+test('send: 물음이 뜨자마자 이어 누른 Ctrl+Enter는 답이 아니에요. 보고 나서 다시 누르면 같이 넣어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(CANCELLED);
+    // 글쇠 사이는 0.2초예요. 이어 누르는 동안은 모두 답이 아니에요
+    for (let i = 0; i < 5; i += 1) page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual([page.status(), sentNumbers(page)], [askSaid(1), []], '볼 틈 없이 넣었어요');
+    page.rest(600);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual(sentNumbers(page), [['4400001', '4400002']]);
+  });
+});
+
+test('send: 묻는 사이 저절로 온 말이 앞뒤에 붙어도, 보이는 물음에 다시 누른 것은 답이에요', async () => {
+  // 번호를 다 봤더니 못 넣는 것이 있어요: 뒤에 붙어요
+  const h1 = hold();
+  const see = r => (r.number === APPLE1 ? { verdict: 'blocked', message: '창동 재고에 이미 있어요' } : byName(r));
+  await withPage(server({ 'POST /intake/read': slowRead(h1, see) }), async page => {
+    await page.paste(`${CANCELLED}\nUIP17PR-256 실버 ${APPLE1}`);
+    await page.click(page.go());
+    h1.go();
+    await page.settle();
+    assert.equal(page.status(), `${askSaid(1)} · ${APPLE1}은(는) 못 넣어요: 창동 재고에 이미 있어요`);
+    await page.click(page.go());
+    assert.deepEqual(sentNumbers(page), [['4400001', '4400002']]);
+  });
+  // 앞의 것을 넣고 다시 받은 거래처 목록에서 기본 통신사가 정해졌어요: 앞에 붙어요
+  const h2 = hold();
+  let n = 0;
+  const lists = { ...LISTS, suppliers: [LISTS.suppliers[0], { ...LISTS.suppliers[1], default_carrier: 'KT' }] };
+  await withPage(server({ see: byName, 'GET /intake/lists': async () => { n += 1; if (n > 1) await h2.wait; return { status: 200, data: n > 1 ? lists : LISTS }; } }), async page => {
+    await page.paste(TWO);
+    await page.click(page.go());
+    await page.paste(CANCELLED.replace('가상거래처', '시험도매'));
+    await page.click(page.go());
+    assert.equal(page.status(), askSaid(1));
+    h2.go();
+    await page.settle();
+    assert.equal(page.status(), `통신사도 KT(으)로 바뀌었어요 · ${askSaid(1)}`);
+    await page.click(page.go());
+    assert.deepEqual(sentNumbers(page).at(-1), ['4400001', '4400002']);
+  });
+});
+
+test('send: 시트의 비고 칸에 적힌 취소도 넣기 전에 물어요. 줄마다 적힌 교환 불가는 안 물어요', async () => {
+  const sheet = note => `거래처\t모델명\t색상\t일련번호\t비고\n${Array.from({ length: 40 }, (_, i) => `가상거래처\tSM-S942N\t블랙\t${4100101 + i}\t${note(i)}`).join('\n')}`;
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(sheet(i => (i === 24 ? '취소' : '')));
+    assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요 · 노란 글 1대는 봐 주세요', '노란 글 1대 보기']);
+    await page.click(page.go());
+    assert.deepEqual([page.status(), sentNumbers(page), flashed(page)], [askSaid(1), [], ['4100125']]);
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual(sentNumbers(page).map(x => [x.length, x.includes('4100125')]), [[39, false]]);
+  });
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(sheet(() => '교환 불가'));
+    assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요', '']);
+    await page.click(page.go());
+    assert.deepEqual(sentNumbers(page).map(x => x.length), [40]);
   });
 });
 

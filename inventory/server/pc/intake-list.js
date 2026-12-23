@@ -717,10 +717,34 @@ function price(read, text) {
   return { ...read, unpriced: { lost, maybe }, rows: read.rows.map(r => (blank(r.cost ?? null) && said(r) !== null ? { ...r, cost: said(r) } : r)) };
 }
 
-/** 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). cancel: 물을 폰인데 글에 취소 · 반품 같은 말이 있어요. */
+/** 비고에 있어도 그 폰의 취소 · 반품이 아닌 말: 딸린 것의 말(박스 분실 · 필름 교환)과 기한 · 없다는 말(교환 7일 이내 · 취소 없음 · 정정발행). */
+const ASIDE = /(?:배터리|액정|필름|케이스|박스|충전기|유심|사은품)\s?(?:교환|제외|분실)|(?:취소|반품|교환)(?:은?\s?\d+\s?일\s?(?:이내|안|내|까지)|\s?(?:없음|아님))|정정\s?발행/g;
+/**
+ * 비고에 그 폰을 안 받을 수 있다는 말이 있는지. 읽개는 시트의 비고 칸을 적힌 글로만 옮겨서, 지어낸 번호 아래에 한 줄로 적어 다시 읽혀 봐요: 조건을 적은
+ * 말(반품 불가 · 취소 시 연락)은 읽개가 가려요. 모델이 든 말(17프로로 교환)은 그 회사의 번호에만 붙어서 갤럭시와 아이폰 번호로 한 번씩 봐요. 붙여 적은
+ * '고객취소'는 띄워요.
+ */
+function noted(note) {
+  if (!CANCEL_SAID.test(note)) return false;
+  const line = note.replace(ASIDE, ' ').replace(/(?<=[가-힣])(?=(?:취소|반품)(?![가-힣]))/g, ' ');
+  return ['1234567', 'ABCDE12345'].some(number => readStock(`${number}\n${line}`).rows.some(r => r.doubt.includes('ask')));
+}
+
+/**
+ * 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). 물을 폰(ask)에는 cancel: 글에 취소 · 반품 같은 말이 있어요 · said: 그 말이
+ * 그 폰의 줄이나 비고에 있어요(안내나 다른 폰의 말일 수도 있어서 따로예요).
+ */
 export function readLong(text, opt) {
   const read = price(hear(readOn(text, opt), text, opt), text);
-  return CANCEL_SAID.test(text) ? { ...read, rows: read.rows.map(r => (r.doubt.includes('ask') ? { ...r, cancel: true } : r)) } : read;
+  if (!CANCEL_SAID.test(text)) return read;
+  const lines = linesOf(text);
+  const told = lines.filter(t => CANCEL_SAID.test(t)).map(squeeze).join('\n');
+  const notes = new Map(uniq(read.rows.map(r => r.note)).map(note => [note, noted(note)]));
+  return { ...read, rows: read.rows.map(r => {
+    const note = notes.get(r.note);
+    // 앞의 0이 빠진 번호는 글에 그대로 없어서 읽은 줄도 봐요
+    return note || r.doubt.includes('ask') ? { ...r, doubt: uniq([...r.doubt, 'ask']), cancel: true, said: note || told.includes(r.number) || CANCEL_SAID.test(lines[r.line - 1] || '') } : r;
+  }) };
 }
 
 /**
@@ -824,7 +848,7 @@ function rowOf(list, u, via, env) {
     gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
     carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], among: Boolean(u.among), ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
     supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
-    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), cancel: Boolean(u.cancel), queried: false, next: null,
+    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), cancel: Boolean(u.cancel), said: Boolean(u.said), queried: false, next: null,
     look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
   };
 }
@@ -888,8 +912,8 @@ function fill(list, row, u, via, env) {
     any = again = true;
   }
   if (!row.note && more.note) { row.note = more.note; any = true; }
-  // 목록에 있던 폰을 취소한다는 글이 뒤에 왔어요
-  if (more.cancel && !(row.cancel && row.doubt.includes('ask'))) Object.assign(row, { doubt: uniq([...row.doubt, 'ask']), cancel: true, queried: false });
+  // 목록에 있던 폰을 취소한다는 글이 뒤에 왔어요. 앞의 글에서는 그 폰의 말인지 몰랐으면 답했어도 다시 물어요
+  if (more.cancel && !(row.cancel && row.doubt.includes('ask') && (row.said || !more.said))) Object.assign(row, { doubt: uniq([...row.doubt, 'ask']), cancel: true, said: row.said || more.said, queried: false });
   // 이 번호의 통신사를 적은 글이 답이에요. 못 붙인 말은 새 글의 것을 봐요
   if (more.carrier) row.heard = [];
   else if (more.heard.length && !same([row.heard, Boolean(row.among)], [more.heard, more.among])) { Object.assign(row, { heard: more.heard, among: more.among }); any = true; }
@@ -1724,13 +1748,16 @@ export function alarms(list, env) {
 }
 
 /**
- * [입고 완료]에서 물을 폰들: 원래 글을 봐야 하는 것(ask). 한 번만 물어요: 준 것은 queried라 또 안 줘요.
- * cancel: 모두 취소 · 반품 같은 말이 든 글의 것인지.
+ * [입고 완료]에서 물을 폰들: 원래 글을 봐야 하는 것(ask) 가운데 아직 답을 못 들은 것. 보여 주기만 한 것은 답이 아니에요:
+ * 답하기 전에 더 찍거나 붙이면 그 말이 없어져요. cancel: 모두 그 폰의 줄이나 비고에 그런 말이 있는지.
  */
 export function takeDoubted(list) {
   const rows = live(list).filter(r => r.doubt.includes('ask') && !r.queried);
-  for (const r of rows) r.queried = true;
-  return { ids: rows.map(r => r.id), cancel: rows.every(r => r.cancel) };
+  return { ids: rows.map(r => r.id), cancel: rows.every(r => r.said) };
+}
+/** 물은 폰들의 답을 들었어요(queried). 답한 것은 다시 안 물어요. */
+export function answered(list, ids) {
+  for (const row of list.rows) if (ids.includes(row.id)) row.queried = true;
 }
 
 /** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸과, 보이는 거래처가 맞다고 한 답은 안 들어 있어요. */
@@ -1980,7 +2007,7 @@ export function clearAll(list, env) {
 
 /** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 고른 모델 · 보낸 것은 안 되돌려요. */
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
-const CELLS = [...READ_CELLS, 'via', 'doubt', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
 const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));
@@ -2106,8 +2133,6 @@ export function unpack(text, who) {
   for (const row of list.rows) {
     if (!list.sends.some(s => s.batch_id === row.send)) row.send = null;
     row.ask = 0;
-    // 물어보던 말은 화면에만 있었어요. 답을 못 들었을 수 있어서 한 번 더 물어요
-    row.queried = false;
   }
   const okScan = x => x && (x.kind === 'ean' ? typeof x.gtin === 'string' : x.kind === 'unit' && typeof x.number === 'string');
   list.scans = Array.isArray(list.scans) && list.scans.every(okScan) ? list.scans : [];
