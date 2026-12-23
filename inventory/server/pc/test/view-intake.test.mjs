@@ -5673,6 +5673,83 @@ test('fill: 그사이 바뀐 폰은 안 넣고 몇 대인지 말하고 다시 �
   });
 });
 
+test('fill: 넣은 뒤에도 방금 넣은 번호만 [일련번호 복사]로 한 번에 복사해요. 앞의 [입고 완료] 결과 줄은 비워서 앞 묶음의 번호를 복사하지 않게 해요', async () => {
+  const copies = page => page.$$('button').filter(b => b.textContent === '일련번호 복사' && !b.closest('[hidden]'));
+  await withClipboard(async got => {
+    const left = { [APPLE1]: [...LACKS], '0001234': [...LACKS], [APPLE3]: [...LACKS] };
+    await withPage(waiting(left).route, async page => {
+      await page.choose(page.$('#intake-supplier'), '1');
+      await page.paste(`UIP17PR-256 실버 ${APPLE2} KT`);
+      await page.click(page.go());
+      assert.equal(copies(page).length, 1);
+      await page.paste(`모델명\t일련번호\t통신사\t입고가\nUIP17PR-256 실버\t${APPLE3}\tKT\t950,000\nSM-S942N 블랙\t0001234\tKT\t950,000\nUIP17PR-256 실버\t${APPLE1}\tKT\t950,000`);
+      // 한 대는 그사이 다 채워졌어요
+      left[APPLE1] = [];
+      await page.click(fillGo(page));
+      assert.match(page.status(), /^2대에 넣었어요\. 1대는 그사이 바뀌어서 안 넣었어요/);
+      assert.deepEqual([page.numbers(), page.$('#intake-result').hidden, copies(page).length], [[APPLE1], true, 1], '앞의 결과 줄이 남아서 앞 묶음의 번호를 복사할 수 있어요');
+      await page.click(copies(page)[0]);
+      assert.deepEqual(got, [`${APPLE3}\n0001234`]);
+      assert.ok(page.$$('.toast').some(t => t.textContent.startsWith('일련번호 2개를 복사했어요. 0으로 시작하는 번호가 있어요')));
+      assert.equal(page.active(), page.box());
+      // 눌러도 말과 [묶음 보기]는 그대로 있어서 또 복사할 수 있어요
+      assert.ok(page.button('묶음 보기') && copies(page).length === 1);
+    });
+  });
+  // 한 대도 안 들어갔으면 복사할 것이 없고, 앞의 결과 줄도 그대로예요
+  const left = { [APPLE1]: [...LACKS] };
+  await withPage(waiting(left).route, async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.paste(COSTS(APPLE1, APPLE2));
+    await page.click(page.go());
+    left[APPLE1] = [];
+    await page.click(fillGo(page));
+    assert.match(page.status(), /^1대는 그사이 바뀌어서 안 넣었어요/);
+    assert.deepEqual([copies(page).length, page.$('#intake-result').hidden], [1, false]);
+  });
+});
+
+test('fill: 앞의 [입고 완료]에 다시 보낼 것이 남았으면, 확인 대기에 넣은 뒤에도 그 결과 줄은 안 치워요', async () => {
+  const units = [{ brand: 'apple', number: APPLE2, verdict: 'blocked', message: '창동 재고에 이미 있어요' }];
+  for (const [answer, told] of [[() => refuse(409, 'batch_blocked', '1대는 넣을 수 없어요', { units }), /안 들어갔어요/], [() => null, /답을 못 받았어요/]]) {
+    await withPage(waiting({ [APPLE1]: [...LACKS] }, { 'POST /intake': answer }).route, async page => {
+      await page.choose(page.$('#intake-supplier'), '1');
+      await page.paste(COSTS(APPLE1, APPLE2, APPLE3));
+      await page.click(page.go());
+      assert.match(page.text('#intake-result'), told);
+      await page.click(fillGo(page));
+      assert.match(page.status(), /1대에 넣었어요/);
+      assert.match(page.text('#intake-result'), told, '다시 보낼 것이 있다는 말이 없어졌어요');
+    });
+  }
+  // 두 묶음 가운데 하나만 들어가고 하나는 답을 못 받았어요: 들어간 묶음의 줄도 다시 보낼 때까지 그대로예요
+  const one = body => (body.supplier_id === 1 ? { status: 200, data: okAnswer(body) } : null);
+  await withPage(waiting({ [APPLE1]: [...LACKS] }, { 'POST /intake': one }).route, async page => {
+    await page.paste(`거래처: 가상거래처\n${COSTS(APPLE1, APPLE2)}`);
+    await page.paste(`거래처: 시험도매\n${COSTS(APPLE3)}`);
+    await page.click(page.go());
+    const result = page.text('#intake-result');
+    assert.match(result, /1대를? .*일련번호 복사.*답을 못 받았어요/s);
+    await page.click(fillGo(page));
+    assert.match(page.status(), /1대에 넣었어요/);
+    assert.equal(page.text('#intake-result'), result);
+  });
+});
+
+test('fill: 넣은 뒤 복사가 막힌 브라우저면 누른 단추 바로 아래에 골라서 복사할 글을 보여 줘요', async () => {
+  for (const more of [[], [APPLE3]]) {
+    await withClipboard(() => withPage(waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }).route, async page => {
+      await page.paste(COSTS(APPLE1, APPLE2, ...more));
+      await page.click(fillGo(page));
+      await page.click(page.button('일련번호 복사'));
+      const area = page.$$('textarea').filter(t => t.attrs.id !== 'intake-text');
+      assert.deepEqual([area.map(t => t.value), Boolean(area[0].closest('[hidden]'))], [[`${APPLE1}\n${APPLE2}`], false], '보이지 않는 자리에 적었어요');
+      const kids = page.$('.it-say').parentNode.children;
+      assert.equal(kids[kids.indexOf(page.$('.it-say')) + 1], area[0].parentNode);
+    }), true);
+  }
+});
+
 test('fill: 매장이 고른 통신사가 거래처 글과 다르면 안 바꾸고, 넣은 뒤에도 어느 폰인지 남아서 그 묶음으로 갈 수 있어요', async () => {
   const at = waiting(Object.fromEntries(FOUR.map(x => [x, ['model', 'cost']])), { at: number => ({ carrier: number === APPLE1 ? 'SKT' : 'KT' }) });
   await withPage(at.route, async page => {

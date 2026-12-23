@@ -1057,7 +1057,12 @@ async function fillThere(tell = () => {}) {
     why,
   ].filter(Boolean).join('. ');
   tell();
-  sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []));
+  const stay = new Set(S.list.rows.map(r => r.id));
+  const numbers = serialsOf(going.filter(row => !stay.has(row.id)));
+  // 앞의 [입고 완료] 결과 줄에도 [일련번호 복사]가 있어서 비워요: 앞 묶음의 번호를 방금 넣은 것으로 알고 복사해요. 다시 보낼 것이 남았으면 둬요
+  if (numbers && !unsureSends().length && !S.results.some(r => r.tone === 'bad')) S.results = [];
+  sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []),
+    ...(numbers ? [['일련번호 복사', () => copySerials(numbers, () => cur.root.insertBefore(cur.copyArea, cur.pin))]] : []));
   if (!onScreen()) toast(text);
   changed();
 }
@@ -1254,10 +1259,12 @@ function drawBad() {
 /** 그 줄들의 일련번호만, 한 줄에 하나씩: 폰클 · 시트 · 카톡에 그대로 붙여요. */
 const serialsOf = rows => rows.map(r => r.number).join('\n');
 
-/** 일련번호를 복사하고 말해요. 다음에 찍는 것이 누른 단추로 가지 않게 커서는 큰 칸으로 돌려요(복사가 막혀 글을 골라 둔 때는 그대로). */
-async function copySerials(text) {
-  // 넣은 뒤라 모음 칸이 없으면 결과 칸 아래에 보여요
-  (cur.serials.hidden ? cur.result : cur.serials).append(cur.copyArea);
+/**
+ * 일련번호를 복사하고 말해요. 다음에 찍는 것이 누른 단추로 가지 않게 커서는 큰 칸으로 돌려요(복사가 막혀 글을 골라 둔 때는 그대로). show: 복사가
+ * 막혔을 때의 글을 누른 단추 곁에 둬요. 모음 칸 아래고, 넣은 뒤라 모음 칸이 없으면 결과 칸 아래예요.
+ */
+async function copySerials(text, show = () => (cur.serials.hidden ? cur.result : cur.serials).append(cur.copyArea)) {
+  show();
   await copyOut(text, cur.copyArea, '일련번호', n => `일련번호 ${n}개를 복사했어요${zeroNote(text)}`);
   if (onScreen() && !cur.copyArea.children.length) cur.box.focus();
 }
