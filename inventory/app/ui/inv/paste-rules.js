@@ -174,57 +174,75 @@ const STREET = /[가-힣](?:로|길|동|리|읍|면)\s?\d/;
 const BIRTH = /(?<!\d)(?!2[4-9])\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?!\d)/;
 /** 전화 · 주민번호가 적힌 줄인가요(요즘 날짜 뒤의 번호는 아니에요). */
 const hasId = (line) => LAND.test(line) || (line.match(PRIVATE) || []).some((m) => !isLate(m));
+/** 읽개가 이름으로 보는 물건 말. */
+const THINGS = new Set('모서리 모퉁이 유리막 안테나 전면부 상단부 하단부 공단말 신단말 선개통 사용감 최상급 노박스 설명서 노트북 마스크'.split(' '));
 /** 틀림없는 손님 이름인가요: 읽개가 주민번호 곁에서 지우는 말이에요. 동네(부천) · 물건 말(한정판)과 헷갈리는 것은 아니에요. */
 const isPerson = (w) => {
   const text = (s) => readStock(`QW3RT5YU8P ${s}`).rows.map((r) => `${r.name} ${r.note}`).join(' ');
-  return /^[가-힣]{2,5}$/.test(w) && text(w).includes(w) && !text(`${w} 900101-1234567`).includes(w);
+  return /^[가-힣]{2,5}$/.test(w) && !THINGS.has(w) && text(w).includes(w) && !text(`${w} 900101-1234567`).includes(w);
 };
 
+/** 뒤의 수가 금액인 말(날짜와 단위가 붙은 수는 아니에요). */
+const MONEY = '(?:실|세금|최종|합계|매입|공급|입금|정산|결제)?(?:(?:매입|도매|소매|매출|공급|납품|입금|정산|결제|넘김|현금)가?|(?:입고|출고|판매|구매|할인|중고|최종|넘긴|특|정|단|원)가|공급(?:가액|대가)'
+  + '|(?:기기|단말기?)값|가격|금액|계산서|대금|잔금|정산금|원금|할원|합계|총액|현완|완납|시세|네고|리베(?:이트)?|마진|장려금|차비|부가세|vat)(?:\\s?(?:포함|별도))?\\s?[:=]?\\s?';
+/** 돈 말 뒤의 날짜(12/23 · 12.23 · 2026-12-23). */
+const MONEY_DAY = '(?:20)?\\d\\d[-./]\\d{1,2}[-./]\\d|(?:0?[1-9]|1[0-2])(?:\\/|\\.(?=\\d\\d))(?:0?[1-9]|[12]\\d|3[01])(?!\\d)';
+const SUM = '[₩\\\\]?(?:\\d{1,3}(?:[,.]\\d{3})+|[1-9]\\d{2,4}00|[1-9]\\d{1,3}(?:\\.\\d{1,4})?)(?:\\s?만(?!료|기|족)(?:\\s?\\d\\s?천)?(?:\\s?\\d{1,4}(?=\\s?원))?|\\s?천(?!안))?(?:\\s?원)?';
+const NAMED_SUM = `${MONEY}(?!${MONEY_DAY})${SUM}(?:\\s?[-/~]\\s?${SUM})*(?!-\\d)`;
+/** 수 뒤의 단위('개통' · '대리점' · '일시불' 같은 말의 첫 글자는 아니에요). */
+const UNIT = '인치|형|개(?!통|봉|인)|대(?!금|리|납|여|기|체)|일(?!요|시|반|괄)|월(?!요)|년|차(?!액|비|감)|번(?!호)|호(?!환)|명(?!의)|건|회(?!수|사)|시(?!세|재|작)|분(?!할|실)|층';
+const priceOf = (...shapes) => new RegExp(`(?<![\\dA-Za-z,.]|iOS |버전 )(?:${shapes.join('|')})(?![\\dA-Za-z,%]|\\.\\d|\\s?(?:${UNIT}))`, 'gi');
+const NAMED_PRICE = priceOf(NAMED_SUM);
 /**
- * 비고 · 모델 글에 적힌 금액: 쉼표 · 원 · 만 · 천이 있는 것, 00으로 끝나는 여섯 자리부터, 만 원으로 줄인 것(115.5 · 85+15), 매입 · 도매 같은 말 뒤의 수예요.
- * 날짜(12.23) · 98.5% · 12.9인치 · 24개월 · 256만과 16+256(용량)은 아니에요.
+ * 비고 · 모델 글에 적힌 금액: 쉼표 · 원 · 만 · 천이 있는 것, 00으로 끝나는 여섯 자리부터, 만 원으로 줄인 것(115.5 · 85+15), 돈 말 뒤의 수예요.
+ * 날짜(12.23 · 26.03까지) · 98.5% · 12.9인치 · 24개월 · 256만과 16+256(용량)은 아니에요.
  */
-const PRICE = new RegExp(`(?<![\\dA-Za-z,.]|iOS |버전 )(?:${[
-  '(?:매입가?|입고가|도매가?|소매가?|출고가|판매가|구매가|단가|원가|기기값|단말기?값|가격|금액)\\s?[:=]?\\s?[₩\\\\]?\\d{2}[\\d,.]*(?:\\s?만)?(?:\\s?\\d\\s?천)?(?:\\s?\\d{1,4}(?=\\s?원))?(?:\\s?원)?',
+const PRICE = priceOf(
+  NAMED_SUM,
+  '(?:입고|출고|판매|구매)\\s?[:=]?\\s?(?!(?:0\\d|1[0-2])(?:[0-2]\\d|3[01])(?!\\d))(?:[1-9]\\d{2,3}|[4-9]\\d)(?:\\.\\d{1,2})?', // 40보다 작은 수나 1223은 날짜일 수 있어요
   '[₩\\\\]\\s?\\d[\\d,.]*',
   '\\d{1,3}(?:,\\d{3})+(?:\\s?원)?',
-  '(?!(?:128|256|512)\\s?만(?!\\s?\\d{0,4}\\s?[천원]))\\d{1,4}(?:\\.\\d{1,4})?\\s?만(?:\\s?\\d\\s?천|\\s?\\d{1,4})?(?:\\s?원)?',
+  '(?!(?:128|256|512)\\s?만(?!\\s?\\d{0,4}\\s?[천원]))\\d{1,4}(?:\\.\\d{1,4})?\\s?만(?!료|기|족)(?:\\s?\\d\\s?천)?(?:\\s?\\d{1,4})?(?:\\s?원)?',
   '\\d{1,9}\\s?천?\\s?원',
+  '\\d{3,5}\\s?천(?![가-힣])',
   '[1-9]\\d{3,6}00',
   '\\d{2,3}(?:\\.\\d)?\\+(?!(?:64|128|256|512)(?!\\d))\\d{1,3}(?:\\.\\d)?',
-  '(?:[2-9]\\d|\\d{3})\\.\\d{1,2}',
-].join('|')})(?![\\dA-Za-z,%]|\\.\\d|\\s?(?:인치|형|개|대|일|월|년|차|번|호|명|건|회|시|분|층))`, 'g');
-/** 한글로 적은 금액('백십오만원'): 어디까지가 금액인지 몰라서 지워 달라고 해요. */
-const WORD_PRICE = /[일이삼사오육칠팔구십백]{2,6}만(?:\s?원)?(?![가-힣])/;
+  '(?!2\\d\\.(?:(?:0[1-9]|1[0-2])(?!\\d)|\\d\\s?(?:까지|부터|만[료기])))(?:[2-9]\\d|\\d{3})\\.\\d{1,2}',
+);
+/** 금액 같은데 어디까지인지 · 맞는지 몰라서 지워 달라고 하는 것: 한글로 적은 금액('백십오만오천원')과 뒤의 말로만 아는 것('105에 드려요'). */
+const MAYBE_PRICE = /[일이삼사오육칠팔구십백]{1,6}만(?:\s?[이삼사오육칠팔구]?천)?(?:\s?[이삼사오육칠팔구]?백)?\s?원(?!하|래)|[일이삼사오육칠팔구십백]{2,6}만(?:\s?[이삼사오육칠팔구]?천)?(?![가-힣])|(?<![\dA-Za-z,.])(?:\d{3,4}|[4-9]\d)(?:\.\d{1,2})?(?:에|까지)\s?(?:매입|넘기|넘김|넘겨|드려|드림|드릴|가져|가능)/;
+
+/** splitCustomer가 '갤럭시 … 배터리 98'을 '○○시 … ○○리 98'이라는 주소로 보지 않게 사이를 점으로 이어요(wordsOf는 점에서도 나눠요). */
+const noTown = (s) => s.replace(/갤럭시\s|배터리\s?(?=\d)/g, (m) => `${m.trim()}·`);
 
 /**
  * 폰마다 남길 모델 글과 비고 `[{name, note}]`. 전화 · 주민번호 · 주소 · 계좌가 적힌 줄이면 그것과 곁의 이름을 빼고, 금액도 빼요. 전화 등은 읽개가 먼저 빼서
  * 이름만 남으니, 비고가 아니라 그 줄(`lines`)을 보고 정해요. 이름만 적은 비고('김가상 급함')는 손님 것인지 몰라서 그대로예요.
- * `guest` · `price`는 뺀 것이 있는지, `asks`는 한글로 적은 금액이 남은 번호들이에요.
+ * `guest` · `price`는 뺀 것이 있는지, `asks`는 금액이 남은 것 같아서 물어볼 `[글의 이름, 번호]`들이에요.
  */
 function cleanTexts(rows, lines) {
   const person = memo(isPerson);
   const guestless = memo((text) => {
-    const { values, rest } = splitCustomer(text);
+    const { values, rest } = splitCustomer(noTown(text));
     if (!GUEST.some((k) => values[k] !== undefined) && !LAND.test(text) && !(BIRTH.test(text) && wordsOf(text).some(person))) return null;
     return wordsOf([...rest, values.name, values.holder, values.agent].join(' ')).filter((w) => !person(w));
   });
   const out = { texts: [], guest: false, price: false, asks: [] };
   const priceless = (s) => { const v = s.replace(PRICE, ' '); out.price = out.price || v !== s; return v; };
   for (const r of rows) {
-    const line = lines[r.line - 1] || '';
-    let name = r.name || '';
-    let note = r.note || '';
+    const line = (lines[r.line - 1] || '').replace(NAMED_PRICE, ' '); // '공급가 105'를 주소로 보지 않게요
+    let name = priceless(r.name || '');
+    let note = priceless(r.note || '');
     const left = note || STREET.test(line) || name.split(' ').some(person) ? guestless(line) : null;
     if (left) {
-      note = note.split(/\s+/).filter((w) => wordsOf(w).length && wordsOf(w).every((x) => left.includes(x))).join(' ');
+      note = note.split(/\s+/).filter((w) => wordsOf(w).length && wordsOf(noTown(w)).every((x) => left.includes(x))).join(' ');
       name = name.split(' ').filter((w) => !person(w)).join(' ');
     }
     const own = guestless(name);
     if (own) name = own.join(' ');
     out.guest = out.guest || !!left || !!own || hasId(line);
-    out.texts.push({ name: priceless(name), note: priceless(note) });
-    if (WORD_PRICE.test(note)) out.asks.push(r.number);
+    out.texts.push({ name, note: /[\p{L}\p{N}]/u.test(note) ? note : '' });
+    for (const [where, text] of [['비고', note], ['모델 글', name]]) if (MAYBE_PRICE.test(text)) out.asks.push([where, r.number]);
   }
   return out;
 }
@@ -410,7 +428,10 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   const { texts, guest, price, asks } = cleanTexts(put, lines);
   if (guest || odd) infos.push('손님 정보로 보이는 글은 빼고 넣어요');
   if (price) infos.push('글에 적힌 금액은 빼고 넣어요');
-  if (asks.length) warns.push(`비고에 금액이 있는 것 같아요(${asks.slice(0, 3).join(' · ')}${asks.length > 3 ? ' …' : ''}). [글 고치기]로 지워 주세요`);
+  for (const where of uniq(asks.map(([w]) => w))) {
+    const ns = asks.filter(([w]) => w === where).map(([, n]) => n);
+    warns.push(`${where}에 금액이 있는 것 같아요(${ns.slice(0, 3).join(' · ')}${ns.length > 3 ? ' …' : ''}). [글 고치기]로 지워 주세요`);
+  }
 
   const phones = put.map((r, i) => ({
     phone: {

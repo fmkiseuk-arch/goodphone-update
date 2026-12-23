@@ -480,6 +480,48 @@ test('pastePlan: 비고와 모델 글에 적힌 금액은 빼고 넣어요(직�
   assert.ok(plan(`모델\t일련번호\t비고\n${S26}\t1234567\t백십오만원`).warns.includes('비고에 금액이 있는 것 같아요(1234567). [글 고치기]로 지워 주세요'));
 });
 
+test('pastePlan: 갤럭시 줄의 비고를 주소로 잘못 보고 빼지 않아요', () => {
+  // '갤럭시 … 배터리 98'은 '○○시 … ○○리 98'이라는 주소와 모양이 같아요
+  for (const note of ['배터리 98', '배터리98', '오른쪽 모서리 3', '화면 3줄 긁힘', '강남점 1층', '추가 3']) {
+    for (const [text, want] of [[`갤럭시 S26 256 블랙 1234567 ${note}`, note], [`갤럭시 S26 256 블랙 1234567 ${note} 김가상 010-1234-5678`, note]]) {
+      assert.equal(plan(text).phones[0].phone.pasted.note, want, text);
+    }
+    assert.deepEqual(plan(`갤럭시 S26 256 블랙 1234567 ${note}`).infos, [], note);
+  }
+  // 진짜 주소는 그대로 빼요.
+  for (const addr of ['서울시 강남구 테헤란로 12', '가상시 가상동 123-4', '경기 성남시 분당구 정자로 7 101동 202호']) assert.equal(plan(`갤럭시 S26 256 블랙 1234567 ${addr}`).phones[0].phone.pasted.note, null, addr);
+});
+
+test('pastePlan: 도매가를 뜻하는 말과 뒤에 붙은 말이 무엇이어도 금액이 비고에 안 남아요. 날짜는 남아요', () => {
+  const PRICE = '글에 적힌 금액은 빼고 넣어요';
+  const ASK = '비고에 금액이 있는 것 같아요(1234567). [글 고치기]로 지워 주세요';
+  const S26 = 'SM-S942N_256G 블랙';
+  const sheet = (note) => plan(`모델\t일련번호\t비고\n${S26}\t1234567\t${note}`);
+  const kakao = (note) => plan(`갤럭시 S26 256 블랙 1234567 ${note}`);
+  const got = (p) => [p.phones[0].phone.pasted.name_text, p.phones[0].phone.pasted.note, p.infos, p.warns];
+  // 읽개가 먼저 뺀 금액은 뺐다는 말이 없어요.
+  const cut = (text, note) => { const [name, left, infos, warns] = got(sheet(text)); assert.deepEqual([name, left, infos.filter((i) => i !== PRICE), warns], [S26, note, [], []], text); };
+  for (const word of ['공급가', '공급가액', '공급대가', '입금가', '납품가', '정산가', '넘김가', '넘김', '계산서', '세금계산서', '매입', '매출가', '현금', '결제', '대금', '부가세 포함', '리베이트', '실입금']) {
+    for (const price of [' 105', ': 105', '105', ' 1155', ' 115.5', ' 1,155,000원', ' 115만 5천원', ' 105/130']) {
+      cut(`박스 찌그러짐 ${word}${price}`, '박스 찌그러짐');
+      assert.ok(!/\d/.test(got(kakao(word + price))[1] || ''), `카톡 ${word}${price}: ${got(kakao(word + price))[1]}`);
+    }
+  }
+  assert.deepEqual(got(sheet('박스 찌그러짐 넘김 105')), [S26, '박스 찌그러짐', [PRICE], []]);
+  assert.deepEqual([...got(kakao('공급가 105')).slice(0, 2), kakao('공급가 105').infos.filter((i) => i !== PRICE)], ['갤럭시 S26 256 블랙', null, []]); // 주소로 잘못 보지 않아요
+  for (const price of ['115.5', '1,155,000', '115만', '매입 115', '1155천']) for (const word of ['개봉', '개통용', '대리점', '일시불', '번호이동', '회수', '분할', '차액']) cut(`${price} ${word}`, word);
+  cut('매입115/판매130', null);
+  cut('정산금 105 매입금액 1155', null);
+  // 한글로 적었거나 뒤의 말로만 금액인 줄 아는 것은 지워 달라고 해요.
+  for (const ask of ['백십오만오천원', '백십오만 오천원', '백십오만오천', '백만원', '백십오만원에 매입', '105에 드려요', '105에 넘김', '115에 매입']) assert.ok(sheet(ask).warns.includes(ASK), ask);
+  // 금액이 아닌 것은 그대로예요: 년.월, 돈 말 뒤의 날짜, 만료 · 만기 · 천안.
+  assert.deepEqual(plan('모델\t일련번호\nSM-S942N_256G 블랙 백십오만원\t1234567').warns, ['모델 글에 금액이 있는 것 같아요(1234567). [글 고치기]로 지워 주세요']);
+  for (const other of ['보증 26.03까지', '보증 26.3까지', '제조 25.12', '제조 23.05', '유통기한 26.12', '26.03 만료', '26.03 만기', '배터리 98 만족', '115 천안점', '매입 12/23', '입금 12.23', '결제 2026-12-23', '정산 25.12.23', '입금 251223', '정산 12월', '결제 3건', '현금 완료', '결제 7654321', '이만 원하시면', '이만 보내요']) {
+    assert.deepEqual(got(sheet(other)).slice(1), [other, [], []], other);
+  }
+  assert.equal(got(sheet('매입 26.03'))[1], null); // 돈 말이 있으면 년.월이 아니에요
+});
+
 test('pastePlan: 띄어 쓴 번호를 말없이 버리지 않아요', () => {
   const S26 = '갤럭시 S26 256 블랙';
   const JOIN = '한 번호면 띄지 말고 붙여 써 주세요';
