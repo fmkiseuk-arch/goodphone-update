@@ -1053,9 +1053,9 @@ export function changedText(list) {
   const keys = new Set(rows.flatMap(r => changedOf(list, r)));
   return `${rows.length > 1 ? `이미 있는 ${rows.length}대가` : `${rows[0].number}이(가)`} 새로 붙인 글과 달라요: ${Object.keys(CHANGED).filter(k => keys.has(k)).map(k => CHANGED[k]).join(' · ')}`;
 }
-/** 새로 붙인 글의 값으로 바꿔요. 바꾼 대수를 돌려줘요. */
-export function takeChanged(list) {
-  const rows = changedRows(list);
+/** 새로 붙인 글의 값으로 바꿔요. 바꾼 대수를 돌려줘요. open: 지금 바꿔도 되는 줄인지(확인 대기에 넣는 중이면 안 돼요: 그 값은 넣은 뒤 알림으로 남아요). */
+export function takeChanged(list, open = () => true) {
+  const rows = changedRows(list).filter(open);
   for (const row of rows) {
     const { next } = row;
     const keys = changedOf(list, row);
@@ -1158,14 +1158,34 @@ function fill(list, row, u, via, env) {
   return any;
 }
 
+/**
+ * 넣는 중인 줄은 못 바꿔요. 새 글대로면 달라질 칸들은 따로 적어 둬요(late): 안 들어가서 돌아오면 그때 채우거나 다르다고 묻고(releaseSend), 들어가면 그 묶음의
+ * 알림으로 남겨요(doneSend).
+ */
+function wait(list, row, u, via, env) {
+  const twin = { ...copy(row), send: null, ...row.late };
+  fill(list, twin, u, via, env);
+  const late = CELLS.filter(k => !same(twin[k] ?? null, row[k] ?? null)).map(k => [k, twin[k]]);
+  row.late = late.length ? Object.fromEntries(late) : null;
+}
+/** 들어간 줄에 못 넣은 late의 말들: 다르게 적힌 값, 비어 있던 모델 · 입고가, 불량 · 비고 · 운송장, 취소 이야기. */
+function lateLost(list, { late, ...row }, env) {
+  if (!late) return [];
+  const { name, cost, next } = late;
+  const was = aside(row);
+  return [...newLost(list, { ...row, next: { ...(name ? { name } : {}), ...(blank(cost ?? null) ? {} : { cost }), ...next } }, env), ...aside({ ...row, ...late }).filter(x => !was.includes(x)), ...(late.cancel && !late.note ? ['취소 · 반품 이야기'] : [])];
+}
+
 /** 폰들을 목록에 합쳐요: 새 번호는 뒤에, 있는 번호는 빈 칸만. 돌려주는 것은 줄 번호(id)들과 넘친 대수예요. differ: 다르게 적혀서 물을 줄들. last: 넘치기 전의 끝 번호. */
 export function addUnits(list, units, via, env) {
   const out = { added: [], filled: [], same: [], differ: [], over: 0, last: null };
   for (const u of units) {
     const had = list.rows.find(r => r.brand === u.brand && r.number === u.number);
     if (had) {
+      if (had.send) wait(list, had, u, via, env);
       (!had.send && fill(list, had, u, via, env) ? out.filled : out.same).push(had.id);
-      if (!had.send && changedOf(list, had).length) out.differ.push(had.id);
+      // 재고에 있는 폰처럼 여기서 못 바꾸는 줄은 물을 것이 없어요
+      if (!had.send && (canSend(had) || thereOf(had)) && changedOf(list, had).length) out.differ.push(had.id);
     }
     else if (list.rows.length >= LIST_MAX) out.over += 1;
     else {
@@ -1184,9 +1204,9 @@ export function addUnits(list, units, via, env) {
   return out;
 }
 
-/** 알림 · 못 읽은 줄 하나를 모아 둬요. 같은 것은 하나예요. 글을 가린 줄(rrn)은 줄 번호만 같아도 다른 폰이라서 저마다예요. */
+/** 알림 · 못 읽은 줄 하나를 모아 둬요. 같은 것은 하나예요(묶음이 다르면 같은 말이어도 저마다예요). 글을 가린 줄(rrn)은 줄 번호만 같아도 다른 폰이라서 저마다예요. */
 const tell = (list, where, item) => {
-  if (item.why === 'rrn' || !list[where].some(x => x.text === item.text && x.why === item.why && x.file === item.file)) list[where].push({ id: list.seq += 1, ...item });
+  if (item.why === 'rrn' || !list[where].some(x => x.text === item.text && x.why === item.why && x.file === item.file && same(x.batch, item.batch))) list[where].push({ id: list.seq += 1, ...item });
 };
 
 /** 알려 줄 글 하나. file은 그 글이 말하는 파일의 이름이에요. stay: 앞의 것을 넣은 뒤에도 남겨 둘 때 짧게 한 말(안 들어간 것이 있어요). */
@@ -2132,9 +2152,11 @@ const pairNotes = (list, row, m) => [
   row.share && !byHand(m) && '상품 바코드 하나로 함께 정한 모델이에요',
 ].filter(Boolean);
 
-/** 새로 붙인 글이 다르게 적은 것들 ['모델 17프로 256 딥블루', '입고가 1,170,000원']. */
-const newWords = (list, row, env) => changedOf(list, row).map(k => `${CHANGED[k]} ${({ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v) }[k] || ((_, v) => v))(env, row.next[k])}`);
-
+/** 새로 붙인 글이 다르게 적은 것들 [[칸 이름, 값의 글]]. */
+const newCells = (list, row, env) => changedOf(list, row).map(k => [CHANGED[k], ({ supplier: supplierName, place: placeName, cost: (_, v) => fmtWon(v) }[k] || ((_, v) => v))(env, row.next[k])]);
+const newWords = (list, row, env) => newCells(list, row, env).map(x => x.join(' '));
+/** 그 줄이 목록에서 없어질 때 남길 말들: 끝내 안 바꾼 값과, 어느 색인지 몰랐던 색. */
+const newLost = (list, row, env) => [...newCells(list, row, env), ...(row.next && row.next.hue ? [['색', row.next.hue]] : [])].map(([k, v]) => `${k}(새로 붙인 글은 ${v})`);
 /** 새로 붙인 글에 색이 적혔는데 어느 색으로 고친 것인지 모른다는 글. 모델이 벌써 붙은 확인 대기의 폰은 여기서 모델을 못 골라요. */
 const hueWords = row => `새로 붙인 글: ${row.next.hue}. 색이 바뀐 것이면 ${thereOf(row) && !lacks(row, 'model') ? '묶음에서' : '모델을 눌러'} 고쳐 주세요`;
 
@@ -2326,8 +2348,9 @@ export function releaseSend(list, id) {
   }
   list.sends = list.sends.filter(s => s.batch_id !== id);
   for (const row of list.rows.filter(r => r.send === id)) {
-    const { sent, auto } = row;
-    Object.assign(row, { send: null, sent: null, auto: false });
+    const { sent, auto, late } = row;
+    Object.assign(row, { send: null, sent: null, auto: false, ...late, late: null });
+    if (late && READ_CELLS.some(k => k in late)) lookAgain(row);
     // 저절로 채운 통신사는 다시 저절로예요: 줄에 굳으면 거래처를 고쳐도 안 따라가요. 그사이 다음 것의 통신사를 골랐으면 그것이 되지 않게 보낼 때 것으로 둬요
     if (auto && !list.head.carrier) row.carrier = '';
     const now = modelOf(list, row);
@@ -2360,24 +2383,29 @@ export function refuseSend(list, id, e, env = {}) {
   }
 }
 
-/** 들어간 묶음: 그 줄만 목록에서 빼요. 다 비었으면 다음 묶음을 받을 수 있게 이번 것(운송장 · 비고 · 고른 것)을 비워요. */
-export function doneSend(list, id) {
+/** 들어간 묶음: 그 줄만 목록에서 빼요. 다 비었으면 다음 묶음을 받을 수 있게 이번 것(운송장 · 비고 · 고른 것)을 비워요. 넣는 사이에 붙인 고친 글(late)은 알림으로 남겨요. */
+export function doneSend(list, id, env = {}) {
+  noteAside(list, list.rows.filter(r => r.send === id).map(r => [id, r]), env, true, r => lateLost(list, r, env), '넣는 사이에 붙인 글의 값은 안 들어갔어요');
   list.sends = list.sends.filter(s => s.batch_id !== id);
   list.rows = list.rows.filter(r => r.send !== id);
-  if (!list.rows.length) rest(list, list.was); else ended(list);
+  if (!list.rows.length) rest(list, list.was); else ended(list, env);
 }
 
 /**
  * 넣은 뒤에 새로 넣을 수 없는 줄(이미 확인 대기 · 재고에 있는 폰 등)만 남았으면(하나도 안 남았어도) 이번 것은 끝났어요. 그 줄을 언제 치우든, 위 칸의 매장 · 통신사와
  * [이번만] 고른 모델이 다음 것에 말없이 이어지면 안 돼요. 남은 폰의 것은 그 줄에 적어 둬요. 고쳐서 같은 묶음에 넣을 번호(번호 규칙에 안 맞는 것)가 있으면 아직이에요.
- * 막혔던 줄을 다시 묻는 중이어도 안 기다려요: 그사이 반려돼서 새 번호가 되면 그 줄에 적어 둔 거래처 · 매장으로 들어가요.
+ * 막혔던 줄을 다시 묻는 중이어도 안 기다려요: 그사이 반려돼서 새 번호가 되면 그 줄에 적어 둔 거래처 · 매장으로 들어가요. 답을 기다리는 사이에 붙인 다음 거래처의 폰(isNext)도
+ * 안 기다려요. 안 넣고 비운 위 칸(leaveHead)의 이름을 돌려줘요.
  */
-export function ended(list) {
+export function ended(list, env = {}) {
   const { was, rows, picks } = list;
-  if (!was || rows.some(r => r.send || canSend(r) || r.seen.verdict === 'invalid')) return;
+  if (!was || rows.some(r => r.send || ((canSend(r) || r.seen.verdict === 'invalid') && !isNext(list, r, env)))) return '';
+  const top = leaveHead(list);
   for (const r of rows) {
     const { from, bind, held, ...choice } = modelOf(list, r) || {};
-    if (from === 'group' && !bind) r.pick = choice;
+    const key = held ? r.held : groupOf(r);
+    // 앞의 것에서 [이번만] 고른 모델은 다음 것의 폰에 안 붙어요
+    if (from === 'group' && !bind && !(isNext(list, r, env) && same(picks[key], (was.picks || {})[key]))) r.pick = choice;
     if (lacks(r, 'carrier') && !r.carrier) r.carrier = headCarrier(list, r);
     for (const k of r.id <= was.seq ? ['supplier', 'place'] : []) if (was[`${k}Sure`]) r[k] ??= was[k];
   }
@@ -2385,6 +2413,7 @@ export function ended(list) {
   const rebind = list.rebind.filter(g => mine.has(g));
   rest(list, was);
   Object.assign(list, { rebind, picks: Object.fromEntries(Object.entries(picks).filter(([g, m]) => m.bind && mine.has(g))) });
+  return top;
 }
 
 /**
@@ -2400,13 +2429,29 @@ export function sweep(list, env = {}) {
   // 치운 확인 대기의 폰에 글의 불량 · 비고가 있으면 번호를 남겨요: 안 그러면 그대로 [확인]해요
   noteAside(list, gone.filter(thereOf).map(r => [thereOf(r).batch_id, r]), env, false);
   dropPapers(list, gone);
-  ended(list);
+  ended(list, env);
   return gone.map(r => ({ number: r.number, why: r.seen.message || OUT_TEXT.stock }));
 }
 
-/** 보낼 때의 위 줄과 상품 바코드 차례. 이 뒤에 바뀐 것은 답을 기다리는 사이 다음 것으로 고르거나 적거나 찍은 것이에요. */
+/** 글이나 사람이 정한 이 줄의 거래처. 없으면(지난번 것뿐이면) null이에요. */
+const ownSaid = ({ head }, { supplier }) => (supplier && !supplier.guess ? supplier : head.supplierSure ? head.supplier : null);
+/**
+ * 보낼 때의 위 줄과 상품 바코드 차례. 이 뒤에 바뀐 것은 답을 기다리는 사이 다음 것으로 고르거나 적거나 찍은 것이에요. whose · picks: 그때 있던 폰들의 거래처와
+ * 묶어서 고른 모델이에요(isNext).
+ */
 function stamp(list) {
-  list.was = { ...list.head, scans: JSON.stringify(list.scans), seq: list.seq };
+  const whose = uniq(list.rows.map(r => ownSaid(list, r) || supplierOf(list, r)).filter(Boolean).map(x => JSON.stringify(x))).map(x => JSON.parse(x));
+  list.was = { ...list.head, scans: JSON.stringify(list.scans), seq: list.seq, whose, picks: { ...list.picks } };
+}
+/**
+ * 답을 기다리는 사이에 붙인 다음 것의 줄인지: 보낸 뒤에 왔고 거래처가 보낸 것과 달라요. 거래처가 같거나 안 정해졌으면 이번 것의 나머지예요. 카톡을 보낸 사람이
+ * 고른 거래처와 달라서 묻고 있으면 보낸 사람의 것으로 봐요: 다른 거래처의 글이에요.
+ */
+function isNext(list, row, env) {
+  const { seq, whose = [] } = list.was;
+  const at = row.next && row.next.sender ? row.next.supplier : ownSaid(list, row);
+  const key = s => ownSupplier(env, s).key;
+  return row.id > seq && Boolean(at) && whose.length > 0 && !whose.some(s => key(s) === key(at));
 }
 
 /** 이번 것을 비워요. was를 주면 그 뒤에 바뀐 것은 다음 것이라 그대로 둬요. */
@@ -2604,7 +2649,7 @@ function taught(list, row, env) {
 export function startFill(list, env) {
   const { puts } = fillsOf(list, env);
   const of = carriersOf(list, env);
-  if (!list.sends.length) stamp(list);
+  if (!list.sends.length) { stamp(list); list.was.filled = []; }
   const rows = puts.map(([row, put]) => {
     const { unit_id, batch_id } = thereOf(row);
     const { model, new_model, carrier, cost } = put;
@@ -2618,33 +2663,51 @@ export function startFill(list, env) {
   });
 }
 
-/** 글과 다르게 그 폰에 벌써 적혀 있거나 글에 여러 개라서, 안 넣고 말해 줄 것들. */
+/** 글과 다르게 그 폰에 벌써 적혀 있거나, 글에 여러 개이거나, 고쳐 보낸 글대로 안 바꿔서, 안 넣고 말해 줄 것들. */
 const oddOnes = (list, r, env) => {
   const shop = otherSupplier(list, r, env);
   return [
     shop && `거래처(글은 ${shop.name})`, otherCarrier(r) && `통신사(글은 ${r.carrier})`, otherCost(r) !== null && `입고가(글은 ${fmtWon(r.cost)})`,
-    lacks(r, 'cost') && (r.doubt || []).includes('costs') && '입고가(글에 여러 개)',
+    lacks(r, 'cost') && (r.doubt || []).includes('costs') && '입고가(글에 여러 개)', ...newLost(list, r, env),
   ].filter(Boolean);
 };
-/** 넣은(put이 거짓이면 치운) 줄(rows: [묶음, 줄]들)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). */
-function noteAside(list, rows, env, put = true) {
+/**
+ * 넣은(put이 거짓이면 치운) 줄(rows: [묶음, 줄]들)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). words: 줄마다
+ * 말할 것들. stay: 넣은 뒤 짧게 할 말. 직원은 묶음을 못 열어요.
+ */
+function noteAside(list, rows, env, put = true, words = r => [...aside(r), ...oddOnes(list, r, env)], stay = undefined) {
+  const staff = env.role === 'staff';
   for (const batch of uniq(rows.map(([id]) => id))) {
     const mine = rows.filter(([id]) => id === batch).map(([, row]) => row);
     const what = new Map();
     for (const r of mine) {
-      for (const x of [...aside(r), ...oddOnes(list, r, env)]) what.set(x, [...(what.get(x) || []), r.number]);
+      for (const x of words(r)) what.set(x, [...(what.get(x) || []), r.number]);
     }
     const { place } = mine.map(thereOf).find(Boolean) || {};
     const who = numbers => (put && numbers.length > 1 && numbers.length === mine.length ? `넣은 ${numbers.length}대 모두` : numbers.join(', '));
     const text = [...what].map(([x, numbers]) => `${x}: ${who(numbers)}`).join(' / ');
-    if (text) tell(list, 'tips', { text: `글에 적힌 것 가운데 안 넣은 것이 있어요${place ? `(${place})` : ''}. 묶음에서 봐 주세요. ${text}`, batch });
+    if (text) tell(list, 'tips', { text: `글에 적힌 것 가운데 안 넣은 것이 있어요${place ? `(${place})` : ''}. ${staff ? '개통실에 알려' : '묶음에서 봐'} 주세요. ${text}`, ...(staff ? {} : { batch }), ...(stay ? { stay } : {}) });
   }
+}
+
+/**
+ * 위 칸에 손으로 적은 비고 · 운송장 번호는 새 폰의 묶음에 가는 것이라 확인 대기의 폰에는 안 넣어요. 다 넣어서 칸을 비우기 전에, 넣은 묶음들(was.filled)의 알림으로 남겨요.
+ * 누른 뒤에 고쳐 적은 것은 다음 것이라 칸에 그대로 있어요. 남긴 것의 이름을 돌려줘요('비고 · 운송장 번호', 없으면 '').
+ */
+function leaveHead(list) {
+  const { head, was } = list;
+  const { filled = [] } = was;
+  const note = head.note === was.note && head.note.trim();
+  const tracking = head.trackingHand && head.tracking === was.tracking && head.tracking.trim();
+  const what = filled.length ? [note && ['비고', note], tracking && ['운송장 번호', tracking]].filter(Boolean) : [];
+  if (what.length) tell(list, 'tips', { text: `위에 적은 ${what.map(([k, v]) => `${k}(${v})`).join(' · ')}는 안 넣었어요. 묶음에서 적어 주세요`, batch: filled.length > 1 ? filled : filled[0] });
+  return what.map(([k]) => k).join(' · ');
 }
 
 /**
  * 그 답을 목록에 적어요: 넣은 폰과 벌써 그대로 들어 있던 폰(same: 답을 못 받아 다시 눌렀을 때)의 줄은 빼고, 그사이 바뀐 폰은 다시 물어요. 바코드가 다른
  * 모델이라고 한 폰(clash)은 그 모델로 다시 권하지 않아요. {done, part: 넣었지만 그사이 찬 칸은 그대로 둔 대수, todo: 넣었지만 묶음에서 더 볼 것이 있는
- * 대수, kept, clash, blank: 넣었는데도 빈 칸마다의 대수, batches}를 돌려줘요.
+ * 대수, kept, clash, blank: 넣었는데도 빈 칸마다의 대수, batches, top: 다 넣어서 비운 위 칸(leaveHead)}를 돌려줘요.
  */
 export function putFilled(list, puts, { filled = [], same: had = [], clash = [], batches = [] }, env = {}) {
   const out = { done: 0, part: 0, todo: 0, kept: 0, clash: 0, batches: [...batches] };
@@ -2673,8 +2736,10 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
   noteAside(list, rows, env);
   dropPapers(list, lift(list, r => gone.includes(r.id)).map(x => x.row));
   repair(list);
+  if (gone.length && list.was && list.was.filled) list.was.filled = uniq([...list.was.filled, ...out.batches]);
+  const top = gone.length && !list.rows.length && list.was ? leaveHead(list) : '';
   if (gone.length && !list.rows.length) rest(list, list.was);
-  return { ...out, blank: perCell(left) };
+  return { ...out, blank: perCell(left), ...(top ? { top } : {}) };
 }
 
 // ───────── 빼기 · 비우기 · 되돌리기 ─────────
@@ -2711,7 +2776,7 @@ export function clearAll(list, env, locked = r => Boolean(r.send)) {
 
 /** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 보낸 것은 안 되돌려요. 고른 모델은 그 일이 푼 것만 되돌려요(track). */
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
-const CELLS = [...READ_CELLS, 'via', 'doubt', 'asks', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next', 'unlike'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'asks', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next', 'unlike', 'late'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
 const WITH = { unlike: 'name', format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', carrierAt: 'carrier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));
@@ -2747,7 +2812,9 @@ export function undo(list, { rows, keep, added = [], cells = [], head, scans, pa
   list.rows = list.rows.filter(r => r.send || !mine.has(r.id));
   for (const [id, was, now] of cells) {
     const row = byId(list, id);
-    if (row && !row.send && putCells(row, was, now).some(k => READ_CELLS.includes(k))) lookAgain(row);
+    // 넣는 중인 줄은 그사이 붙인 글에서 적어 둔 것(late)만 되돌려요
+    if (row && row.send) putCells(row, { late: was.late }, { late: now.late });
+    else if (row && putCells(row, was, now).some(k => READ_CELLS.includes(k))) lookAgain(row);
   }
   if (head) putCells(list.head, ...head);
   if (scans && same(list.scans, scans[1])) [list.scans] = scans;

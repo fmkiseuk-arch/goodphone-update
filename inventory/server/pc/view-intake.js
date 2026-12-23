@@ -460,7 +460,9 @@ function sayText() {
 function drawSay() {
   if (!onScreen()) return;
   cur.status.textContent = sayText();
-  clear(cur.acts).append(...S.say.acts.map(([text, run]) => button(text, { class: 'link' }, run)));
+  // 서버의 답이 와서 바꿀 수 있는 줄이 없어졌으면 [새 값으로 바꾸기]도 할 일이 없어요
+  const acts = S.say.acts.filter(a => a !== TAKE_NEW || L.changedText(S.list));
+  clear(cur.acts).append(...acts.map(([text, run]) => button(text, { class: 'link' }, run)));
 }
 
 // ───────── 위 줄(거래처 · 통신사 · 받은 방법 · 매장) ─────────
@@ -1026,6 +1028,7 @@ async function fillThere(tell = () => {}) {
   const blank = { model: 0, carrier: 0, cost: 0 };
   const batches = new Set();
   let why = '';
+  let top = '';
   S.filling = new Set(jobs.flatMap(({ puts }) => puts.map(x => x.id)));
   say(`확인 대기에 있는 ${S.filling.size}대에 넣고 있어요…`);
   draw();
@@ -1035,6 +1038,7 @@ async function fillThere(tell = () => {}) {
       for (const k of Object.keys(all)) all[k] += got[k];
       for (const k of Object.keys(blank)) blank[k] += got.blank[k];
       got.batches.forEach(id => batches.add(id));
+      top = got.top || top;
     } catch (e) {
       if (g !== gen) return;
       why = fillWhy(e, body);
@@ -1045,7 +1049,7 @@ async function fillThere(tell = () => {}) {
     }
   }
   S.filling = null;
-  if (all.done && !why && S.list.rows.length) L.ended(S.list);
+  if (all.done && !why && S.list.rows.length) top = L.ended(S.list, env());
   if (S.lists) L.defaults(S.list, env());
   if (all.done) ctx.refreshTitle();
   const text = [
@@ -1055,13 +1059,14 @@ async function fillThere(tell = () => {}) {
     all.part && `${all.part}대는 그사이 적힌 칸이 있어서 그 칸은 그대로 뒀어요`,
     L.blankText(blank, true),
     all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요`,
+    top && `위에 적은 ${top}는 안 넣었어요. 묶음에서 적어 주세요`,
     why,
   ].filter(Boolean).join('. ');
   tell();
   const stay = new Set(S.list.rows.map(r => r.id));
   const numbers = serialsOf(going.filter(row => !stay.has(row.id)));
-  // 앞의 [입고 완료] 결과 줄에도 [일련번호 복사]가 있어서 비워요: 앞 묶음의 번호를 방금 넣은 것으로 알고 복사해요. 다시 보낼 것이 남았으면 둬요
-  if (numbers && !unsureSends().length && !S.results.some(r => r.tone === 'bad')) S.results = [];
+  // 앞의 [입고 완료] 결과 줄에도 [일련번호 복사]가 있어서 치워요: 앞 묶음의 번호를 방금 넣은 것으로 알고 복사해요. 다시 보낼 것이 남았으면 둬요. 뺀 번호의 줄은 여기밖에 없어서 남겨요
+  if (numbers && !unsureSends().length && !S.results.some(r => r.tone === 'bad')) S.results = S.results.filter(r => r.tone !== 'ok');
   sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []),
     ...(numbers ? [['일련번호 복사', () => copySerials(numbers, () => cur.root.insertBefore(cur.copyArea, cur.pin))]] : []));
   if (!onScreen()) toast(text);
@@ -1175,7 +1180,7 @@ function pairAsks() {
 
 /** 이미 있는 번호에 다르게 적힌 글을 붙였을 때 누르는 단추. */
 const TAKE_NEW = ['새 값으로 바꾸기', () => {
-  doBack('바꾼 값', () => L.takeChanged(S.list), n => `${n}대를 새로 붙인 글대로 바꿨어요`);
+  doBack('바꾼 값', () => L.takeChanged(S.list, r => !locks(r)), n => (n ? `${n}대를 새로 붙인 글대로 바꿨어요` : S.filling ? '넣는 중인 폰은 못 바꿔요. 다 넣으면 무엇이 다른지 아래에 적어 둘게요' : '바꿀 것이 없어요'));
   cur.box.focus();
 }];
 
@@ -2255,7 +2260,7 @@ async function send(sends) {
         S.last = L.lastOf(s);
         keep(pc, LAST_KEY + S.who, JSON.stringify(S.last));
       }
-      L.doneSend(S.list, s.batch_id);
+      L.doneSend(S.list, s.batch_id, env());
       const place = r.place && r.place.name ? r.place.name : s.placeName;
       stale ||= place !== s.placeName;
       S.results.push({ tone: no ? 'bad' : 'ok', batch: s.batch_id, can: r.can_confirm === true, count: s.count, serials: s.body.units.map(u => u.number).join('\n'), text: `${sendText({ ...s, placeName: place })} — ${stateText(r)}` });
@@ -2285,7 +2290,7 @@ async function send(sends) {
 function finish(ok, ctx, fix) {
   const gone = [...S.left.splice(0), ...(ok ? L.sweep(S.list, env()) : [])];
   if (gone.length) S.results.push({ tone: 'info', text: goneText(gone, GONE_MAX), all: gone.length > GONE_MAX && goneText(gone, gone.length) });
-  const left = ok ? S.list.tips.filter(t => t.stay && t.id > S.readTo).map(t => t.stay) : [];
+  const left = ok ? [...new Set(S.list.tips.filter(t => t.stay && t.id > S.readTo).map(t => t.stay))] : [];
   S.readTo = S.list.seq;
   // [더 적기]는 다음 것을 적으려고 커서를 뒀으면 안 닫아요
   if (!S.list.rows.length) Object.assign(S, { more: onScreen() && cur.moreBox.contains(document.activeElement) ? S.more : null, other: false });
