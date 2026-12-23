@@ -299,6 +299,48 @@ test('손님 글: 주민번호를 어떻게 적었든 알아봐요. 날짜 곁�
   ]) assert.ok(!E.hasRrn(text), text);
 });
 
+/** 앞자리와 뒷자리 사이에 말을 적은 주민번호들. */
+const SPLIT_IDS = [
+  '주민번호 앞 900101 뒤 1234567', '주민등록번호 앞 900101 뒤 1234567', '앞번호 900101 뒷번호 1234567', '900101 뒤 1234567', '900101 뒤에 1234567', '앞 6자리 900101, 뒤 7자리 1234567', '앞자리는 900101이고 뒷자리는 1234567이에요',
+  '90년 1월 1일생 1234567', '1990년 1월 1일 1234567', '90.01.01생 1234567', '900101생 1234567', '19900101 뒷번호 1234567', '1990-01-01 / 1234567', '90. 1. 1 1234567', '(900101)1234567', '앞 900101 뒤 1******',
+  '앞자리 900101\n뒷자리 1234567', '주민번호 앞자리 900101\n주민번호 뒷자리 1234567', '생년월일 900101\n뒷번호: 1234567', '앞\t900101\t뒤\t1234567',
+  '90 01 01 1234567', '1990. 1. 1. 1234567', '900101 다시 1234567', '900101 나머지 1234567', '900101 뒤에꺼 1234567', '900101 뒤쪽 1234567', '앞 900101이구요 뒤는 1234567', '900101 끝번호 1234567',
+];
+
+test('손님 글: 앞자리와 뒷자리를 말로 나눠 적은 주민번호도 알아봐요. 뒷자리는 묻지도 찾지도 않아요', () => {
+  for (const id of [...SPLIT_IDS, '뒷번호 1234567', '주민번호 뒤 1234567']) {
+    for (const text of [id, `김가상님 ${id} 입니다`]) {
+      const got = E.readPaste(text) || { ask: [], all: [] };
+      assert.deepEqual([E.isGuest(text), got.ask, got.all, E.numbersOf(text)], [true, [], [], []], text);
+      for (const phone of [`\n아이폰 17 프로 ${APPLE}`, ` ${APPLE}`]) assert.deepEqual(E.numbersOf(text + phone), [APPLE], text + phone);
+    }
+  }
+  for (const id of SPLIT_IDS) assert.ok(E.hasRrn(id), id);
+  // 폰의 번호를 적은 글이에요: 입고일 · 일련번호 뒷자리 · 모델이 같이 있어요
+  for (const text of [
+    '일련번호 뒤 1234567', '일련번호 뒤 7자리 1234567', 'S26 256 블랙 뒤 1234567', 'S26 256 블랙 뒷번호 1234567', '25년 12월 1일 1234567', '2025-12-01 / 1234567', '251201 뒤 1234567', '12월 1일 1234567', '1234567\n7654321',
+    '2021년 1월 1일\t3234567 95만\n1234567', '22.1.5 - 3234567 정상\n1234567',
+  ]) assert.deepEqual([E.isGuest(text), E.hasRrn(text), E.readPaste(text).ask.includes('1234567')], [false, false, true], text);
+  for (const text of ['IMEI 뒷자리 1234567', '전화 뒷자리 1234567', '일련번호 뒷자리 1234567']) assert.equal(E.isGuest(text), false, text);
+  // 모델이 같은 줄에 있어도, 사람의 이름 곁이거나 손님 글이면 누구의 뒷자리인지 몰라요. 일련번호라고 적었으면 폰의 것이에요
+  for (const text of [
+    '김가상 뒷번호 1234567 SM-S942N', 'S26 256 블랙 뒷번호 1234567 김가상', '김가상님 S26 뒷번호 1234567', '김가상 고객 갤럭시 S26 뒷자리 1234567', '김가상 뒤 1234567', '김산님 뒤 1234567 S26', '이름 김산 뒤 1234567 S26', '김가상 뒷번호 1234567 일련번호 GPTEST0001',
+    '김가상 900101 S26 256 뒷번호 1234567', '김가상 900101 S26 256 뒤 1234567', '김가상 900101 갤럭시 S26 끝자리는 1234567', '김가상 900101 S26 256 나머지 7자리 1234567', '김가상 900101\nS26 256 뒤에 1234567',
+  ]) {
+    const mine = text.includes('GPTEST0001') ? ['GPTEST0001'] : [];
+    assert.deepEqual([E.guestKind(text), E.numbersOf(text), (E.readPaste(text) || { all: [] }).all], ['sure', mine, mine], text);
+    assert.ok(!/1234567/.test(E.stockPart(text).text), text);
+    assert.deepEqual(E.numbersOf(`${text}\n${APPLE}`), [...mine, APPLE], text);
+  }
+  assert.deepEqual(E.numbersOf('김가상님 900101 S26 일련번호 뒤 7자리 1234567'), ['1234567']);
+  // 시트의 줄이면 칸의 수는 그대로예요
+  assert.equal(E.stockPart(`김가상\t900101\tS26 256\t뒤\t1234567\t일련번호\t${APPLE}`).text.replace(/ /g, ''), `김가상\t\tS26256\t\t\t일련번호\t${APPLE}`);
+  for (const text of [
+    '갤럭시 S26 울트라 뒷번호 1234567', 'S26 미드나잇 뒷번호 1234567 불량', '플립7 민트 뒷번호 1234567 입고', '폴드7 뒷번호 1234567 이관 가상본점', 'S26 블랙 뒤 1234567 예약', 'A17 그레이 뒷번호 1234567 개통완료', '김실장 S26 블랙 뒷번호 1234567', '가상텔 S26 뒤 1234567',
+    'S26 단말기 뒷자리 1234567', '가상통신 뒤 7자리 1234567 S26 256', '본점 S26 끝번호 1234567', 'S26 256 뒤 1234567 진열', '신품 뒷번호 1234567 S26', 'S26 256 뒷번호 1234567 박과장님', '이대리 뒤 1234567 S26',
+  ]) assert.deepEqual([E.guestKind(text), E.numbersOf(text)], ['', ['1234567']], text);
+});
+
 test('붙인 글: 이름 · 전화 · 주소처럼 두 가지가 넘으면 손님 글이에요. 거래처가 재고 글에 적은 제 연락처 · 계좌는 아니에요', () => {
   const guest = text => (E.readPaste(text) || {}).guest;
   for (const text of [
@@ -315,6 +357,22 @@ test('붙인 글: 이름 · 전화 · 주소처럼 두 가지가 넘으면 손�
   ]) assert.equal(guest(text), false, text);
 });
 
+/** 거래처가 폰 한두 대와 제 연락처 · 계좌를 적은 글들. */
+const DEALERS = [
+  `아이폰17 256 블랙 ${APPLE} 950,000\n국민은행 110-123-456789 김가상\n문의 010-1234-5678`, `가상통신 김실장입니다 010-1234-5678\n${APPLE}\n${APPLE2}`, `김실장 010-1234-5678\n아이폰 17 프로 ${APPLE} 870,000`,
+  `S26 256 블랙\n7654321\n${APPLE}\n입금 국민은행 110-123-456789 예금주 김가상\n010-1234-5678`, `${APPLE} 95만\n계좌 국민 110-123-456789\n문의 010-1234-5678`,
+];
+
+test('붙인 글: 거래처가 폰 한두 대와 제 연락처 · 계좌를 적은 글은 손님 글이 아니에요', () => {
+  for (const text of DEALERS) assert.deepEqual([E.guestKind(text), E.readPaste(text).guest, E.readPaste(text).ask.includes(APPLE)], ['', false, true], text);
+  // 이름이 그냥 이름이거나, 폰이 적힌 줄에 사람이 있거나, 손님 · 환불이라는 말이 있거나, 파는 폰인지 모르면 손님 글일 수 있어요
+  for (const text of [
+    `김가상 010-1234-5678\n아이폰 17 프로 ${APPLE}`, `사장님 안녕하세요\n김가상 010-1234-5678\n아이폰 17 프로 ${APPLE}`, `아이폰 17 프로 ${APPLE} 010-1234-5678\n국민은행 110-123-456789 김가상`,
+    `아이폰 17 프로 ${APPLE}\n환불계좌 국민은행 110-123-456789 김가상\n010-1234-5678`, `${APPLE}\n국민은행 110-123-456789 김가상\n010-1234-5678`, `김실장 010-1234-5678 아이폰 17 프로 ${APPLE}`,
+  ]) assert.equal(E.guestKind(text), 'maybe', text);
+  for (const text of [`김실장 010-1234-5678 900101-1234567\n${APPLE}`, `김실장 010-1234-5678\n생일 1990.01.01\n아이폰 17 프로 ${APPLE}`, `김실장 010-1234-5678\n주소 서울시 가상구 가상로 12\n아이폰 17 프로 ${APPLE}`]) assert.equal(E.guestKind(text), 'sure', text);
+});
+
 test('붙인 글: 손님 글에서는 확실한 일련번호만 써요. 생일 · 주민번호 뒷자리 · 전화는 묻지도 찾지도 않아요', () => {
   for (const [text, ask] of [
     [`김가상\t900101\t1234567\t010-1234-5678\t${APPLE}`, [APPLE]],
@@ -324,7 +382,20 @@ test('붙인 글: 손님 글에서는 확실한 일련번호만 써요. 생일 �
     [`이름 김가상\n생년월일 1990.01.01\n주민번호 뒷자리: 1234567\n연락처 010-1234-5678\n일련번호 ${APPLE}`, [APPLE]],
     ['김가상 9001011234567 010-1234-5678 갤럭시 S25 7654321', ['7654321']],
     [`김가상 900101/1234567\nT000001\n${APPLE}`, [APPLE]],
-    ['김가상\t19900101\t010-1234-5678\t7654321', ['7654321']],
+    ['김가상\t19900101\t010-1234-5678\t7654321', []],
+    // 숫자뿐인 일곱 자리는 주민번호 뒷자리일 수 있어요: 폰의 번호라고 적혀 있거나 모델 이름이 있는 줄의 것만이에요
+    ['김가상 010-1234-5678\n7654321', []],
+    ['김가상 010-1234-5678 일련번호 7654321', ['7654321']],
+    ['김가상 010-1234-5678\nS/N: 7654321', ['7654321']],
+    ['김가상\n010-1234-5678\n일련번호\n7654321', ['7654321']],
+    ['김가상 010-1234-5678\nS26 256 블랙 7654321', ['7654321']],
+    ['이름\t연락처\t일련번호\t메모\n김가상\t010-1234-5678\t7654321\t\n이시험\t010-9876-5432\t7654322\t1234567', ['7654321', '7654322']],
+    [`김가상 010-1234-5678 주민번호 뒤 1234567 S26 7654321`, ['7654321']],
+    // 생일 바로 옆 칸이어도 머리글이 일련번호면 폰의 번호예요
+    ['이름\t생년월일\t일련번호\n김가상\t900101\t1234567\n이시험\t1991-02-02\t2345678', ['1234567', '2345678']],
+    [`이름\t생년월일\t뒷자리\t일련번호\n김가상\t900101\t1234567\t7654321`, ['7654321']],
+    ['김가상\t900101\t1234567\n이시험\t910202\t갤럭시 S25', []],
+    ['김가상\t010-1234-5678\t1234567\n이시험\t010-9876-5432\t갤럭시 S25', []],
   ]) {
     const got = E.readPaste(text);
     assert.deepEqual([got.guest, got.ask, got.all], [true, ask, ask], text);
@@ -818,7 +889,7 @@ test('손님 글: 구분은 마음대로 안 바꿔요. 대리인 글이 왔는�
   assert.deepEqual(plan(corp).lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567', '구분이 개인이라 법인번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요']);
   assert.deepEqual(plan(corp, { rrn: '900101-1234567' }).lines.slice(-2), plan(corp).lines.slice(-2));
   assert.deepEqual(plan('가상법인 110111-1234567\n대표자: 김가상\n대표자 주민번호: 800101-1234567', { kind: '법인' }).puts, [['rrn', '110111-1234567'], ['agent', '김가상'], ['agent_rrn', '800101-1234567']], '주민번호라고 적은 것은 대표자의 것이에요');
-  assert.deepEqual(plan(KIM, { kind: '법인' }).lines.slice(1), ['이 글은 못 넣었어요: 주민번호 900101-1234567', '구분이 법인이라 주민번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요']);
+  assert.deepEqual(plan(KIM, { kind: '법인' }).lines.slice(1), ['이 글은 못 넣었어요: 주민번호 900101-1234567', '구분이 법인이라 주민번호 칸이 없어요. 대표의 글이면 대리인 칸에 붙이고, 아니면 구분을 바꾸고 다시 붙여 주세요']);
 });
 
 test('손님 글: 법인번호라고 적은 번호는 대표 이름 뒤에 있어도 법인번호 칸이에요', () => {
@@ -852,8 +923,33 @@ test('손님 글: 구분이 법인이면 사람의 주민번호는 법인번호 
   const his = { agent: '이시험', agent_phone: '010-9876-5432', agent_rrn: '800101-2234567' };
   for (const now of [CORP, { ...CORP, name: '가상상사', phone: '02-123-4567', rrn: '110111-1234567' }]) for (const at of ['agent', 'agent_rel', 'agent_phone', 'agent_rrn']) assert.deepEqual(putsOf(boss, now, at), his);
   assert.deepEqual(plan('010-9876-5432 800101-2234567', CORP), {
-    puts: [['phone', '010-9876-5432']], lines: ['전화를 넣었어요', '이 글은 못 넣었어요: 주민번호 800101-2234567', '구분이 법인이라 주민번호 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요'],
+    puts: [['phone', '010-9876-5432']], lines: ['전화를 넣었어요', '이 글은 못 넣었어요: 주민번호 800101-2234567', '구분이 법인이라 주민번호 칸이 없어요. 대표의 글이면 대리인 칸에 붙이고, 아니면 구분을 바꾸고 다시 붙여 주세요'],
   });
+});
+
+test('손님 글: 구분이 법인이면 이름표가 없어도 법인번호와 대표의 주민번호를 갈라 넣어요', () => {
+  const all = { rrn: '110111-1234567', agent: '김가상', agent_phone: '010-1234-5678', agent_rrn: '900101-1234567' };
+  const both = '법인번호 · 대리인 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요';
+  for (const [text, no] of [
+    ['(주)가상상사 110111-1234567\n김가상 900101-1234567 010-1234-5678', '(주)가상상사'], ['가상상사 110111-1234567\n김가상 900101-1234567 010-1234-5678', '가상상사'], ['(주)가상상사 / 110111-1234567 / 김가상 / 900101-1234567 / 010-1234-5678', '(주)가상상사'],
+    ['가상상사 주식회사\n110111-1234567\n김가상\n900101-1234567\n010-1234-5678', '가상상사 주식회사'], ['(주)가상상사\t110111-1234567\t김가상\t900101-1234567\t010-1234-5678', '(주)가상상사'], ['(주)가상상사 1101111234567 김가상 010-1234-5678 9001011234567', '(주)가상상사'],
+    ['김가상 900101-1234567 010-1234-5678\n(주)가상상사 110111-1234567', '(주)가상상사'], ['(주)가상상사 법인번호 110111-1234567\n김가상 900101-1234567 010-1234-5678', '(주)가상상사'], ['(주)가상상사 110111-1234567\n이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678', '(주)가상상사'],
+  ]) for (const at of ['name', 'rrn', 'agent']) assert.deepEqual([putsOf(text, CORP, at), plan(text, CORP, at).lines], [all, [both, `이 글은 못 넣었어요: ${no}`]], `${at} ${text}`);
+  // 회사의 것이라고 적은 것은 손님 칸이에요
+  assert.deepEqual(putsOf('상호: (주)가상상사\n법인번호: 110111-1234567\n김가상 900101-1234567 010-1234-5678', CORP), { name: '(주)가상상사', ...all });
+  assert.deepEqual(putsOf('(주)가상상사 110111-1234567 전화 02-123-4567 서울시 가상구 가상로 12\n김가상 900101-1234567 010-1234-5678', CORP), { phone: '02-123-4567', addr: '서울시 가상구 가상로 12', ...all });
+  assert.deepEqual(putsOf('(주)가상상사 110111-1234567 대표번호 02-123-4567\n김가상 900101-1234567 010-1234-5678', CORP).agent, '김가상');
+  // 누가 대표인지 모르거나 손님 것이라고 적혀 있으면 그대로예요
+  for (const text of ['(주)가상상사 110111-1234567\n김가상 900101-1234567\n이시험 800101-2234567', '고객명: 김가상\n주민번호: 900101-1234567\n(주)가상상사 110111-1234567', '(주)가상상사 110111-1234567\n900101-1234567']) assert.ok(!((plan(text, CORP) || { puts: [] }).puts.some(([key]) => key === 'agent')), text);
+  // 개인이면 지금처럼 손님 본인이에요
+  assert.deepEqual(putsOf('(주)가상상사 110111-1234567\n김가상 900101-1234567 010-1234-5678'), { name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' });
+});
+
+test('손님 글: 구분이 법인인데 사람의 주민번호가 오면 대표의 글일 때 할 일도 말해요. 그 말대로 하면 들어가요', () => {
+  const text = '김가상 900101-1234567 010-1234-5678';
+  const got = plan(text, CORP);
+  assert.equal(got.lines.at(-1), '구분이 법인이라 주민번호 칸이 없어요. 대표의 글이면 대리인 칸에 붙이고, 아니면 구분을 바꾸고 다시 붙여 주세요');
+  assert.deepEqual(putsOf(text, { ...CORP, ...Object.fromEntries(got.puts) }, 'agent'), { agent: '김가상', agent_phone: '010-1234-5678', agent_rrn: '900101-1234567' });
 });
 
 test('손님 글: 대리인 칸에 붙인 다른 사람의 글은 대리인 것이에요', () => {
@@ -958,6 +1054,35 @@ test('손님 글: 신청한 사람보다 개통할 사람이 손님이에요. �
   assert.deepEqual(plan('김가상 010-1234-5678\n경기도 가상시 가상로 12 101동 1203호, 010 끝번호 1234 희망'), { puts: [['name', '김가상'], ['phone', '010-1234-5678'], ['addr', '경기도 가상시 가상로 12 101동 1203호']], lines: ['이름 · 전화 · 주소를 나눠 넣었어요', '이 글은 못 넣었어요: 010 끝번호 1234 희망'] });
   for (const at of ['bank', 'account', 'holder']) assert.deepEqual(plan('기업은행 010-1234-5678 김가상', {}, at), { puts: [['bank', '기업은행'], ['account', '010-1234-5678'], ['holder', '김가상']], lines: ['은행 · 계좌 · 예금주를 나눠 넣었어요'] });
   assert.deepEqual(putsOf('기업은행 010-1234-5678 김가상'), { name: '김가상', phone: '010-1234-5678' }, '손님 칸에서는 전화예요');
+});
+
+test('손님 글: 임시 · 안심번호가 한 줄 가운데 있어도 뒤에 적은 주민번호와 주소까지 넣어요. 그 번호는 전화 칸에 안 넣어요', () => {
+  const HOME = '서울시 가상구 가상로 12';
+  const not = no => `이 글은 못 넣었어요: ${no}`;
+  for (const gap of [' ', ' / ', '/', ', ', '\t', ' | ', ' · ', '\n']) {
+    assert.deepEqual(plan(['김가상', '안심번호 0504-1234-5678', HOME].join(gap)), { puts: [['name', '김가상'], ['addr', HOME]], lines: ['이름 · 주소를 나눠 넣었어요', not('안심번호: 0504-1234-5678')] }, gap);
+    for (const number of ['010-9876-5432', '01098765432', '010 9876 5432']) {
+      assert.deepEqual(plan(['김가상', '010-1234-5678', `임시번호 ${number}`, '900101-1234567', HOME].join(gap)), {
+        puts: [['name', '김가상'], ['phone', '010-1234-5678'], ['rrn', '900101-1234567'], ['addr', HOME]], lines: ['이름 · 전화 · 주민번호 · 주소를 나눠 넣었어요', not(`임시번호: ${number}`)],
+      }, `${gap} ${number}`);
+    }
+  }
+  for (const text of [`고객명\t연락처\t주소\n김가상\t안심번호 0504-1234-5678\t${HOME}`, `이름\t김가상\t안심번호\t0504-1234-5678\t주소\t${HOME}`, `이름: 김가상\n연락처: 안심번호 0504-1234-5678\n주소: ${HOME}`]) assert.deepEqual(putsOf(text), { name: '김가상', addr: HOME }, text);
+  for (const text of [`김가상 010-1234-5678 (안심번호 0504-1234-5678) ${HOME}`, `김가상 010-1234-5678 안심번호(0504-1234-5678) ${HOME}`, `안심 전화번호: 0504-1234-5678 / 김가상 / 010-1234-5678 / ${HOME}`]) assert.deepEqual(plan(text), { puts: [['name', '김가상'], ['phone', '010-1234-5678'], ['addr', HOME]], lines: ['이름 · 전화 · 주소를 나눠 넣었어요', not('안심번호: 0504-1234-5678')] }, text);
+  assert.deepEqual(putsOf('대리인 이시험 임시번호 010-1111-2222 010-9876-5432', MINOR), { agent: '이시험', agent_phone: '010-9876-5432' });
+  assert.equal(plan('안심번호 0504-1234-5678', {}, 'phone'), null, '그 번호만 붙이면 그 칸에 그대로 들어가요');
+});
+
+test('손님 글: 앞자리와 뒷자리를 말로 나눠 적은 주민번호도 주민번호 칸에 넣어요', () => {
+  for (const id of SPLIT_IDS.filter(x => !x.includes('*'))) {
+    assert.deepEqual(putsOf(`김가상님 ${id} 입니다`), { name: '김가상', rrn: '900101-1234567' }, id);
+    assert.deepEqual(putsOf(`${id}\n김가상 010-1234-5678`), { name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' }, id);
+  }
+  // 뒷자리라는 말이 없는 요 몇 해의 날짜는 개통일일 수 있어요
+  for (const day of ['2025-12-01', '25년 12월 1일', '2022-12-01']) assert.deepEqual(putsOf(`김가상 010-1234-5678 개통일 ${day} 3234567`), { name: '김가상', phone: '010-1234-5678' }, day);
+  // 생일 다음의 갤럭시 일련번호는 뒷자리가 아니에요. 시트에서는 머리글이 말해요
+  assert.deepEqual(putsOf('김가상 900101\n일련번호 7654321'), { name: '김가상', serial: '7654321' });
+  assert.deepEqual(putsOf('이름\t생년월일\t일련번호\t연락처\n김가상\t900101\t1234567\t010-1234-5678'), { name: '김가상', phone: '010-1234-5678', serial: '1234567' });
 });
 
 test('손님 글: 구분이 개인이면 가상상사 대표도 손님 본인이에요', () => {
@@ -1704,6 +1829,13 @@ test('찍기: 끝에 Enter를 안 보내는 찍개면 그렇다고 말해요. �
   page.hand('0000');
   await page.ring(400);
   assert.deepEqual([groupBoxes()[0].value, tellings().length], ['290000', 2]);
+  // 찍자마자 다른 칸을 누르고 한/영이나 Shift를 눌러도 되돌려요
+  page.clock += 1000;
+  page.scan('4400012', null);
+  page.$('#cost-paste').focus();
+  page.key('Shift', 60);
+  await page.ring(400);
+  assert.deepEqual([groupBoxes()[0].value, tellings().length], ['290000', 3]);
   // [번호 찾기]의 칸이면 다음에 찍는 번호가 뒤에 안 붙게 줄도 바꿔 둬요
   await enter('office', '#lookup', []);
   page.scan(APPLE, null);
@@ -1714,6 +1846,56 @@ test('찍기: 끝에 Enter를 안 보내는 찍개면 그렇다고 말해요. �
   page.hand('1234567');
   await page.ring(400);
   assert.equal(page.$('#lookup-text').value, `${APPLE}\n${APPLE2}\n1234567`);
+});
+
+test('찍기: 끝에 Enter를 안 보내는 찍개로 [입고하기]에 이어 찍으면 그렇다고 말하고 번호마다 줄을 바꿔요', async () => {
+  for (const role of ['office', 'staff']) {
+    for (const at of [() => away(), () => page.$('#intake-text').focus(), () => page.$('#intake-supplier').focus()]) {
+      await enter(role, '#intake', []);
+      const box = page.$('#intake-text');
+      at();
+      page.clock += 1000;
+      for (const number of [APPLE, '4400012', APPLE2]) {
+        page.scan(number, null);
+        await page.ring(400);
+      }
+      assert.deepEqual([box.value, tellings(), listed()], [`${APPLE}\n4400012\n${APPLE2}\n`, [NO_ENTER, NO_ENTER, NO_ENTER], []], role);
+      page.hand('\n');
+      await page.settle();
+      assert.deepEqual([box.value, listed()], ['', [APPLE, '4400012', APPLE2]], role);
+    }
+  }
+  // 손으로 친 글 · Enter를 보내는 찍개면 말하지 않아요
+  await enter('office', '#intake', []);
+  const box = page.$('#intake-text');
+  box.focus();
+  page.hand('S26 256 7654321');
+  await page.ring(400);
+  assert.deepEqual([box.value, tellings()], ['S26 256 7654321', []]);
+  page.hand('\n');
+  await page.settle();
+  page.scan(APPLE);
+  await page.ring(400);
+  assert.deepEqual([box.value, tellings(), listed()], ['', [], ['7654321', APPLE]]);
+});
+
+test('찍기: 끝에 Enter를 안 보내는 찍개로 모델명 칸 · 접수의 일련번호 칸에 찍어도 그렇다고 말해요. 찍은 글은 그대로 둬요', async () => {
+  await enter('office', '#stocktakes', [APPLE]);
+  Object.assign(more, { 'GET /suppliers': () => ok({ suppliers: [] }), 'GET /stock': () => ok({ places: [], rows: [], totals: {} }) });
+  globalThis.location.hash = '#stock';
+  await page.settle();
+  page.$('#stock-q').focus();
+  page.scan(APPLE, null);
+  await page.ring(400);
+  assert.deepEqual([page.$('#stock-q').value, tellings(), page.hash()], [APPLE, [NO_ENTER], '#stock']);
+  page.hand('\n');
+  await page.settle();
+  assert.equal(page.hash(), `#lookup/${APPLE}`);
+  await slip();
+  serial().focus();
+  page.scan(APPLE, null);
+  await page.ring(400);
+  assert.deepEqual([serial().value, tellings()], [APPLE, [NO_ENTER]]);
 });
 
 test('찍기: 쉬지 않고 이어 찍어도 하나도 안 빠지고, 옮겨 간 화면의 칸에 찌꺼기가 안 남아요', async () => {
@@ -1892,6 +2074,80 @@ test('붙이기: 손님 글은 주민번호를 어떻게 적었든 [입고하기
   }
 });
 
+/** 앞자리와 뒷자리를 말로 나눠 적은 손님 글. 폰의 번호는 없어요. */
+const SPLIT_TEXTS = ['김가상님 주민번호 앞 900101 뒤 1234567 입니다', '김가상 앞번호 900101 뒷번호 1234567 010-1234-5678', '주민등록번호 앞 900101 뒤 1234567', '개통 부탁드려요 김가상 900101 뒤에 1234567 번호 010-1234-5678', '김가상 90년 1월 1일생 1234567'];
+const NO_PERSON = /900101|1234567|5678|김가상/;
+
+test('붙이기: 주민번호를 앞 · 뒤로 말로 나눠 적은 손님 글도 서버에 안 묻고 [입고하기]로 안 가요', async () => {
+  for (const text of SPLIT_TEXTS) {
+    for (const [role, hash] of [['office', '#stocktakes'], ['staff', '#myslips']]) {
+      await enter(role, hash, []);
+      await page.paste(text, away());
+      assert.deepEqual([page.hash(), tellings(), page.calls], [hash, [GUEST], []], `${role} ${text}`);
+      assert.doesNotMatch(traces(), NO_PERSON, text);
+    }
+  }
+});
+
+test('붙이기: 거래처가 폰 한두 대와 제 연락처 · 계좌를 적은 글은 [입고하기]로 가요. 가르기 어려운 글이면 거래처 글일 때 할 일도 말해요', async () => {
+  for (const [role, hash] of [['office', '#stocktakes'], ['staff', '#myslips']]) {
+    for (const text of DEALERS) {
+      await enter(role, hash, []);
+      await page.paste(text, away());
+      await page.settle();
+      assert.equal(page.hash(), '#intake', `${role} ${text}`);
+      assert.deepEqual(listed(), E.readPaste(text).ask, `${role} ${text}`);
+      assert.doesNotMatch(traces(), /5678|456789/, `${role} ${text}`);
+    }
+    await enter(role, hash, []);
+    const text = `김가상 010-1234-5678\n아이폰 17 프로 ${APPLE}`;
+    await page.paste(text, away());
+    assert.deepEqual([page.hash(), tellings()], [hash, [`${GUEST}. 거래처 글이면 [입고하기]를 열고 붙여 주세요`]], role);
+    // 그 말대로 하면 들어가요
+    globalThis.location.hash = '#intake';
+    await page.settle();
+    await page.paste(text, away());
+    await page.settle();
+    assert.deepEqual(listed(), [APPLE], role);
+  }
+});
+
+test('붙이기: [입고하기]에 바로 붙인 글도 손님 글이면 확실한 번호만 넣어요. 하나도 없으면 안 넣고 말해요', async () => {
+  const none = '손님 정보가 든 글이라 넣지 않았어요. 폰을 넣으려면 일련번호만 붙여 주세요';
+  for (const role of ['office', 'staff']) {
+    for (const text of [...SPLIT_TEXTS, '김가상\n900101\n1234567\n010-1234-5678', '김가상 1990-01-01 010-1234-5678 1234567']) {
+      for (const at of [() => away(), () => page.$('#intake-text')]) {
+        await enter(role, '#intake', []);
+        await page.paste(text, at());
+        await page.settle();
+        assert.deepEqual([listed(), tellings(), page.posts('/intake/read'), page.$('#intake-text').value], [[], [none], [], ''], `${role} ${text}`);
+        assert.doesNotMatch(traces(), /900101|1234567|5678/, `${role} ${text}`);
+      }
+    }
+    // 폰의 번호가 같이 있으면 그것만 올라가요. 누구의 것인지 모르는 일곱 자리는 뺐다고 말해요
+    for (const [text, want, says] of [
+      [`김가상님 주민번호 앞 900101 뒤 1234567\n아이폰 17 프로 ${APPLE}`, [APPLE], []],
+      [`이름\t생년월일\t뒷자리\t모델\t일련번호\n김가상\t900101\t1234567\t아이폰 17 프로\t${APPLE}`, [APPLE], []],
+      [`김가상 1990-01-01 010-1234-5678\n1234567\nS26 256 블랙 7654321`, ['7654321'], ['손님 정보가 든 글이라 폰의 번호인지 모르는 숫자 1개는 뺐어요']],
+    ]) {
+      await enter(role, '#intake', []);
+      await page.paste(text, page.$('#intake-text'));
+      await page.settle();
+      assert.deepEqual([listed(), tellings()], [want, says], `${role} ${text}`);
+      assert.doesNotMatch(traces(), /900101|1234567|5678/, `${role} ${text}`);
+    }
+  }
+  // 거래처의 글처럼 이름과 전화뿐이면 지금처럼 다 넣어요. 다른 글 칸에 붙인 한 줄은 그 칸의 것이에요
+  await enter('office', '#intake', []);
+  await page.paste('김가상 010-1234-5678\n7654321', page.$('#intake-text'));
+  assert.deepEqual([listed(), tellings()], [['7654321'], []]);
+  const note = page.doc.createElement('input');
+  page.$('.view-body').append(note);
+  note.focus();
+  await page.paste(SPLIT_TEXTS[0], note);
+  assert.deepEqual([note.value, tellings()], [SPLIT_TEXTS[0], []]);
+});
+
 test('붙이기: 일련번호가 없는 손님 글이면 서버에 아무것도 안 물어요. 이름과 주소뿐이어도 손님 글이에요', async () => {
   for (const [text, says] of [
     ['김가상\t900101\t1234567\t010-1234-5678', [GUEST]],
@@ -1927,7 +2183,27 @@ test('붙이기: [번호 찾기]의 칸에 손님 글을 붙여도 확실한 일
   box.value = '';
   await page.paste('김가상\t900101\t1234567\t010-1234-5678', box);
   await page.click(page.button('찾기'));
-  assert.deepEqual([page.calls, page.text('.lookup-results')], [[], '번호를 넣어 주세요']);
+  assert.deepEqual([page.calls, page.text('.lookup-results')], [[], '손님 정보가 든 글이에요. 찾을 일련번호만 넣어 주세요']);
+});
+
+test('붙이기: [번호 찾기]의 칸에 손님 글을 더 붙여도 앞에 찾은 번호는 그대로예요. 손님의 숫자는 안 찾아요', async () => {
+  const three = ['7654321', APPLE, 'T000001'];
+  await enter('office', '#lookup', [...three, APPLE2]);
+  const box = page.$('#lookup-text');
+  await search(three.join('\n'));
+  assert.deepEqual(headed(), three);
+  for (const text of [`김가상\n900101\n1234567\n010-1234-5678\n${APPLE2}`, `${SPLIT_TEXTS[0]}\n${APPLE2}`]) {
+    page.calls.length = 0;
+    box.focus();
+    box.setSelectionRange(box.value.length, box.value.length);
+    await page.paste(text, box);
+    assert.deepEqual([headed(), box.value], [[...three, APPLE2], `${[...three, APPLE2].join('\n')}\n`], text);
+    assert.doesNotMatch(traces(), NO_PERSON, text);
+  }
+  // 확실한 번호가 없는 손님 글이면 무엇을 넣을지 말해요
+  await page.write(box, SPLIT_TEXTS[0]);
+  await page.click(page.button('찾기'));
+  assert.equal(page.text('.lookup-results'), '손님 정보가 든 글이에요. 찾을 일련번호만 넣어 주세요');
 });
 
 test('붙이기: 전화번호라고 적은 일곱 자리뿐이면 아무 일도 안 해요', async () => {
@@ -2354,6 +2630,32 @@ test('[재고]: 모델명 칸에 번호를 넣거나 붙이거나 찍으면 그 
   }
 });
 
+test('[재고]: 모델명 칸에 온 손님 글은 옮기지도 찾지도 않고 손님 글이라고 말해요. 확실한 번호가 있으면 그것만 찾아요', async () => {
+  const say = '손님 정보가 든 글이에요. 접수의 손님 칸에 붙여 주세요';
+  const open = async () => {
+    await enter('office', '#stocktakes', [APPLE]);
+    Object.assign(more, { 'GET /suppliers': () => ok({ suppliers: [] }), 'GET /stock': () => ok({ places: [], rows: [], totals: {} }) });
+    globalThis.location.hash = '#stock';
+    await page.settle();
+    page.$('#stock-q').focus();
+    page.calls.length = 0;
+  };
+  for (const text of [...SPLIT_TEXTS, '김가상\t900101\t1234567\t010-1234-5678', '김가상 900101-1234567 010-1234-5678']) {
+    await open();
+    const ev = await page.paste(text);
+    assert.deepEqual([ev.defaultPrevented, page.hash(), page.$('#stock-q').value, tellings(), page.calls], [true, '#stock', '', [say], []], text);
+    // 손으로 적고 Enter를 쳐도요
+    await page.write(page.$('#stock-q'), text.replace(/\t/g, ' '));
+    page.hand('\n');
+    await page.settle();
+    assert.deepEqual([page.hash(), tellings(), page.calls], ['#stock', [say, say], []], text);
+    assert.doesNotMatch(traces(), NO_PERSON, text);
+  }
+  await open();
+  await page.paste(`${SPLIT_TEXTS[0]}\n아이폰 17 프로 ${APPLE}`);
+  assert.deepEqual([page.hash(), tellings()], [`#lookup/${APPLE}`, ['번호라서 [번호 찾기]에서 찾았어요']]);
+});
+
 // ───────── PX-3 번호 칸: 접수의 일련번호 ─────────
 
 /** [상담]에서 접수 칸을 펼쳐요. */
@@ -2407,6 +2709,29 @@ test('접수 일련번호: 번호가 여러 개거나 IMEI · 상품 바코드�
   serial().blur();
   await page.settle();
   assert.deepEqual([serial().value, checked().at(-1)], [APPLE, APPLE]);
+});
+
+test('접수 일련번호: 손님 글을 붙이면 확실한 번호만 넣어요. 없으면 안 넣고 손님 글이라고 말하고, 서버에도 안 물어요', async () => {
+  const say = '손님 정보가 든 글이에요. 접수의 손님 칸에 붙여 주세요';
+  await slip();
+  for (const text of ['김가상 90.01.01 1234567', '김가상 1990-01-01 1234567 010-1234-5678', '김가상 010-1234-5678 1234567', '김가상 900101-1234567', ...SPLIT_TEXTS]) {
+    await page.paste(text, serial());
+    await page.settle();
+    assert.deepEqual([serial().value, note(), checked()], ['', say, []], text);
+    // 끌어다 놓거나 손으로 적은 것도요
+    await page.write(serial(), text);
+    serial().blur();
+    await page.settle();
+    assert.deepEqual([note(), checked()], [say, []], text);
+    await page.write(serial(), '');
+  }
+  for (const text of [`김가상 010-1234-5678 ${APPLE}`, `김가상님 주민번호 앞 900101 뒤 1234567 입니다\n일련번호 ${APPLE}`]) {
+    page.calls.length = 0;
+    await page.paste(text, serial());
+    await page.settle();
+    assert.deepEqual([serial().value, checked()], [APPLE, [APPLE]], text);
+  }
+  assert.doesNotMatch(traces(), NO_PERSON);
 });
 
 test('접수 일련번호: 찍으면 번호만 남고, 다시 찍으면 바뀌어요. IMEI를 찍으면 지우고 말해요', async () => {

@@ -7,7 +7,7 @@ import {
 } from './logic.js';
 import { keyMeter } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
-import { readPaste, readScan } from './paste-everywhere.js';
+import { isGuest, readPaste, readScan, stayText } from './paste-everywhere.js';
 
 const COLUMN_TEXT = {
   total: '전체', defect: '불량', stock: '재고', pending: '확인 대기', customer_out: '고객분출', transit: '이동중',
@@ -137,11 +137,13 @@ export async function renderStock(root, ctx) {
     ctx.go(lookupHash(numbers));
     toast('번호라서 [번호 찾기]에서 찾았어요');
   };
-  /** 모델명 칸에 온 글이 폰의 번호면(시트의 줄도) 그 폰을 찾으러 가요. */
+  /** 모델명 칸에 온 글이 폰의 번호면(시트의 줄도) 그 폰을 찾으러 가요. 폰의 번호가 없는 손님 글은 주소에도 서버에도 안 보내고 말만 해요. */
   const byNumber = text => {
     const got = readPaste(text);
-    if (got) seek(got.all);
-    return Boolean(got);
+    if (got && got.all.length) seek(got.all);
+    else if (isGuest(text)) toast(stayText('guest', ''));
+    else return false;
+    return true;
   };
   const find = () => byNumber(query.value) || load();
   supplierSel.addEventListener('change', load);

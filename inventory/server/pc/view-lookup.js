@@ -7,7 +7,7 @@ import {
 import { lostZero } from './intake-extra.js';
 import { REST_MS, keyMeter } from './intake-list.js';
 import { cutScan, letter } from './intake-pick.js';
-import { NO_ENTER, isSerial, leftLines, notSerial, numbersOf, readScan, wholeScan } from './paste-everywhere.js';
+import { NO_ENTER, isGuest, isSerial, leftLines, notSerial, numbersOf, readScan, wholeScan } from './paste-everywhere.js';
 import { intakeHand } from './view-intake.js';
 import { photoCell } from './view-batch.js';
 import { unitActionBar } from './unit-actions.js';
@@ -138,11 +138,16 @@ export async function renderLookup(root, ctx) {
   /** 칸의 글에서 번호만 꺼내 찾아요. pasted면 확실한 번호가 있을 때만이에요(다른 글을 붙인 것이면 그대로 둬요). */
   const find = async (pasted = false) => {
     const said = text.value;
-    const numbers = said === given ? splitNumbers(said) : numbersOf(said);
+    // 앞에 찾은 번호 아래에 붙인 글만 따로 봐요: 손님 글이면 거기서만 확실한 번호를 골라요
+    const lines = said.split('\n');
+    const more = lines.filter(line => !searched.includes(line)).join('\n');
+    const guest = isGuest(more);
+    const numbers = said === given ? splitNumbers(said)
+      : guest ? [...new Set([...lines.filter(line => searched.includes(line)), ...numbersOf(more, true)])] : numbersOf(said, false);
     if (pasted && !numbers.some(isSerial)) return;
     if (!numbers.length) {
       gen += 1;
-      out.replaceChildren(h('p', { class: 'error' }, '번호를 넣어 주세요'));
+      out.replaceChildren(h('p', { class: 'error' }, guest ? '손님 정보가 든 글이에요. 찾을 일련번호만 넣어 주세요' : '번호를 넣어 주세요'));
       return;
     }
     // 이어서 찍거나 더 붙인 것이면 뺀 체크는 그대로 둬요

@@ -5,8 +5,8 @@ import { askChoice, h, toast } from './dom.js';
 import { kstDate } from './forms-print.js';
 import { keyMeter } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
-import { numbersIn, oneNumber } from './paste-read.js';
-import { isSerial, leftLines, notSerial, readScan } from './paste-everywhere.js';
+import { oneNumber } from './paste-read.js';
+import { isGuest, isSerial, leftLines, notSerial, numbersOf, readScan, stayText } from './paste-everywhere.js';
 
 /** 칸의 값을 바꾸고, 사람이 친 것처럼 view-slip.js에 알려요. */
 function put(input, value) {
@@ -20,13 +20,20 @@ function put(input, value) {
  */
 export function hearSerial(input, say) {
   const check = () => input.dispatchEvent(new Event('change'));
+  /** 칸에 넣을 번호, 아니면 왜 안 되는지(no). 손님 글이면 확실한 번호만이에요. 번호를 못 알아본 글은 둘 다 없어요(워치 · 태블릿). */
+  const read = text => {
+    const guest = isGuest(text);
+    const all = numbersOf(text, guest);
+    if (all.length > 1 && all.some(isSerial)) return { no: `번호가 ${all.length}개 있어요. 한 대만 붙여 주세요` };
+    if (guest && !all.length) return { no: stayText('guest', '') };
+    return { no: notSerial(text), number: (!guest && oneNumber(text)) || (all.length === 1 && isSerial(all[0]) ? all[0] : null) };
+  };
   input.addEventListener('change', ev => {
-    const number = oneNumber(input.value);
+    const { no, number } = isGuest(input.value) ? read(input.value) : { no: notSerial(input.value), number: oneNumber(input.value) };
     if (number && number !== input.value) put(input, number);
-    const other = notSerial(input.value);
-    if (!other) return;
+    if (!no) return;
     ev.stopImmediatePropagation();
-    say(other);
+    say(no);
   });
   onEnter(input, keyMeter(), (fast, at) => {
     const shot = fast ? readScan(cutScan(input, at)) : null;
@@ -36,11 +43,8 @@ export function hearSerial(input, say) {
   });
   input.addEventListener('paste', ev => {
     const text = ev.clipboardData.getData('text/plain');
-    const all = numbersIn(text);
-    const many = all.length > 1 && all.some(isSerial);
-    const no = many ? `번호가 ${all.length}개 있어요. 한 대만 붙여 주세요` : notSerial(text);
-    const number = oneNumber(text) || (all.length === 1 && isSerial(all[0]) ? all[0] : null);
-    // 번호를 못 알아본 글은 지금처럼 그대로 들어가요(워치 · 태블릿)
+    const { no, number } = read(text);
+    // 번호를 못 알아본 글은 지금처럼 그대로 들어가요
     if (!no && !number) return;
     ev.preventDefault();
     if (no) {

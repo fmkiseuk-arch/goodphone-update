@@ -1,6 +1,7 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
 import { FAST_MS, REST_MS, keyMeter } from './intake-list.js';
-import { numbersIn, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
+import { SERIAL_WORD, inSerial, joinIds, serialCols } from './customer-split.js';
+import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
 // ───────── 찍개 알아보기 ─────────
 
@@ -173,11 +174,17 @@ export function leftLines(text, numbers) {
 
 /** 생일 여섯 자리와 뒤 일곱 자리(가린 것도). 사이는 줄표 · 점 · 밑줄 · 빗금 · 빈칸이거나, 시트의 다른 칸이거나, 없어요. */
 const ID_SHAPE = /(?<![\d-])(\d\d)\.?(\d\d)\.?(\d\d)([^\S\n]*[-._/~·ㅡ][^\S\n]*|[^\S\n]{0,3})([1-8]\d{6}(?!\d)|[1-8]?[*xX●○•]{5,7})/g;
-const DATE = '(?:19|20)?\\d\\d[.\\-/년]?\\s?(?:0?[1-9]|1[0-2])[.\\-/월]?\\s?(?:0?[1-9]|[12]\\d|3[01])일?';
-/** 손님 글에서 번호로 보면 안 되는 숫자: 생일 뒤에 나눠 적은 일곱 자리(다음 줄이어도)와 생일. */
-const BORN = new RegExp(`(?<![\\d-])${DATE}(?:(?:[\\s.\\-_/~·,:()]|주민|번호|뒷?자리)*[1-8]\\d{6})?(?![\\d-])`, 'g');
+/** 이름표까지 붙은 주민번호. 번호만 지우면 다음에 오는 폰의 번호가 '주민번호'의 값이 돼요. */
+const ID_NAMED = new RegExp(`(?:주민\\s?(?:등록)?\\s?(?:번호)?[^\\S\\n]?[:=]?[^\\S\\n]?)?${ID_SHAPE.source}`, 'g');
+/** 손님 글의 생일. */
+const DATES = /(?<![\d-])(?:19|20)?\d\d(?:[^\S\n]?(?:0[1-9]|1[0-2])[^\S\n]?(?:0[1-9]|[12]\d|3[01])|[^\S\n]?[.\-/년][^\S\n]?(?:0?[1-9]|1[0-2])[^\S\n]?[.\-/월][^\S\n]?(?:0?[1-9]|[12]\d|3[01])(?:[^\S\n]?일)?)(?![\d-])/g;
+/**
+ * 앞자리 없이 뒷자리만 적은 주민번호: '주민번호 뒤 1234567'(첫 묶음이 있어요) · '뒷번호 1234567' · '뒤 1234567'(둘째 묶음이 있어요). '일련번호 · IMEI ·
+ * 전화 뒷자리'는 아니에요.
+ */
+const TAIL = /(?:(주민[^\d\n]{0,8})[뒤뒷]|(?<!(?:번호|일련|시리얼|IMEI|전화|폰|단말기?|기기|유심|카드|계좌|바코드)[^\d\n]{0,3})(?:뒷\s?(?:번호|자리)|(뒤|끝\s?(?:번호|자리)|나머지)))[^\d\n]{0,8}(?:7\s?자리[^\d\n]{0,4})?([1-8]\d{6})(?!\d)/gi;
 /** 일련번호가 아니라고 적은 일곱 자리(전화 1234567 · 송장번호: 1234567). */
-const OTHER_NO = /(?:전화|연락처|팩스|송장|운송장|계좌|금액|가격|단가|[입출]고가|합계|총액|입금|잔금|뒷자리|(?:등기|택배|주문|접수|예약|인증|고객|회원|관리|사업자)번호)(?:번호)?[은는이가]?(?: ?[:=]? ?|(?<=번호)\t)\d{7}(?!\d)/g;
+const OTHER_NO = /(?:전화|연락처|팩스|송장|운송장|계좌|금액|가격|단가|[입출]고가|합계|총액|입금|잔금|(?:주민 ?(?:등록)? ?번호 ?)?뒷자리|(?:등기|택배|주문|접수|예약|인증|고객|회원|관리|사업자)번호)(?:번호)?[은는이가]?(?: ?[:=]? ?|(?<=번호)\t)\d{7}(?!\d)/g;
 /** 폰이 이보다 많은 글이면 폰이 적힌 줄만 봐요: 거래처가 재고 글에 제 연락처와 계좌를 적어요. */
 const FEW = 2;
 /** 손님 글인지 보는 길이(splitCustomer가 읽는 만큼). */
@@ -193,31 +200,104 @@ function rrnLike([whole, yy, mm, dd, gap, tail], now) {
 }
 
 /** 생일로 보이는 날짜를 주민번호 꼴로 바꿔요(splitCustomer는 이름만 적힌 글에서 주민번호 곁의 이름만 알아봐요). 요 몇 해의 날짜는 입고일이에요. */
-const asIds = (plain, now) => plain.replace(/(?<![\d.-])(19|20)?(\d\d)([.\-/]?)(0[1-9]|1[0-2])\3(0[1-9]|[12]\d|3[01])(?![\d-])/g, (day, century, yy, gap, mm, dd) => {
+const asIds = (plain, now) => plain.replace(/(?<![\d.-])(19|20)?(\d\d)(?:([.\-/]?)(0[1-9]|1[0-2])\3(0[1-9]|[12]\d|3[01])(?![\d-])|년\s?(0?[1-9]|1[0-2])월\s?(0?[1-9]|[12]\d|3[01])일)/g, (day, century, yy, gap, mm, dd, month, date) => {
   const ago = (now.getFullYear() - yy) % 100;
-  return century === '19' || (ago > 3 && ago < 96) ? `${yy}${mm}${dd}-1000000` : day;
+  return century === '19' || (ago > 3 && ago < 96) ? `${yy}${(mm || month).padStart(2, '0')}${(dd || date).padStart(2, '0')}-1000000` : day;
 });
 
-/** 주민번호가 든 글인지. */
-export const hasRrn = text => [...tidy(text).matchAll(ID_SHAPE)].some(m => rrnLike(m, new Date()));
+/** 이 글에서 모델 이름과 같이 적힌 번호들. */
+const withModel = line => new Set(readStock(line).rows.filter(r => r.name).map(r => r.number));
+/** 이 글에 number가 폰의 번호라고 적혀 있는지: 일련번호라는 말이나 모델 이름이 있어요. */
+const told = (line, number) => SERIAL_WORD.test(line) || withModel(line).has(number);
 
-/** 손님 글인지: 주민번호가 있거나, 이름 · 생일 · 전화 · 주소 · 대리인 · 계좌 가운데 두 가지가 넘어요. */
-export function isGuest(text) {
+/**
+ * 손님 글의 i째 줄에 적힌 숫자가 폰의 번호인지: 그 줄에(번호만 적힌 줄이면 바로 위의 글에) 그렇게 적혀 있거나, 시트의 그 칸 머리(heads)가
+ * 일련번호예요.
+ */
+function ofPhone(lines, i, number, heads) {
+  if ((heads.size && heads.has(lines[i].split('\t').findIndex(cell => numbersIn(cell).includes(number)))) || told(lines[i], number)) return true;
+  const wordy = line => /[A-Za-z가-힣]/.test(line);
+  const above = wordy(lines[i]) ? '' : lines.slice(0, i).reverse().find(wordy) || '';
+  return above !== '' && !numbersIn(above).some(isSerial) && told(`${above} ${number}`, number);
+}
+
+/** 거래처 사람을 부르는 말(김실장). */
+const TITLE = /(?:[실사부차과팀점소]장|대리|주임|매니저)$/;
+/** 뒷자리(TAIL로 찾은 것) 바로 곁에 사람의 이름이 있는지(splitCustomer는 주민번호 곁의 이름을 알아봐요). 두 글자는 '진열 · 신품' 같은 말일 때가 많아요. */
+function byName(line, { 0: all, 3: number, index }) {
+  const end = index + all.length;
+  const near = `${line.slice(Math.max(0, index - 30), index)} 900101-${number}${line.slice(end, end + 30)}`;
+  const { name = '' } = splitCustomer(near).values;
+  return name !== '' && !TITLE.test(name) && (name.length > 2 || /님|씨|고객|이름|성[함명]/.test(near));
+}
+/** 주민번호의 뒷자리만 적은 줄인지. 그냥 '뒤'라고 했거나 폰의 번호라고도 적혀 있으면, 바로 곁에 사람의 이름이 있을 때만이에요. */
+function hasTail(line) {
+  const tails = [...line.matchAll(TAIL)];
+  if (!tails.length) return false;
+  const phones = SERIAL_WORD.test(line) ? null : withModel(line);
+  return tails.some(m => m[1] || (!m[2] && phones && !phones.has(m[3])) || byName(line, m));
+}
+
+/** 손님의 숫자(주민번호 · 생일)를 지운 글. 줄과 칸의 수는 그대로예요. */
+function hideIds(plain) {
+  const now = new Date();
+  const joined = joinIds(plain, now.getFullYear(), true);
+  const cols = serialCols(joined);
+  return joined.replace(ID_NAMED, (...m) => (rrnLike(m, now) && !inSerial(joined, m[4], m[6] + m[0].length, cols) ? m[0].replace(/[^\t]/g, '') || ' ' : m[0]))
+    .replace(DATES, ' ').replace(TAIL, all => all.replace(/[^\t]/g, '') || ' ');
+}
+
+/** 주민번호가 든 글인지. */
+export function hasRrn(text) {
+  const now = new Date();
+  const plain = joinIds(tidy(text), now.getFullYear());
+  const cols = serialCols(plain);
+  return [...plain.matchAll(ID_SHAPE)].some(m => rrnLike(m, now) && !inSerial(plain, m[4], m.index + m[0].length, cols));
+}
+
+/**
+ * 이름 · 전화 · 계좌뿐인 글이 거래처의 것인지: 폰이 적힌 줄(rows)에는 사람이 없고, 이름이 '김실장'처럼 거래처 사람을 부르는 말이거나, 이름은 없이
+ * 파는 폰(모델이나 금액)과 전화 · 계좌만 적혀 있어요.
+ */
+function fromDealer(plain, rows, v) {
+  const own = splitCustomer(rows.join('\n')).values;
+  if (!rows.length || own.name || own.phone || own.account || v.agent || v.agent_phone) return false;
+  if (v.name) return TITLE.test(v.name);
+  return !/고객|손님|가입자|명의|환불|환급|페이백|캐시백/.test(plain) && (/\d만|\d,\d{3}/.test(rows.join('\n')) || readStock(plain).rows.some(r => r.name));
+}
+
+/**
+ * 손님 글인지: 'sure'는 주민번호가 있거나 생일 · 주소가 다른 것과 같이 있어요. 'maybe'는 이름 · 전화 · 대리인 · 계좌 가운데 두 가지가 넘어요: 거래처
+ * 사람이 제 것을 적은 글일 수도 있어요. 손님 글이 아니면 ''예요.
+ */
+export function guestKind(text) {
   const plain = tidy(text).slice(0, GUEST_LONG);
-  if (hasRrn(plain)) return true;
+  if (hasRrn(plain)) return 'sure';
   // 번호만 한 줄에 하나씩이면 더 볼 것이 없어요: [번호 찾기]에 상자를 찍을 때마다 쌓인 번호를 다 다시 읽어요
-  if (/^[\dA-Z]*(?:\n[\dA-Z]*)*$/i.test(plain) && !/\d{9}/.test(plain)) return false;
-  const rows = plain.split('\n').filter(line => numbersIn(line).some(isSerial));
+  if (/^[\dA-Z]*(?:\n[\dA-Z]*)*$/i.test(plain) && !/\d{9}/.test(plain)) return '';
+  const lines = plain.split('\n');
+  if (lines.some(hasTail)) return 'sure';
+  const rows = lines.filter(line => numbersIn(line).some(isSerial));
   const part = rows.length > FEW ? rows.join('\n') : plain;
   const born = asIds(part, new Date());
   const v = splitCustomer(born).values;
-  return [v.name, born !== part, v.phone, v.addr, v.agent || v.agent_phone, v.account || v.holder].filter(Boolean).length > 1;
+  if ([v.name, born !== part, v.phone, v.addr, v.agent || v.agent_phone, v.account || v.holder].filter(Boolean).length < 2) return '';
+  if (born !== part || v.addr) return 'sure';
+  return fromDealer(plain, rows, v) ? '' : 'maybe';
 }
+export const isGuest = text => guestKind(text) !== '';
 
-/** 찾을 번호들. 손님 글이면(guest) 생일 · 주민번호 · 전화의 숫자는 빼고 일련번호가 확실한 것만이에요. found는 이미 numbersIn으로 읽은 것이에요. */
+/**
+ * 찾을 번호들. 손님 글이면(guest) 일련번호가 확실한 것만이에요: 글자가 섞였거나, 폰의 번호라고 적혀 있어요. 그냥 일곱 자리는 주민번호 뒷자리일 수
+ * 있어요. found는 이미 numbersIn으로 읽은 것이에요.
+ */
 export function numbersOf(text, guest = isGuest(text), found = null) {
   const plain = tidy(text);
-  return guest ? numbersIn(plain.replace(ID_SHAPE, ' ').replace(BORN, ' ')).filter(isSerial) : found || numbersIn(plain);
+  if (!guest) return found || numbersIn(plain);
+  const lines = hideIds(plain).replace(OTHER_NO, ' ').split('\n');
+  const heads = serialCols(lines.join('\n'));
+  const digits = new Set(lines.flatMap((line, i) => numbersIn(line).filter(n => /^\d+$/.test(n) && ofPhone(lines, i, n, heads))));
+  return numbersIn(lines.join('\n')).filter(n => isSerial(n) && (/[A-Z]/.test(n) || digits.has(n)));
 }
 
 /**
@@ -225,13 +305,30 @@ export function numbersOf(text, guest = isGuest(text), found = null) {
  * 수, guest: 손님 글이에요(번호가 없을 수도 있어요). 일련번호처럼 보이는 것이 없으면 폰의 글이 아니라서 null이에요.
  */
 export function readPaste(text) {
-  const plain = tidy(text).replace(OTHER_NO, ' ');
-  const found = numbersIn(plain);
+  const found = numbersIn(tidy(text).replace(OTHER_NO, ' '));
   if (!found.some(isSerial)) return null;
-  const guest = isGuest(plain);
+  const guest = isGuest(text);
   // 숫자뿐인 모르는 글은 안 찾아요: 주소창에 남는 번호예요
-  const all = numbersOf(plain, guest, found).filter(n => isSerial(n) || /^(?=\d*[A-Z])[A-Z0-9]{4,20}$/.test(n));
+  const all = numbersOf(text, guest, found).filter(n => isSerial(n) || /^(?=\d*[A-Z])[A-Z0-9]{4,20}$/.test(n));
   return { ask: all.filter(isSerial), all, left: leftLines(text, all).length, guest };
+}
+
+/**
+ * [입고하기]에 바로 붙인 손님 글에서 손님의 숫자를 빼요 → {text: 폰의 번호가 남은 글(없으면 ''), cut: 누구의 것인지 몰라서 뺀 일곱 자리의 수}.
+ * 손님 글이 아니거나 거래처의 글일 수 있으면 null이에요(붙인 그대로 읽어요).
+ */
+export function stockPart(text) {
+  if (guestKind(text) !== 'sure') return null;
+  const sure = numbersOf(text, true);
+  const left = hideIds(tidy(text));
+  const other = numbersIn(left).filter(n => isSerial(n) && !sure.includes(n));
+  let cut = 0;
+  const plain = left.replace(/(?<![\d-])\d{5,7}(?![\d-])/g, digits => {
+    if (!other.includes(digits.padStart(7, '0'))) return digits;
+    cut += 1;
+    return '';
+  });
+  return { text: sure.length ? plain : '', cut };
 }
 
 export const isPhotoFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bmp|gif|hei[cf])$/i.test(f.name);
@@ -241,8 +338,14 @@ export const isPhotoFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bm
 /** 끝 글쇠가 안 온 찍기예요. */
 export const NO_ENTER = '찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요';
 
-/** 손님 글이라 [입고하기]로 안 옮겼어요. */
-export const GUEST_STAY = '손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요';
+/** 손님 글이라 [입고하기]로 안 옮겼어요. 거래처의 글일 수도 있으면 그때 할 일도 말해요. */
+export const guestStayText = text => `손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요${guestKind(text) === 'maybe' ? '. 거래처 글이면 [입고하기]를 열고 붙여 주세요' : ''}`;
+
+/** [입고하기]에 바로 붙인 손님 글(stockPart의 답)에 할 말. 뺀 것이 손님의 숫자뿐이면 ''. */
+export function stockPartText({ text, cut }) {
+  if (!text) return '손님 정보가 든 글이라 넣지 않았어요. 폰을 넣으려면 일련번호만 붙여 주세요';
+  return cut ? `손님 정보가 든 글이라 폰의 번호인지 모르는 숫자 ${cut}개는 뺐어요` : '';
+}
 
 /**
  * 이 화면에서는 안 옮겨요. where: 'sending' [번호 찾기]에서 한꺼번에 바꾸는 가운데 · 'dialog' 창이 떠 있어요 · 'slip' 접수를 적는 중 ·

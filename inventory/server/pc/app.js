@@ -21,7 +21,8 @@ import { manySending } from './lookup-many.js';
 import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
 import { REST_MS } from './intake-list.js';
 import {
-  GUEST_STAY, NO_ENTER, foundText, isGuest, isPhotoFile, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, toIntakeText, typeAhead,
+  NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, stockPart, stockPartText, toIntakeText, typeAhead,
+  wholeScan,
 } from './paste-everywhere.js';
 
 const REFRESH_MS = 30_000;
@@ -712,6 +713,10 @@ window.addEventListener('keydown', ev => {
   const own = Boolean(frame) && !cell && (typingIn(ev.target) || intakeHears());
   if (!frame || (own && !spotter.running(ev))) {
     spotter.pass(ev);
+    if (own && !spotter.busy()) {
+      clearTimeout(ending);
+      ending = setTimeout(() => boxEnded(ev.timeStamp), REST_MS + 20);
+    }
     return;
   }
   const got = spotter.down(ev, cell, own);
@@ -731,10 +736,42 @@ function scanEnded() {
   putBack(got.cells);
   toast(NO_ENTER);
 }
+
+/**
+ * 스스로 듣는 번호 칸(meter는 intake-pick.js의 onEnter가 달아요)에 찍었는데 끝 글쇠가 안 왔을 때예요. [입고하기]의 큰 칸이면 다음에 찍는 번호가
+ * 뒤에 안 붙게 줄도 바꿔 둬요. [번호 찾기]의 칸은 그 화면이 같은 일을 해요.
+ */
+function boxEnded(time) {
+  const el = document.activeElement;
+  const keys = el && el.meter;
+  if (!keys) return;
+  const whole = at => wholeScan(el.value.slice(at, el.selectionStart));
+  if (!keys.fast(time, whole) || !whole(keys.at(whole))) return;
+  keys.reset();
+  if (el.tagName === 'TEXTAREA') el.setRangeText('\n', el.selectionStart, el.selectionEnd, 'end');
+  toast(NO_ENTER);
+}
+
 window.addEventListener('keyup', ev => {
   if (!spotter.up(ev)) return;
   ev.preventDefault();
   ev.stopImmediatePropagation();
+}, { capture: true });
+
+// [입고하기]에 바로 붙인 글은 그 화면이 스스로 읽는데, 손님 글이면 그 전에 손님의 숫자를 빼요: 목록 · 이 PC의 기억 · 서버에 남으면 안 돼요
+window.addEventListener('paste', ev => {
+  if (!frame || !ev.clipboardData || !intakeHears()) return;
+  const text = ev.clipboardData.getData('text/plain');
+  // 비고 같은 다른 글 칸에 붙인 한 줄은 그 칸의 것이에요
+  const at = ev.target;
+  if (typingIn(at) && at.id !== 'intake-text' && !at.matches('.it-q') && !/[\t\r\n]/.test(text.trim())) return;
+  const got = stockPart(text);
+  if (!got) return;
+  ev.preventDefault();
+  ev.stopImmediatePropagation();
+  if (got.text) intakeHand(got.text);
+  const say = stockPartText(got);
+  if (say) toast(say);
 }, { capture: true });
 
 window.addEventListener('paste', ev => {
@@ -844,7 +881,8 @@ async function carry(item) {
 
 function toIntake(items, missing) {
   const safe = items.filter(x => !x.guest);
-  if (safe.length < items.length) toast(GUEST_STAY);
+  const guest = items.find(x => x.guest);
+  if (guest) toast(guestStayText(guest.text));
   if (!safe.length) return;
   const there = intakeHears();
   for (const x of safe) intakeHand(x.text, x.how);

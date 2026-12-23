@@ -138,11 +138,11 @@ async function openLoad(page) {
   if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
 }
 
-/** 찍개처럼 글자를 5ms 사이로 치고 Enter를 눌러요. 때를 적어 보내서, 기계가 바빠도 화면에는 그 사이로 보여요. */
-async function scanKeys(page, text) {
+/** 찍개처럼 글자를 5ms 사이로 치고 Enter를 눌러요(ends가 거짓이면 Enter를 안 보내는 찍개예요). 때를 적어 보내서, 기계가 바빠도 화면에는 그 사이로 보여요. */
+async function scanKeys(page, text, ends = true) {
   const cdp = await page.context().newCDPSession(page);
   let at = Date.now() / 1000;
-  for (const key of [...text, 'Enter']) {
+  for (const key of ends ? [...text, 'Enter'] : text) {
     at += 0.005;
     const enter = key === 'Enter';
     const ev = {
@@ -1408,6 +1408,23 @@ async function main() {
         await paste.fill('');
         await out.locator('ul.blocked').waitFor({ state: 'detached' });
       }
+      // guest_text_not_sent: 손님 글을 붙이면 칸에도 서버에도 안 넣고 말해요. 못 읽은 줄이 섞인 표면 번호와 입고가로 읽은 줄만 보내요.
+      const asked = [];
+      const onAsk = route => {
+        asked.push(route.request().postDataJSON().text);
+        return route.fallback();
+      };
+      await page.route('**/pc/api/cost-wait/paste', onAsk);
+      await page.evaluate(t => navigator.clipboard.writeText(t), '김가상 010-1234-5678\n주민번호 900101-1234567');
+      await paste.press('Control+V');
+      await page.locator('.toast', { hasText: '손님 정보가 든 글이에요. 접수의 손님 칸에 붙여 주세요' }).first().waitFor();
+      check((await paste.inputValue()) === '' && asked.length === 0, '손님 글이 붙여넣기 칸에 들어갔거나 서버로 갔어요');
+      await page.evaluate(t => navigator.clipboard.writeText(t), `손님\t일련번호\t입고가\n김가상\t${left}\t870,000\n김가상\t010-1234-5678\t`);
+      await paste.press('Control+V');
+      await out.getByText('맞음 1 · 이미 있음 0 · 못 찾음 0 · 못 읽음 1', { exact: true }).waitFor();
+      check(asked.length === 1 && asked[0].trim() === `${left}\t870000`, `번호와 입고가가 아닌 것도 서버로 갔어요(${asked.length}번)`);
+      await page.unroute('**/pc/api/cost-wait/paste', onAsk);
+      await paste.fill('');
       // money_box_scan(붙여넣기 PX-1): 입고가 칸에 커서를 두고 찍으면 번호가 금액으로 남지 않고 까닭을 말해요.
       await typedBox.fill('87');
       await scanKeys(page, '0000002');
@@ -2152,6 +2169,31 @@ async function main() {
       const intakeRows = page.locator('tr[data-row] .number');
       await intakeRows.nth(1).waitFor();
       check((await intakeRows.allTextContents()).join() === 'QW3RT5YU8P,0000002', `[입고하기]에 올라온 번호가 달라요(${await intakeRows.count()}줄)`);
+      await page.getByRole('button', { name: '비우기', exact: true }).click();
+      await intakeRows.first().waitFor({ state: 'detached' });
+      // no_enter_scan_splits: 끝에 Enter를 안 보내는 찍개로 이어 찍어도 번호가 한 줄로 붙지 않고, 무엇을 켜면 되는지 말해요.
+      await page.evaluate(() => document.activeElement.blur());
+      for (const number of ['GPTEST0001', 'GPTEST0002']) {
+        await scanKeys(page, number, false);
+        await page.waitForFunction(end => document.getElementById('intake-text').value.endsWith(end), `${number}\n`);
+      }
+      await page.locator('.toast', { hasText: '찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요' }).first().waitFor();
+      await page.locator('#intake-text').press('Enter');
+      await intakeRows.nth(1).waitFor();
+      check((await intakeRows.allTextContents()).join() === 'GPTEST0001,GPTEST0002', `Enter 없이 이어 찍은 번호가 달라요(${(await intakeRows.allTextContents()).join()})`);
+      await page.getByRole('button', { name: '비우기', exact: true }).click();
+      await intakeRows.first().waitFor({ state: 'detached' });
+      // guest_digits_never_listed(설계 2026-12-23 4-4): 손님 글을 [입고하기]에 바로 붙여도 폰만 올라가고, 손님의 숫자는 화면에도 이 PC의 기억에도 없어요.
+      await page.evaluate(text => navigator.clipboard.writeText(text), '김가상 010-1234-5678\n주민번호 앞 900101 뒤 1234567');
+      await page.locator('#intake-text').press('Control+V');
+      await page.locator('.toast', { hasText: '손님 정보가 든 글이라 넣지 않았어요. 폰을 넣으려면 일련번호만 붙여 주세요' }).first().waitFor();
+      await page.evaluate(text => navigator.clipboard.writeText(text), '주민번호 앞 900101 뒤 1234567\nSM-S942N_256G\t블랙\tGPTEST0003');
+      await page.locator('#intake-text').press('Control+V');
+      await intakeRows.first().waitFor();
+      check((await intakeRows.allTextContents()).join() === 'GPTEST0003', `손님 글에서 올라온 번호가 달라요(${await intakeRows.count()}줄)`);
+      check(!(await page.evaluate(() => /1234567|900101|1234-?5678/.test([
+        document.getElementById('app').innerText, document.getElementById('intake-text').value, JSON.stringify({ ...sessionStorage }), JSON.stringify({ ...localStorage }),
+      ].join('\n')))), '[입고하기]에 붙인 손님 글의 숫자가 화면이나 이 PC의 기억에 남았어요');
       await page.getByRole('button', { name: '비우기', exact: true }).click();
       await intakeRows.first().waitFor({ state: 'detached' });
     }

@@ -30,6 +30,35 @@ const BANK_KEYS = ['bank', 'account', 'holder'];
 /** 못 넣은 글은 이만큼 보여요. */
 const LOST_LONG = 300;
 
+/** 폰의 번호라고 적은 말. */
+export const SERIAL_WORD = /(?:일련|제조|제품|단말기?|기기|고유)\s?(?:번호|넘버|NO)|일련|시리얼|SERIAL|(?<![A-Za-z0-9])S[./]?N(?![A-Za-z])|갤럭시|GALAXY/i;
+/** 시트에서 머리글이 일련번호인 칸들(맨 왼쪽이 0이에요). 모델 이름이나 숫자가 적힌 칸은 머리글이 아니에요. */
+export const serialCols = plain => new Set(plain.split('\n').filter(line => line.includes('\t')).flatMap(line => line.split('\t').map((cell, at) => (SERIAL_WORD.test(cell) && !/\d|갤럭시|GALAXY/i.test(cell) ? at : -1)).filter(at => at >= 0)));
+/** gap으로 앞자리와 떨어진 일곱 자리(end는 그 끝)가 시트의 일련번호 칸(cols)에 있는지. 생일 칸과 나란하면 주민번호의 뒷자리처럼 보여요. */
+export const inSerial = (plain, gap, end, cols) => cols.size > 0 && gap.includes('\t') && cols.has(plain.slice(plain.lastIndexOf('\n', end - 1) + 1, end).split('\t').length - 1);
+
+const SP = '[^\\S\\n]?';
+/** 떼어 적은 주민번호: 앞자리(900101 · 19900101 · 90.1.1 · 90년 1월 1일), 사이의 부호 · 빈칸 · 말(뒤 · 뒷번호는 · 생 · 주민번호 · 7자리), 뒷자리. */
+const SPLIT_ID = new RegExp(`(앞${SP}(?:[6여]${SP}섯?${SP})?(?:번호|자리)?${SP}[에은는]?${SP}[:=]?${SP})?(?<![\\d-])(19|20)?(\\d\\d)`
+  + `(?:${SP}(0[1-9]|1[0-2])${SP}(0[1-9]|[12]\\d|3[01])|${SP}[.\\-/년]${SP}(0?[1-9]|1[0-2])${SP}[.\\-/월]${SP}(0?[1-9]|[12]\\d|3[01])(?:${SP}[일.])?)(?!\\d)`
+  + `((?:[\\s.,:;=/|_~·()ㅡ-]|[앞뒤뒷끝년월일생주민등록번호자리여곱에은는이가의고하그다시구요쪽거꺼것나머지]|[67]${SP}자리){0,30}?)([1-8]\\d{6}(?!\\d)|[1-8]?[*xX●○•]{5,7})`, 'g');
+
+/**
+ * 앞자리와 뒷자리를 떼어 적은 주민번호(앞 900101 뒤 1234567 · 90년 1월 1일생 1234567)를 900101-1234567 꼴로 붙여요. 줄과 칸의 수는 그대로예요.
+ * 뒷자리라는 말이 없으면 '21.01.05 1234567' 같은 입고일과 번호일 수 있어서, 한 줄에 있고 여섯 살은 넘은 사람일 때만이에요. guest면 이미 손님
+ * 글이라 생일 바로 뒤의 일곱 자리는 다 뒷자리로 봐요. year는 올해예요.
+ */
+export function joinIds(plain, year, guest = false) {
+  const cols = serialCols(plain);
+  return plain.replace(SPLIT_ID, (all, ahead = '', century, yy, m1, d1, m2, d2, gap, tail, at) => {
+    const said = guest || ahead || /[앞뒤뒷끝생자주)]|다시|나머지/.test(gap) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
+    const age = year - yy - (century ? century * 100 : '1256'.includes(tail[0]) ? 1900 : 2000);
+    const alive = said ? age >= 0 && age < 100 : age > 6 && age < 100 && /^[^\S\n]*[-._/~·ㅡ,|]?[^\S\n]*$/.test(gap) && (!century || (century === '19') === '1256'.includes(tail[0]));
+    if (/\d$/.test(tail) && (!alive || inSerial(plain, gap, at + all.length, cols))) return all;
+    return `${yy}${(m1 || m2).padStart(2, '0')}${(d1 || d2).padStart(2, '0')}-${tail}${(ahead + gap).replace(/[^\t\n]/g, '')}`;
+  });
+}
+
 const bare = value => String(value || '').replace(/[\s-]/g, '');
 /** 칸 이름을 keys대로 바꿔요. 바꿀 칸에 값이 이미 있으면 그대로 둬요. */
 const rename = (values, keys) => Object.fromEntries(Object.entries(values).map(([key, value]) => [keys[key] && values[keys[key]] === undefined ? keys[key] : key, value]));
@@ -118,10 +147,12 @@ const TIE = /(?<![가-힣])(?!관계|보호자|대리인|친권자)([가-힣]{2,
 const OWN = '(?:^|\\n|[^가-힣\\w\\s])\\s{0,9}(?:고객|손님|가입자|명의자|개통자|신청[자인]|계약자|구매자|회원|본인|자녀|미성년자?|상호|법인명|업체명)(?:님|분)?의?\\s?(?:명|성함|성명|이름|정보|인적사항|연락처|전화번호|전화|휴대폰|핸드폰|번호)?\\s{0,9}';
 const quote = name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** 임시 · 안심번호와 그 이름표. 손님의 전화가 아니에요. */
+const SAFE_NO = /[([]?(임시|안심)\s?(?:전화\s?)?번호[^\S\n]{0,9}[:=(]?[^\S\n]{0,9}(0\d{2,3}[-. ]?\d{3,4}[-. ]?\d{4}(?!\d)|\d[\d-]*)[)\]]?/g;
+
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
-  let plain = tidy(text).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1').replace(FIRM_ADDR, '주소').replace(TIE_CELLS, '$1: $2')
-    .replace(/(임시|안심)\s?(?:전화\s?)?번호[^\S\n]{0,9}:?[^\S\n]{0,9}(?=\d)/g, '$1번호: ')
+  let plain = joinIds(tidy(text), Number(now.today.slice(0, 4))).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1').replace(FIRM_ADDR, '주소').replace(TIE_CELLS, '$1: $2')
     .replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
   // 회사 이름이라고 적은 것은 법인의 글이거나 이름이 따로 없을 때만 손님이에요(다니는 회사일 수 있어요)
@@ -149,6 +180,27 @@ function corpNumbers(plain) {
 }
 
 /**
+ * 회사의 글에 이름표가 없으면 달아요: 법인번호(11 ~ 22로 시작해요) 하나와 사람의 주민번호 하나가 같이 있으면 그 사람이 대표예요. 누구의 것인지 적혀
+ * 있거나 그 사람의 이름을 모르면 그대로 둬요.
+ */
+function bossTold(plain) {
+  const named = corpNumbers(plain).map(bare);
+  const ids = [...plain.matchAll(new RegExp(`(?<!\\d)${ID13}`, 'g'))];
+  const corp = ids.filter(m => named.includes(bare(m[0])) || (CORP_HEAD.test(m[0]) && !/주민[^\d\n]{0,10}$/.test(plain.slice(0, m.index))));
+  const [man] = ids.filter(m => !corp.includes(m));
+  if (ids.length !== 2 || corp.length !== 1 || !rrnOk(man[0]) || /대표(?!\s?(?:번호|전화))|대리인|보호자/.test(plain)) return plain;
+  const at = corp[0].index;
+  const end = at + corp[0][0].length;
+  const part = man.index > at ? plain.slice(end) : plain.slice(0, at);
+  const { name } = splitCustomer(part).values;
+  const label = name && !new RegExp(`${OWN}[:=\\])】>\\t]?\\s{0,9}${quote(name)}`).test(part);
+  const told = label ? part.replace(new RegExp(`(?:(?:이름|성함|성명)[^\\S\\n]{0,9}[:=]?[^\\S\\n]{0,9})?${quote(name)}`), '대표 $&') : part;
+  if (told === part) return plain;
+  const number = `${named.length ? '' : '법인번호 '}${corp[0][0]}`;
+  return man.index > at ? plain.slice(0, at) + number + told : told + number + plain.slice(end);
+}
+
+/**
  * 손님 글을 읽고 구분과 붙인 칸(at)을 보고 누구의 것인지 정해요 → {values: 칸마다의 값, lost: 못 넣는 글들, missing: 지금 구분에 없는 칸들,
  * note: 왜 그 칸인지, boss: 회사의 대표를 적은 글인지, rel: 글에 없어도 아는 관계, sign: 글로 보면 맞는 구분(뚜렷할 때만)}. 잘못 넣으면 남의
  * 번호로 개통하게 돼서, 모르는 것은 lost로 가요.
@@ -158,7 +210,11 @@ function readCustomer(text, at, now) {
   const lost = [];
   const missing = new Set();
   let note = '';
-  let plain = ready(text, at, now);
+  // 한 줄 가운데 있으면 뒤의 글까지 그 이름표의 값으로 읽혀요. 시트의 칸 수는 그대로 둬요
+  let plain = ready(text, at, now).replace(SAFE_NO, (all, word, number) => {
+    lost.push(`${word}번호: ${number}`);
+    return all.replace(/[^\t]/g, '') || ' ';
+  });
   const mains = [];
   const direct = BOSS_LINE.test(plain);
   plain = plain.replace(MAIN_LINE, (all, before, label, tel) => {
@@ -166,6 +222,7 @@ function readCustomer(text, at, now) {
     mains.push({ label, tel, ours: !before });
     return before || '';
   });
+  if (kind === '법인') plain = bossTold(plain);
   const corp = corpNumbers(plain);
   const ofCorp = rrn => corp.some(number => bare(number) === bare(rrn));
   // 회사(손님) 것이라고 적어 두면 대표의 이름 뒤에 있어도 대표의 것이 안 돼요
@@ -233,8 +290,9 @@ function readCustomer(text, at, now) {
   // 대리인의 전화 · 주민번호만 알아본 글: 어른의 주민번호 바로 앞의 이름과, 대리인 칸에 붙인 이름 하나는 대리인의 이름이에요
   const nameless = kind === '미성년자' && values.name !== undefined && values.agent === undefined && ((box && values.rrn === undefined && values.phone === undefined && values.agent_rrn === undefined)
     || [values.rrn, values.agent_rrn].some(rrn => grown(rrn, today) && new RegExp(`${quote(values.name)}[^가-힣\\d]{0,9}${bare(rrn).slice(0, 6)}`).test(plain)));
-  if (kind !== '개인' && (!told() || nameless) && !same) {
-    const old = grown(values.rrn, today);
+  const old = grown(values.rrn, today);
+  // 회사의 대리인 칸에 붙인 사람의 주민번호는 대표의 것이에요. 앞서 상호 칸에 붙여서 이름이 같게 적혀 있어도요
+  if (kind !== '개인' && (!told() || nameless) && (!same || (kind === '법인' && box && old))) {
     const own = corp.length || ['serial', 'usim'].some(key => values[key] !== undefined) || new RegExp(`${OWN}(?:[:=\\])】>\\t]${values.name ? `|${quote(values.name)}` : ''})`).test(plain);
     if ((box && old) || (!own && (nameless || (box && values.rrn === undefined) || (kind === '미성년자' && old) || agrees('agent', rename(values, TO_AGENT), now)))) {
       values = rename(values, TO_AGENT);
@@ -326,7 +384,7 @@ function plan(read, at, now, room, over = false, keep = []) {
     puts,
     other,
     no,
-    none: none && `구분이 ${now.kind}${josa(now.kind, '이라', '라')} ${none} 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요`,
+    none: none && `구분이 ${now.kind}${josa(now.kind, '이라', '라')} ${none} 칸이 없어요. ${now.kind === '법인' && !at.startsWith('agent') ? '대표의 글이면 대리인 칸에 붙이고, 아니면 ' : ''}구분을 바꾸고 다시 붙여 주세요`,
     lines: [
       put && `${put}${josa(put, '을', '를')} ${puts.length > 1 ? '나눠 ' : ''}넣었어요`,
       puts.length && note,
@@ -387,7 +445,7 @@ function planFor(read, at, now, room, over, keep) {
 function asKid(text, at, now, mine) {
   const { today } = now;
   // 긴 글을 두 번 읽지 않게, 아이의 번호가 하나도 없으면 여기서 끝나요
-  const kids = [now.rrn, ...(tidy(text).match(new RegExp(ID13, 'g')) || [])].some(rrn => young(rrn, today));
+  const kids = [now.rrn, ...(joinIds(tidy(text), Number(today.slice(0, 4))).match(new RegExp(ID13, 'g')) || [])].some(rrn => young(rrn, today));
   if (!kids || now.kind !== '개인' || mine.missing.has('법인번호') || grown(mine.values.rrn || now.rrn, today)) return null;
   const kid = readCustomer(text, at, { ...now, kind: '미성년자' });
   return !kid.boss && AGENT_KEYS.some(key => kid.values[key] !== undefined) && young(kid.values.rrn || now.rrn, today) ? { ...kid, note: '' } : null;
