@@ -150,7 +150,7 @@ const forget = words => (cur && cur.hooks.forget ? cur.hooks.forget(words) : '')
 /**
  * 다음 손님을 받게 접수 칸을 모두 비워요([새 손님 접수] · 30분 지우기). 앞 손님 접수 때의 변경판매 · 추가판매 글이 상담 칸에 그대로면 그 글도
  * 비우고 한 줄 알려요: 그대로 두면 다음 손님 장부에 앞 손님의 약속이 붙어요(설치 전 점검 HANDSELL-2 다시 검토). 로그아웃은 상담도 비워서
- * slipClear만 불러요(앱은 로그아웃해도 상담이 남아서 slipClear 안에서 해요).
+ * slipClear만 불러요(앱은 이 일을 slipClear 안에서 해요).
  */
 function clearForNext() {
   const { words } = SL;

@@ -356,6 +356,19 @@ impl Store {
         self.dir.join("photos").join(format!("{sha}.jpg"))
     }
 
+    /// 사진 사본들: sha와 만든 때(ms). 사본 이름이 아니거나 만든 때를 모르는 파일은 빼요.
+    pub fn photo_copies(&self) -> Vec<(String, i64)> {
+        let Ok(rd) = fs::read_dir(self.dir.join("photos")) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let sha = name.strip_suffix(".jpg").filter(|s| s.len() == 64)?.to_string();
+                let made = e.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                Some((sha, made.as_millis() as i64))
+            })
+            .collect()
+    }
+
     pub fn drop_photo(&self, sha: &str) {
         let _g = self.guard();
         let _ = fs::remove_file(self.photo_path(sha));

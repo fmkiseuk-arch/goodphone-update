@@ -408,6 +408,124 @@ fn photos_of_an_intake_being_saved_are_kept() {
     }
 }
 
+/// 사진이 든 폰들을 [등록]했다가 막혀서 [고치기 → 초안으로]로 되돌려요. 폰마다의 사진 사본(sha)을 돌려줘요.
+fn back_in_draft(core: &AppCore, s: &Stub, scans: &Path, numbers: &[&str], seed: u8) -> Vec<String> {
+    let (id, shas) = blocked_with_photos(core, s, scans, numbers, seed);
+    core.fix(&id, FixAction::BackToDraft).unwrap();
+    assert!(core.item(&id).is_none() && core.draft().unwrap().phones.len() == numbers.len());
+    shas
+}
+
+/// 사진이 든 폰들을 [등록]했는데 막힌 입고(고칠 것 있음)와 폰마다의 사진 사본(sha).
+fn blocked_with_photos(core: &AppCore, s: &Stub, scans: &Path, numbers: &[&str], seed: u8) -> (String, Vec<String>) {
+    let files: Vec<_> = numbers.iter().zip(seed..).map(|(n, k)| (*n, jpeg(scans, &format!("label-{n}.jpg"), k))).collect();
+    let id = draft_with(core, "SKT", files.iter().map(|(n, p)| with_photo(n, p)).collect(), Some(7));
+    s.push(err(409, "batch_blocked", json!({"units":[{"brand":"samsung","number":numbers[0],"message":"막힌 번호"}]})));
+    core.register(&none()).ok().unwrap();
+    assert_eq!(core.item(&id).unwrap().state, State::NeedsFix);
+    (id, files.iter().map(|(_, p)| sha_of(p)).collect())
+}
+
+/// 그 사진 사본을 만든 때를 바꿔요(파일의 때는 진짜 시계라서 시험 시계에 맞춰요).
+fn made_at(core: &AppCore, sha: &str, ms: i64) {
+    let f = std::fs::File::options().write(true).open(core.store().photo_path(sha)).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(ms as u64)).unwrap();
+}
+
+/// LEFT-16: [고치기 → 초안으로]로 되돌린 초안을 버리거나 그 초안에서 폰을 빼면, 그 사진 사본은 어느 줄의 것도 아니라 다른 정리가 못 봐요.
+/// 앱을 열 때 아무 데서도 안 쓰는 사본만 지워요. 살아 있는 초안과 보내기 대기의 것, 만든 지 1시간이 안 된 것은 남아요.
+#[test]
+fn photos_nobody_uses_are_dropped_on_open() {
+    let s = Stub::with_fallback(vec![], Reply::text(500, "text/plain", "x"));
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let clock = TestClock::at(T0);
+    let core = stub_core(&s.base(), t.path(), clock.clone());
+    let thrown = back_in_draft(&core, &s, scans.path(), &["0000281"], 81);
+    core.draft_drop();
+    let p = jpeg(scans.path(), "label-0000282.jpg", 82);
+    let sending = draft_with(&core, "SKT", vec![with_photo("0000282", &p)], Some(7));
+    core.register(&none()).ok().unwrap();
+    assert_eq!(core.item(&sending).unwrap().state, State::Sending);
+    let (stuck, blocked) = blocked_with_photos(&core, &s, scans.path(), &["0000283"], 83);
+    // 예전 묶음은 초안 사본이 없어서 사진 목록만 가리켜요. 되돌릴 초안 사본은 앱 폴더 자리가 바뀌었어도 파일 이름으로 알아봐요.
+    core.update_item(&sending, |x| x.draft = None).unwrap();
+    core.update_item(&stuck, |x| {
+        x.photos.clear();
+        x.draft.as_mut().unwrap().phones[0].phone.photo = Some(format!("/other/photos/{}.jpg", blocked[0]));
+    })
+    .unwrap();
+    let edited = back_in_draft(&core, &s, scans.path(), &["0000284", "0000285"], 84);
+    let mut d = core.draft().unwrap();
+    d.drop_phone("samsung", "0000284");
+    d.declared_count = Some(1);
+    core.draft_save(&d).unwrap();
+
+    let photos = [
+        ("버린 초안", thrown[0].clone()),
+        ("초안에서 뺀 폰", edited[0].clone()),
+        ("살아 있는 초안", edited[1].clone()),
+        ("보내는 중", sha_of(&p)),
+        ("고칠 것 있음", blocked[0].clone()),
+    ];
+    std::fs::write(core.store().photo_path("note"), "x").unwrap();
+    photos.iter().for_each(|(_, sha)| made_at(&core, sha, T0));
+    made_at(&core, "note", T0);
+    let left = || photos.iter().filter(|(_, sha)| core.store().photo_path(sha).exists()).map(|(who, _)| *who).collect::<Vec<_>>();
+    clock.add(3_600_000 - 1);
+    core.app_opened();
+    assert_eq!(left().len(), 5, "만든 지 1시간이 안 된 사본을 지웠어요: {:?}", left());
+    clock.add(1);
+    core.app_opened();
+    assert_eq!(left(), vec!["살아 있는 초안", "보내는 중", "고칠 것 있음"]);
+    assert!(core.store().photo_path("note").exists(), "사진 사본이 아닌 파일을 지웠어요");
+    // 남은 것은 그대로 쓰여요: 초안의 사진은 다시 [등록]할 때 실려요.
+    let it = core.register(&none()).ok().unwrap();
+    assert_eq!((it.photos.len(), it.photos_lost), (1, 0));
+}
+
+/// LEFT-16: 읽지 못하는 입고나 초안이 있으면(새 판 앱이 쓴 파일) 그 사진인지 몰라요. 그동안은 하나도 지우지 않아요.
+#[test]
+fn unused_photos_wait_while_a_file_is_unreadable() {
+    for file in ["outbox/00000000-0000-4000-8000-0000000000c1.json", "draft.json"] {
+        let t = TempDir::new();
+        let scans = TempDir::new();
+        let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+        let sha = core.store().put_photo(&jpeg(scans.path(), "label-1.jpg", 91)).unwrap().unwrap();
+        made_at(&core, &sha, T0 - 7_200_000);
+        std::fs::create_dir_all(t.path().join("outbox")).unwrap();
+        std::fs::write(t.path().join(file), format!("{{\"phones\":3,\"photos\":3,\"by\":\"{sha}\"}}")).unwrap();
+        core.app_opened();
+        assert!(core.store().photo_path(&sha).exists(), "{file}을 못 읽는데 사본을 지웠어요");
+        std::fs::remove_file(t.path().join(file)).unwrap();
+        core.app_opened();
+        assert!(!core.store().photo_path(&sha).exists(), "{file}이 없어졌는데 주인 없는 사본이 남았어요");
+    }
+}
+
+/// LEFT-16: [등록]은 이미 있는 사본을 다시 만들지 않고 그대로 써요. 그 줄을 저장하는 동안은 앱을 여는 정리도 기다려요.
+#[test]
+fn unused_photos_wait_for_an_intake_being_saved() {
+    let t = TempDir::new();
+    let scans = TempDir::new();
+    let core = stub_core(&closed_base(), t.path(), TestClock::at(T0));
+    let p = jpeg(scans.path(), "label-same.jpg", 92);
+    let sha = core.store().put_photo(&p).unwrap().unwrap();
+    made_at(&core, &sha, T0 - 7_200_000);
+    std::thread::scope(|sc| {
+        let g = core.intake_lock();
+        assert_eq!(core.store().put_photo(&p).unwrap(), Some(sha.clone()));
+        let h = sc.spawn(|| core.app_opened());
+        std::thread::sleep(Duration::from_millis(500));
+        let mut it = put_batch(&core, "00000000-0000-4000-8000-0000000000c2", &["0000291"], State::NeedsFix, T0);
+        it.photos = vec![HeldPhoto { sha256: sha.clone(), kind: "label".into(), done: false, next_at: 0 }];
+        core.store().write(&item_name(&it.batch_id), &it).unwrap();
+        drop(g);
+        h.join().unwrap();
+    });
+    assert!(core.store().photo_path(&sha).exists(), "저장하는 중인 입고의 사진을 지웠어요");
+}
+
 #[test]
 fn disk_low_from_real_server() {
     let mut kit = Kit::start(&[]);

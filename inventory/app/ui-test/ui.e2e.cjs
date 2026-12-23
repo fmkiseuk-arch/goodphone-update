@@ -118,6 +118,9 @@ async function main() {
       check(await page.evaluate(() => document.querySelector('main b, main img[src="x"]') === null), `${name}: 글이 HTML로 들어갔어요`);
       check(errors.length === 0, `${name}: ${errors.join(' / ')}`);
     };
+    // 손가락의 두 번 톡: 사이를 두지 않으면 두 누름의 때(timeStamp)가 반쯤은 똑같아서, dom.js dropSecondTap이 둘째를 이름표가 제 칸에 넘긴
+    // 누름으로 봐요(사람은 0.1밀리초 안에 두 번 못 눌러요). 접수 결과를 못 보고 멈추던 까닭이에요.
+    const TWICE = { delay: 30 };
     /** 390×800 화면 사진(APP_E2E_SHOTS가 있을 때만). */
     const shot = async (name) => {
       if (!SHOTS) return;
@@ -547,8 +550,17 @@ async function main() {
       check((await times('plugin:boxscan|scan_live')) === lives, '처리의 [확인]을 두 번 톡 했더니 카메라가 열렸어요');
       check(await sold.getByText('판매(개통) 1대 했어요').isVisible() && (await times('inv_act')) === 1, `처리의 [확인]을 두 번 톡 한 뒤의 줄: ${await sold.textContent()}`);
       // 첫 화면의 [재고조사]: 그 자리는 재고조사 화면의 [찍기]예요. 조금 뒤의 톡은 전처럼 찍어요.
+      // 글꼴마다 두 단추의 자리가 조금 달라서 재서 맞춰요: 화면 가운데가 [찍기]의 자리인 세로에서 [재고조사]를 가운데에 둬요.
       await start('home');
       const tile = press('재고조사');
+      await tile.tap();
+      await hand.locator('#inv-stocktake').waitFor();
+      await hand.setViewportSize({ width: 360, height: Math.round((await middle(press('찍기')))[1] * 2) });
+      await start('home');
+      await hand.evaluate(() => {
+        Object.assign(document.getElementById('inv-home').style, { paddingTop: '400px', paddingBottom: '400px' });
+        document.documentElement.style.scrollPaddingBottom = '0'; // 아래 띠 몫의 여백까지 빼고 가운데를 잡으면 두 단추의 자리가 어긋나요
+      });
       const [tx, ty] = await middle(tile);
       await tapTwice(tile);
       check((await on()) === 'inv-stocktake' && (await times('inv_stocktake_new')) === 0 && (await times('plugin:boxscan|scan_live')) === 0,
@@ -2163,6 +2175,21 @@ async function main() {
       await page.setViewportSize({ width: 360, height: 592 });
       await open2();
       await noteAboveBar('360×592');
+      // 검사의 답이 오면 위의 검사 줄이 길어져서(빈 줄 → 네 줄 넘게) 알림이 아래로 밀려요. 열 때 알림 아래로 세 줄이 딱 남아 넉넉해 보이는
+      // 세로를 재서 봐요: 열 때 가운데로 옮겨 두지 않으면(show2(true)) 답이 온 뒤에 띠에 가려요.
+      await page.setViewportSize({ width: 320, height: 800 });
+      await open2('&short-note=1');
+      const snug = await page.evaluate(() => {
+        window.scrollTo(0, 0);
+        document.getElementById('check-line').textContent = ''; // 열 때의 검사 줄은 아직 비어 있어요
+        const note = document.getElementById('intake2-msg').getBoundingClientRect();
+        return Math.ceil(note.bottom + 3 * note.height + window.innerHeight - document.querySelector('#inv-intake2 .bar').getBoundingClientRect().top) + 1;
+      });
+      await page.setViewportSize({ width: 320, height: snug });
+      await open2('&short-note=1');
+      await page.evaluate(() => window.__letCheck({ new: 500, blocked: 500, blocked_other_model: 500, rejected_before: 500, out_before: 500, invalid: 500, new_model: 500 }));
+      await page.locator('#check-line').getByText('새 모델 500대').waitFor();
+      await noteAboveBar(`검사 줄이 길어진 320×${snug}`);
       await page.setViewportSize(vp2);
       // 그 사이에 나온 새 글을 늦은 알림이 덮지 않아요.
       await open2();
@@ -2801,7 +2828,7 @@ async function main() {
     // 같은 자리의 [확인]을 빠르게 두 번 눌러도(두 번 톡) 둘째 물음을 넘기지 않아요(전체 다시 점검 A3).
     await force.click();
     await confirm.locator('[data-step="1"]').waitFor();
-    await confirm.getByRole('button', { name: '확인', exact: true }).dblclick();
+    await confirm.getByRole('button', { name: '확인', exact: true }).dblclick(TWICE);
     await confirm.locator('[data-step="2"]').waitFor();
     await page.waitForTimeout(100);
     check(await confirm.isVisible(), '[확인] 두 번 톡에 둘째 물음이 넘어갔어요');
@@ -2887,6 +2914,114 @@ async function main() {
       check((await count('inv_logout')) === outs + 1, '버리는 로그아웃을 기다리는데 [로그아웃]이 또 나갔어요');
       await visible('inv-login');
       check(!(await out.isDisabled()) && !(await outForce.isDisabled()) && (await outMsg.textContent()) === '', '로그아웃한 뒤 단추가 막혀 있거나 글이 남았어요');
+      await clean(step);
+
+      // send_waits_with_text: [다른 매장으로 보내기]는 위치 목록부터 받아요. 전에는 글도 없고 단추도 살아 있어서, 세 번 누르면 목록을 세 번 받았어요.
+      await open('act');
+      await visible('inv-home');
+      await button('찍어서 처리').click();
+      const stock = page.locator('#act-rows article.act-row[data-group="stock_here"]');
+      const send = stock.getByRole('button', { name: '다른 매장으로 보내기', exact: true });
+      const stockMsg = stock.locator('.act-msg');
+      const LISTS_WAIT = '위치 목록을 받는 중이에요…';
+      await send.waitFor();
+      await slow('inv_lists');
+      const lists = await count('inv_lists');
+      await tap3(send);
+      check((await count('inv_lists')) === lists + 1, `[다른 매장으로 보내기] 세 번에 목록을 ${(await count('inv_lists')) - lists}번 받았어요`);
+      check((await stockMsg.textContent()) === LISTS_WAIT && ((await stockMsg.getAttribute('class')) || '').includes('msg-wait'), `목록을 기다리는 줄의 글: ${await stockMsg.textContent()}`);
+      check(await stock.locator('button.act-do').evaluateAll((l) => l.every((b) => b.disabled)) && (await inkOf(send)) === 0.5, '목록을 기다리는데 그 줄의 단추가 눌려요');
+      await stock.locator('select').waitFor();
+      check(await stockMsg.isHidden() && await stock.locator('button.act-do').evaluateAll((l) => l.every((b) => !b.disabled)), `받을 곳 칸이 열린 뒤: ${await stockMsg.textContent()}`);
+      // [매장이 달라요]도 목록부터 받아요.
+      const elsewhere = page.locator('#btn-act-place');
+      await tap3(elsewhere);
+      check((await count('inv_lists')) === lists + 2 && await elsewhere.isDisabled() && (await inkOf(elsewhere)) === 0.5, `[매장이 달라요] 세 번에 목록을 ${(await count('inv_lists')) - lists - 1}번 받았어요`);
+      await page.locator('#act-place-box select').waitFor();
+      check(!(await elsewhere.isDisabled()), '위치 칸이 열린 뒤 [매장이 달라요]가 막혀 있어요');
+      // 목록을 못 받으면 까닭이 보이고 다시 누를 수 있어요.
+      await page.evaluate(() => {
+        window.__fake.inv_lists = () => new Promise((ok, no) => { setTimeout(() => no({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null }), 300); });
+      });
+      await stock.getByRole('button', { name: '취소', exact: true }).click();
+      await send.click();
+      check((await stockMsg.textContent()) === LISTS_WAIT, `다시 누른 줄의 글: ${await stockMsg.textContent()}`);
+      await stock.getByText('위치 목록을 받지 못했어요: 서버에 닿지 않아요').waitFor();
+      check(await stock.locator('button.act-do').evaluateAll((l) => l.every((b) => !b.disabled)) && await stock.locator('.inv-extra').isHidden(), '목록을 못 받은 뒤 그 줄의 단추가 막혀 있어요');
+      await clean(step);
+
+      // outbox_waits_with_text: [보내기 대기]의 단추도 같아요. 사진이 올라가는 동안에는 답이 늦어서(앞의 보내기가 끝나야 해요) 또 눌렀어요.
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const rows = window.__fake.inv_outbox();
+        rows[0].actions = ['choose_place', 'drop_blocked', 'discard'];
+        window.__fake.inv_outbox = () => structuredClone(rows);
+      });
+      await page.locator('#btn-outbox').click();
+      await visible('inv-outbox');
+      const fixing = page.locator('#outbox-list article.row-card').filter({ hasText: '고칠 것이 있어요' });
+      const dropBtn = fixing.getByRole('button', { name: '막힌 번호 빼기', exact: true });
+      const placeBtn = fixing.getByRole('button', { name: '위치 고르기', exact: true });
+      const live = () => fixing.locator('button').evaluateAll((l) => l.length > 0 && l.every((b) => !b.disabled));
+      const waitsIn = async (text, why) => check(await fixing.locator('.msg-wait').allTextContents().then((t) => JSON.stringify(t) === JSON.stringify([text]))
+        && await fixing.locator('button').evaluateAll((l) => l.length > 0 && l.every((b) => b.disabled)) && (await inkOf(dropBtn)) === 0.5, `${why}: ${await fixing.textContent()}`);
+      await dropBtn.waitFor();
+      await slow('inv_fix');
+      await tap3(dropBtn);
+      check((await count('inv_fix')) === 1, `[막힌 번호 빼기] 세 번에 ${await count('inv_fix')}번 보냈어요`);
+      await waitsIn('하는 중이에요…', '답을 기다리는 [막힌 번호 빼기]');
+      check(await page.locator('#outbox-list article.row-card').filter({ hasNotText: '고칠 것이 있어요' }).locator('button').evaluateAll((l) => l.length > 0 && l.every((b) => !b.disabled)), '다른 줄의 단추까지 막혔어요');
+      // 그사이 다른 것이 보내져서 목록을 다시 그려도 그 줄은 막힌 채예요.
+      let drawn = await count('inv_outbox');
+      await page.evaluate(() => window.__emit('inv://changed', window.__fake.inv_status()));
+      await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_outbox').length > k, drawn);
+      await waitsIn('하는 중이에요…', '답을 기다리는 사이에 다시 그린 줄');
+      drawn = await count('inv_outbox');
+      await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_outbox').length > k, drawn);
+      await fixing.locator('.msg-wait').waitFor({ state: 'detached' });
+      check((await count('inv_fix')) === 1 && await live(), '답이 온 뒤 다시 그린 줄의 단추가 막혀 있어요');
+      // 안 되면 까닭이 (다시 그린 줄에도) 보이고 다시 누를 수 있어요.
+      await page.evaluate(() => {
+        window.__fake.inv_fix = () => new Promise((ok, no) => { setTimeout(() => no({ code: 'storage', message: '폰에 저장하지 못했어요', retry_after_s: null }), 700); });
+      });
+      for (const again of [false, true]) {
+        await dropBtn.click();
+        await waitsIn('하는 중이에요…', '다시 누른 [막힌 번호 빼기]');
+        if (again) await page.evaluate(() => window.__emit('inv://changed', window.__fake.inv_status()));
+        await fixing.getByText('폰에 저장하지 못했어요').waitFor();
+        check(await live(), '안 된 뒤 그 줄의 단추가 막혀 있어요');
+      }
+      // 빼고 나서 대수가 달라지면 사유를 물어요: 기다리는 사이에 다시 그렸어도 사유 칸이 보이는 줄에 열려요.
+      await page.evaluate(() => {
+        window.__fake.inv_fix = () => new Promise((ok, no) => { setTimeout(() => no({ code: 'count_reason', message: '대수가 달라졌어요', retry_after_s: null }), 700); });
+      });
+      await dropBtn.click();
+      await page.evaluate(() => window.__emit('inv://changed', window.__fake.inv_status()));
+      await fixing.getByText('대수가 달라졌어요').waitFor();
+      check(await fixing.getByRole('button', { name: '사유 넣고 빼기', exact: true }).isVisible() && await live(), `대수가 달라진 줄: ${await fixing.textContent()}`);
+      await page.evaluate(() => { window.__fake.inv_fix = () => null; });
+      await fixing.locator('input').fill('두 대는 다음에 와요');
+      await fixing.getByRole('button', { name: '사유 넣고 빼기', exact: true }).click();
+      await fixing.locator('input').waitFor({ state: 'detached' });
+      const reasons = await page.evaluate(() => window.__calls.filter((c) => c.name === 'inv_fix').pop().args.action);
+      check(JSON.stringify(reasons) === JSON.stringify({ DropBlocked: { count_reason: '두 대는 다음에 와요' } }), `사유를 넣고 뺀 일: ${JSON.stringify(reasons)}`);
+      // [위치 고르기]는 위치 목록부터 받아요.
+      await slow('inv_lists');
+      const places = await count('inv_lists');
+      await tap3(placeBtn);
+      check((await count('inv_lists')) === places + 1, `[위치 고르기] 세 번에 목록을 ${(await count('inv_lists')) - places}번 받았어요`);
+      await waitsIn(LISTS_WAIT, '목록을 기다리는 [위치 고르기]');
+      drawn = await count('inv_outbox');
+      await page.evaluate(() => window.__emit('inv://changed', window.__fake.inv_status()));
+      await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'inv_outbox').length > k, drawn);
+      await waitsIn(LISTS_WAIT, '목록을 기다리는 사이에 다시 그린 줄');
+      await fixing.locator('select').waitFor();
+      check(await live() && await fixing.locator('.msg-wait').count() === 0 && !(await fixing.textContent()).includes(LISTS_WAIT), `위치 칸이 열린 뒤: ${await fixing.textContent()}`);
+      await page.evaluate(() => { window.__fake.inv_lists = () => Promise.reject({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null }); });
+      await placeBtn.click();
+      await fixing.getByText('위치 목록을 받지 못했어요: 서버에 닿지 않아요').waitFor();
+      check(await live(), '목록을 못 받은 뒤 그 줄의 단추가 막혀 있어요');
       await clean(step);
     }
 
@@ -3098,6 +3233,8 @@ async function main() {
         delete held[name];
         waiting.forEach((go) => go());
       };
+      /** 붙든 답 가운데 맨 앞 하나만 놓아줘요. */
+      window.__letOne = (name) => held[name].shift()();
       for (const name of names) {
         const real = window.__fake[name];
         window.__fake[name] = (a) => {
@@ -3108,6 +3245,7 @@ async function main() {
     }, list);
     const hold = (name) => page.evaluate((x) => window.__hold(x), name);
     const letGo = (name) => page.evaluate((x) => window.__letGo(x), name);
+    const letOne = (name) => page.evaluate((x) => window.__letOne(x), name);
     /** 5초 안에 보이나(안 보이면 그 까닭을 check로 알려요). */
     const seen = (loc) => loc.waitFor({ timeout: 5000 }).then(() => true, () => false);
 
@@ -3353,7 +3491,7 @@ async function main() {
       check((await selling.count()) === 1 && await selling.getByText('판매(개통) 1대 했어요').isVisible(), `늦게 온 알아보기가 판 줄을 덮었어요: ${await page.locator('#act-rows').textContent()}`);
       check((await selling.locator('button.act-do').count()) === 0 && (await lastLook()) === '0000005', '늦게 온 알아보기가 판 폰을 되살렸어요');
 
-      // 같은 줄의 받을 곳 칸을 연 채(또는 그 목록을 기다리는 사이에) 판매를 보내면 그 칸은 닫혀요: 파는 폰의 일이 또 나가지 않아요.
+      // 같은 줄의 받을 곳 칸을 연 채 판매를 보내면 그 칸은 닫혀요: 파는 폰의 일이 또 나가지 않아요.
       await startAct(['0000001', '0000005']);
       await hold('inv_act');
       await ask('0000001', '다른 매장으로 보내기');
@@ -3364,14 +3502,19 @@ async function main() {
       check(await selling.locator('.inv-extra').isHidden(), '파는 중인 줄에 받을 곳 칸이 열려 있어요');
       await letGo('inv_act');
       check(await seen(selling.getByText('판매(개통) 1대 했어요')), '받을 곳 칸을 열었던 줄의 판매 답이 안 나왔어요');
+      // 목록을 기다리는 동안 그 줄의 단추는 막혀요(HANDAPP-14). 앞서 열어 둔 칸에서 보냈으면, 늦게 온 목록이 칸을 또 열거나 답을 덮지 않아요.
       await startAct(['0000001', '0000005']);
+      await ask('0000001', '다른 매장으로 보내기');
+      await selling.locator('select').selectOption({ label: '본점' });
       await hold('inv_lists');
       await ask('0000001', '다른 매장으로 보내기');
-      await ask('0000001', '판매(개통)');
+      await selling.getByText('위치 목록을 받는 중이에요…').waitFor();
+      check(await selling.locator('button.act-do').evaluateAll((l) => l.length > 0 && l.every((b) => b.disabled)), '목록을 기다리는 줄에서 다른 일을 보낼 수 있어요');
+      await selling.getByRole('button', { name: '보내기', exact: true }).click();
       await yes();
-      await selling.getByText('판매(개통) 1대 했어요').waitFor();
+      await selling.getByText('다른 매장으로 보내기 1대 했어요').waitFor();
       await letGo('inv_lists');
-      check(await selling.locator('.inv-extra').isHidden(), '판 줄에 받을 곳 칸이 늦게 열렸어요');
+      check(await selling.locator('.inv-extra').isHidden() && await selling.getByText('다른 매장으로 보내기 1대 했어요').isVisible(), '보낸 줄에 받을 곳 칸이 늦게 열렸어요');
 
       // 확인을 묻는 사이에 줄이 새로 그려졌으면 보내지 않고 다시 눌러 달라고 해요(화면에 없는 카드의 답은 못 봐요).
       await startAct(['0000001', '0000003']);
@@ -3426,6 +3569,320 @@ async function main() {
       await letGo('inv_act');
       check(await seen(rowOf('0000002').getByText('받기 1대 했어요')), '받기의 답이 안 나왔어요');
       check((await progress()) === '이 이동 2대 중 받음 1 · 남음 1', `받은 뒤 이동 글: ${await progress()}`);
+      await clean(step);
+
+      step = '20d. 두 대짜리 줄에서 한 대를 [빼기]하면 줄을 새로 그릴 때까지 그 줄로는 못 보내요: 뺀 폰은 팔리지 않아요(LEFT-13)';
+      // 같은 모델 두 대(0000001 · 0000006)가 한 줄이에요. [빼기]하면 초안에서는 바로 빠지지만 줄은 알아보기 답이 와야 새로 그려져요. 느린 망에서는 그
+      // 몇 초 사이에 옛 줄의 [판매(개통)]이 뺀 폰까지 팔았어요.
+      const startPair = async () => {
+        await start('act', ['0000001', '0000006']);
+        await page.evaluate(() => {
+          const look = window.__fake.inv_look;
+          window.__fake.inv_look = async (a) => {
+            const v = await look(a);
+            if (a.units.length !== 2) return v;
+            const units = v.rows.flatMap((r) => r.units);
+            // [고객분출]은 한 대만 돼요(줄의 일부만 되는 단추는 글에 대수가 붙어요).
+            const buttons = v.rows[0].buttons.map((b) => (b.kind === 'customer_out' ? { ...b, label: `${b.label} 1대` } : { ...b, units }));
+            return { ...v, rows: [{ ...v.rows[0], title: '우리 매장 재고 2대', count: 2, units, buttons }] };
+          };
+        });
+        await button('찍어서 처리').click();
+        await selling.getByText('우리 매장 재고 2대').waitFor();
+      };
+      const pull = (number) => selling.locator('.act-units li').filter({ hasText: number }).getByRole('button', { name: '빼기', exact: true });
+      /** 손가락처럼 그 자리를 눌러요(막힌 단추도 눌러 봐요). 확인을 물으면 [확인]까지 눌러요. */
+      const poke = async (loc) => {
+        const b = await loc.boundingBox();
+        await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+        if (await page.locator('#confirm-sheet').isVisible()) await yes();
+      };
+      const sent = async () => (await calls()).filter((c) => c.name === 'inv_act').map((c) => nums(c.args.req.units)).join(' / ');
+      const blocked = () => selling.locator('button.act-do').evaluateAll((l) => l.length > 0 && l.every((b) => b.disabled));
+      await startPair();
+      await hold('inv_look');
+      await pull('0000006').click();
+      await poke(selling.getByRole('button', { name: '판매(개통)', exact: true }));
+      await page.waitForTimeout(100);
+      check((await sent()) === '', `뺀 폰까지 보냈어요: ${await sent()}`);
+      check(await blocked(), '[빼기]한 줄의 단추가 줄을 새로 그리기 전에 눌려요');
+      await letGo('inv_look');
+      await gone('0000006');
+      await ask('0000001', '판매(개통)');
+      await yes();
+      check(await seen(selling.getByText('판매(개통) 1대 했어요')), '새로 그린 줄에서 남은 폰을 못 팔아요');
+      check((await sent()) === '0000001', `새로 그린 줄이 보낸 폰: ${await sent()}`);
+
+      // 폰에 남기지 못했으면(저장 공간) 빼지 못한 것이에요: 번호가 초안에 돌아오고 단추가 풀려요. 앞서 뺀 폰이 있는 줄은 그대로 막혀 있어요.
+      const noRoom = () => page.evaluate(() => {
+        const set = window.__fake.inv_act_set;
+        window.__fake.inv_act_set = () => {
+          window.__fake.inv_act_set = set;
+          return Promise.reject({ code: 'storage', message: '폰에 저장하지 못했어요. 저장 공간을 확인해 주세요', retry_after_s: null });
+        };
+      });
+      const NO_ROOM = page.locator('#act-msg').getByText('폰에 저장하지 못했어요. 저장 공간을 확인해 주세요');
+      await startPair();
+      await noRoom();
+      await pull('0000006').click();
+      await NO_ROOM.waitFor();
+      check(await selling.locator('button.act-do').evaluateAll((l) => l.length > 0 && l.every((b) => !b.disabled)), '빼지 못했는데 그 줄의 단추가 막혀 있어요');
+      await ask('0000001', '판매(개통)');
+      await yes();
+      check(await seen(selling.getByText('판매(개통) 2대 했어요')) && (await stored()) === '', `빼지 못한 폰이 초안에서 사라졌거나 그 줄을 못 팔아요: ${await stored()}`);
+      await startPair();
+      await hold('inv_look');
+      await pull('0000006').click();
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_look').length === 2);
+      await noRoom();
+      await pull('0000001').click();
+      await NO_ROOM.waitFor();
+      check(await blocked(), '한 대는 이미 뺐는데, 다른 한 대를 못 뺐다고 그 줄의 단추가 풀렸어요');
+      await letGo('inv_look');
+      await gone('0000006');
+      check(!(await blocked()) && (await lastLook()) === '0000001', `못 뺀 폰의 줄이 새로 그려지지 않았어요: ${await lastLook()}`);
+      await clean(step);
+
+      // 마지막 안전그물: 어떤 길로든 옛 줄의 단추가 눌려도(여기서는 막은 것을 억지로 풀어요), 물은 뒤에 [빼기]했어도 보내지 않고 까닭을 말해요.
+      const PULLED = '방금 뺀 폰이 있어서 보내지 않았어요. 줄을 새로 그린 뒤 다시 눌러 주세요';
+      const unlock = () => page.evaluate(() => { for (const b of document.querySelectorAll('#act-rows button')) b.disabled = false; });
+      await startPair();
+      await hold('inv_look');
+      await pull('0000006').click();
+      await unlock();
+      await ask('0000001', '판매(개통)');
+      check(await seen(selling.getByText(PULLED)) && await page.locator('#confirm-sheet').isHidden(), '뺀 폰이 든 단추가 팔겠냐고 물어요');
+      await letGo('inv_look');
+      await gone('0000006');
+      check((await page.locator('#act-rows').getByText(PULLED).count()) === 0, '줄을 새로 그린 뒤에도 뺀 폰 글이 남았어요');
+      await startPair();
+      await hold('inv_look');
+      await ask('0000001', '판매(개통)');
+      await page.locator('#confirm-sheet').waitFor({ state: 'visible' });
+      await pull('0000006').evaluate((b) => b.click());
+      await yes();
+      check(await seen(selling.getByText(PULLED)) && (await sent()) === '', `묻는 사이에 뺀 폰까지 보냈어요: ${await sent()}`);
+      await letGo('inv_look');
+      await gone('0000006');
+      // 열어 둔 받을 곳 칸도 닫아요: 그 칸의 [보내기]도 옛 줄의 단추예요.
+      await startPair();
+      await hold('inv_look');
+      await ask('0000001', '다른 매장으로 보내기');
+      await selling.locator('select').selectOption({ label: '본점' });
+      await pull('0000006').click();
+      check(await selling.locator('.inv-extra').isHidden(), '[빼기]한 줄에 받을 곳 칸이 열려 있어요');
+      await letGo('inv_look');
+      await gone('0000006');
+      await ask('0000001', '다른 매장으로 보내기');
+      await selling.locator('select').selectOption({ label: '본점' });
+      await selling.getByRole('button', { name: '보내기', exact: true }).click();
+      await yes();
+      check(await seen(selling.getByText('다른 매장으로 보내기 1대 했어요')) && (await sent()) === '0000001', `새로 그린 줄이 보낸 폰: ${await sent()}`);
+      // 위치 목록을 기다리는 사이에 [빼기]했어도 같아요: 늦게 온 목록(또는 못 받은 답)이 막힌 줄을 풀거나 받을 곳 칸을 열지 않아요.
+      for (const fails of [false, true]) {
+        await startPair();
+        await hold('inv_look');
+        await page.evaluate((no) => {
+          const lists = window.__fake.inv_lists;
+          window.__fake.inv_lists = (a) => new Promise((ok, bad) => { window.__lists = () => (no ? bad({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null }) : ok(lists(a))); });
+        }, fails);
+        await ask('0000001', '다른 매장으로 보내기');
+        await selling.getByText('위치 목록을 받는 중이에요…').waitFor();
+        await pull('0000006').click();
+        await page.evaluate(() => window.__lists());
+        check(await seen(selling.getByText(PULLED)) && await selling.locator('.inv-extra').isHidden() && await blocked(), `목록을 기다리다 [빼기]한 줄이 풀렸어요: ${await selling.locator('.act-msg').textContent()}`);
+        await letGo('inv_look');
+        await gone('0000006');
+        check(!(await blocked()) && await selling.locator('.act-msg').isHidden(), '새로 그린 줄이 막혀 있거나 앞 글이 남았어요');
+      }
+      // 한 대만 되는 단추로 보내는 중에 같은 줄의 다른 폰을 빼도, 그 줄은 보내는 중 그대로이고 답이 나와요.
+      await startPair();
+      await hold('inv_act');
+      await ask('0000001', '고객분출 1대');
+      await yes();
+      await pull('0000006').click();
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_act_set').pop().args.draft.units.length === 0 && document.getElementById('act-msg').hidden);
+      await busyNow('보내는 줄에서 다른 폰을 [빼기]한 뒤');
+      await letGo('inv_act');
+      check(await seen(selling.getByText('고객분출 1대 했어요')) && (await sent()) === '0000001' && (await stored()) === '', `보내는 줄에서 다른 폰을 뺀 뒤: ${await sent()} · 초안 ${await stored()}`);
+      // 알아보기가 안 되면 줄은 막힌 채 [다시 알아보기]가 보여요. 다시 그리면 풀려요.
+      await startPair();
+      await page.evaluate(() => {
+        const look = window.__fake.inv_look;
+        window.__fake.inv_look = () => {
+          window.__fake.inv_look = look;
+          return Promise.reject({ code: 'internal', message: '서버에 문제가 있어요', retry_after_s: null });
+        };
+      });
+      await pull('0000006').click();
+      await page.locator('#act-msg').getByText('서버에 문제가 있어요').waitFor();
+      check(await blocked(), '못 알아봤는데 뺀 폰이 든 줄의 단추가 눌려요');
+      await button('다시 알아보기').click();
+      await gone('0000006');
+      check(!(await blocked()), '[다시 알아보기] 뒤에도 줄이 막혀 있어요');
+      await clean(step);
+
+      step = '20e. 보내는 중에 [처음]으로 나갔다가 새로 연 목록에 그 폰이 또 찍히면 단추 없이 답을 기다린다고 하고, 답이 오면 그 줄에 나와요(LEFT-15)';
+      // 새 목록은 앞 카드를 모두 치워서, 보내는 중인 폰을 잊고 단추가 살아 있는 새 줄로 보였어요: '안 됐나?' 하고 또 눌러요.
+      const WAITS = '방금 보낸 폰이에요. 답을 기다리는 중이에요';
+      const leave = async () => {
+        await page.locator('#inv-act .back').click();
+        await visible('inv-home');
+      };
+      /** 판매를 누르고 답을 기다리는 채 첫 화면으로 나가요. */
+      const sellAndLeave = async () => {
+        await hold('inv_act');
+        await ask('0000001', '판매(개통)');
+        await yes();
+        await selling.getByText('보내는 중이에요…').waitFor();
+        await leave();
+      };
+      /** 새 목록으로 찍어요. `kept`면 하던 처리가 남아 있어서 먼저 물어요. */
+      const reopen = async (numbers, kept = false) => {
+        await next(numbers);
+        await button('찍어서 처리').click();
+        if (kept) await page.locator('#confirm-sheet').getByRole('button', { name: '새로 찍기', exact: true }).click();
+        await visible('inv-act');
+      };
+      const waiting = async (why) => {
+        check(await seen(selling.getByText(WAITS)) && (await selling.count()) === 1, `${why}: 보내는 중인 폰의 줄이 없거나 새 줄로 떴어요: ${await page.locator('#act-rows').textContent()}`);
+        check((await selling.getByRole('button').count()) === 0, `${why}: 답을 기다리는 줄에 단추가 있어요: ${await selling.getByRole('button').allTextContents()}`);
+      };
+      const answered = async (why, text = '판매(개통) 1대 했어요') => {
+        check(await seen(selling.getByText(text)) && !(await page.locator('#act-rows').textContent()).includes(WAITS), `${why}: 답이 그 줄에 안 나왔어요: ${await page.locator('#act-rows').textContent()}`);
+        check((await selling.locator('button.act-do').count()) === 0 && await selling.locator('.act-toggle').isVisible(), `${why}: 처리한 폰의 단추가 눌리거나 번호를 펼칠 수 없어요`);
+      };
+      // 다른 폰과 같이 찍혔어요: 그 폰만 초안에서 빠지고, 다른 폰은 전처럼 처리할 수 있어요.
+      await startAct(['0000001']);
+      await sellAndLeave();
+      await reopen(['0000001', '0000005']);
+      await rowOf('0000005').waitFor();
+      await waiting('다른 폰과 같이 찍었어요');
+      check((await stored()) === '0000005' && (await lastLook()) === '0000005', `보내는 중인 폰이 새 초안에 남거나 다시 물었어요: 초안 ${await stored()} · 물음 ${await lastLook()}`);
+      check(await rowOf('0000005').getByRole('button', { name: '판매(개통)', exact: true }).isEnabled(), '같이 찍은 다른 폰을 처리할 수 없어요');
+      await letGo('inv_act');
+      await answered('다른 폰과 같이 찍었어요');
+      check((await count('inv_act')) === 1 && (await more()) === '더 찍기', `일을 ${await count('inv_act')}번 보냈거나 주 단추가 달라요: ${await more()}`);
+      await clean(step);
+      // 그 폰만 찍혔어요. 답을 본 뒤 새로 열어 또 찍으면 지금처럼 새 줄이에요.
+      await startAct(['0000001']);
+      await sellAndLeave();
+      await reopen(['0000001']);
+      await waiting('그 폰만 찍었어요');
+      check((await more()) === '더 찍기' && !(await page.locator('#act-rows').textContent()).includes('찍은 폰이 없어요'), `기다리는 폰뿐인데 주 단추: ${await more()}`);
+      await letGo('inv_act');
+      await answered('그 폰만 찍었어요');
+      check((await more()) === '다음 손님 찍기', `답이 온 뒤 주 단추: ${await more()}`);
+      await leave();
+      await reopen(['0000001']);
+      check(await seen(selling.getByRole('button', { name: '판매(개통)', exact: true })) && (await selling.count()) === 1, '답을 받은 뒤 새로 찍은 폰이 새 줄로 안 떠요');
+      await clean(step);
+      // 그 폰이 안 찍힌 새 목록에는 안 보여요: 기다리는 사이에도, 답이 온 뒤에도, 한 번 보였다가 또 새로 연 목록에도요.
+      await startAct(['0000001']);
+      await sellAndLeave();
+      await reopen(['0000001']);
+      await waiting('또 새로 열기 전');
+      await leave();
+      await reopen(['0000005']);
+      await rowOf('0000005').waitFor();
+      check((await allRows.count()) === 1, `안 찍은 폰의 줄이 새 목록에 떴어요: ${await page.locator('#act-rows').textContent()}`);
+      // 그 목록에서 [더 찍기]로 찍혀도 아직 기다리는 중이면 같아요(기다리는 폰을 잊지 않아요).
+      await next(['0000001']);
+      await button('더 찍기').click();
+      await waiting('새 목록의 [더 찍기]로 찍었어요');
+      check((await stored()) === '0000005', `보내는 중인 폰이 새 초안에 들어갔어요: ${await stored()}`);
+      await leave();
+      await reopen(['0000004'], true);
+      await rowOf('0000004').waitFor();
+      await letGo('inv_act');
+      await page.waitForTimeout(100);
+      check((await allRows.count()) === 1 && (await more()) === '더 찍기', `안 찍은 폰의 답이 새 목록에 떴어요: ${await page.locator('#act-rows').textContent()}`);
+      await clean(step);
+      // 새 목록을 알아보지 못해도(서버 문제) 기다리는 줄과 그 답은 보여요.
+      await startAct(['0000001']);
+      await sellAndLeave();
+      await page.evaluate(() => {
+        const look = window.__fake.inv_look;
+        window.__fake.inv_look = () => {
+          window.__fake.inv_look = look;
+          return Promise.reject({ code: 'internal', message: '서버에 문제가 있어요', retry_after_s: null });
+        };
+      });
+      await reopen(['0000001', '0000005']);
+      await page.locator('#act-msg').getByText('서버에 문제가 있어요').waitFor();
+      await waiting('새 목록을 못 알아봤어요');
+      await letGo('inv_act');
+      await answered('새 목록을 못 알아봤어요');
+      await clean(step);
+      // 카메라를 연 사이에 답이 왔어요: 돌아오면 그 답이 보여요(못 본 답이에요).
+      await startAct(['0000001']);
+      await sellAndLeave();
+      await hold('plugin:boxscan|scan_live');
+      const scans = await count('plugin:boxscan|scan_live');
+      await reopen(['0000001', '0000005']);
+      await page.waitForFunction((k) => window.__calls.filter((c) => c.name === 'plugin:boxscan|scan_live').length > k, scans);
+      await letGo('inv_act');
+      await page.waitForTimeout(100);
+      await letGo('plugin:boxscan|scan_live');
+      await rowOf('0000005').waitFor();
+      await answered('카메라를 연 사이에 답이 왔어요');
+      check((await stored()) === '0000005', `답이 온 폰이 새 초안에 들어갔어요: ${await stored()}`);
+      await clean(step);
+      // 두 대를 같이 보냈으면 한 대만 또 찍혀도 그 줄이 보이고, 답은 두 대의 답이에요. [번호 찾기]의 [이 번호 처리]로 열어도 같아요.
+      await startPair();
+      await sellAndLeave();
+      await button('번호 찾기').click();
+      await visible('inv-lookup');
+      await page.locator('#lookup-text').fill('0000006');
+      await page.locator('#btn-lookup-go').click();
+      await page.locator('#lookup-results').getByRole('button', { name: '이 번호 처리', exact: true }).click();
+      await visible('inv-act');
+      await waiting('[이 번호 처리]로 열었어요');
+      check((await stored()) === '', `보내는 중인 폰이 새 초안에 남았어요: ${await stored()}`);
+      await letGo('inv_act');
+      await answered('[이 번호 처리]로 열었어요', '판매(개통) 2대 했어요');
+      await clean(step);
+      // 폰에 남기지 못했으면 보낸 것이 없어요: 그 줄의 단추가 돌아오고 다시 눌러 팔 수 있어요.
+      await startAct(['0000001']);
+      await page.evaluate(() => {
+        const act = window.__fake.inv_act;
+        window.__fake.inv_act = () => new Promise((ok, no) => {
+          window.__fake.inv_act = act;
+          window.__failAct = () => no({ code: 'storage', message: '폰에 저장하지 못했어요. 저장 공간을 확인해 주세요', retry_after_s: null });
+        });
+      });
+      await ask('0000001', '판매(개통)');
+      await yes();
+      await selling.getByText('보내는 중이에요…').waitFor();
+      await page.evaluate(() => { window.__fakeState.act.units = []; });
+      await leave();
+      await reopen(['0000001']);
+      await waiting('보내지 못하기 전');
+      await page.evaluate(() => window.__failAct());
+      check(await seen(selling.getByText('폰에 저장하지 못했어요. 저장 공간을 확인해 주세요')), '새 목록에서 보내지 못한 까닭이 안 보여요');
+      check(await selling.locator('button.act-do').evaluateAll((l) => l.length > 0 && l.every((b) => !b.disabled && !b.hidden)), '못 보낸 줄의 단추가 안 돌아왔어요');
+      await ask('0000001', '판매(개통)');
+      await yes();
+      await answered('못 보낸 줄을 다시 눌렀어요');
+      await clean(step);
+      // 막힌 일의 [안 되는 번호 빼고 다시 보내기]를 누르고 나갔어도 같아요. 다시 보내지 못하면 그 단추가 돌아와요.
+      await startAct(['0000001']);
+      await page.evaluate(() => {
+        const act = window.__fake.inv_act;
+        const fix = { code: 'action_blocked', message: '안 되는 폰이 1대 있어요', units: [{ brand: 'samsung', number: '0000006', message: '이미 나간 폰' }], field: null, store: null };
+        window.__fake.inv_act = (a) => ({ row: { ...act(a).row, state: 'needs_fix', received_at: null, actions: ['drop_blocked', 'discard'], fix }, answer: null });
+        window.__fake.inv_fix = () => new Promise((ok, no) => { window.__failFix = () => no({ code: 'bad_request', message: '지금은 그 단추를 쓸 수 없어요', retry_after_s: null }); });
+      });
+      await ask('0000001', '판매(개통)');
+      await yes();
+      const dropAgain = selling.getByRole('button', { name: '안 되는 번호 빼고 다시 보내기', exact: true });
+      await dropAgain.click();
+      await selling.getByText('하는 중이에요…').waitFor();
+      await leave();
+      await reopen(['0000001']);
+      await waiting('막힌 일을 다시 보내고 나갔어요');
+      await page.evaluate(() => window.__failFix());
+      check(await seen(selling.getByText('지금은 그 단추를 쓸 수 없어요')) && await seen(dropAgain) && await dropAgain.isEnabled(), '막힌 일을 다시 못 보냈는데 까닭이나 단추가 없어요');
       await clean(step);
     }
 
@@ -3528,7 +3985,7 @@ async function main() {
         check(reqs.length === want && new Set(reqs.map((r) => r.action_id)).size === want, `일 ${want}개가 번호 하나씩이어야 해요: ${JSON.stringify(reqs.map((r) => [r.kind, r.action_id.slice(-2)]))}`);
       };
       // 세 대를 찍고(기기 열쇠로는 한 줄) 이름을 넣어 두 줄로 나눠요.
-      const startShared = async () => {
+      const startShared = async (named = true) => {
         await open('act-shared');
         await visible('inv-home');
         await page.evaluate(() => {
@@ -3557,9 +4014,10 @@ async function main() {
           };
           window.__fakeState.nextScan = Object.keys(kinds).map((number) => ({ number }));
         });
-        await gates(['inv_act', 'inv_lists']);
+        await gates(['inv_act', 'inv_lists', 'inv_look']);
         await button('찍어서 처리').click();
         await visible('inv-act');
+        if (!named) return;
         await signIn(other);
         await mine.waitFor();
         check((await page.locator('#act-rows article.act-row').count()) === 2, `이름을 넣은 뒤 줄이 ${await page.locator('#act-rows article.act-row').count()}개예요`);
@@ -3639,6 +4097,36 @@ async function main() {
       check(await seen(mine.getByText('판매(개통) 2대 했어요')), '이름을 다시 넣어도 판매가 안 돼요');
       const [first, again, fresh] = await actCalls();
       check(first.action_id === again.action_id && fresh.action_id !== again.action_id, `일 번호: ${JSON.stringify([first, again, fresh].map((r) => r.action_id.slice(-2)))}`);
+      await clean(step);
+
+      // 이름을 넣고 알아보는 사이에 그 줄에서 [빼기]했으면, 뺀 폰이 든 채로 단추 달린 줄이 되지 않아요(LEFT-13).
+      const pull = (c, number) => c.locator('.act-units li').filter({ hasText: number }).getByRole('button', { name: '빼기', exact: true });
+      const PULLED = '방금 뺀 폰이 있어서 보내지 않았어요. 줄을 새로 그린 뒤 다시 눌러 주세요';
+      await startShared(false);
+      await nameBtn(other).waitFor();
+      await hold('inv_look');
+      await signIn(other);
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_look').length === 2);
+      await pull(other, '0000002').click();
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_look').length === 3);
+      await letOne('inv_look');
+      check(await seen(other.getByText(PULLED)) && (await page.locator('#act-rows button.act-do').count()) === 0, `뺀 폰이 든 줄에 처리 단추가 생겼어요: ${await page.locator('#act-rows').textContent()}`);
+      check(await nameBtn(other).isDisabled(), '[빼기]한 줄의 [이름 넣고 처리]가 줄을 새로 그리기 전에 눌려요');
+      await letGo('inv_look');
+      await page.getByText('다른 매장 재고·확인 대기 2대').waitFor();
+      check(await nameBtn(other).isEnabled() && (await other.textContent()).includes('0000001') && !(await other.textContent()).includes('0000002'), `새로 그린 줄: ${await other.textContent()}`);
+      // 이름을 넣어 둔 줄도 [빼기]하면 막혀요. 같이 받은 다른 줄이 번호를 먼저 써서 이름을 다시 묻게 돼도 줄을 새로 그릴 때까지 막혀 있어요.
+      await startShared();
+      await hold('inv_look');
+      await pull(mine, '0000002').click();
+      check(await mine.locator('button.act-do').evaluateAll((l) => l.length > 0 && l.every((b) => b.disabled)), '이름을 넣은 줄에서 [빼기]했는데 단추가 눌려요');
+      await takeOver();
+      check(await seen(other.getByText('우리 매장으로 옮기기 1대 했어요')), '[빼기]한 줄 옆의 다른 줄이 안 처리돼요');
+      check(await nameBtn(mine).isDisabled(), '[빼기]한 줄이 새로 그리기 전에 이름을 물어요');
+      await letGo('inv_look');
+      await page.waitForFunction(() => document.getElementById('act-msg').hidden);
+      check(!(await page.locator('#act-rows').textContent()).includes('0000002'), `뺀 폰이 새 줄에 있어요: ${await page.locator('#act-rows').textContent()}`);
+      await idsOnce(1);
       await clean(step);
     }
 
@@ -4279,6 +4767,39 @@ async function main() {
       await noteFirst('crash-lost', 'intake1-msg');
       await letLists(true);
       check((await said('intake1-msg')) === `${lostScanText} · 목록을 받지 못했어요: 서버에 닿지 않아요`, `crash-lost: 목록을 못 받은 글: '${await said('intake1-msg')}'`);
+      // [찍어서 처리]: 앞에서 찍은 폰이 있으면 서버에 알아보는 답(느리면 10~30초)을 기다린 뒤에야 알림이 나왔어요(LEFT-6). 늦은 답은 알림을 지우지 않아요.
+      const LOOKING = '알아보는 중이에요…';
+      const openLook = async () => {
+        await page.goto(`${base}/index.html?case=act-lost&hold-look=1`);
+        await visible('inv-act');
+        await noteFirst('act-lost', 'act-msg', `${lostScanText} · ${LOOKING}`);
+      };
+      const letLook = async (fail = false) => {
+        await page.evaluate((f) => window.__letLook(f), fail);
+        await page.waitForTimeout(300);
+      };
+      await openLook();
+      await letLook();
+      check((await said('act-msg')) === lostScanText && (await page.locator('#act-rows article.act-row').count()) > 0, `act-lost: 알아본 뒤 글: '${await said('act-msg')}'`);
+      await openLook();
+      await letLook(true);
+      check((await said('act-msg')) === `${lostScanText} · 서버에 문제가 있어요`, `act-lost: 못 알아본 글: '${await said('act-msg')}'`);
+      // 그사이 다시 찍었으면 알림은 지워지고, 늦게 온 답이 다시 쓰지 않아요.
+      await openLook();
+      await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000005' }]; });
+      await button('더 찍기').click();
+      await page.waitForFunction(() => window.__calls.filter((c) => c.name === 'inv_look').length === 2);
+      check((await said('act-msg')) === LOOKING, `act-lost: 다시 찍은 뒤 글: '${await said('act-msg')}'`);
+      await letLook();
+      check((await said('act-msg')) === '', `act-lost: 다시 찍고 알아본 뒤 글: '${await said('act-msg')}'`);
+      // [더 찍기]가 안 된 까닭도 바로 보여요.
+      const NO_CAMERA = '카메라를 허용해 주세요';
+      await openLook();
+      await page.evaluate((t) => { window.__fake['plugin:boxscan|scan_live'] = () => Promise.reject(t); }, NO_CAMERA);
+      await button('더 찍기').click();
+      await noteFirst('act-lost [더 찍기]', 'act-msg', `${NO_CAMERA} · ${LOOKING}`);
+      await letLook();
+      check((await said('act-msg')) === NO_CAMERA, `act-lost: 못 찍은 뒤 글: '${await said('act-msg')}'`);
       await clean(step);
     }
 
@@ -5685,7 +6206,7 @@ async function main() {
       window.__fakeState.nextScan = [{ number: '0000777' }];
     });
     const scansBefore = await liveScans();
-    await slipScan.dblclick();
+    await slipScan.dblclick(TWICE);
     await page.waitForTimeout(1200);
     check((await liveScans()) - scansBefore === 1, `두 번 톡에 찍기를 ${(await liveScans()) - scansBefore}번 열었어요`);
     await page.evaluate(() => { window.__fake['plugin:boxscan|scan_live'] = window.__realScanLive; });
@@ -5710,7 +6231,7 @@ async function main() {
     // double_tap_one_post: [접수 확정]을 두 번 빨리 눌러도 한 번만 보내요(폰 크기에서: 결과 줄이 화면 안에 보여야 해요).
     const vpSlip = page.viewportSize();
     await page.setViewportSize({ width: 390, height: 800 });
-    await slipSum.getByRole('button', { name: '접수 확정' }).dblclick();
+    await slipSum.getByRole('button', { name: '접수 확정' }).dblclick(TWICE);
     await slipDone.waitFor();
     check((await count('inv_slip_post')) === 1, `[접수 확정] 두 번에 보내기가 ${await count('inv_slip_post')}번이에요`);
     // staff_slip_flow: 접수번호와 장부 상태 한 줄, 손님 칸은 화면에서 사라져요.
@@ -6041,7 +6562,7 @@ async function main() {
       window.__fake.inv_slip_lists = () => new Promise((ok, no) => setTimeout(() => no({ status: null, code: 'offline', message: '서버에 닿지 않아요. 인터넷을 확인해 주세요' }), 1500));
     });
     const offLists = await count('inv_slip_lists');
-    await slipGo.dblclick();
+    await slipGo.dblclick(TWICE);
     const checkingLine = slip.locator('.slip-checking');
     await checkingLine.waitFor();
     check((await checkingLine.textContent()) === '확인하는 중이에요…' && (await checkingLine.getAttribute('role')) === 'status', '목록을 받는 중인데 알리는 줄이 달라요');
@@ -6867,7 +7388,8 @@ async function main() {
       `다음 손님 글로 고친 변경판매를 [새 손님 접수]가 지웠어요: '${await page.locator('#chg').inputValue()}'`);
     const typNext = await cardTyp('SKT');
     check(typNext === 'mnp', `[새 손님 접수] 뒤 앞 손님 통신사(SK) 카드를 눌렀더니 유형이 말없이 '${typNext}'가 됐어요`);
-    // 앱은 로그아웃해도 상담이 남아요: 접수가 끝난 채 로그아웃하고 다음 사람이 로그인해도 앞 손님의 약속 글 · 기변 기억은 없어요.
+    // 로그아웃하면 상담도 처음 상태예요(LEFT-10, PC와 같게): 접수가 끝난 채 로그아웃하고 다음 사람이 로그인하면 앞 손님의 단말 · 약속 글 · 기변
+    // 기억이 없고, 지웠다는 줄도 없어요(다음 사람은 모르는 손님이에요).
     await slipCust('남긴손님');
     await page.locator('#slip-deal-prev_car').selectOption('KT');
     await slip.getByRole('button', { name: '일련번호는 개통실이 채워요' }).click();
@@ -6878,7 +7400,6 @@ async function main() {
     await slipDone.waitFor();
     await typChg();
     await cardTyp('KT');
-    const devKept = await page.locator('#devq').inputValue();
     await page.evaluate(() => { window.__fake.inv_logout = () => null; });
     await page.locator('#inv-consult .back').click();
     await visible('inv-home');
@@ -6892,8 +7413,13 @@ async function main() {
     await visible('inv-home');
     await button('상담').click();
     await visible('inv-consult');
-    check((await page.locator('#chg').inputValue()) === '' && (await page.locator('#devq').inputValue()) === devKept,
-      `로그아웃 뒤 다시 로그인했는데 앞 손님의 변경판매 글이 남았거나 단말이 바뀌었어요: '${await page.locator('#chg').inputValue()}'`);
+    check((await page.locator('#chg').inputValue()) === '' && (await devq.inputValue()) === '' && (await slip.locator('.slip-words').count()) === 0,
+      `로그아웃 뒤 다시 로그인했는데 앞 손님의 변경판매 글이나 단말이 남았어요: '${await page.locator('#chg').inputValue()}' · '${await devq.inputValue()}'`);
+    await devq.click();
+    await devq.pressSequentially('S25');
+    await page.locator('#inv-consult .cs-list .cs-list-item', { hasText: '갤럭시 S25 256G' }).first().click();
+    await csOpts.first().waitFor();
+    await cardTyp('KT');
     const typLogin = await cardTyp('SKT');
     check(typLogin === 'mnp', `로그아웃 뒤 다시 로그인하고 앞 손님 통신사(SK) 카드를 눌렀더니 유형이 말없이 '${typLogin}'가 됐어요`);
     // hidden_words_forgotten(설치 전 점검 HANDSELL-2 다시 검토, PC와 같게): 판매구분을 바꿔 접수하면 안 보이게 된 칸의 약속 글은 특이사항에 가지 않은
@@ -6932,6 +7458,115 @@ async function main() {
     check(mobileOnly.note === '' && (await page.locator('#wx').inputValue()) === '' && mobileOnly.words.includes('[추가판매]'),
       `모바일로 바꿔 접수한 앞 손님의 추가판매 글이 [새 손님 접수] 뒤에 남았어요: '${await page.locator('#wx').inputValue()}' · 알림: ${mobileOnly.words} · 보낸 특이사항: ${mobileOnly.note}`);
     await clean(step);
+
+    step = '39e. 로그아웃하면 상담도 처음 상태예요(손으로 · 저절로 · 같은 사람도). 망이 끊긴 것은 로그아웃이 아니에요(LEFT-10)';
+    {
+      /** 상담 화면에 보이는 것: 칸 값 · 누른 단추 · 결과 · 담은 견적 · 접수 칸 · 아래 띠(최근 견적은 이 폰에 남겨요, PC와 같아요). */
+      const consultNow = () => page.evaluate(() => {
+        const all = (q) => [...document.querySelectorAll(`#consult-root ${q}`)];
+        return JSON.stringify({
+          fields: all('.cs-form input, .cs-form select, .cs-form textarea').map((e) => `${e.id}=${e.type === 'checkbox' ? e.checked : e.value}`),
+          pressed: all('.cs-form [aria-pressed="true"], .cs-form button.on').map((e) => e.textContent),
+          result: all('#csResult').map((e) => e.textContent),
+          cart: all('.cs-cart').map((e) => e.hidden),
+          slip: all('section.slip').map((e) => e.textContent),
+          band: document.getElementById('consult-band').hidden,
+        });
+      });
+      const toConsult = async () => {
+        await button('상담').click();
+        await visible('inv-consult');
+        await devq.waitFor();
+      };
+      const goHome = async () => {
+        await page.locator('#inv-consult .back').click();
+        await visible('inv-home');
+      };
+      const login = async (name) => {
+        await visible('inv-login');
+        await page.locator('#login-name').fill(name);
+        await page.locator('#login-pin').fill('0420');
+        await button('로그인').click();
+        await visible('inv-home');
+      };
+      await open('home');
+      await visible('inv-home');
+      await page.evaluate(() => { window.__fake.inv_logout = () => null; });
+      await toConsult();
+      const first = await consultNow();
+      check(first.includes('devq=') && first.includes('chg='), `시험 준비: 상담 칸을 못 읽었어요: ${first}`);
+      const promise = '6개월 뒤 요금제0으로 변경';
+      const fillUp = async () => {
+        await slipQuote();
+        await page.locator('#chg').fill(promise);
+        await page.locator('#inv-consult').getByRole('button', { name: '담기', exact: true }).click();
+        check((await consultNow()).includes(promise) && await page.locator('#inv-consult .cs-cart').isVisible(), '시험 준비: 상담이 채워지지 않았어요');
+      };
+      const isFirst = async (why) => {
+        const now = await consultNow();
+        check(now === first, `${why} [상담]이 처음 상태가 아니에요: ${now} · 처음: ${first}`);
+      };
+      // 손으로 [로그아웃]: 다음 사람이든 같은 사람이든 처음부터예요.
+      for (const name of ['이시험', '김시험']) {
+        await fillUp();
+        await goHome();
+        await button('설정').click();
+        await visible('inv-settings');
+        await page.locator('#btn-logout').click();
+        await login(name);
+        await toConsult();
+        await isFirst(`[로그아웃]하고 ${name}이(가) 로그인한 뒤`);
+      }
+      await clean(step);
+      // 망이 끊긴 것은 로그아웃이 아니에요: 적던 상담이 그대로예요.
+      await fillUp();
+      const kept = await consultNow();
+      await page.evaluate(() => {
+        window.__syncReal = window.__fake.inv_sales_sync;
+        window.__fake.inv_sales_sync = () => Promise.reject({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null });
+        window.__emit('inv://changed', window.__fakeStatus({ incoming: null }));
+      });
+      await goHome();
+      await toConsult();
+      check((await consultNow()) === kept, `망이 끊겼는데 상담이 바뀌었어요: ${await consultNow()} · 전: ${kept}`);
+      await page.evaluate(() => { window.__fake.inv_sales_sync = window.__syncReal; });
+      // 로그인이 저절로 끝나도(세션 끝남 · 이 폰 해제) 같아요. 로그인 화면 뒤에도 앞 상담을 남기지 않아요.
+      await page.evaluate(() => {
+        window.__statusReal = window.__fake.inv_status;
+        window.__fake.inv_status = () => window.__fakeStatus({ signed_in: false });
+        window.__emit('inv://changed', window.__fakeStatus({ signed_in: false }));
+      });
+      await visible('inv-login');
+      const behind = await page.evaluate(() => document.getElementById('consult-root').textContent + sessionStorage.getItem('gp_sales_cart'));
+      check(!behind.includes('갤럭시') && !behind.includes(promise), `로그인 화면 뒤에 앞 상담이 남았어요: ${behind}`);
+      await page.evaluate(() => { window.__fake.inv_status = window.__statusReal; });
+      await login('김시험');
+      // 공용 폰의 열쇠가 없어지면 보던 화면은 그대로 두니(약속), 다시 로그인할 때 비워요.
+      await toConsult();
+      await fillUp();
+      await page.evaluate(() => {
+        const gone = { signed_in: false, me: { device: { shared: true }, person: null } };
+        window.__fake.inv_status = () => window.__fakeStatus(gone);
+        window.__emit('inv://changed', window.__fakeStatus(gone));
+      });
+      await page.locator('#inv-consult .back').click();
+      await visible('inv-login');
+      await page.evaluate(() => { window.__fake.inv_status = window.__statusReal; });
+      await login('김시험');
+      // 다시 연 [상담]은 자료 확인(느리면 10~30초)을 기다리지 않고 바로 그려요.
+      await page.evaluate(() => {
+        const real = Date.now;
+        Date.now = () => real() + 61_000;
+        window.__fake.inv_sales_sync = () => new Promise((ok) => { window.__letSync = () => ok(window.__syncReal({})); });
+      });
+      await toConsult();
+      check(await page.evaluate(() => typeof window.__letSync === 'function'), '시험 준비: 자료를 확인하지 않았어요');
+      await isFirst('로그인이 저절로 끝났다 다시 로그인한 뒤');
+      await page.evaluate(() => window.__letSync());
+      await page.waitForTimeout(200);
+      await isFirst('자료 확인이 끝난 뒤');
+      await clean(step);
+    }
 
     // 판매 ④ 단가표 칸(계획 C Task 4): PC와 같은 바이트의 칸이 앱 [상담] 견적 바로 아래에 보여요.
     const pbText = (q) => page.evaluate((s) => {
@@ -7096,6 +7731,25 @@ async function main() {
         await card('SKT');
         check((await page.locator('#typ').inputValue()) === 'mnp', `${how}을(를) 이동으로 불러왔는데 앞 손님의 기변이 되살아났어요`);
       }
+      // logout_starts_clean(LEFT-10): 로그아웃도 다음 손님이에요. 폰을 넘겨받은 사람이 같은 단말을 골라도 앞 손님에게 고른 것이 칸에 남지 않아요
+      // (남으면 받을 금액이 틀려요). 39e는 이 칸을 보지 않아서 여기서 봐요.
+      await slipQuote();
+      await lastBuyer();
+      await page.evaluate(() => { window.__fake.inv_logout = () => null; });
+      await page.locator('#inv-consult .back').click();
+      await visible('inv-home');
+      await button('설정').click();
+      await visible('inv-settings');
+      await page.locator('#btn-logout').click();
+      await visible('inv-login');
+      await page.locator('#login-name').fill('이시험');
+      await page.locator('#login-pin').fill('0420');
+      await button('로그인').click();
+      await visible('inv-home');
+      await button('상담').click();
+      await visible('inv-consult');
+      await slipQuote();
+      await isClean('[로그아웃]');
     }
     // hidden_for_second: 세컨 상담이면 칸이 숨어요.
     await page.locator('#sk').selectOption('s');

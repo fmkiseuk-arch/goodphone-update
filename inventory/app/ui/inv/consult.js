@@ -290,9 +290,25 @@ function render() {
   ui.draw();
 }
 
+/**
+ * 지금 상담(고른 단말 · 요금제 · 손으로 넣은 금액 · [변경판매] 글)과 담은 견적을 앱을 새로 켠 것처럼 비워요. main.js가 로그아웃(손으로 · 저절로) ·
+ * 로그인 때 불러요: 폰을 넘겨받은 사람이 [상담]을 열면 앞 사람 견적이 아니라 새 상담이에요(PC consultClear · cartClear와 같게, LEFT-10).
+ * 단가표 칸은 [새 상담]처럼 손으로 고른 것만 버려요. 최근 견적 · 즐겨찾기(이 폰)는 그대로예요(설계).
+ */
+export function consultClear() {
+  tabStore.write(CART_KEY, []);
+  S = D ? calc.settle(D, calc.newState()) : null;
+  colorWait = '';
+  if (PB) PB.reset();
+  ui = null;
+  fill($('consult-root'));
+  $('consult-band').hidden = true;
+}
+
 /** [상담]을 열어요. 앞 확인에서 60초가 지났으면 먼저 확인해요. */
 export async function openConsult() {
   show('inv-consult');
+  if (D && !ui) render(); // 로그아웃하며 비웠어요: 확인을 기다리지 않고 처음 상태부터 그려요
   if (!D) {
     await loadStored();
     if (D) render();

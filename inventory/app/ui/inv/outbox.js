@@ -10,6 +10,32 @@ const HOLD = {
 };
 
 let app = null;
+/** 줄마다 글 칸 하나(묶음 번호 → 글 칸): 목록을 다시 그려도 그 칸을 새 줄에 옮겨서, 기다리던 일의 답이 새 줄에 나와요. */
+const msgs = new Map();
+/** 답을 기다리는 줄(묶음 번호): 그사이 목록을 다시 그려도 단추는 막힌 채예요. */
+const going = new Set();
+
+/** 글 칸이 든 줄의 단추를 모두 막거나 풀어요(막힌 단추는 흐려 보여요). */
+function lockCard(msgEl, on) {
+  for (const x of msgEl.closest('article').querySelectorAll('button')) x.disabled = on;
+}
+
+/** 글 칸이 든 줄의 넣는 칸(위치 · 사유). 기다리는 사이에 목록을 다시 그렸으면 새 줄의 칸이에요. */
+const boxOf = (msgEl) => msgEl.closest('article').querySelector('.inv-extra');
+
+/** 답을 기다려요: 그 줄의 단추를 모두 막고 글을 보여요. 막지 않으면 안 눌린 줄 알고 또 눌러서 또 보내요(HANDAPP-14). */
+function hold(row, msgEl, text) {
+  going.add(row.batch_id);
+  lockCard(msgEl, true);
+  say(msgEl, text, 'wait');
+}
+
+/** 답이 왔어요: 단추를 풀고 까닭을 보여요(없으면 글을 지워요). */
+function release(row, msgEl, why) {
+  going.delete(row.batch_id);
+  lockCard(msgEl, false);
+  say(msgEl, why);
+}
 
 /** 상태를 새로 받고, 보내기 대기를 아직 보고 있으면 다시 그려요. 답이 늦는 사이에 [상담] 같은 다른 화면으로 갔으면 그 화면은 그대로 둬요(APPSTOCK-6). */
 async function redraw() {
@@ -19,27 +45,32 @@ async function redraw() {
 
 /** 단추 하나의 일: 됐으면 목록을 다시 그려요. 실패면 그 글. */
 async function run(row, action, msgEl) {
-  say(msgEl, '하는 중이에요…', 'wait');
+  hold(row, msgEl, '하는 중이에요…');
   try {
     await call('inv_fix', { batchId: row.batch_id, action });
+    going.delete(row.batch_id);
     say(msgEl, '');
     await redraw();
     return true;
   } catch (e) {
-    say(msgEl, e.message);
+    release(row, msgEl, e.message);
     return e;
   }
 }
 
 /** [위치 고르기]: 위치와 사유를 넣는 칸을 카드 안에 열어요. */
-async function choosePlace(row, box, msgEl) {
-  let lists;
+async function choosePlace(row, msgEl) {
+  let lists = null;
+  let why = '';
+  hold(row, msgEl, '위치 목록을 받는 중이에요…');
   try {
     lists = await call('inv_lists');
   } catch (e) {
-    say(msgEl, `위치 목록을 받지 못했어요: ${e.message}`);
-    return;
+    why = `위치 목록을 받지 못했어요: ${e.message}`;
   }
+  release(row, msgEl, why);
+  if (!lists) return;
+  const box = boxOf(msgEl);
   const sel = h('select', {}, h('option', { value: '' }, '위치를 골라 주세요'), (lists.places || []).map((p) => h('option', { value: p.place_id }, p.name)));
   const reason = h('input', { maxlength: 200, autocomplete: 'off' });
   const go = h('button', { class: 'primary' }, '이 위치로 보내기');
@@ -59,9 +90,10 @@ async function choosePlace(row, box, msgEl) {
 }
 
 /** [막힌 번호 빼기]: 빼고 나서 대수가 달라지면 사유를 물어 다시 해요. */
-async function dropBlocked(row, box, msgEl) {
+async function dropBlocked(row, msgEl) {
   const r = await run(row, { DropBlocked: { count_reason: null } }, msgEl);
   if (r === true || !r || r.code !== 'count_reason') return;
+  const box = boxOf(msgEl);
   const reason = h('input', { maxlength: 200, autocomplete: 'off' });
   const go = h('button', { class: 'primary' }, '사유 넣고 빼기');
   go.addEventListener('click', () => {
@@ -98,13 +130,13 @@ async function discard(row, msgEl) {
   await run(row, { Discard: { confirms: 2 } }, msgEl);
 }
 
-function actionButtons(row, box, msgEl) {
+function actionButtons(row, msgEl) {
   const b = (text, fn) => h('button', { onclick: fn }, text);
   const action = row.kind === 'action';
   const map = {
     resend: () => b('다시 보내기', () => run(row, 'Resend', msgEl)),
-    choose_place: () => b('위치 고르기', () => choosePlace(row, box, msgEl)),
-    drop_blocked: () => b(action ? '안 되는 번호 빼고 다시 보내기' : '막힌 번호 빼기', () => dropBlocked(row, box, msgEl)),
+    choose_place: () => b('위치 고르기', () => choosePlace(row, msgEl)),
+    drop_blocked: () => b(action ? '안 되는 번호 빼고 다시 보내기' : '막힌 번호 빼기', () => dropBlocked(row, msgEl)),
     as_me: () => b(action ? '내 이름으로 보내기' : '내 이름으로 등록', () => run(row, 'AsMe', msgEl)),
     back_to_draft: () => b('고치기', () => backToDraft(row, msgEl)),
     discard: () => b('버리기', () => discard(row, msgEl)),
@@ -129,7 +161,9 @@ function sendingText(row) {
 
 function rowCard(row, status) {
   if (row.state === 'passed') return passedCard(row);
-  const msgEl = h('p', { class: 'small', hidden: true });
+  const msgEl = msgs.get(row.batch_id) || h('p', { class: 'small', hidden: true });
+  msgs.set(row.batch_id, msgEl);
+  if (!going.has(row.batch_id)) say(msgEl, '');
   const box = h('div', { class: 'inv-extra', hidden: true });
   const fixing = row.state === 'needs_fix';
   const action = row.kind === 'action';
@@ -155,15 +189,17 @@ function rowCard(row, status) {
     // 로그인하면 보내기 대기로 돌아와요.
     login = h('button', { onclick: () => app.toLogin(() => openOutbox()) }, '로그인');
   }
-  return h('article', { class: 'card row-card' },
+  const card = h('article', { class: 'card row-card' },
     h('div', { class: 'title' }, action ? row.title || '' : `${row.supplier || '거래처 모름'} · ${row.units}대`),
     // 시각은 그 일을 한 때(at: 판매·이동은 한 때, 입고는 등록한 때), 둘째 줄은 모델(화면 U4).
     h('div', { class: 'small muted row-when' }, [when(row.at ?? row.registered_at), row.by].filter(Boolean).join(' · ')),
     row.models ? h('div', { class: 'small row-models' }, row.models) : null,
     lines,
-    h('div', { class: 'row-buttons' }, actionButtons(row, box, msgEl), login),
+    h('div', { class: 'row-buttons' }, actionButtons(row, msgEl), login),
     box,
     msgEl);
+  if (going.has(row.batch_id)) lockCard(msgEl, true);
+  return card;
 }
 
 /** 보내기 대기 화면을 열어요(이미 열려 있으면 다시 그려요). */

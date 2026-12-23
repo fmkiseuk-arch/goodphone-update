@@ -1,15 +1,20 @@
 //! 사진 올리기(약속 2-6, 설계 5-5): 받은 묶음의 사진을 기기 열쇠로 올리고, 앱을 열 때 서버의 사진 목록을 다시
 //! 묻고, 받은 지 7일이 지난 사진 파일을 지워요. 사진 실패는 묶음 상태를 바꾸지 않아요.
 
+use crate::draft::Draft;
 use crate::http::Key;
-use crate::outbox::{Item, State};
+use crate::outbox::{item_name, Item, State};
 use crate::session::AppCore;
 use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::Path;
 
 /// 받은 묶음의 사진 파일을 남겨 두는 기간(받은 때부터).
 pub const PHOTO_KEEP_MS: i64 = 7 * 86_400_000;
 /// 앱을 열 때 사진 목록을 다시 묻는 간격.
 pub const PHOTO_ASK_MS: i64 = 3_600_000;
+/// 아무 데서도 안 쓰는 사진 사본도 만든 때부터 이만큼은 남겨 둬요.
+pub const PHOTO_FRESH_MS: i64 = 3_600_000;
 /// 서버가 `retry_after_s`를 주지 않은 503의 기다림(초).
 pub const LATER_DEFAULT_S: i64 = 600;
 
@@ -170,6 +175,30 @@ impl AppCore {
             let due = it.photos_asked_at.map(|t| now - t > PHOTO_ASK_MS).unwrap_or(true);
             if it.state == State::Received && fresh && due && self.has_photo_files(&it) {
                 self.ask_photo_list(&it.batch_id);
+            }
+        }
+    }
+
+    /// 앱을 열 때: 초안도 보내기 대기도 안 쓰는 사진 사본을 지워요([고치기 → 초안으로]로 되돌린 초안을 버리거나 그 초안에서 폰을 빼면 어느
+    /// 줄의 것도 아니라 다른 정리가 못 봐요). 읽지 못하는 입고나 초안이 있으면 그 사진인지 몰라서 하나도 지우지 않아요.
+    pub(crate) fn drop_unused_photos(&self) {
+        let _g = self.intake_lock();
+        let Ok(draft) = self.store().read::<Draft>("draft.json") else { return };
+        let mut drafts: Vec<Draft> = draft.into_iter().collect();
+        let mut used = BTreeSet::new();
+        for n in self.store().names("outbox") {
+            let Ok(row) = self.store().read::<Item>(&item_name(&n)) else { return };
+            let Some(it) = row else { continue };
+            used.extend(it.photos.into_iter().map(|p| p.sha256));
+            drafts.extend(it.draft);
+        }
+        for p in drafts.iter().flat_map(|d| &d.phones) {
+            let name = p.phone.photo.as_deref().and_then(|f| Path::new(f).file_stem());
+            used.extend(name.map(|n| n.to_string_lossy().into_owned()));
+        }
+        for (sha, made_at) in self.store().photo_copies() {
+            if !used.contains(&sha) && self.now_ms() - made_at >= PHOTO_FRESH_MS {
+                self.store().drop_photo(&sha);
             }
         }
     }

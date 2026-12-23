@@ -759,6 +759,7 @@ impl AppCore {
             let _ = self.me_with(&key, batch.as_deref());
         }
         self.ask_photo_lists();
+        self.drop_unused_photos();
     }
 }
 

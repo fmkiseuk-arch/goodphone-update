@@ -1213,8 +1213,8 @@ test('screen_wiring_5: 특이사항 맨 앞 표시 · 유심만 보험 알림 ·
     ]) assert.ok(slip.includes(need), `${name} 접수 칸: ${need}`);
     assert.ok(consult.includes("wextra: () => (lastQW && lastQW.cur && lastQW.cur.wextra) || '',"), `${name} 상담: 추가판매 갈고리`);
     // PCCONSULT-10 · HANDSELL-2 다시 검토: 손님이 바뀔 수 있는 때(접수가 들어감 · [새 손님 접수] · 30분 지우기)에 상담이 앞 손님의 기억
-    // (기변이었다는 것 · 판매구분 되돌리기)을 버리고, 뒤의 둘은 접수할 때 있던 약속 글이 그대로면 그 칸도 비워요. 앱은 로그아웃해도 상담이
-    // 남아서 접수 칸을 모두 비우는 한 자리(slipClear)에서 해요. PC는 로그아웃하면 상담도 비우니 그 둘에서만 해요.
+    // (기변이었다는 것 · 판매구분 되돌리기)을 버리고, 뒤의 둘은 접수할 때 있던 약속 글이 그대로면 그 칸도 비워요. 앱은 접수 칸을 모두
+    // 비우는 한 자리(slipClear)에서, PC는 그 둘에서만 해요. 로그아웃하면 둘 다 상담까지 비워요.
     assert.ok(consult.includes('words: () => wordsOf(S),'), `${name} 상담: 지금 적힌 약속 글 갈고리(판매구분을 바꿔 안 보이는 칸도)`);
     assert.match(slip, /SL\.wextra = wextraOf\(sale(Now)?\);\s*SL\.said = cur\.hooks\.words \? cur\.hooks\.words\(\) : null;/,
       `${name}: 확인 한 장을 만들 때의 글을 담아요(답을 기다리는 사이 고친 글은 다음 손님 것이라 빼요)`);

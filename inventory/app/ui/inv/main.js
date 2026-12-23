@@ -3,7 +3,7 @@
 // · 아니면 0단계 되살리기(남은 0단계 결과가 있으면 로그인과 상관없이 그 결과 화면) → 그다음 로그인 안 했으면 로그인(로그인 뒤 되살린
 // 화면으로 돌아가요), 했으면 첫 화면.
 import { initAct, openAct, resumeActScan } from './act.js';
-import { initConsult, openConsult, recheck } from './consult.js';
+import { consultClear, initConsult, openConsult, recheck } from './consult.js';
 import { call, onChanged } from './api.js';
 import { $, dismissAsk, dropSecondTap, say, show, showing, showTyped } from './dom.js';
 import { initHome, renderHome } from './home.js';
@@ -65,6 +65,7 @@ const app = {
   async loggedIn() {
     outNote = '';
     // 새로 로그인하면 앞의 접수 칸·[내 접수] 값은 남기지 않아요(앞 사람의 손님 값, 약속 6-2).
+    consultClear(); // 상담도 처음 상태로(PC와 같게, LEFT-10). 접수 칸보다 먼저: '앞 손님 글을 지웠어요' 줄이 남지 않게요
     slipClear('all');
     closeMySlips();
     await app.refresh();
@@ -80,6 +81,7 @@ const app = {
     outNote = '';
     $('login-name').value = ''; // 폰을 넘겨받은 사람이 앞 사람 이름으로 비밀번호를 넣지 않게요
     // 판매 ② 접수 칸·[내 접수]의 손님 값은 로그아웃하면 지워요(약속 6-2).
+    consultClear();
     slipClear('all');
     closeMySlips();
     await app.refresh();
@@ -194,6 +196,7 @@ function wire() {
     redrawIntake();
     if (keyGone(app.status)) {
       noteKeyGone();
+      consultClear();
       slipClear('all');
       closeMySlips();
     }

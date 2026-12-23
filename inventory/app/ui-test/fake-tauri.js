@@ -602,18 +602,20 @@
   }
   if (CASE === 'crash-attach-err2') {
     // LEFT-6: 위와 같은데 앞에서 찍은 폰이 있어서 2/3으로 열려요. 초안 저장도 안 되고, 서버 검사(inv_check)의 답은 켤 때부터 붙들어 둬요.
-    // 시험이 __roomAgain()으로 폰 저장 공간을 비우고 __letCheck()로 검사 답을 놓아줘요.
+    // 시험이 __roomAgain()으로 폰 저장 공간을 비우고 __letCheck()로 검사 답을 놓아줘요(셈을 넘기면 그 셈으로요).
+    // &short-note=1이면 붙이기만 까닭 글 없이 실패해요(알림이 한 줄이고 초안 저장은 돼요).
     // 넣은 대수는 1/3이 꼭 받아요: 찍다가 꺼졌으니 찍은 수가 모자라서 2/3에 '대수가 다른 사유' 칸이 보여요(알림 줄이 그 아래예요).
     state.draft = draft({ supplier_id: 4, declared_count: 2, carrier: 'SKT', scanning: true, phones: [{ phone: clone(galaxy), carrier: 'SKT', defect: false, retyped: null, shown: null }] });
     fake['plugin:boxscan|pending_result'] = () => ({ live: scan([iphone], 'tok-crash'), import: null, unreadable: 0 });
     const { inv_draft_attach: attachReal, inv_draft_save: saveReal, inv_check: checkReal } = fake;
     fake.inv_draft_attach = fake.inv_draft_save = () => reject({ code: 'storage', message: '폰에 저장하지 못했어요' });
+    if (new URLSearchParams(location.search).has('short-note')) Object.assign(fake, { inv_draft_attach: () => reject({ code: 'storage', message: '' }), inv_draft_save: saveReal });
     window.__roomAgain = () => Object.assign(fake, { inv_draft_attach: attachReal, inv_draft_save: saveReal });
     const held = [];
     fake.inv_check = () => new Promise((ok) => held.push(ok));
-    window.__letCheck = () => {
+    window.__letCheck = (counts) => {
       fake.inv_check = checkReal;
-      held.splice(0).forEach((ok) => ok(checkReal()));
+      held.splice(0).forEach((ok) => ok({ ...checkReal(), ...(counts && { counts }) }));
     };
   }
   if (CASE === 'shared') {
@@ -730,6 +732,14 @@
     const held = [];
     fake.inv_lists = () => new Promise((ok, no) => held.push([ok, no]));
     window.__letLists = (fail) => held.splice(0).forEach(([ok, no]) => (fail ? no({ code: 'offline', message: '서버에 닿지 않아요' }) : ok(real())));
+  }
+  if (new URLSearchParams(location.search).has('hold-look')) {
+    // [찍어서 처리]의 알아보기(inv_look)도 같아요: 앞에서 찍은 폰이 초안에 한 대 있고, 시험이 __letLook()으로 답을 놓아줘요(참이면 못 받은 답).
+    state.act.units = [{ brand: 'samsung', number: '0000001' }];
+    const real = fake.inv_look;
+    const held = [];
+    fake.inv_look = (a) => new Promise((ok, no) => held.push([ok, no, a]));
+    window.__letLook = (fail) => held.splice(0).forEach(([ok, no, a]) => (fail ? no({ code: 'internal', message: '서버에 문제가 있어요', retry_after_s: null }) : ok(real(a))));
   }
   if (CASE === 'stocktake-badimport' || CASE === 'act-lost-err') {
     // SCAN-3 다시 보기: 깨진 것이 사진에서 읽기 결과뿐이면(live_unreadable 0) 다시 찍으라고 하지 않아요.

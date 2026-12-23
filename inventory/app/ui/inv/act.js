@@ -17,6 +17,11 @@ const PERSON_TEXT = '이 일을 처리할 사람의 이름과 비밀번호를 �
 const FIX_WAIT = '이 일은 보내지 못한 채 [보내기 대기]에 남아 있어요. 거기서 고치거나 버려 주세요';
 /** 받은 판매 줄의 결과 칸 한 줄: 앱에는 판매를 되돌리는 단추가 없어요(나감 취소는 PC의 관리자만, 설계 그대로). */
 const SELL_UNDO = '잘못 눌렀으면 관리자에게 PC [번호 찾기]의 [나감 취소]를 부탁해 주세요';
+const LISTS_WAIT = '위치 목록을 받는 중이에요…';
+/** 방금 [빼기]한 폰이 든 단추를 눌렀어요(LEFT-13). */
+const PULLED = '방금 뺀 폰이 있어서 보내지 않았어요. 줄을 새로 그린 뒤 다시 눌러 주세요';
+/** 보내는 중에 나갔다가 새로 연 목록에 그 폰이 또 찍혔어요(LEFT-15). */
+const SENT_WAIT = '방금 보낸 폰이에요. 답을 기다리는 중이에요';
 const emptyDraft = () => ({ units: [], place_id: null, place_reason: null, expect: null });
 
 let app = null;
@@ -30,9 +35,9 @@ let relookable = false;
 /** 알아보기 차례: 늦게 온 예전 답은 버려요(그 뒤의 화면을 덮지 않게, 전체 다시 점검 A2). */
 let lookGen = 0;
 /**
- * 보내는 중이거나 방금 답이 온 줄: `{card, units, done}`(`done`은 답이 온 차례, 보내는 중이면 null). 일마다 서버가 근무를 물어봐서 답이 몇 초
+ * 보내는 중이거나 방금 답이 온 줄: `{ctx, card, units, done}`(`done`은 답이 온 차례, 보내는 중이면 null). 일마다 서버가 근무를 물어봐서 답이 몇 초
  * 걸려요. 그사이 [빼기] · [더 찍기] · [매장이 달라요]로 줄을 다시 그려도 이 카드는 남겨요: 파는 중인 폰이 단추가 살아 있는 줄로 다시 뜨거나,
- * 답(했어요 · 거절 글)이 지워진 카드에 적혀 안 보이지 않게(HANDAPP-7 · X1).
+ * 답(했어요 · 거절 글)이 지워진 카드에 적혀 안 보이지 않게(HANDAPP-7 · X1). 새로 연 목록에는 그 폰이 또 찍혔을 때만 다시 보여요(LEFT-15).
  */
 let busy = [];
 /** 다시 그리는 일이 시작된 때와 답이 온 때의 차례(늘기만 해요). */
@@ -63,10 +68,30 @@ const scanned = () => [...draft.units, ...sending()];
  */
 const stays = (x, since) => x.card.isConnected && (x.done === null || x.done > since);
 
-/** 줄을 다시 그릴 때 맨 위에 남길 카드. */
+/** 줄을 다시 그릴 때 맨 위에 남길 카드. 새 목록을 열어 화면에 없는 줄도 답이 올 때까지는 기억해요(LEFT-15). */
 function keptCards(since) {
-  busy = busy.filter((x) => stays(x, since));
-  return busy.map((x) => x.card);
+  const kept = busy.filter((x) => stays(x, since));
+  busy = busy.filter((x) => x.done === null || kept.includes(x));
+  return kept.map((x) => x.card);
+}
+
+/** 그 카드의 단추([번호] · [빼기]까지)를 모두 숨기거나 다시 보여요. */
+function hideButtons(ctx, on) {
+  for (const x of ctx.card.querySelectorAll('button')) x.hidden = on;
+}
+
+/**
+ * [처음]으로 나갔다가 새로 연 목록에 보내는 중인 폰이 또 찍혔으면, 단추가 살아 있는 새 줄 대신 그 줄을 단추 없이 다시 보여요. 답은 전처럼 그 줄에
+ * 적혀요(LEFT-15). 카메라를 연 사이에 온 답도 못 본 답이라 보여요.
+ */
+function showAgain(since) {
+  for (const x of busy) {
+    if (x.card.isConnected || (x.done !== null && x.done <= since) || !x.units.some((u) => draft.units.some((d) => sameUnit(d, u)))) continue;
+    $('act-rows').prepend(x.card);
+    if (x.done !== null) continue;
+    hideButtons(x.ctx, true);
+    say(x.ctx.msgEl, SENT_WAIT, 'wait');
+  }
 }
 
 /**
@@ -74,6 +99,7 @@ function keptCards(since) {
  * 살아 있는 줄로 되살아나지 않아요.
  */
 async function dropHeld(since) {
+  showAgain(since);
   const held = busy.filter((x) => stays(x, since)).flatMap((x) => x.units);
   const fresh = draft.units.filter((x) => !held.some((u) => sameUnit(u, x)));
   if (fresh.length === draft.units.length) return;
@@ -139,10 +165,14 @@ async function reloadExpect(b) {
   }
 }
 
-/** 초안의 번호로 다시 look해서 줄을 그려요. `since`는 이 다시 그리기가 시작된 차례예요(찍기처럼 앞에 한 일이 있으면 그 일이 시작된 때). */
-async function refreshLook(since = ++tick) {
+/**
+ * 초안의 번호로 다시 look해서 줄을 그려요. `since`는 이 다시 그리기가 시작된 차례예요(찍기처럼 앞에 한 일이 있으면 그 일이 시작된 때).
+ * `note`(못 꺼낸 목록 · 못 찍은 까닭)는 서버 답을 기다리지 않고 바로 보이고, 답이 와도 남아요(LEFT-6).
+ */
+async function refreshLook(since = ++tick, note = '') {
   const gen = ++lookGen;
   const msg = $('act-msg');
+  const noted = (text) => [note, text].filter(Boolean).join(' · ');
   $('act-place-box').hidden = true;
   relookable = false;
   setMore();
@@ -152,19 +182,19 @@ async function refreshLook(since = ++tick) {
     $('act-head').textContent = '';
     say($('act-note'), '');
     $('btn-act-place').hidden = true;
-    say(msg, '');
+    say(msg, note);
     const kept = keptCards(since);
     fill($('act-rows'), kept.length ? kept : h('p', { class: 'muted' }, '찍은 폰이 없어요.'));
     return;
   }
-  say(msg, '알아보는 중이에요…', 'wait');
+  say(msg, noted('알아보는 중이에요…'), note ? 'error' : 'wait');
   const asked = draft.units.map(bare);
   let fresh;
   try {
     fresh = await call('inv_look', { units: asked, placeId: draft.place_id, actionId: null });
   } catch (e) {
     if (gen !== lookGen) return;
-    say(msg, e.message);
+    say(msg, noted(e.message));
     relookable = true;
     setMore();
     return;
@@ -172,11 +202,11 @@ async function refreshLook(since = ++tick) {
   if (gen !== lookGen) return;
   // 알아보는 사이에 어떤 줄을 처리했으면(번호가 초안에서 빠짐) 그 폰이 든 답은 그리지 않고 지금 번호로 다시 물어요.
   if (asked.length !== draft.units.length || asked.some((u) => !draft.units.some((x) => sameUnit(x, u)))) {
-    await refreshLook(since);
+    await refreshLook(since, note);
     return;
   }
   view = fresh;
-  say(msg, '');
+  say(msg, note);
   // 끊겼을 때·출근 확인 글이 있을 때 [다시 알아보기]: 같은 번호로 다시 물어봐요(설계 5-6).
   relookable = !!view.offline || (!view.shared && !!view.note);
   setMore();
@@ -184,13 +214,31 @@ async function refreshLook(since = ++tick) {
   fill($('act-rows'), keptCards(since), (view.rows || []).map((r) => rowCard(r, null)));
 }
 
-/** 번호 [빼기]: 초안에서 빼고 다시 봐요. */
-async function dropUnit(u) {
+/** 그 줄의 처리 단추를 막거나 풀어요(막힌 단추는 흐려 보여요). */
+function lockRow(ctx, on) {
+  for (const x of ctx.buttons.querySelectorAll('button')) x.disabled = on;
+}
+
+/** 줄을 그릴 때 초안에 있던 폰(`ctx.mine`) 가운데 그 뒤에 [빼기]한 것이 `units`에 있나. */
+const pulled = (ctx, units) => units.some((u) => ctx.mine.some((x) => sameUnit(x, u)) && !draft.units.some((x) => sameUnit(x, u)));
+
+/** 번호 [빼기]: 초안에서 빼고 다시 봐요. 줄을 새로 그릴 때까지 그 줄의 처리 단추를 막아요: 옛 줄의 단추는 뺀 폰까지 보내요(LEFT-13). */
+async function dropUnit(u, ctx) {
   const since = ++tick;
+  const had = draft.units.some((x) => sameUnit(x, u));
   draft.units = draft.units.filter((x) => !sameUnit(x, u));
+  if (had && !busy.some((x) => x.card === ctx.card)) {
+    lockRow(ctx, true);
+    ctx.box.hidden = true; // 열어 둔 받을 곳 · 사유 칸의 단추도 옛 줄의 단추예요
+    fill(ctx.box);
+    say(ctx.msgEl, '');
+  }
   try {
     await saveDraft();
   } catch (e) {
+    // 폰에 못 남겼으면 빼지 못한 것이에요: 줄을 새로 그리지 않으니 번호를 되돌리고, 그 줄에서 뺀 폰이 없으면 단추를 풀어요.
+    if (had && ctx.card.isConnected && !draft.units.some((x) => sameUnit(x, u))) draft.units.push(bare(u));
+    if (!pulled(ctx, ctx.mine)) lockRow(ctx, false);
     say($('act-msg'), e.message);
     return;
   }
@@ -224,16 +272,28 @@ function askInBox(box, msgEl, field, input, goText, read, above = null) {
  * [다른 매장으로 보내기]의 받을 곳(위치 목록에서 일하는 곳을 뺀 것): `{id, name}`, [취소]면 null. 개통실·공용 폰은 보기에 일하는 곳이
  * 없어서 그 줄의 지금 위치(`row.place`)를 빼요: 지금 있는 곳을 고르면 서버가 거절해요(전체 점검 SRVSTOCK-2). 둘 다 없으면(옛 답) 모두 보여요.
  */
-async function pickPlace(box, msgEl, row) {
-  let lists;
+async function pickPlace(ctx) {
+  const { box, msgEl, row } = ctx;
+  let lists = null;
+  let why = '';
+  // 목록을 받는 동안 그 줄의 단추를 막고 글을 보여요: 글이 없으면 안 눌린 줄 알고 또 눌러요(HANDAPP-14).
+  lockRow(ctx, true);
+  say(msgEl, LISTS_WAIT, 'wait');
   try {
     lists = await call('inv_lists');
   } catch (e) {
-    say(msgEl, `위치 목록을 받지 못했어요: ${e.message}`);
-    return null;
+    why = `위치 목록을 받지 못했어요: ${e.message}`;
   }
   // 기다리는 사이에 이 줄을 다른 단추로 보냈으면 칸을 열지 않아요(파는 폰의 일이 또 나가지 않게).
   if (busy.some((x) => x.card.contains(box))) return null;
+  // 그사이 이 줄에서 [빼기]했으면 막힌 채로 둬요(LEFT-13).
+  if (pulled(ctx, ctx.mine)) {
+    say(msgEl, PULLED);
+    return null;
+  }
+  lockRow(ctx, false);
+  say(msgEl, why);
+  if (!lists) return null;
   const here = view && view.place ? view.place.place_id : row.place;
   const places = (lists.places || []).filter((p) => p.place_id !== here);
   const sel = h('select', {}, h('option', { value: '' }, '받을 곳을 골라 주세요'), places.map((p) => h('option', { value: p.place_id }, p.name)));
@@ -271,6 +331,7 @@ function askReason(box, msgEl, kind) {
 function showResult(b, r, ctx) {
   const row = (r && r.row) || {};
   const n = b.units.length;
+  hideButtons(ctx, false);
   ctx.box.hidden = true;
   fill(ctx.result);
   if (row.state === 'received') {
@@ -322,7 +383,7 @@ async function dropBlocked(b, row, ctx) {
   for (const x of buttons) x.disabled = true;
   say(ctx.msgEl, '하는 중이에요…', 'wait');
   // 이 답도 몇 초 걸려요: press()처럼 그사이 [더 찍기]로 줄을 다시 그려도 이 카드와 답이 남아요. 벌써 또 찍은 폰은 초안에서 빼요.
-  const going = { card: ctx.card, units: left, done: null };
+  const going = { ctx, card: ctx.card, units: left, done: null };
   busy.push(going);
   setMore();
   try {
@@ -334,6 +395,7 @@ async function dropBlocked(b, row, ctx) {
     await app.refresh();
     showResult({ ...b, units: left }, { row: now }, ctx);
   } catch (e) {
+    hideButtons(ctx, false);
     for (const x of buttons) x.disabled = false;
     say(ctx.msgEl, e.message);
   }
@@ -348,13 +410,14 @@ async function press(b, ctx) {
   let to = null;
   let reason = null;
   if (b.kind === 'send') {
-    to = await pickPlace(ctx.box, ctx.msgEl, ctx.row);
+    to = await pickPlace(ctx);
     if (to === null) return;
   }
   if (b.reason) {
     reason = await askReason(ctx.box, ctx.msgEl, b.kind);
     if (reason === null) return;
   }
+  if (pulled(ctx, b.units)) return say(ctx.msgEl, PULLED);
   // 확인 글 둘째 줄: 보내기는 모델과 받을 매장, '오는 중' 줄의 판매는 받기와 헷갈리지 않게(설계 5-6), 나머지는 모델 요약.
   const question = `${baseLabel(b)} ${b.units.length}대를 처리할까요?`;
   const detail = confirmDetail(b.kind, ctx.row.group, b.units, to ? to.name : null);
@@ -364,6 +427,7 @@ async function press(b, ctx) {
     say($('act-msg'), '줄을 새로 그려서 보내지 않았어요. 그 줄에서 다시 눌러 주세요');
     return;
   }
+  if (pulled(ctx, b.units)) return say(ctx.msgEl, PULLED);
   // 공용 폰: 이름을 한 번 넣고 받은 일 번호는 일 하나에만 써요. 누르는 순간 같이 받은 다른 줄은 다시 이름을 물어요. 답을 기다리는 사이에 그
   // 줄을 누르거나 열어 둔 사유 칸으로 이어 가면, 같은 번호라 서버에 가지 않은 일이 '했어요'로 보여요(RACE-1).
   if (ctx.bound) {
@@ -380,7 +444,7 @@ async function press(b, ctx) {
   fill(ctx.box);
   say(ctx.msgEl, '보내는 중이에요…', 'wait');
   // 보내는 번호는 바로 초안에서 빼요(Rust act()도 보내기 전에 빼요): 그사이 다시 그리거나 저장하는 초안에 들지 않게. 못 남겼으면 되돌려요.
-  const going = { card: ctx.card, units: b.units, done: null };
+  const going = { ctx, card: ctx.card, units: b.units, done: null };
   busy.push(going);
   const taken = draft.units.filter((x) => b.units.some((u) => sameUnit(u, x)));
   draft.units = draft.units.filter((x) => !taken.includes(x));
@@ -401,6 +465,7 @@ async function press(b, ctx) {
   } catch (e) {
     // 폰에 남기기 전에 막힌 것이라 보낸 것이 없어요: 번호를 초안에 되돌리고(그사이 새로 연 목록이면 그대로 둬요) 다시 누를 수 있게 해요.
     busy = busy.filter((x) => x !== going);
+    hideButtons(ctx, false);
     if (ctx.card.isConnected) draft.units.push(...taken.filter((u) => !draft.units.some((x) => sameUnit(x, u))));
     if (ctx.bound && e.code === 'action_used') {
       rearm(ctx); // 이미 쓴 일 번호예요: 그 단추를 그대로 두면 같은 글만 되풀이돼요
@@ -425,7 +490,8 @@ function actButton(b, ctx) {
 }
 
 /** 공용 폰의 [이름 넣고 처리]: 새 일 번호 → 이름·비밀번호 → 그 줄 번호만 그 열쇠로 다시 look → 그 줄을 단추 있는 줄로 바꿔요. */
-async function named(row, card, msgEl) {
+async function named(ctx) {
+  const { row, card, msgEl } = ctx;
   say(msgEl, '');
   let id;
   try {
@@ -442,6 +508,8 @@ async function named(row, card, msgEl) {
     say(msgEl, e.message);
     return;
   }
+  // 그사이 이 줄에서 [빼기]했으면 뺀 폰이 든 채로 단추 달린 줄이 되지 않게 해요(LEFT-13). 줄은 [빼기]가 새로 그려요.
+  if (pulled(ctx, ctx.mine)) return say(msgEl, PULLED);
   const bound = { id, cards: [] };
   const cards = (v.rows || []).map((r) => rowCard(r, bound));
   if (cards.length) card.replaceWith(...cards);
@@ -453,7 +521,8 @@ function rearm(c) {
   fill(c.box);
   say(c.msgEl, '');
   if (NO_BUTTONS.includes(c.row.group)) fill(c.buttons);
-  else fill(c.buttons, h('button', { onclick: () => named(c.row, c.card, c.msgEl) }, '이름 넣고 처리'));
+  else fill(c.buttons, h('button', { onclick: () => named(c) }, '이름 넣고 처리'));
+  if (pulled(c, c.mine)) lockRow(c, true); // [빼기]한 줄은 새로 그릴 때까지 막아 둬요
 }
 
 /** 한 줄: 제목과 [번호 ▾](번호마다 [빼기], 3대까지는 펼쳐 둬요) · 아래 글 · 단추 · 결과. `bound`는 공용 폰에서 받은 일 열쇠의 줄. */
@@ -463,7 +532,7 @@ function rowCard(row, bound) {
   const result = h('div', { class: 'act-result' });
   const open = openCount((row.units || []).length);
   const list = h('ul', { class: 'small act-units', hidden: !open },
-    (row.units || []).map((u) => h('li', {}, h('span', {}, u.line), ' ', h('button', { class: 'link', onclick: () => dropUnit(u) }, '빼기'))));
+    (row.units || []).map((u) => h('li', {}, h('span', {}, u.line), ' ', h('button', { class: 'link', onclick: () => dropUnit(u, ctx) }, '빼기'))));
   const toggle = h('button', {
     class: 'link act-toggle',
     'aria-expanded': open ? 'true' : 'false',
@@ -482,7 +551,8 @@ function rowCard(row, bound) {
     box,
     result,
     msgEl);
-  const ctx = { card, row, buttons, box, result, msgEl, bound };
+  const mine = (row.units || []).filter((u) => draft.units.some((x) => sameUnit(x, u)));
+  const ctx = { card, row, buttons, box, result, msgEl, bound, mine };
   if (bound) bound.cards.push(ctx);
   if (view && view.shared && !bound) rearm(ctx);
   else fill(buttons, (row.buttons || []).map((b) => actButton(b, ctx)));
@@ -494,11 +564,14 @@ async function choosePlace() {
   const box = $('act-place-box');
   const msg = $('act-msg');
   let lists;
+  $('btn-act-place').disabled = true; // 기다리는 동안 또 누르면 목록을 또 받아요(HANDAPP-14)
   try {
     lists = await call('inv_lists');
   } catch (e) {
     say(msg, `위치 목록을 받지 못했어요: ${e.message}`);
     return;
+  } finally {
+    $('btn-act-place').disabled = false;
   }
   const sel = h('select', {}, h('option', { value: '' }, '위치를 골라 주세요'), (lists.places || []).map((p) => h('option', { value: p.place_id }, p.name)));
   if (draft.place_id != null) sel.value = String(draft.place_id);
@@ -531,9 +604,9 @@ async function choosePlace() {
 
 /**
  * [찍어서 처리]를 열어요. `scan: true`면 새 초안으로 바로 찍고(`expect`면 그 받을 이동과 맞춰 봐요), `units`면 그 번호로 초안을 채워요.
- * 둘 다 없으면 남은 초안을 봐요.
+ * 둘 다 없으면 남은 초안을 봐요. `note`는 화면과 같이 보이는 알림이에요(찍다가 꺼진 목록).
  */
-export async function openAct({ scan = false, units = null, expect = null } = {}) {
+export async function openAct({ scan = false, units = null, expect = null, note = '' } = {}) {
   // 하던 처리(찍은 번호)가 남아 있으면 말없이 지우지 않고 먼저 물어요. [이어서 하기]·뒤로 가기는 그 초안을 열어요.
   if (scan || units) {
     let kept = 0;
@@ -552,8 +625,9 @@ export async function openAct({ scan = false, units = null, expect = null } = {}
   }
   show('inv-act');
   doneAny = false;
-  say($('act-msg'), '');
+  say($('act-msg'), note);
   fill($('act-rows'));
+  const since = ++tick;
   let err = null;
   try {
     if (units) {
@@ -562,15 +636,15 @@ export async function openAct({ scan = false, units = null, expect = null } = {}
     } else if (scan) {
       draft = { ...emptyDraft(), expect };
       await saveDraft();
-      await scanRound(++tick);
+      await scanRound(since);
     } else {
       draft = { ...emptyDraft(), ...(await call('inv_act_draft')) };
     }
+    if (!scan) await dropHeld(since);
   } catch (e) {
     err = e;
   }
-  await refreshLook();
-  if (err) say($('act-msg'), err.message);
+  await refreshLook(since, [note, err && err.message].filter(Boolean).join(' · '));
 }
 
 /**
@@ -594,11 +668,8 @@ export async function resumeActScan() {
     err = e;
     if (live && e.code === 'too_many') gp0().ack(live.ack);
   }
-  return async () => {
-    await openAct();
-    const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
-    if (note) say($('act-msg'), note);
-  };
+  const note = [err && err.message, lost].filter(Boolean).join(' · '); // 붙이기 오류를 못 꺼낸 목록 알림이 가리지 않게
+  return () => openAct({ note });
 }
 
 export function initAct(a) {
@@ -619,8 +690,7 @@ export function initAct(a) {
     } catch (e) {
       err = e;
     }
-    await refreshLook(since);
-    if (err) say($('act-msg'), err.message);
+    await refreshLook(since, err ? err.message : '');
     btn.disabled = false;
   });
   $('btn-act-place').addEventListener('click', choosePlace);
