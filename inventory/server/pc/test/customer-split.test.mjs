@@ -1,0 +1,574 @@
+// 접수의 손님 글 나누기(customer-split.js): PC와 앱이 같은 바이트로 쓰는 파일이에요. 나누는 규칙의 시험은 옮기기 전부터 있던
+// paste-everywhere.test.mjs에 그대로 있고, 여기는 구분을 바꾸고 넣는 단추와 두 화면이 같은지를 봐요. 값은 모두 지어낸 것이에요.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as S from '../customer-split.js';
+import * as E from '../paste-everywhere.js';
+import { fakePage } from './fake-page.mjs';
+
+const read = rel => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+test('one_file: PC와 앱의 접수가 같은 규칙 파일을 써요(따로 짠 규칙이 없어요)', () => {
+  for (const name of ['customerPlan', 'customerUndo', 'josa']) assert.equal(E[name], S[name], name);
+  for (const file of ['../slip-paste.js', '../../../app/ui/inv/slip-paste.js', '../../../app/ui/inv/slip.js']) assert.match(read(file), /from '\.\/customer-split\.js'/, file);
+  assert.ok(read('../../../app/ui/inv/customer-split.js') === read('../customer-split.js'), 'bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요');
+});
+
+// ───────── 구분을 바꾸고 넣는 단추(4-4) ─────────
+
+const NONE = { kind: '개인', name: '', phone: '', rrn: '', addr: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', bank: '', account: '', holder: '', serial: '', usim: '', today: '2026-12-23' };
+/** 접수 칸 흉내: 붙이고, 단추를 누르고, 되돌려요. 화면이 할 일(구분 바꾸기 → 칸 쓰기 → 알림 들고 있기)도 두 화면과 같아요. */
+function form(typed = {}) {
+  const now = { ...NONE, ...typed };
+  const room = key => (key.startsWith('agent') && now.kind === '개인' ? 0 : 200);
+  let split = null;
+  const take = got => {
+    if (got.kind) now.kind = got.kind;
+    for (const [key, value] of got.cells) now[key] = value;
+    split = got.split;
+    return f;
+  };
+  const f = {
+    now,
+    paste(text, at = 'name', over = false) {
+      const got = S.customerPaste(text, at, { ...now }, room, over, split);
+      if (got) take(got);
+      return f;
+    },
+    press: () => take(S.customerSwitch(split, { ...now }, room)),
+    undo: () => take(S.customerBack(split, { ...now })),
+    /** 적힌 칸들(구분까지). */
+    get cells() { return Object.fromEntries(Object.entries(now).filter(([key, value]) => key !== 'today' && value !== '')); },
+    get lines() { return S.customerNotice(split, now.kind).lines; },
+    get button() { return S.customerNotice(split, now.kind).button; },
+    get split() { return split; },
+  };
+  return f;
+}
+const COMPANY = '법인명: 가상법인\n법인번호: 110111-1234567\n연락처: 010-1234-5678\n대표자: 김가상';
+const COMPANY_CELLS = { kind: '법인', name: '가상법인', phone: '010-1234-5678', rrn: '110111-1234567', agent: '김가상' };
+const KID = '이름: 김아들\n주민번호: 100101-3234567\n대리인: 김가상(부) 010-1234-5678 800101-1234567';
+const KID_CELLS = { kind: '미성년자', name: '김아들', rrn: '100101-3234567', agent: '김가상', agent_rel: '부', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' };
+
+test('switch_corp: 법인번호가 있으면 구분은 그대로 두고 단추를 보여요. 누르면 법인으로 바꾸고 처음부터 다시 나눠 넣어요', () => {
+  const f = form().paste(COMPANY);
+  assert.deepEqual(f.cells, { kind: '개인', name: '가상법인', phone: '010-1234-5678' }, '저절로 안 바꿔요');
+  assert.deepEqual(f.lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상', '법인번호가 있어요']);
+  assert.equal(f.button, '법인으로 바꾸고 넣기');
+  f.press();
+  assert.deepEqual(f.cells, COMPANY_CELLS);
+  assert.deepEqual([f.lines, f.button], [['구분을 법인으로 바꿨어요', '이름 · 전화 · 법인번호 · 대리인을 나눠 넣었어요'], '']);
+  f.undo();
+  assert.deepEqual([f.cells, f.lines, f.button], [{ kind: '개인' }, ['넣은 칸을 비웠어요', '구분을 개인으로 되돌렸어요'], '']);
+  assert.equal(f.split.undo, null);
+});
+
+test('switch_minor: 대리인이 있고 손님의 주민번호가 미성년이면 단추를 보여요. 누르면 대리인 칸까지 채워요', () => {
+  const f = form().paste(KID);
+  assert.deepEqual(f.cells, { kind: '개인', name: '김아들', rrn: '100101-3234567' });
+  assert.deepEqual([f.lines[2], f.button], ['손님이 미성년자예요', '미성년자로 바꾸고 넣기']);
+  f.press();
+  assert.deepEqual(f.cells, KID_CELLS);
+  assert.deepEqual([f.lines, f.button], [['구분을 미성년자로 바꿨어요', '이름 · 주민번호 · 대리인 · 관계 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요'], '']);
+  assert.deepEqual(f.undo().cells, { kind: '개인' });
+  // 주민번호를 이미 적었으면 글에 없어도 돼요
+  assert.deepEqual(form({ name: '김아들', rrn: '1001013234567' }).paste('대리인: 김가상(부) 010-1234-5678').press().cells, { kind: '미성년자', name: '김아들', rrn: '1001013234567', agent: '김가상', agent_rel: '부', agent_phone: '010-1234-5678' });
+  // 부모가 먼저 적힌 글도 구분을 바꾸면 처음부터 다시 읽어요
+  assert.deepEqual(form().paste('대리인: 김가상 010-1234-5678 800101-1234567\n이가상 100101-3234567 010-9876-5432').press().cells, { kind: '미성년자', name: '이가상', phone: '010-9876-5432', rrn: '100101-3234567', agent: '김가상', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' });
+});
+
+test('switch_needs_proof: 증거가 뚜렷하지 않으면 단추 없이 지금처럼 말해요', () => {
+  const again = what => `구분이 개인이라 ${what} 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요`;
+  for (const [text, last, typed] of [
+    ['이름: 김가상\n법인번호: 110111-1234567\n주민번호: 900101-1234567', again('법인번호')], // 손님의 주민번호가 따로 있어요
+    ['이름: 김가상\n연락처: 010-1234-5678\n법인번호: 900101-1234567', again('법인번호')], // 사람의 번호예요
+    [COMPANY, again('법인번호 · 대리인'), { rrn: '900101-1234567' }], // 이미 적은 주민번호가 있어요
+    ['이름: 김가상\n주민번호: 900101-1234567\n대리인: 이가상(모) 010-9876-5432', again('대리인')], // 어른이에요
+    ['이름: 김가상\n대리인: 이가상(모) 010-9876-5432', again('대리인')], // 나이를 몰라요
+    [`${KID}\n법인번호: 110111-1234567`, again('법인번호 · 대리인')],
+    [KID, again('대리인'), { agent: '이가상' }], // 안 보이는 대리인 칸에 다른 사람이 있어서, 눌러도 못 넣어요
+    ['이름: 김아들\n주민번호: 100101-3234567', '이름 · 주민번호를 나눠 넣었어요'],
+    ['이름: 김가상\n법인번호:\n주민번호: 900101-1234567', '이름 · 주민번호를 나눠 넣었어요'],
+    ['이름: 김가상\n법인번호: 없음\n연락처: 010-1234-5678', '이 글은 못 넣었어요: 법인번호: 없음'],
+    ['이름: 김가상\n주민번호(법인번호): 900101-1234567', '이름 · 주민번호를 나눠 넣었어요'],
+    [KID, '적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요', { name: '이가상' }],
+  ]) {
+    const f = form(typed).paste(text);
+    assert.deepEqual([f.button, f.lines[f.lines.length - 1]], ['', last], text);
+  }
+  // 사람이 고른 구분은 단추로도 안 바꿔요
+  for (const kind of ['미성년자', '법인']) for (const text of [KID, COMPANY]) assert.equal(form({ kind }).paste(text).button, '', `${kind} ${text}`);
+  // 단추가 있을 때 말고는 customerPlan이 하는 말과 같아요
+  const room = () => 200;
+  for (const text of [KID, COMPANY]) assert.deepEqual(form({ kind: '법인' }).paste(text).lines, S.customerPlan(text, 'name', { ...NONE, kind: '법인' }, room).lines);
+});
+
+test('switch_by_hand: 구분을 손으로 바꾸면 단추는 없어지고, 다시 붙이라고 해요', () => {
+  const f = form().paste(KID);
+  f.now.kind = '미성년자';
+  assert.deepEqual([f.button, f.lines[2]], ['', '구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요']);
+});
+
+test('switch_after_edit: 붙인 뒤에 손으로 고친 칸은 단추를 눌러도 그대로예요', () => {
+  const f = form().paste('이름: 이가상\n연락처: 010-9876-5432\n주민번호: 100101-3234567\n국민은행 110-123-456789 이가상\n대리인: 김가상(부) 010-1234-5678 800101-1234567');
+  // 틀린 글자를 고친 것이에요: 다른 손님이라고 안 하고, 같은 묶음의 은행 · 예금주도 안 빼요
+  Object.assign(f.now, { name: '이가산', phone: '010-9876-5430', account: '110-123-456780' });
+  f.press();
+  assert.deepEqual(f.cells, { ...KID_CELLS, name: '이가산', phone: '010-9876-5430', bank: '국민은행', account: '110-123-456780', holder: '이가상' });
+  assert.equal(f.lines[2], '이름 · 전화 · 계좌는 이미 적혀 있어서 그대로 뒀어요');
+  assert.deepEqual(f.undo().cells, { kind: '개인', name: '이가산', phone: '010-9876-5430', account: '110-123-456780' }, '고친 것은 되돌려도 그대로예요');
+});
+
+test('switch_refused: 그 사이에 다른 번호를 적었으면 아무것도 안 바꾸고 까닭을 말해요. 고치고 다시 누를 수 있어요', () => {
+  const f = form().paste(COMPANY);
+  f.now.rrn = '900101-1234567';
+  f.press();
+  assert.deepEqual(f.cells, { kind: '개인', name: '가상법인', phone: '010-1234-5678', rrn: '900101-1234567' });
+  assert.deepEqual(f.lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상', '적힌 손님과 법인번호가 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요']);
+  f.now.rrn = '';
+  assert.deepEqual([f.button, f.press().cells], ['법인으로 바꾸고 넣기', COMPANY_CELLS]);
+});
+
+test('switch_undo: 되돌리기는 구분까지 되돌려요. 그 뒤에 그 구분의 칸을 적었거나 구분을 바꿨으면 구분은 그대로예요', () => {
+  const stay = '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요';
+  for (const [text, typed, left, line] of [
+    [KID, { agent: '이가상' }, { kind: '미성년자', agent: '이가상' }, stay], // 넣은 것을 고쳤어요
+    [KID, { phone: '010-9876-5432' }, { kind: '개인', phone: '010-9876-5432' }, '구분을 개인으로 되돌렸어요'], // 어느 구분에나 있는 칸
+    [KID, { agent: '', agent_rel: '', agent_phone: '', agent_rrn: '' }, { kind: '개인' }, '구분을 개인으로 되돌렸어요'],
+    [COMPANY, { agent_rrn: '800101-1234567' }, { kind: '법인', agent_rrn: '800101-1234567' }, stay], // 새로 적었어요
+    [COMPANY, { rrn: '110111-7654321' }, { kind: '법인', rrn: '110111-7654321' }, stay],
+    [KID, { kind: '법인' }, { kind: '법인' }, '넣은 칸을 비웠어요'],
+  ]) {
+    const f = form().paste(text).press();
+    Object.assign(f.now, typed);
+    f.undo();
+    assert.deepEqual([f.cells, f.lines[f.lines.length - 1].split('. ').pop()], [left, line], JSON.stringify(typed));
+  }
+});
+
+test('switch_over: 칸을 통째로 골라 덮어 붙였으면 되돌릴 때 앞 글이 돌아와요', () => {
+  const f = form({ name: '이가상' }).paste(KID, 'name', true);
+  assert.equal(f.now.name, '김아들');
+  assert.deepEqual(f.press().cells, KID_CELLS);
+  assert.deepEqual([f.undo().cells, f.lines], [{ kind: '개인', name: '이가상' }, ['넣기 전으로 되돌렸어요', '구분을 개인으로 되돌렸어요']]);
+  // 덮어 붙인 칸을 그 뒤에 고쳤으면 고친 글이 남아요
+  const g = form({ name: '이가상' }).paste(KID, 'name', true);
+  g.now.name = '김아둘';
+  assert.equal(g.press().now.name, '김아둘');
+  assert.equal(g.undo().now.name, '김아둘');
+});
+
+test('switch_nothing_put: 하나도 안 넣은 붙이기는 앞의 [되돌리기]를 안 지워요. 단추는 앞에 넣은 것을 안 거둬요', () => {
+  const f = form().paste('이름: 가상법인\n연락처: 010-1234-5678').paste('법인번호: 110111-1234567\n대표자: 김가상');
+  assert.deepEqual([f.cells, f.lines[0], f.button], [{ kind: '개인', name: '가상법인', phone: '010-1234-5678' }, '이 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상', '법인으로 바꾸고 넣기']);
+  assert.deepEqual(form().paste('이름: 가상법인\n연락처: 010-1234-5678').paste('법인번호: 110111-1234567\n대표자: 김가상').undo().cells, { kind: '개인' }, '앞에 넣은 것을 되돌려요');
+  assert.deepEqual(f.press().cells, COMPANY_CELLS);
+  assert.deepEqual(f.undo().cells, { kind: '개인', name: '가상법인', phone: '010-1234-5678' });
+  // 다른 손님의 글이면 하나도 안 넣고, 앞의 것을 되돌릴 수 있어요
+  const g = form().paste(KID).press().paste('이름: 박가상\n연락처: 010-2345-6789');
+  assert.deepEqual([g.cells, g.undo().cells], [KID_CELLS, { kind: '개인' }]);
+});
+
+test('switch_text: 붙인 글은 단추가 있을 때만 들고 있어요. 누르거나 되돌리면 버려요', () => {
+  const memo = '가상 메모 한 줄';
+  const has = f => JSON.stringify(f.split).includes(memo);
+  const text = `${KID}\n${memo}`;
+  assert.equal(form().paste(text).split.offer.text, text);
+  const f = form().paste(text).press();
+  assert.equal(f.split.offer, null);
+  f.undo();
+  assert.equal(has(f), false);
+  assert.equal(form().paste(`이름: 김가상\n연락처: 010-1234-5678\n${memo}`).split.offer, null);
+  assert.equal(has(form().paste(text).undo()), false);
+});
+
+test('switch_moved: 알림을 다른 칸으로 옮겨도(앱의 긴 글) 단추는 글을 붙인 칸의 글로 나눠요', () => {
+  const text = '이름: 이가상\n주민번호: 100101-3234567\n대리인: 김가상(부) 010-1234-5678';
+  const [here, there] = [form({ kind: '개인' }).paste(text), form({ kind: '개인' }).paste(text)];
+  there.split.at = 'agent';
+  assert.deepEqual([there.press().cells, there.split.at], [here.press().cells, 'name']);
+});
+
+test('switch_all_back: 되돌린 뒤에 남은 것이 있는지 알려요(앱은 다 되돌렸으면 알림을 치워요)', () => {
+  const all = (text, typed, pressed) => {
+    const f = form().paste(text);
+    if (pressed) f.press();
+    Object.assign(f.now, typed);
+    return S.customerBack(f.split, f.now).all;
+  };
+  const plain = '이름: 김가상\n연락처: 010-1234-5678';
+  assert.deepEqual([all(plain, {}), all(plain, { phone: '010-9876-5432' }), all(KID, {}, true), all(COMPANY, { agent_rel: '대표' }, true), all(COMPANY, { agent: '이가상' }, true)], [true, false, true, false, false]);
+});
+
+test('notice_place: 구분이 개인이라 대리인 칸이 없어졌으면 알림은 이름 칸 아래에 둬요', () => {
+  const f = form({ kind: '미성년자' }).paste('김가상 010-9876-5432 800101-1234567', 'agent_phone');
+  assert.equal(S.customerNotice(f.split, '미성년자').at, 'agent_phone');
+  assert.equal(S.customerNotice(f.split, '개인').at, 'name');
+});
+
+test('grown_as_minor: 구분은 미성년자인데 손님의 주민번호가 어른의 것이면 [접수] 때 물어요', () => {
+  const today = '2026-12-23';
+  assert.equal(S.grownAsMinor({ kind: '미성년자', rrn: '800101-1234567' }, today), true);
+  assert.equal(S.grownAsMinor({ kind: '미성년자', rrn: '100101-3234567' }, today), false);
+  for (const kind of ['개인', '법인']) assert.equal(S.grownAsMinor({ kind, rrn: '800101-1234567' }, today), false);
+  assert.match(S.GROWN_ASK, /^주민번호로 보면 어른이에요\. /);
+});
+
+// ───────── PC와 앱의 진짜 접수 화면(가짜 브라우저) ─────────
+
+const CHECK = JSON.parse(read('./slip-check.json'));
+const page = fakePage();
+const place = page.doc.createElement('div');
+page.body.append(place);
+// 앱의 물음 시트(index.html)
+for (const [tag, id] of [['div', 'confirm-sheet'], ['p', 'confirm-text'], ['button', 'btn-confirm-ok'], ['button', 'btn-confirm-cancel']]) {
+  const el = page.doc.createElement(tag);
+  el.id = id;
+  (page.$('#confirm-sheet') || page.body).append(el);
+}
+page.$('#confirm-sheet').hidden = true;
+/** 시험마다 바꾸는 답: 'GET /forms/kit' → 답. 없으면 '없어요'. 앱의 명령(inv_slip_post)도 여기서 답해요. */
+let answers = {};
+const LISTS = { agencies: { SK: ['가상대리점'], KT: [], LG: [] }, routes: [], as: null };
+const serialAnswer = n => ({ n, stock: { state: 'stock', place_name: '가상1호점', here: true }, out: null, dup: null, shape: null });
+page.server = (method, path, body) => {
+  const key = `${method} ${path.split('?')[0]}`;
+  const data = key === 'GET /slips/lists' ? LISTS : key === 'GET /slips/serial' ? serialAnswer(path.split('n=')[1]) : answers[key];
+  return data ? { status: 200, data: typeof data === 'function' ? data(body) : data } : { status: 404, data: { error: { code: 'not_found', message: '없어요' } } };
+};
+page.win.__TAURI__ = { core: { invoke: async (name, args) => {
+  page.calls.push({ name, args });
+  if (name === 'inv_slip_lists') return LISTS;
+  if (name === 'inv_slip_serial') return serialAnswer(args.n);
+  if (answers[name]) return answers[name];
+  throw { code: 'not_found', message: '없어요' };
+} } };
+const PC = await import('../view-slip.js');
+const { splitNote } = await import('../slip-paste.js');
+const APP = await import('../../../app/ui/inv/slip.js');
+
+/** 두 화면: 접수 칸 만들기와 붙이기만 달라요. 칸의 id · 알림의 모양 · 단추 글은 같아요. */
+const SIDES = {
+  PC: {
+    clear: PC.slipClear,
+    panel: (sale, hooks) => PC.slipPanel({ session: { role: 'staff', name: '박가상' } }, sale, hooks),
+    paste: (text, el) => page.paste(text, el),
+  },
+  앱: {
+    clear: APP.slipClear,
+    panel: (sale, hooks) => APP.slipPanel(sale, { ...hooks, me: () => ({ person: { role: 'staff', name: '박가상' } }) }),
+    // 폰은 글이 들어가기 전에 beforeinput으로 와요. 안 막으면 칸에 그대로 들어가요
+    paste: async (text, el) => {
+      const ev = page.fire(el, 'beforeinput', { inputType: 'insertFromPaste', data: text });
+      if (!ev.defaultPrevented) {
+        el.put(text.replace(/[\r\n]/g, ''));
+        page.fire(el, 'input', { inputType: 'insertFromPaste' });
+      }
+      await page.settle();
+    },
+  },
+};
+const box = key => page.$(`#slip-${['agency', 'prev_car', 'bank', 'account', 'holder', 'serial', 'usim', 'note', 'memo'].includes(key) ? 'deal' : 'cust'}-${key}`);
+/** 칸에 보이는 글. 앱은 고른 것을 속성으로 적어요. */
+const seen = el => (!el ? '' : el.tag === 'select' ? (el.options.find(o => o.selected || o.hasAttribute('selected')) || el.options[0]).value : el.value);
+/** 화면에 적힌 칸들(구분까지. 빈 칸 · 없는 칸은 빼요). */
+const shown = () => Object.fromEntries(['kind', ...S.CUST_BOXES, 'serial', 'usim'].map(key => [key, seen(box(key))]).filter(([, value]) => value));
+const told = () => page.$$('.slip-split p').map(p => p.textContent);
+const buttons = () => page.$$('.slip-split button').map(b => b.textContent);
+const press = name => page.click(page.button(name));
+const SALE = { ...CHECK.base.sale, typ: '기변' };
+/** 접수 칸을 새로 펼쳐요. */
+async function open(side, sale = SALE, hooks = {}) {
+  SIDES[side].clear('all');
+  place.replaceChildren(SIDES[side].panel(() => sale, hooks));
+  await press('접수');
+  page.calls.length = 0;
+}
+/** 칸에 붙여요. all = 칸의 글을 통째로 골라서. */
+async function pasteIn(side, key, text, all = false) {
+  box(key).focus();
+  if (all) box(key).select();
+  await SIDES[side].paste(text, box(key));
+}
+const later = async (ms, work) => {
+  const now = Date.now;
+  Date.now = () => now() + ms;
+  try {
+    return await work();
+  } finally {
+    Date.now = now;
+  }
+};
+// 해가 바뀌어도 어린 손님이게 2020년생으로 해요(오늘은 이 컴퓨터의 시계예요)
+const CHILD = KID.replace('100101', '200101');
+const CHILD_CELLS = { ...KID_CELLS, rrn: '200101-3234567' };
+/** 다 되돌린 뒤의 알림: PC는 무엇을 했는지 말하고, 폰은 좁아서 알림을 치워요. */
+const after = (side, ...lines) => (side === 'PC' ? lines : []);
+
+for (const side of ['PC', '앱']) {
+  test(`${side} 접수: [미성년자로 바꾸고 넣기]를 누르면 구분이 바뀌고 대리인 칸까지 채워져요. 되돌리면 구분도 돌아와요`, async () => {
+    await open(side);
+    await pasteIn(side, 'phone', CHILD);
+    assert.deepEqual([shown(), told()[2], buttons()], [{ kind: '개인', name: '김아들', rrn: '200101-3234567' }, '손님이 미성년자예요', ['미성년자로 바꾸고 넣기', '되돌리기']]);
+    await press('미성년자로 바꾸고 넣기');
+    assert.deepEqual([shown(), told(), buttons()], [CHILD_CELLS, ['구분을 미성년자로 바꿨어요', '이름 · 주민번호 · 대리인 · 관계 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요'], ['되돌리기']]);
+    assert.equal(page.doc.activeElement, box('phone'), '커서가 붙인 칸에 없어요');
+    await press('되돌리기');
+    assert.deepEqual([shown(), told(), buttons()], [{ kind: '개인' }, after(side, '넣은 칸을 비웠어요', '구분을 개인으로 되돌렸어요'), []]);
+    assert.equal(page.doc.activeElement, box('phone'));
+    assert.deepEqual(page.calls, [], '손님 글을 서버로 보내지 않아요');
+  });
+
+  test(`${side} 접수: [법인으로 바꾸고 넣기]를 누르면 법인번호 칸이 돼요. 그 뒤에 대표의 것을 더 적었으면 되돌려도 구분은 법인이에요`, async () => {
+    await open(side);
+    await pasteIn(side, 'name', COMPANY);
+    assert.deepEqual([shown(), told()[2], buttons()], [{ kind: '개인', name: '가상법인', phone: '010-1234-5678' }, '법인번호가 있어요', ['법인으로 바꾸고 넣기', '되돌리기']]);
+    await press('법인으로 바꾸고 넣기');
+    assert.deepEqual([shown(), box('rrn').parent.children[0].textContent.startsWith('법인번호')], [COMPANY_CELLS, true]);
+    await page.write(box('agent_rel'), '대표');
+    await press('되돌리기');
+    assert.deepEqual([shown(), told()], [{ kind: '법인', agent_rel: '대표' }, ['넣은 칸을 비웠어요', '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요']]);
+  });
+
+  test(`${side} 접수: 구분을 손으로 바꾸면 단추가 없어져요`, async () => {
+    await open(side);
+    await pasteIn(side, 'name', CHILD);
+    await page.choose(box('kind'), '미성년자');
+    assert.deepEqual([told()[2], buttons()], ['구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요', ['되돌리기']]);
+  });
+
+  test(`${side} 접수: 대리인 칸에 붙인 글의 알림은 구분을 개인으로 바꾸면 이름 칸 아래로 가요`, async () => {
+    await open(side);
+    await page.choose(box('kind'), '미성년자');
+    await pasteIn(side, 'agent_phone', '김가상 010-9876-5432 800101-1234567');
+    const under = () => (page.$('.slip-split').closest('.slip-f') || page.$('.slip-split').previousSibling).dataset.f;
+    assert.equal(under(), 'cust.agent_phone');
+    await page.choose(box('kind'), '개인');
+    assert.equal(under(), 'cust.name');
+    await press('되돌리기');
+    assert.deepEqual(shown(), { kind: '개인' });
+    await page.choose(box('kind'), '미성년자');
+    assert.deepEqual(shown(), { kind: '미성년자' }, '안 보이는 대리인 칸이 안 비었어요');
+  });
+
+  test(`${side} 접수: 30분 넘게 둔 접수에서 단추 · 되돌리기를 누르면 지우기만 해요(앞 손님 것이 되살아나지 않아요)`, async () => {
+    for (const name of ['미성년자로 바꾸고 넣기', '되돌리기']) {
+      await open(side);
+      await page.write(box('name'), '이가상');
+      await pasteIn(side, 'name', CHILD, true);
+      assert.equal(box('name').value, '김아들');
+      await later(31 * 60_000, () => press(name));
+      assert.deepEqual([shown(), told()], [{ kind: '개인' }, []], name);
+    }
+  });
+
+  test(`${side} 접수: 30분 넘게 둔 접수에 새 손님의 글을 붙이면 앞 손님 것만 지우고 넣어요`, async () => {
+    await open(side);
+    await page.choose(box('kind'), '미성년자');
+    await page.write(box('name'), '이가상');
+    await page.write(box('addr'), '가상시 가상구 가상로 12');
+    const next = () => pasteIn(side, 'name', '이름: 김가상\n연락처: 010-1234-5678', true);
+    await later(31 * 60_000, next);
+    assert.deepEqual([shown(), told(), buttons()], [{ kind: '개인', name: '김가상', phone: '010-1234-5678' }, ['이름 · 전화를 나눠 넣었어요'], ['되돌리기']]);
+    // 붙인 때부터 다시 30분이에요
+    await later(62 * 60_000, () => page.write(box('memo'), '가상 메모'));
+    assert.deepEqual(shown(), { kind: '개인' }, '붙인 손님의 것이 30분 뒤에 안 지워졌어요');
+    await page.write(box('name'), '이가상');
+    await later(31 * 60_000, async () => { await next(); await press('되돌리기'); });
+    assert.deepEqual(shown(), { kind: '개인' }, '앞 손님의 이름이 되살아났어요');
+  });
+}
+
+test('PC 접수: 단추를 두 번 딸깍해도 그 자리에 온 [되돌리기]가 안 눌려요(앱은 dom.js dropSecondTap이 화면 전체에서 막아요)', async () => {
+  await open('PC');
+  await pasteIn('PC', 'name', CHILD);
+  page.fire(page.button('미성년자로 바꾸고 넣기'), 'click', { detail: 1 });
+  page.fire(page.button('되돌리기'), 'click', { detail: 2 });
+  assert.deepEqual([shown(), buttons()], [CHILD_CELLS, ['되돌리기']]);
+});
+
+test('PC 접수: 단추로 바꾼 구분이 확인 한 장 · 인쇄 · 보내는 접수까지 이어지고, 접수가 되면 붙인 글을 버려요', async () => {
+  // 유선 서식지는 구분만 봐요: 미성년자면 법정대리인 종이가 한 장 더 나와요
+  const kit = JSON.parse(read('./forms-kit.json'));
+  kit.docs.SKBW_SUB.p.push(['t/skb/w_01.jpg?260101', [[100, 100, 400, 13, '', '=법정대리인 동의서 (시험)']], { if: 'minor' }]);
+  answers = {
+    'GET /forms/kit': { v: 't-1', tag: '1-1', kit_text: JSON.stringify(kit), fps: {}, bgs: {} }, 'GET /forms/conf': { stores: [], agencies: {}, here: null }, 'GET /forms/checks': { rows: [] },
+    'POST /slips': { slip: { no: '20261223-01', ledger: { state: 'sent' }, warn: [] } },
+  };
+  const cur = { sk: '유선', car: 'SKT', typ: '단품', dev: '인터넷', code: '', plan: '시험인터넷', fee: 33000, benefit: '', benefitFee: 0, chg: '', ins: '', insFee: 0, a1: '', a1Fee: 0, a2: '', a2Fee: 0, a3: '', a3Fee: 0, addSum: 0, wextra: '', install: 36000, bunI: 0, bunT: 0, instDc: 0, price: 0, dc: '유선', pay: '유선', total: 33000 };
+  const quote = { mode: 'w', cur, S: { mode: 'w', wcar: 'SKB', wtyp: '단품', car: 'SKT' }, D: {}, planRow: null, dev: null, card: null };
+  const papers = async () => {
+    await press('서식지 인쇄');
+    const text = page.$$('.fp-doc').map(li => li.textContent).join();
+    await page.click(page.button('닫기', page.dialog()));
+    return text.match(/\((\d)장\)/)[1];
+  };
+  try {
+    await open('PC', CHECK.wired, { formsInput: () => quote });
+    await pasteIn('PC', 'name', `${CHILD}\n연락처: 010-9876-5432`);
+    assert.equal(await papers(), '1');
+    await press('미성년자로 바꾸고 넣기');
+    assert.equal(await papers(), '2', '법정대리인 종이가 안 나와요');
+    await page.click(page.$('.slip-go'));
+    assert.deepEqual(sheet(), SHEET, page.text('.slip-err') || '');
+    await press('접수 확정');
+    const [{ body }] = page.posts('/slips');
+    assert.deepEqual([body.cust.kind, body.cust.agent, body.form.c.minor], ['미성년자', '김가상', true]);
+    assert.ok(page.$('.slip-done'));
+    assert.deepEqual(splitNote('cust.name', '개인'), [], '접수가 끝난 손님의 글이 남아 있어요');
+  } finally {
+    answers = {};
+  }
+});
+
+/** 확인 한 장에서 손님 줄들. */
+const sheet = () => {
+  const sum = Object.fromEntries(page.$$('.slip-sum-t tr').map(tr => tr.children.map(td => td.textContent)));
+  return ['구분', '고객명', '전화번호', '주민번호', '대리인', '대리인 연락처', '대리인 주민번호'].map(name => sum[name]);
+};
+const SHEET = ['미성년자', '김아들', '010-9876-5432', '200101-3234567', '김가상(부)', '010-1234-5678', '800101-1234567'];
+
+test('앱 접수: 단추로 바꾼 구분이 확인 한 장 · 보내는 접수까지 이어지고, 접수가 되면 붙인 글을 버려요', async () => {
+  answers = { inv_slip_post: { slip: { no: '20261223-01', ledger: { state: 'sent' }, warn: [] } } };
+  try {
+    await open('앱', CHECK.wired);
+    await pasteIn('앱', 'name', `${CHILD}\n연락처: 010-9876-5432`);
+    await press('미성년자로 바꾸고 넣기');
+    await press('접수');
+    assert.deepEqual(sheet(), SHEET, page.text('.slip-err') || '');
+    await press('접수 확정');
+    const [{ args }] = page.calls.filter(c => c.name === 'inv_slip_post');
+    assert.deepEqual([args.body.cust.kind, args.body.cust.agent], ['미성년자', '김가상']);
+    assert.ok(page.$('.slip-done'));
+    // 접수가 끝난 화면에는 알림이 안 보여서, 글을 버리는 것은 코드로 봐요
+    assert.match(read('../../../app/ui/inv/slip.js'), /SL\.stage = 'done';[^}]*SL\.split = null;/);
+    // 같은 손님으로 이어서 적어도 앞의 알림이 없어요
+    APP.slipNext();
+    assert.deepEqual([told(), shown()], [[], { ...CHILD_CELLS, phone: '010-9876-5432' }]);
+  } finally {
+    answers = {};
+  }
+});
+
+test('앱 접수: 구분은 미성년자인데 손님의 주민번호가 어른의 것이면 물어요(PC와 같은 말이에요)', async () => {
+  const fill = async () => {
+    await open('앱', CHECK.wired);
+    await page.choose(box('kind'), '미성년자');
+    for (const [key, value] of Object.entries({ name: '김아들', phone: '010-9876-5432', rrn: '800101-1234567', agent: '김가상', agent_rel: '부', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' })) await page.write(box(key), value);
+    await press('접수');
+    const asked = page.$('#confirm-sheet');
+    assert.deepEqual([asked.hidden, asked.children.map(el => el.textContent)], [false, [S.GROWN_ASK, '고치기', '그대로 접수']], page.text('.slip-err') || '');
+  };
+  await fill();
+  await press('고치기');
+  assert.deepEqual([page.$('.slip-sum'), page.doc.activeElement], [null, box('rrn')]);
+  await fill();
+  await press('그대로 접수');
+  assert.equal(sheet()[3], '800101-1234567');
+  // 뒤로 가기로 닫으면 아무것도 안 해요
+  await fill();
+  const { dismissAsk } = await import('../../../app/ui/inv/dom.js');
+  dismissAsk();
+  await page.settle();
+  assert.equal(page.$('.slip-sum'), null);
+});
+
+test('앱 접수: 아주 긴 글은 안 읽고 말해요. 앞에 넣은 것의 알림 · 단추 · 되돌리기는 그대로예요', async () => {
+  const LONG = '글이 너무 길어요. 필요한 곳만 복사해서 붙여 주세요';
+  await open('앱');
+  await pasteIn('앱', 'name', CHILD);
+  const [lines, both] = [told(), buttons()];
+  await pasteIn('앱', 'addr', '가상 메모예요 '.repeat(6000));
+  await pasteIn('앱', 'addr', '가상 메모예요 '.repeat(6000));
+  assert.deepEqual([told(), buttons()], [[LONG, ...lines], both]);
+  await press('미성년자로 바꾸고 넣기');
+  assert.deepEqual(shown(), CHILD_CELLS);
+});
+
+test('앱 접수: 덜 되돌렸으면 그대로 둔 칸을 말하고, 다음에 손대면 그 알림을 치워요', async () => {
+  await open('앱');
+  await pasteIn('앱', 'name', '이름: 김가상\n연락처: 010-1234-5678');
+  await page.write(box('phone'), '010-9999-0000');
+  await press('되돌리기');
+  assert.deepEqual([shown(), told(), buttons()], [{ kind: '개인', phone: '010-9999-0000' }, ['넣은 칸을 비웠어요. 전화는 그 뒤에 고쳐서 그대로 뒀어요'], []]);
+  await page.write(box('memo'), '가상 메모');
+  assert.deepEqual(told(), []);
+});
+
+// ───────── 같은 글을 PC와 앱에 ─────────
+
+/** [무엇을 보는지, 붙일 칸, 글, {kind: 고를 구분, typed: 먼저 적을 칸, all: 통째로 골라서, sale, flag: 먼저 누를 단추}]. 값은 모두 지어낸 것이에요. */
+const BOTH = [
+  ['이름표가 있는 글', 'name', '이름: 김가상\n연락처: 010-1234-5678\n주민번호: 900101-1234567\n주소: 가상시 가상구 가상로 12, 101동 202호'],
+  ['이름표가 없는 글과 남는 줄', 'name', '김가상\n010-1234-5678 900101-1234567\n가상시 가상구 가상로 12\n내일 오전에 와요'],
+  ['전화 칸에 붙인 두 가지', 'phone', '김가상 01012345678'],
+  ['한 가지뿐인 글은 그 칸에 그대로', 'name', '김가상'],
+  ['전화 하나', 'phone', '010-1234-5678'],
+  ['손님 것이 아닌 글', 'addr', '안녕하세요 가상폰이에요'],
+  ['나라 번호 · ㈜ · 안 보이는 글자', 'name', '성함: ㈜가상상사\u200b\n연락처: +82 10-1234-5678'],
+  ['같은 손님의 글을 더', 'name', '김가상 010-1234-5678 900101-1234567', { typed: { name: '김가상', addr: '가상동 1' } }],
+  ['다른 손님의 글', 'phone', '이름: 김가상\n연락처: 010-1234-5678', { typed: { name: '이가상' } }],
+  ['이름이 없고 전화가 다른 글', 'addr', '연락처: 010-1234-5678\n주소: 가상시 가상구 가상로 12', { typed: { phone: '010-9876-5432' } }],
+  ['통째로 골라 붙인 칸은 빈 칸', 'name', '이름: 김가상\n연락처: 010-1234-5678', { typed: { name: '이가상' }, all: true }],
+  ['통째로 골라 붙였어도 앞 손님의 전화가 남아 있음', 'name', '이름: 김가상\n주민번호: 900101-1234567', { typed: { name: '이가상', phone: '010-9876-5432' }, all: true }],
+  ['은행이 다른 계좌', 'account', '신한은행 110-123-456789 김가상', { typed: { bank: '국민은행', holder: '김가상' } }],
+  ['은행 이름을 짧게 적음', 'account', '신한은행 110-123-456789 김가상', { typed: { bank: '신한' } }],
+  ['전화번호를 계좌로 쓰는 은행', 'bank', '기업은행 010-1234-5678 김가상'],
+  ['계좌까지 한 번에', 'name', '김가상 010-1234-5678\n국민은행 123456-78-901234 김가상\n일련번호 1234567\n유심 eSIM'],
+  ['유선은 일련번호 칸이 없음', 'name', '김가상 010-1234-5678\n일련번호 1234567', { sale: CHECK.wired }],
+  ['일련번호를 개통실이 채움', 'name', '김가상 010-1234-5678\n일련번호 1234567', { flag: '일련번호는 개통실이 채워요' }],
+  ['대리인 칸에 붙인 부모의 글', 'agent', '김가상 010-1234-5678 800101-1234567', { kind: '미성년자', typed: { name: '김아들' } }],
+  ['이름 칸에 붙인 부모의 글', 'name', '김가상 010-1234-5678 800101-1234567', { kind: '미성년자' }],
+  ['부모와 아이를 같이 적은 글', 'name', '김가상 010-1234-5678 800101-1234567\n이가상 200101-3234567', { kind: '미성년자' }],
+  ['대리인이 다른 사람', 'agent', '대리인: 김가상(부) 010-1234-5678', { kind: '미성년자', typed: { agent: '이가상' } }],
+  ['아이의 주민번호를 대리인 주민번호 칸에', 'agent_rrn', '이가상 200101-3234567', { kind: '미성년자' }],
+  ['미성년자의 주민번호 칸에 법인번호', 'rrn', '김아들\n법인번호 110111-1234567', { kind: '미성년자' }],
+  ['법인', 'name', COMPANY, { kind: '법인' }],
+  ['법인번호 칸에 대표의 주민번호', 'rrn', '대표 김가상 800101-1234567', { kind: '법인' }],
+  ['개인인데 법인의 글', 'name', COMPANY],
+  ['개인인데 미성년자의 글', 'name', CHILD],
+  ['개인인데 부모가 먼저 적힌 글', 'addr', '대리인: 김가상 010-1234-5678 800101-1234567\n이가상 200101-3234567 010-9876-5432'],
+  ['주민번호를 먼저 적고 부모의 글', 'phone', '대리인: 김가상(모) 010-1234-5678', { typed: { name: '김아들', rrn: '2001013234567' } }],
+  ['값이 없는 법인번호 줄', 'name', '이름: 김가상\n법인번호:\n주민번호: 900101-1234567'],
+  ['법인번호: 없음', 'name', '이름: 김가상\n연락처: 010-1234-5678\n법인번호: 없음'],
+  ['주민번호(법인번호)', 'name', '이름: 김가상\n주민번호(법인번호): 900101-1234567'],
+  ['어른의 대리인', 'name', '이름: 김가상\n주민번호: 900101-1234567\n대리인: 이가상(모) 010-9876-5432'],
+  ['택배를 받는 사람', 'addr', '받는 사람: 이가상\n010-9876-5432\n가상시 가상구 가상로 12', { typed: { name: '김가상' } }],
+  ['남는 글이 긴 글', 'name', `김가상 010-1234-5678\n${'가상 메모예요 '.repeat(60)}`],
+];
+
+test('two_screens: 같은 글을 PC와 앱에 붙이면 넣은 칸 · 그대로 둔 칸 · 못 넣은 글 · 단추가 같아요(단추를 누른 뒤와 되돌린 뒤도요)', async () => {
+  const snap = () => ({ cells: shown(), lines: told(), buttons: buttons() });
+  const count = { put: 0, kept: 0, lost: 0, button: 0, refused: 0 };
+  for (const [what, at, text, { kind, typed = {}, all, sale, flag } = {}] of BOTH) {
+    const got = {};
+    for (const side of ['PC', '앱']) {
+      await open(side, sale);
+      if (flag) await press(flag);
+      if (kind) await page.choose(box('kind'), kind);
+      for (const [key, value] of Object.entries(typed)) await page.write(box(key), value);
+      await pasteIn(side, at, text, all);
+      const steps = [snap()];
+      const swap = buttons().find(name => name !== '되돌리기');
+      if (swap) {
+        await press(swap);
+        steps.push(snap());
+      }
+      if (buttons().includes('되돌리기')) {
+        await press('되돌리기');
+        steps.push({ cells: shown() });
+        assert.deepEqual(shown(), { kind: kind || '개인', ...typed }, `${side} ${what}: 되돌리면 붙이기 전이에요`);
+      }
+      got[side] = steps;
+    }
+    assert.deepEqual(got.앱, got.PC, what);
+    const said = got.PC[0].lines.join('\n');
+    if (/넣었어요$/m.test(said)) count.put += 1;
+    if (/이미 적혀 있어서/.test(said)) count.kept += 1;
+    if (/못 넣었어요/.test(said)) count.lost += 1;
+    if (/적힌 손님과/.test(said)) count.refused += 1;
+    if (got.PC[0].buttons.some(name => name !== '되돌리기')) count.button += 1;
+  }
+  assert.ok(BOTH.length >= 30 && count.put >= 15 && count.kept >= 2 && count.lost >= 5 && count.button >= 4 && count.refused >= 2, JSON.stringify(count));
+});

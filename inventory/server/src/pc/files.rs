@@ -100,6 +100,7 @@ pub static FILES: &[PcFile] = &[
     pc_file!("price-box.js", JS),
     pc_file!("paste-read.js", JS),
     pc_file!("paste-everywhere.js", JS),
+    pc_file!("customer-split.js", JS),
     pc_file!("intake-list.js", JS),
     pc_file!("intake-pick.js", JS),
     pc_file!("view-intake.js", JS),

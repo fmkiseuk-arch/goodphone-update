@@ -12,7 +12,9 @@ import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import {
   applyPaste, askNumbers, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastePlan, pastedText, pastedUnits, planRows, undoPaste, unscannedText, usualText,
 } from '../ui/inv/paste-rules.js';
-import { SPLIT_AT, serialPaste, splitPlan, splitUndo } from '../ui/inv/slip-paste.js';
+import { customerBack, customerNotice, customerPaste, customerSwitch } from '../ui/inv/customer-split.js';
+import { SLIP_FIELDS } from '../ui/inv/slip-fields.js';
+import { SPLIT_AT, fidOf, serialPaste } from '../ui/inv/slip-paste.js';
 import { eventText, GUESS_CARRIER as PC_GUESS_CARRIER, usualCarrierText } from '../../server/pc/logic.js';
 
 const FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'ui', 'inv', 'app-extra.js');
@@ -853,85 +855,104 @@ test('askNumbers: 번호 찾기는 번호 꼴만 서버에 물어요(손님 이�
   same(' \n , ', [], 0);
 });
 
-// 접수 손님 글 나누기(PA-4, 설계 4-4). 손님 값은 모두 지어낸 값이에요.
-const slipNow = (cust = {}, deal = {}) => ({
-  cust: { kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '', ...cust },
-  deal: { serial: '', usim: '', bank: '', account: '', holder: '', serial_later: false, usim_only: false, ...deal },
+// 접수 손님 글 나누기(PA-4, 설계 4-4). 규칙은 PC와 같은 파일(customer-split.js)이고, 두 화면이 같은지는 PC의 customer-split.test.mjs가 봐요.
+// 손님 값은 모두 지어낸 값이에요.
+const slipNow = (typed = {}) => ({
+  kind: '개인', name: '', phone: '', rrn: '', agent: '', agent_rel: '', agent_phone: '', agent_rrn: '', addr: '',
+  serial: '', usim: '', bank: '', account: '', holder: '', today: '2026-12-23', ...typed,
 });
-/** 화면에 보이는 칸: 대리인 칸은 미성년자 · 법인일 때만이에요(slip.js의 shown). */
-const seen = (fid, kind) => !fid.startsWith('cust.agent') || kind !== '개인';
-const split = (text, now = slipNow(), can = seen) => splitPlan(text, now, can, '2026-12-23');
-const putsOf = (p) => Object.fromEntries(p.puts.map((x) => [x.fid, x.value]));
+/** 칸에 들어가는 글자 수. 대리인 칸은 미성년자 · 법인일 때만 있어요(slip.js의 roomNow). */
+const seen = (now) => (key) => (key.startsWith('agent') && now.kind === '개인' ? 0 : SLIP_FIELDS.find((f) => f.id === fidOf(key)).max);
+const split = (text, now = slipNow(), room = seen(now)) => customerPaste(text, 'name', now, room, false, null);
+const putsOf = (p) => Object.fromEntries(p.cells.map(([key, value]) => [fidOf(key), value]));
+const noticeOf = (p, kind = '개인') => customerNotice(p.split, kind);
+/** 셈한 것을 화면처럼 적어요. */
+const write = (now, got) => Object.assign(now, got.kind ? { kind: got.kind } : {}, Object.fromEntries(got.cells));
 
-test('splitPlan: 손님 글을 빈 칸에만 나눠 넣고, 그대로 둔 칸과 못 넣은 글을 말해요', () => {
+test('손님 글을 빈 칸에만 나눠 넣고, 그대로 둔 칸과 못 넣은 글을 말해요', () => {
   assert.deepEqual(SPLIT_AT, ['cust.name', 'cust.phone', 'cust.rrn', 'cust.addr', 'cust.agent', 'cust.agent_rel', 'cust.agent_phone', 'cust.agent_rrn', 'deal.bank', 'deal.account', 'deal.holder']);
   const p = split('김가상\n010-1234-5678\n900101-1234567\n내일 오전에 개통 부탁드려요');
-  assert.deepEqual(putsOf(p), { 'cust.name': '김가상', 'cust.phone': '01012345678', 'cust.rrn': '900101-1234567' });
-  assert.deepEqual(p.text, ['이름 · 전화 · 주민번호를 나눠 넣었어요', '이 글은 못 넣었어요: 내일 오전에 개통 부탁드려요']);
-  assert.equal(p.kind, null);
-  // 이미 적힌 칸은 값이 달라도 그대로예요.
-  const kept = split('김가상 010-1234-5678\n서울시 가상구 가상로 12', slipNow({ name: '이가상', addr: '가상동 1' }));
-  assert.deepEqual(putsOf(kept), { 'cust.phone': '01012345678' });
-  assert.deepEqual(kept.text, ['전화를 나눠 넣었어요', '이름 · 주소는 이미 적혀 있어서 그대로 뒀어요']);
+  assert.deepEqual(putsOf(p), { 'cust.name': '김가상', 'cust.phone': '010-1234-5678', 'cust.rrn': '900101-1234567' });
+  assert.deepEqual(noticeOf(p), { at: 'name', lines: ['이름 · 전화 · 주민번호를 나눠 넣었어요', '이 글은 못 넣었어요: 내일 오전에 개통 부탁드려요'], button: '' });
+  assert.equal(p.kind, '');
+  // 이미 적힌 칸은 값이 달라도 그대로예요. 이름이 다르면 다른 손님의 글이라 하나도 안 넣어요.
+  const kept = split('김가상 010-1234-5678\n서울시 가상구 가상로 12', slipNow({ name: '김가상', addr: '가상동 1' }));
+  assert.deepEqual(putsOf(kept), { 'cust.phone': '010-1234-5678' });
+  assert.deepEqual(noticeOf(kept).lines, ['전화를 넣었어요', '이름 · 주소는 이미 적혀 있어서 그대로 뒀어요']);
+  const other = split('김가상 010-1234-5678\n서울시 가상구 가상로 12', slipNow({ name: '이가상', addr: '가상동 1' }));
+  assert.deepEqual([other.cells, noticeOf(other).lines], [[], ['적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요']]);
   // 하나도 안 넣었으면 되돌릴 것도 없어요.
   const none = split('김가상 010-1234-5678', slipNow({ name: '김가상', phone: '01012345678' }));
-  assert.deepEqual([none.puts, none.text], [[], ['이름 · 전화는 이미 적혀 있어서 그대로 뒀어요']]);
+  assert.deepEqual([none.cells, none.split.undo, noticeOf(none).lines], [[], null, ['이름 · 전화는 이미 적혀 있어서 그대로 뒀어요']]);
   // 한 가지뿐이거나 손님 정보가 아닌 글은 나누지 않아요(지금처럼 그 칸에 그대로).
   for (const t of ['김가상', '010-1234-5678', '서울시 가상구 가상로 12 101동 202호', '안녕하세요', '']) assert.equal(split(t), null, t);
   // 계좌 · 일련번호 · 유심도 칸마다예요.
   const deal = split('김가상 010-1234-5678\n국민은행 123456-78-901234 김가상\n일련번호 1234567\n유심 eSIM');
-  assert.deepEqual(putsOf(deal), { 'cust.name': '김가상', 'cust.phone': '01012345678', 'deal.bank': '국민은행', 'deal.account': '123456-78-901234', 'deal.holder': '김가상', 'deal.serial': '1234567', 'deal.usim': 'eSIM' });
-  assert.equal(deal.text[0], '이름 · 전화 · 은행 · 계좌 · 예금주 · 일련번호 · 유심을 나눠 넣었어요');
+  assert.deepEqual(putsOf(deal), { 'cust.name': '김가상', 'cust.phone': '010-1234-5678', 'deal.bank': '국민은행', 'deal.account': '123456-78-901234', 'deal.holder': '김가상', 'deal.serial': '1234567', 'deal.usim': 'eSIM' });
+  assert.equal(noticeOf(deal).lines[0], '이름 · 전화 · 은행 · 계좌 · 예금주 · 일련번호 · 유심을 나눠 넣었어요');
   // 칸보다 긴 값은 넣지 않고 못 넣은 글로 보여요(넣으면 [접수]를 서버가 안 받아요).
   const long = split(`법인명: (주)${'가상상사유통'.repeat(8)}\n010-1234-5678`);
-  assert.deepEqual(putsOf(long), { 'cust.phone': '01012345678' });
-  assert.ok(long.text[1].startsWith('이 글은 못 넣었어요: 이름 (주)가상상사유통'), long.text[1]);
+  assert.deepEqual(putsOf(long), { 'cust.phone': '010-1234-5678' });
+  assert.ok(noticeOf(long).lines[1].startsWith('이 글은 못 넣었어요: 이름 (주)가상상사유통'), noticeOf(long).lines[1]);
 });
 
-test('splitPlan: 화면에 없는 칸의 값은 말없이 버리지 않고, 주민번호가 미성년자면 구분을 바꿔 대리인까지 넣어요', () => {
+test('화면에 없는 칸의 값은 말없이 버리지 않고, 구분은 저절로 안 바꿔요: 미성년자 · 법인이 뚜렷하면 바꾸고 넣는 단추를 줘요', () => {
   const minor = '김가상 120101-3234567 010-1234-5678\n법정대리인 이가상(모) 010-8765-4321 800101-2234567';
-  const p = split(minor);
-  assert.equal(p.kind, '미성년자');
-  assert.deepEqual(putsOf(p), {
-    'cust.name': '김가상', 'cust.phone': '01012345678', 'cust.rrn': '120101-3234567',
-    'cust.agent': '이가상', 'cust.agent_rel': '모', 'cust.agent_phone': '01087654321', 'cust.agent_rrn': '800101-2234567',
-  });
-  assert.ok(p.text.includes('주민번호로 보면 미성년자라 구분을 미성년자로 바꿨어요'), p.text.join('\n'));
+  const now = slipNow();
+  const p = split(minor, now);
+  write(now, p);
+  assert.deepEqual([now.kind, putsOf(p)], ['개인', { 'cust.name': '김가상', 'cust.phone': '010-1234-5678', 'cust.rrn': '120101-3234567' }]);
+  assert.deepEqual([noticeOf(p).lines[2], noticeOf(p).button], ['손님이 미성년자예요', '미성년자로 바꾸고 넣기']);
+  const pressed = customerSwitch(p.split, now, seen(now));
+  write(now, pressed);
+  assert.deepEqual(now, slipNow({
+    kind: '미성년자', name: '김가상', phone: '010-1234-5678', rrn: '120101-3234567',
+    agent: '이가상', agent_rel: '모', agent_phone: '010-8765-4321', agent_rrn: '800101-2234567',
+  }));
+  assert.equal(noticeOf(pressed, '미성년자').lines[0], '구분을 미성년자로 바꿨어요');
   // 성인이면 구분은 그대로 두고, 대리인 값은 못 넣은 글로 보여요.
   const adult = split(minor.replace('120101-3', '900101-1'));
-  assert.equal(adult.kind, null);
+  assert.deepEqual([adult.kind, noticeOf(adult).button], ['', '']);
   assert.deepEqual(Object.keys(putsOf(adult)), ['cust.name', 'cust.phone', 'cust.rrn']);
-  assert.ok(adult.text[1].startsWith('이 글은 못 넣었어요: 대리인 이가상 / 관계 모 / 대리인 전화 01087654321'), adult.text[1]);
-  assert.equal(adult.text[2], '대리인을 넣으려면 구분을 미성년자나 법인으로 바꾸고 다시 붙여 주세요');
-  // 법인번호는 생년월일처럼 보이는 것이 많아서(110111-…) 번호가 아니라 이름표로 봐요. 사람이 고른 구분은 안 바꿔요.
+  assert.ok(noticeOf(adult).lines[1].startsWith('이 글은 못 넣었어요: 대리인 이가상, 관계 모, 대리인 연락처 010-8765-4321'), noticeOf(adult).lines[1]);
+  assert.equal(noticeOf(adult).lines[2], '구분이 개인이라 대리인 칸이 없어요. 구분을 바꾸고 다시 붙여 주세요');
+  // 법인번호는 생년월일처럼 보이는 것이 많아서(110111-…) 번호가 아니라 이름표로 봐요. 사람이 고른 구분은 단추로도 안 바꿔요.
   const corpText = '법인명: (주)가상상사\n법인번호 110111-1234567\n대표 김가상 010-1234-5678';
-  const corp = split(corpText);
-  assert.equal(corp.kind, '법인');
-  assert.deepEqual(putsOf(corp), { 'cust.name': '(주)가상상사', 'cust.rrn': '110111-1234567', 'cust.agent': '김가상', 'cust.agent_phone': '01012345678' });
-  assert.deepEqual(corp.text, ['이름 · 법인번호 · 대리인 · 대리인 전화를 나눠 넣었어요', '법인번호가 있어서 구분을 법인으로 바꿨어요']);
-  assert.equal(split(corpText, slipNow({ kind: '미성년자' })).kind, null);
+  const corpNow = slipNow();
+  const corp = split(corpText, corpNow);
+  write(corpNow, corp);
+  assert.deepEqual([corpNow.kind, noticeOf(corp).button], ['개인', '법인으로 바꾸고 넣기']);
+  const corpPressed = customerSwitch(corp.split, corpNow, seen(corpNow));
+  write(corpNow, corpPressed);
+  assert.deepEqual(corpNow, slipNow({ kind: '법인', name: '(주)가상상사', rrn: '110111-1234567', agent: '김가상', agent_phone: '010-1234-5678' }));
+  assert.deepEqual(noticeOf(corpPressed, '법인').lines, ['구분을 법인으로 바꿨어요', '이름 · 법인번호 · 대리인 · 대리인 연락처를 나눠 넣었어요']);
+  assert.equal(noticeOf(split(corpText, slipNow({ kind: '미성년자' })), '미성년자').button, '');
   // 이름표가 붙은 틀린 주민번호는 적힌 그대로 넣어요([접수] 때 검사가 알려요). 법인으로 보지 않아요.
   const typo = split('김가상 010-1234-5678 주민번호 901301-1234567');
-  assert.deepEqual([typo.kind, putsOf(typo)['cust.rrn']], [null, '901301-1234567']);
+  assert.deepEqual([noticeOf(typo).button, putsOf(typo)['cust.rrn']], ['', '901301-1234567']);
   // 유선 상담에는 일련번호 칸이 없어요.
-  const wired = split('김가상 010-1234-5678\n일련번호 1234567', slipNow(), (fid) => fid !== 'deal.serial');
-  assert.deepEqual(wired.text, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 일련번호 1234567']);
+  const wired = split('김가상 010-1234-5678\n일련번호 1234567', slipNow(), (key) => (key === 'serial' ? 0 : 200));
+  assert.deepEqual(noticeOf(wired).lines, ['이름 · 전화를 나눠 넣었어요', '이 글은 못 넣었어요: 일련번호 1234567']);
 });
 
-test('splitUndo: 넣은 값 그대로인 칸만 비우고, 그 뒤에 사람이 고친 칸은 그대로예요', () => {
+test('[되돌리기]는 넣은 값 그대로인 칸만 비우고, 그 뒤에 사람이 고친 칸은 그대로예요', () => {
   const now = slipNow({ addr: '가상동 1' });
   const p = split('김가상 010-1234-5678 900101-1234567', now);
-  for (const { fid, value } of p.puts) now[fid.split('.')[0]][fid.split('.')[1]] = value;
-  now.cust.phone = '010-9999-0000';
-  splitUndo(now, p);
-  assert.deepEqual([now.cust.name, now.cust.phone, now.cust.rrn, now.cust.addr], ['', '010-9999-0000', '', '가상동 1']);
-  // 바꾼 구분은 대리인 칸이 다 비었을 때만 돌려요(사람이 적은 대리인을 숨기지 않게).
-  const kid = slipNow({ kind: '미성년자', agent: '이가상' });
-  splitUndo(kid, { puts: [{ fid: 'cust.agent', value: '이가상' }], kind: '미성년자' });
-  assert.deepEqual([kid.cust.kind, kid.cust.agent], ['개인', '']);
-  const typed = slipNow({ kind: '미성년자', agent: '박가상' });
-  splitUndo(typed, { puts: [{ fid: 'cust.agent', value: '이가상' }], kind: '미성년자' });
-  assert.deepEqual([typed.cust.kind, typed.cust.agent], ['미성년자', '박가상']);
+  write(now, p);
+  now.phone = '010-9999-0000';
+  write(now, customerBack(p.split, now));
+  assert.deepEqual([now.name, now.phone, now.rrn, now.addr], ['', '010-9999-0000', '', '가상동 1']);
+  // 단추로 바꾼 구분은 대리인 칸이 다 비었을 때만 돌려요(사람이 적은 대리인을 숨기지 않게).
+  for (const [agent, kind] of [['이가상', '개인'], ['박가상', '미성년자']]) {
+    const kid = slipNow();
+    const kidPaste = split('김가상 120101-3234567\n법정대리인 이가상(모) 010-8765-4321', kid);
+    write(kid, kidPaste);
+    const pressed = customerSwitch(kidPaste.split, kid, seen(kid));
+    write(kid, pressed);
+    kid.agent = agent;
+    write(kid, customerBack(pressed.split, kid));
+    assert.deepEqual([kid.kind, kid.agent, kid.agent_phone], [kind, kind === '개인' ? '' : agent, '']);
+  }
 });
 
 test('serialPaste: 줄을 통째로 붙여도 번호 하나만, 여럿이거나 없으면 까닭을 말하고, 치는 글은 막지 않아요', () => {

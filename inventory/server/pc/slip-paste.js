@@ -1,12 +1,12 @@
-// 접수 칸에 붙이거나 찍은 글을 들어요(설계 2026-12-23 4-3 · 4-4). 셈은 paste-everywhere.js, 접수 값은 view-slip.js에 있어요.
+// 접수 칸에 붙이거나 찍은 글을 들어요(설계 2026-12-23 4-3 · 4-4). 셈은 paste-everywhere.js · customer-split.js, 접수 값은 view-slip.js에 있어요.
 // 손님 글은 어디에도 적어 두지 않아요(기록 · 저장소 · 오류 글), 서버로도 안 보내요.
+import { CUST_BOXES, GROWN_ASK, customerBack, customerNotice, customerPaste, customerSwitch, grownAsMinor } from './customer-split.js';
 import { askChoice, h, toast } from './dom.js';
 import { kstDate } from './forms-print.js';
 import { keyMeter } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
 import { numbersIn, oneNumber } from './paste-read.js';
-import { customerPlan, customerUndo, isSerial, leftLines, notSerial, readScan } from './paste-everywhere.js';
-import { minorAsAdult } from './slip-fields.js';
+import { isSerial, leftLines, notSerial, readScan } from './paste-everywhere.js';
 
 /** 칸의 값을 바꾸고, 사람이 친 것처럼 view-slip.js에 알려요. */
 function put(input, value) {
@@ -54,8 +54,6 @@ export function hearSerial(input, say) {
   });
 }
 
-/** 붙인 글을 나눠 넣는 칸들. 특이사항 · 판매 메모 · 돈 칸에 붙인 글은 나누지 않아요. */
-const CUST_BOXES = ['name', 'phone', 'rrn', 'addr', 'agent', 'agent_rel', 'agent_phone', 'agent_rrn', 'bank', 'account', 'holder'];
 const groupOf = key => (['bank', 'account', 'holder', 'serial', 'usim'].includes(key) ? 'deal' : 'cust');
 const boxOf = key => document.getElementById(`slip-${groupOf(key)}-${key}`);
 /** 그 칸에 들어가는 글자 수. 지금 없거나 잠긴 칸이면 0이에요. */
@@ -64,25 +62,31 @@ const roomOf = key => {
   return box && !box.disabled ? Number(box.getAttribute('maxlength')) : 0;
 };
 
-/** [접수]를 눌렀을 때: 구분은 미성년자인데 손님의 주민번호가 어른의 것이면 물어요(부모의 번호를 손님 칸에 적기 쉬워요) → 그대로 접수할지. */
+/** [접수]를 눌렀을 때: 구분은 미성년자인데 손님의 주민번호가 어른의 것이면 물어요 → 그대로 접수할지. */
 export async function grownOk(cust) {
-  if (cust.kind !== '미성년자' || minorAsAdult({ ...cust, kind: '개인' }, kstDate())) return true;
-  const pick = await askChoice('주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고, 손님이 어른이면 구분을 바꿔 주세요', [['fix', '고치기'], ['keep', '그대로 접수']]);
+  if (!grownAsMinor(cust, kstDate())) return true;
+  const pick = await askChoice(GROWN_ASK, [['fix', '고치기'], ['keep', '그대로 접수']]);
   if (pick === 'fix') boxOf('rrn').focus();
   return pick === 'keep';
 }
 
-/** 지금 보이는 알림 {at(): 알림을 둘 칸, lines, undo: 되돌리기(없으면 null)}. 손님 값이라 이 메모리에만 있고, 접수 칸을 비울 때 지워요. */
+/** 지금 보이는 알림(customer-split.js의 split). 손님 글이라 이 메모리에만 있고, 접수 칸을 비우거나 접수가 되면 지워요. */
 let split = null;
+/** 알림의 단추를 눌렀을 때 할 일(hearCustomer가 넣어요). */
+let press = null;
 export function splitClear() {
   split = null;
 }
 
-/** 붙인 칸 바로 아래에 둘 알림(다른 칸이면 빈 목록). */
-export function splitNote(fid) {
-  if (!split || fid.split('.')[1] !== split.at()) return [];
-  return [h('div', { class: 'notice slip-split', role: 'status' }, split.lines.map(text => h('p', {}, text)),
-    split.undo ? h('button', { type: 'button', on: { click: split.undo } }, '되돌리기') : null)];
+/** 붙인 칸 바로 아래에 둘 알림(다른 칸이면 빈 목록). kind는 지금 구분이에요. */
+export function splitNote(fid, kind) {
+  const note = split && customerNotice(split, kind);
+  if (!note || fid.split('.')[1] !== note.at) return [];
+  // 두 번 딸깍한 둘째 것은 안 들어요: 첫 번에 그 자리로 온 [되돌리기]가 눌려요
+  const button = (text, how) => h('button', { type: 'button', on: { click: ev => { if (!(ev.detail > 1)) press(how); } } }, text);
+  return [h('div', { class: 'notice slip-split', role: 'status' }, note.lines.map(text => h('p', {}, text)),
+    note.button ? button(note.button, customerSwitch) : null,
+    split.undo ? button('되돌리기', customerBack) : null)];
 }
 
 /**
@@ -100,34 +104,31 @@ export function hearCustomer(panel, slip, idle, draw) {
     put(box, value);
     if (key === 'serial') box.dispatchEvent(new Event('change'));
   };
-  const show = (key, lines, undo) => {
-    // 구분을 개인으로 바꾸면 대리인 칸이 없어져요
-    split = { at: () => (key.startsWith('agent') && slip.cust.kind === '개인' ? 'name' : key), lines, undo };
+  /** 셈한 것을 써요. 구분마다 칸이 달라서, 구분부터 사람이 고른 것처럼 바꿔요. */
+  const take = ({ kind, cells, split: next }) => {
+    if (kind) {
+      boxOf('kind').value = kind;
+      boxOf('kind').dispatchEvent(new Event('change'));
+    }
+    for (const [key, value] of cells) set(key, value);
+    split = next;
     draw();
+  };
+  press = how => {
+    if (idle()) return; // 앞 손님 것이 되살아나면 안 돼요
+    take(how(split, now(), roomOf));
+    boxOf(customerNotice(split, slip.cust.kind).at).focus();
   };
   panel.addEventListener('paste', ev => {
     const at = CUST_BOXES.find(key => boxOf(key) === ev.target);
     if (!at) return;
-    const text = ev.clipboardData.getData('text/plain');
     const { value, selectionStart, selectionEnd } = ev.target;
-    const plan = over => customerPlan(text, at, now(), roomOf, over);
+    const plan = over => customerPaste(ev.clipboardData.getData('text/plain'), at, now(), roomOf, over, split);
     // 칸의 글을 통째로 골라 덮어 붙였으면 그 칸은 빈 칸이에요
-    let over = value !== '' && selectionStart === 0 && selectionEnd === value.length;
-    let got = plan(over);
+    let got = plan(value !== '' && selectionStart === 0 && selectionEnd === value.length);
     if (!got) return;
     ev.preventDefault();
-    if (idle()) {
-      over = false;
-      got = plan(over);
-    }
-    const old = over ? { [at]: value } : {};
-    for (const [key, v] of got.puts) set(key, v);
-    // 하나도 안 넣었으면 앞에 넣은 것을 되돌릴 수 있어요: 새 손님이면 그것부터 비워야 해요
-    show(at, got.lines, got.puts.length ? () => {
-      const { keys, line } = customerUndo(got.puts, now(), old);
-      for (const key of keys) set(key, old[key] || '');
-      show(at, [line], null);
-      boxOf(split.at()).focus();
-    } : split && split.undo);
+    if (idle()) got = plan(false);
+    if (got) take(got);
   });
 }

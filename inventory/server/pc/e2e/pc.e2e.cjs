@@ -3821,6 +3821,8 @@ async function main() {
       check2((await sp.locator(`#${id}`).inputValue()) === want, `붙여 넣은 글이 다듬어지지 않았어요(${id}): ${await sp.locator(`#${id}`).inputValue()}`);
       await sp.locator(`#${id}`).fill('');
     }
+    // 끝줄은 못 넣는 글이에요: 구분을 바꾸기 전과 뒤의 알림 줄 수가 같아서, 두 번 딸깍한 둘째 것이 [되돌리기]의 자리예요
+    const KID_TEXT = '이름: 김아들\n주민번호: 200101-3234567\n대리인: 김가상(부) 010-1234-5678 800101-1234567\n내일 오전에 와요';
     // customer_text_split(설계 2026-12-23 4-4): 손님 글을 이름 칸에 붙이면 칸마다 나눠 들어가고, [되돌리기] 한 번이면 그 칸들만 비워요.
     // 클립보드 쓰기는 권한이 있는 개통실 화면으로 해요(브라우저 하나가 같이 써요).
     {
@@ -3834,6 +3836,21 @@ async function main() {
       await split.getByRole('button', { name: '되돌리기', exact: true }).click();
       await split.getByText('넣은 칸을 비웠어요', { exact: true }).waitFor();
       check((await custNow()) === '|||', '[되돌리기]를 눌렀는데 나눠 넣은 칸이 비지 않았어요');
+      // switch_kind_button: 손님이 미성년자라는 증거가 뚜렷하면 구분은 그대로 두고 단추를 보여요. 누르면 구분을 바꾸고 대리인 칸까지 다시 나눠
+      // 넣고, [되돌리기]는 구분까지 되돌려요. 두 번 딸깍해도 그 자리로 온 [되돌리기]가 안 눌려요.
+      await page.evaluate(text => navigator.clipboard.writeText(text), KID_TEXT);
+      await sp.locator('#slip-cust-name').press('Control+V');
+      await split.getByText('손님이 미성년자예요', { exact: true }).waitFor();
+      check((await sp.locator('#slip-cust-kind').inputValue()) === '개인', '단추를 누르기 전에 구분이 저절로 바뀌었어요');
+      const splitGap = await split.evaluate(e => { const [a, b] = [...e.querySelectorAll('button')].map(x => x.getBoundingClientRect()); return Math.round(b.left - a.right); });
+      check(splitGap >= 8, `알림의 단추 둘이 붙어 있어요: ${splitGap}px`);
+      await split.getByRole('button', { name: '미성년자로 바꾸고 넣기', exact: true }).dblclick({ position: { x: 20, y: 6 } });
+      await split.getByText('구분을 미성년자로 바꿨어요', { exact: true }).waitFor();
+      const kidNow = await sp.evaluate(() => ['kind', 'name', 'rrn', 'agent', 'agent_rel', 'agent_phone', 'agent_rrn'].map(k => document.getElementById(`slip-cust-${k}`).value).join('|'));
+      check(kidNow === '미성년자|김아들|200101-3234567|김가상|부|010-1234-5678|800101-1234567', '구분을 바꾸고 넣은 칸이 달라요');
+      await split.getByRole('button', { name: '되돌리기', exact: true }).click();
+      await split.getByText('구분을 개인으로 되돌렸어요', { exact: true }).waitFor();
+      check((await sp.locator('#slip-cust-kind').inputValue()) === '개인' && (await sp.locator('#slip-cust-agent').count()) === 0 && (await custNow()) === '|||', '[되돌리기]를 눌렀는데 구분이나 칸이 되돌아오지 않았어요');
       await sp.locator('#slip-cust-name').fill('손님시험');
       // other_customer_stays · guest_text_says_where: 적힌 손님과 이름이 다른 글은 하나도 안 넣고, 칸 밖에 붙이면 어디에 붙일지 말해요.
       await sp.locator('#slip-cust-phone').press('Control+V');
@@ -3873,8 +3890,13 @@ async function main() {
       ap2.evaluate(async () => {
         const w = window.open('/pc/', 'gp_probe');
         if (!w) return 'blocked';
-        await new Promise(r => setTimeout(r, 600));
-        try { return typeof w.document.body; } catch { return 'cut'; }
+        // 새 창이 열리기 전에는 빈 창이라 손이 닿아요. 컴퓨터가 바쁘면 늦게 열려서, 끊길 때까지 10초 동안 봐요
+        for (let k = 0; ; k += 1) {
+          await new Promise(r => setTimeout(r, 200));
+          let got;
+          try { got = typeof w.document.body; } catch { return 'cut'; }
+          if (got === 'undefined' || k === 50) return got;
+        }
       }),
     ]);
     check(reach === 'cut' || reach === 'undefined', `주소 창이 새로 연 화면 창에 손댈 수 있어요: ${reach}`);
@@ -5741,6 +5763,24 @@ async function main() {
     // missing_bg_asks: 바탕 그림 하나(가입신청서·보험 신청서 첫 장)를 못 받으면 묻고, [아니요]면 인쇄하지 않아요.
     // 같은 문서는 한 번 연 그림을 다시 쓰니 새 탭에서 봐요.
     await fp1.close();
+    // switch_kind_prints(설계 2026-12-23 4-4): 손님 글의 단추로 바꾼 구분이 인쇄 창의 연령까지 이어져요. [되돌리기]면 성인으로 돌아와요.
+    {
+      const p = await fpOpen();
+      await pickQuote(p);
+      await p.locator('section.slip').getByRole('button', { name: '접수', exact: true }).click();
+      await page.evaluate(text => navigator.clipboard.writeText(text), KID_TEXT);
+      await p.locator('#slip-cust-name').press('Control+V');
+      for (const [name, age] of [['미성년자로 바꾸고 넣기', '청소년'], ['되돌리기', '성인']]) {
+        await p.locator('.slip-split').getByRole('button', { name, exact: true }).click();
+        await fpBtn(p).click();
+        const dlg = p.locator('dialog.fp-dlg');
+        await dlg.locator('.fp-doc').first().waitFor();
+        check((await dlg.locator('#fp-age').inputValue()) === age, `[${name}] 뒤 인쇄 창의 연령이 '${await dlg.locator('#fp-age').inputValue()}'이에요`);
+        await dlg.getByRole('button', { name: '닫기', exact: true }).click();
+        await dlg.waitFor({ state: 'detached' });
+      }
+      await p.close();
+    }
     check((await server.command('forms bg_drop 1')) === 'ok', '바탕 그림 하나를 지우지 못했어요');
     const fp2 = await fpOpen();
     await pickQuote(fp2);

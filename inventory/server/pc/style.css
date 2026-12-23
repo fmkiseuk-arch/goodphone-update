@@ -668,6 +668,7 @@ table.sd-runs th, table.sd-chg th, table.grid th, table.grid .g-del { white-spac
 /* 손님 글을 나눠 넣은 알림: 붙인 칸 아래 한 줄을 다 써요. 옆 칸들은 제자리에 있어요(dense). */
 .slip-split { grid-column: 1 / -1; margin: 0 0 12px; }
 .slip-split p { margin: 0 0 4px; overflow-wrap: anywhere; }
+.slip-split button + button { margin-left: 8px; }
 .cs-fsb:has(> .slip-split) { grid-auto-flow: dense; }
 /* 문제가 있는 칸은 테두리로도 보여요(초점을 옮긴 뒤에도 어느 칸인지 남게, 전체 점검 UX-4). */
 .slip-f [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }

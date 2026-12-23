@@ -534,7 +534,7 @@ function shown(fid, sale) {
 
 function groupBox(title, group, sale) {
   const body = h('div', { class: 'cs-fsb' });
-  for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale), ...splitNote(f.id));
+  for (const f of F.SLIP_FIELDS.filter(x => x.group === group && shown(x.id, sale))) body.append(field(f, sale), ...splitNote(f.id, SL.cust.kind));
   return h('fieldset', { class: 'cs-fs slip-g', 'data-g': group, disabled: SL.busy }, h('legend', { class: 'cs-fsh' }, title), body);
 }
 
@@ -1146,6 +1146,7 @@ async function send(dupOk) {
     SL.req = null;
     SL.serialNote = '';
     SL.unsure = false;
+    splitClear();
     // 이 손님은 끝났어요: 약속 글은 다음 손님 때 비울 수 있게 기억하고(clearForNext), 상담의 기변 기억은 바로 버려요. [새 손님 접수]를
     // 누르기 전에 다음 손님 상담을 먼저 만들기도 해요(설치 전 점검 PCCONSULT-10 다시 검토).
     SL.words = SL.said;

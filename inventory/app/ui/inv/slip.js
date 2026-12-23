@@ -7,7 +7,8 @@ import { call, scanner } from './api.js';
 import { h, fill, choose, brandCode } from './dom.js';
 import * as F from './slip-fields.js';
 import { PASTE_MAX } from './paste-rules.js';
-import { SPLIT_AT, serialPaste, splitPlan, splitUndo } from './slip-paste.js';
+import { GROWN_ASK, customerBack, customerNotice, customerPaste, customerSwitch, grownAsMinor } from './customer-split.js';
+import { SPLIT_AT, fidOf, serialPaste } from './slip-paste.js';
 import { todayKst } from './sales-text.js';
 import { sumLines, paidOf } from './price-box.js';
 
@@ -82,7 +83,8 @@ const SL = {
   // wextra: 확인 한 장을 만들 때의 유선 추가판매 글(body.sale에 없는 값이라 따로 둬요, 설치 전 점검 PCSLIP-2).
   // said: 확인 한 장을 만들 때 상담에 있던 약속 글(변경판매 · 유선 추가판매, 판매구분을 바꿔 안 보이는 칸도). words: 접수가 들어간 손님의
   // 그 글(없으면 null). wordsNote: 그 글을 상담에서 지웠다는 알림 줄(없으면 '').
-  // split: 붙인 손님 글을 나눠 넣은 알림과 [되돌리기]에 쓸 것({at, puts, kind, text}, 없으면 null). 손님 글이라 메모리에만 있고 지울 때 같이 지워요.
+  // split: 붙인 손님 글을 나눠 넣은 알림과 그 단추에 쓸 것(customer-split.js의 split, 없으면 null). 손님 글이라 메모리에만 있고, 접수 칸을
+  // 지우거나 접수가 되면 같이 지워요. back: 덜 되돌렸다는 알림이에요(다음에 손대면 치워요).
   errAt: '', idleNote: 0, idleUnsure: false, checking: false, listsCode: '', agencyAuto: '', agencyOff: '',
   wextra: '', said: null, words: null, wordsNote: '', split: null,
 };
@@ -364,6 +366,10 @@ function touched() {
     SL.idleNote = 0;
     if (cur) for (const n of cur.el.querySelectorAll('.slip-idle')) n.remove();
   }
+  if (SL.split && SL.split.back) {
+    SL.split = null;
+    if (cur) for (const n of cur.el.querySelectorAll('.slip-split')) n.remove();
+  }
   SL.req = null;
   if (SL.stage !== 'edit' || SL.err) {
     toEdit();
@@ -529,8 +535,8 @@ function asBox() {
 }
 
 /** 이 칸을 지금 보일지(설계 5-2): 대리인은 미성년자·법인, 일련번호·유심은 유선이 아닐 때, 전 통신사는 이동일 때. */
-function shown(fid, sale, kind = SL.cust.kind) {
-  if (AGENT.includes(fid)) return kind === '미성년자' || kind === '법인';
+function shown(fid, sale) {
+  if (AGENT.includes(fid)) return SL.cust.kind === '미성년자' || SL.cust.kind === '법인';
   if (MOBILE_ONLY.includes(fid)) return !wiredOf(sale);
   if (fid === 'deal.prev_car') return !!sale && !wiredOf(sale) && sale.typ === '이동';
   return true;
@@ -669,14 +675,14 @@ function field(f, sale) {
   if (key === 'serial' || SPLIT_AT.includes(f.id)) {
     attrs.onbeforeinput = (ev) => {
       const text = pastedIn(ev);
-      if (text && (text.length > PASTE_MAX ? pasteTooLong(f.id) : key === 'serial' ? pasteSerial(text) : pasteSplit(f.id, text))) ev.preventDefault();
+      if (text && (text.length > PASTE_MAX ? pasteTooLong(f.id) : key === 'serial' ? pasteSerial(text) : pasteSplit(key, text, ev.target))) ev.preventDefault();
     };
   }
   const input = h(f.kind === 'area' ? 'textarea' : 'input', attrs);
   input.value = obj[key] == null ? '' : String(obj[key]);
   wrap.append(input);
   if (tNote) wrap.append(tNote);
-  if (SL.split && SL.split.at === f.id) wrap.append(splitBox());
+  if (SL.split && fidOf(customerNotice(SL.split, SL.cust.kind).at) === f.id) wrap.append(splitBox());
   const chips = key === 'route' ? (SL.lists && SL.lists.routes) || [] : key === 'usim' ? F.USIM_KINDS : [];
   if (chips.length) {
     wrap.append(h('div', { class: 'chips slip-chips' }, chips.map((text) => btn(String(text), 'chip', () => {
@@ -702,56 +708,76 @@ function pastedIn(ev) {
   return text && text.length > 1 ? text : '';
 }
 
-/**
- * 손님 글을 칸마다 나눠 넣어요. 나눴으면 true(글이 그 칸에 그대로 들어가지 않게 막아요), 한 가지뿐인 글이면 false(지금처럼 그 칸에).
- * 붙인 글과 넣은 값은 SL(메모리)에만 있어요.
- */
-function pasteSplit(at, text) {
+/** 지금 적힌 값들과 오늘(customer-split.js가 봐요). */
+const typedNow = () => ({ ...SL.cust, ...SL.deal, today: todayKst(Date.now()) });
+
+/** 그 칸에 들어가는 글자 수를 말하는 함수. 지금 없거나 잠긴 칸이면 0이에요. */
+function roomNow() {
   const sale = cur.getSale();
-  const can = (fid, kind) => shown(fid, sale, kind) && !(fid === 'deal.serial' && (SL.deal.serial_later || SL.deal.usim_only));
-  const plan = splitPlan(text, SL, can, todayKst(Date.now()));
-  if (!plan) return false;
-  if (touched()) return true;
-  for (const { fid, value } of plan.puts) {
-    const [group, key] = fid.split('.');
-    SL[group][key] = value;
-  }
-  if (plan.kind) SL.cust.kind = plan.kind;
-  SL.split = { at, ...plan };
+  const off = SL.deal.serial_later || SL.deal.usim_only;
+  return (key) => (shown(fidOf(key), sale) && !(key === 'serial' && off) ? F.SLIP_FIELDS.find((f) => f.id === fidOf(key)).max : 0);
+}
+
+/** customer-split.js가 셈한 것(바꿀 구분 · 쓸 칸 · 알림)을 접수 값에 쓰고 다시 그려요. */
+function takeSplit({ kind, cells, split }) {
+  if (kind) SL.cust.kind = kind;
+  for (const [key, value] of cells) SL[fidOf(key).split('.')[0]][key] = value;
+  SL.split = split;
   renderKeepFocus();
-  if (plan.puts.some((p) => p.fid === 'deal.serial')) serialAgain();
+  if (cells.some(([key]) => key === 'serial')) {
+    setSerialNote('');
+    serialAgain();
+  }
+}
+
+/**
+ * key 칸에 붙인 손님 글을 칸마다 나눠 넣어요. 나눴으면 true(글이 그 칸에 그대로 들어가지 않게 막아요), 한 가지뿐인 글이면 false(지금처럼 그
+ * 칸에). 붙인 글과 넣은 값은 SL(메모리)에만 있어요.
+ */
+function pasteSplit(key, text, el) {
+  const plan = (over) => customerPaste(text, key, typedNow(), roomNow(), over, SL.split);
+  // 칸의 글을 통째로 골라 덮어 붙였으면 그 칸은 빈 칸이에요
+  let got = plan(el.value !== '' && el.selectionStart === 0 && el.selectionEnd === el.value.length);
+  if (!got) return false;
+  // 30분 지난 앞 손님 것을 지웠으면 새 손님의 글로 처음부터예요
+  if (touched()) {
+    touched();
+    got = plan(false);
+  }
+  if (got) takeSplit(got);
   return true;
 }
 
 const TOO_LONG = '글이 너무 길어요. 필요한 곳만 복사해서 붙여 주세요';
-/** 아주 긴 글은 안 넣고 말해요(다 읽으면 폰이 멈춰요). 앞에서 나눠 넣은 것의 알림과 [되돌리기]는 그대로 둬요. */
-function pasteTooLong(at) {
+/** 아주 긴 글은 안 넣고 말해요(다 읽으면 폰이 멈춰요). 앞에서 나눠 넣은 것의 알림과 단추는 그대로 둬요. */
+function pasteTooLong(fid) {
   if (touched()) return true;
-  if (at === 'deal.serial') {
+  if (fid === 'deal.serial') {
     setSerialNote(TOO_LONG);
     return true;
   }
-  const had = SL.split || { puts: [], kind: null, text: [] };
-  SL.split = { ...had, at, text: [TOO_LONG, ...had.text.filter((t) => t !== TOO_LONG)] };
+  const had = SL.split || { lines: [], none: '', offer: null, undo: null };
+  SL.split = { ...had, at: fid.split('.')[1], lines: [TOO_LONG, ...had.lines.filter((t) => t !== TOO_LONG)] };
   renderKeepFocus();
   return true;
 }
 
-/** 나눠 넣은 뒤의 알림 하나와 [되돌리기]. 붙인 칸 바로 아래에 보여요(폰에서는 화면 맨 위가 안 보여요). */
+/** 나눠 넣은 뒤의 알림 하나와 단추(구분을 바꾸고 넣기 · 되돌리기). 붙인 칸 바로 아래에 보여요(폰에서는 화면 맨 위가 안 보여요). */
 function splitBox() {
-  const { text, puts } = SL.split;
-  return h('div', { class: 'notice slip-split', role: 'status' }, text.map((t) => h('p', null, t)),
-    puts.length ? btn('되돌리기', null, undoSplit) : null);
+  const { lines, button } = customerNotice(SL.split, SL.cust.kind);
+  return h('div', { class: 'notice slip-split', role: 'status' }, lines.map((t) => h('p', null, t)),
+    button ? btn(button, null, () => pressSplit(customerSwitch)) : null,
+    SL.split.undo ? btn('되돌리기', null, () => pressSplit(customerBack)) : null);
 }
 
-function undoSplit() {
-  const s = SL.split;
-  if (!s || SL.busy || touched()) return;
-  splitUndo(SL, s);
-  SL.split = null;
-  if (s.puts.some((p) => p.fid === 'deal.serial')) setSerialNote('');
-  render();
-  const el = document.getElementById(idOf(s.at)) || document.getElementById(idOf('cust.name'));
+/** 알림의 단추를 눌렀어요. 30분이 지났으면 지우기만 해요(앞 손님 것이 되살아나지 않게). 다 되돌렸으면 알림도 치워요. */
+function pressSplit(how) {
+  if (SL.busy || touched()) return;
+  const got = how(SL.split, typedNow(), roomNow());
+  const { at } = got.split;
+  if (how === customerBack) got.split = got.all ? null : { ...got.split, back: true };
+  takeSplit(got);
+  const el = document.getElementById(idOf(fidOf(at))) || document.getElementById(idOf('cust.name'));
   if (el) el.focus();
 }
 
@@ -994,7 +1020,7 @@ function showEnd() {
 const CHANGED_WHILE = '확인하는 사이 값이 바뀌었어요. [접수]를 다시 눌러 주세요';
 /** PC view-slip.js와 같은 물음 글이에요. */
 const MINOR_ASK = '주민번호로 보면 미성년자예요. 구분을 미성년자로 바꾸고 법정대리인을 적어야 해요';
-/** 미성년 물음이 떠 있는 중(두 번 톡 해도 한 번만 물어요). */
+/** 미성년 · 어른 물음이 떠 있는 중(두 번 톡 해도 한 번만 물어요). */
 let asking = false;
 
 /** [접수]: 목록 → 견적 → 금액 칸 → 검사(약속 6-1 check, 서버와 같은 글) → 미성년 물음 → 확인 한 장. */
@@ -1025,17 +1051,23 @@ async function submit() {
   if (bad) return fault(bad.field, bad.msg);
   // 구분은 개인인데 주민번호로는 미성년자면 한 번 물어요. 막지는 않아요: 그대로 접수할 수도 있어요(전체 점검 SLIP-5, PC와 같게).
   // 파란 단추는 [구분 바꾸기](PC처럼 먼저)예요. 폰 뒤로 가기 · [처음]으로 닫히면(null) PC에서 물음 창을 닫은 것처럼 아무것도
-  // 바꾸지 않아요(전체 점검 2차 MSEAMAPP-2 · MFLOWAPP-3 · MDOCSB-3).
-  if (F.minorAsAdult(body.cust, todayKst(Date.now()))) {
+  // 바꾸지 않아요(전체 점검 2차 MSEAMAPP-2 · MFLOWAPP-3 · MDOCSB-3). 거꾸로 구분은 미성년자인데 어른의 주민번호여도 물어요(PC grownOk와 같게).
+  const grown = grownAsMinor(body.cust, todayKst(Date.now()));
+  if (grown || F.minorAsAdult(body.cust, todayKst(Date.now()))) {
     const gen = SL.gen;
     let pick;
     asking = true;
     try {
-      pick = await choose(MINOR_ASK, '구분 바꾸기', '그대로 접수');
+      pick = grown ? await choose(GROWN_ASK, '고치기', '그대로 접수') : await choose(MINOR_ASK, '구분 바꾸기', '그대로 접수');
     } finally {
       asking = false;
     }
     if (gen !== SL.gen || SL.busy) return;
+    if (pick === true && grown) {
+      const rrn = document.getElementById(idOf('cust.rrn'));
+      if (rrn) rrn.focus();
+      return;
+    }
     if (pick === true) {
       SL.cust.kind = '미성년자';
       if (touched()) return;
@@ -1094,6 +1126,7 @@ async function send(dupOk) {
     SL.body = null;
     SL.req = null;
     SL.serialNote = '';
+    SL.split = null;
     SL.unsure = false;
     // 이 손님은 끝났어요: 약속 글은 다음 손님 때 비울 수 있게 기억하고(slipClear), 상담의 기변 기억은 바로 버려요. [새 손님 접수]를
     // 누르기 전에 다음 손님 상담을 먼저 만들기도 해요(설치 전 점검 PCCONSULT-10 다시 검토).

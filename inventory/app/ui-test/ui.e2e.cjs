@@ -7914,6 +7914,26 @@ async function main() {
     // 어른 주민번호로 되돌려요(값을 고치면 확인 한 장이 닫혀요). 아래 걸음은 물음 없이 가요.
     await page.locator('#slip-cust-rrn').fill('900101-1000000');
     await slipSum.waitFor({ state: 'detached' });
+    // grown_asks_once(설계 2026-12-23 4-4): 거꾸로 구분은 미성년자인데 어른의 주민번호면 PC와 같은 글로 물어요(부모의 번호를 손님 칸에 적기 쉬워요).
+    // [고치기]면 주민번호 칸에 초점, [그대로 접수]면 확인 한 장으로 가요.
+    await page.locator('#slip-cust-kind').selectOption('미성년자');
+    const guardian = { agent: '김가상', agent_rel: '부', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' };
+    for (const [k, v] of Object.entries(guardian)) await page.locator(`#slip-cust-${k}`).fill(v);
+    await slipGo.click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    check((await page.locator('#confirm-text').textContent()) === '주민번호로 보면 어른이에요. 부모님 번호면 대리인 칸에 적고, 손님이 어른이면 구분을 바꿔 주세요',
+      `어른 물음 글: ${await page.locator('#confirm-text').textContent()}`);
+    check((await sheetBtns()) === '고치기/그대로 접수', `어른 물음 단추 글: ${await sheetBtns()}`);
+    await page.locator('#btn-confirm-ok').click();
+    await leaveSheet.waitFor({ state: 'hidden' });
+    check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'slip-cust-rrn') && (await slipSum.count()) === 0, '[고치기] 뒤 주민번호 칸에 초점이 없거나 확인 한 장이 떴어요');
+    await slipGo.click();
+    await leaveSheet.waitFor({ state: 'visible' });
+    await leaveSheet.getByRole('button', { name: '그대로 접수', exact: true }).click();
+    await slipSum.waitFor();
+    for (const k of Object.keys(guardian)) await page.locator(`#slip-cust-${k}`).fill('');
+    await page.locator('#slip-cust-kind').selectOption('개인');
+    check((await slipSum.count()) === 0, '구분을 바꿨는데 확인 한 장이 그대로예요');
     // sup_edit_mark: 공시지원금을 손으로 고친 견적이면 확인 한 장에 알림 줄이 나오고 특이사항 맨 앞에 표시가 붙어요(막지는 않아요).
     // 칸을 비우면 확인 한 장이 닫히고 표시도 사라져요(전체 점검 CONSULT-15 · CALC-5).
     await page.locator('#supX').fill('123000');
@@ -8073,7 +8093,7 @@ async function main() {
       await page.setViewportSize(vpWas);
     }
 
-    step = '34c. 판매 ② 접수에 붙이기(PA-3 · PA-4): split_customer_text · undo_split · serial_only';
+    step = '34c. 판매 ② 접수에 붙이기(PA-3 · PA-4): split_customer_text · undo_split · split_over_selected · switch_kind_button · serial_only';
     {
       const openSlip = async () => {
         await open('home');
@@ -8087,12 +8107,13 @@ async function main() {
       const val = (id) => page.locator(`#slip-${id}`).inputValue();
       const custNow = async () => { const o = {}; for (const k of ['name', 'phone', 'rrn', 'addr']) o[k] = await val(`cust-${k}`); return JSON.stringify(o); };
       const EMPTY = JSON.stringify({ name: '', phone: '', rrn: '', addr: '' });
-      /** 진짜로 붙여요(클립보드): 여러 줄 칸에 적은 글을 잘라서 그 칸에 붙여요. */
-      const slipPaste = async (id, text) => {
+      /** 진짜로 붙여요(클립보드): 여러 줄 칸에 적은 글을 잘라서 그 칸에 붙여요. all = 그 칸의 글을 통째로 골라서. */
+      const slipPaste = async (id, text, all = false) => {
         const memo = page.locator('#slip-deal-memo');
         await memo.fill(text);
         await memo.press('Control+A');
         await memo.press('Control+X');
+        if (all) await page.locator(`#slip-${id}`).press('Control+A');
         await page.locator(`#slip-${id}`).press('Control+V');
       };
       const box = slip.locator('.slip-split');
@@ -8103,7 +8124,7 @@ async function main() {
       // split_customer_text: 카톡 글 하나로 네 칸이 채워지고, 못 넣은 글은 그대로 보여요. 초점은 붙인 칸에 있어요.
       await slipPaste('cust-name', '김가상\n010-1234-5678 900101-1234567\n서울시 가상구 가상로 12\n내일 오전에 와요');
       await box.waitFor({ timeout: 3000 }).catch(() => {});
-      check((await custNow()) === JSON.stringify({ name: '김가상', phone: '01012345678', rrn: '900101-1234567', addr: '서울시 가상구 가상로 12' }), `손님 글을 나눠 넣지 않았어요: ${await custNow()}`);
+      check((await custNow()) === JSON.stringify({ name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567', addr: '서울시 가상구 가상로 12' }), `손님 글을 나눠 넣지 않았어요: ${await custNow()}`);
       check((await boxText()) === '이름 · 전화 · 주민번호 · 주소를 나눠 넣었어요 | 이 글은 못 넣었어요: 내일 오전에 와요', `나눠 넣은 뒤의 알림: ${await boxText()}`);
       check(await page.evaluate(() => document.activeElement && document.activeElement.id) === 'slip-cust-name', '붙인 뒤 초점이 붙인 칸에 없어요');
       check(await box.evaluate((n) => { const r = n.getBoundingClientRect(); return r.top >= 0 && r.bottom <= window.innerHeight; }), '알림이 화면 밖이에요');
@@ -8137,18 +8158,35 @@ async function main() {
       await page.locator('#slip-cust-phone').fill('010-9999-0000');
       await undo.click();
       check((await custNow()) === JSON.stringify({ name: '', phone: '010-9999-0000', rrn: '', addr: '가상동 1' }), `고친 칸까지 되돌렸어요: ${await custNow()}`);
+      check((await boxText()) === '넣은 칸을 비웠어요. 전화는 그 뒤에 고쳐서 그대로 뒀어요' && (await box.getByRole('button').count()) === 0, `덜 되돌린 까닭: ${await boxText()}`);
       // 한 가지뿐인 글은 지금처럼 그 칸에 그대로 들어가요.
       await slipPaste('cust-name', '김가상');
       check((await val('cust-name')) === '김가상' && (await box.count()) === 0, '한 가지뿐인 글이 그 칸에 그대로 안 들어갔어요');
-      // 미성년자: 주민번호로 구분을 바꿔 대리인 칸까지 넣고, 되돌리면 구분도 돌아와요.
-      await page.locator('#slip-cust-name').fill('');
+      // split_over_selected: 칸의 글을 통째로 골라 붙이면 그 칸은 빈 칸이에요(앞 손님의 이름이 안 남아요). 되돌리면 앞 글이 돌아와요.
       await page.locator('#slip-cust-phone').fill('');
-      await slipPaste('cust-rrn', '김가상 120101-3234567 010-1234-5678\n법정대리인 이가상(모) 010-8765-4321 800101-2234567');
-      await page.locator('#slip-cust-agent').waitFor();
-      check((await val('cust-kind')) === '미성년자' && (await val('cust-agent')) === '이가상' && (await val('cust-agent_rel')) === '모' && (await val('cust-agent_phone')) === '01087654321', '대리인 칸을 안 채웠어요');
-      check((await boxText()).includes('주민번호로 보면 미성년자라 구분을 미성년자로 바꿨어요'), `구분을 바꾼 것을 안 말했어요: ${await boxText()}`);
+      await page.locator('#slip-cust-addr').fill('');
+      await page.locator('#slip-cust-name').fill('이가상');
+      await slipPaste('cust-name', '김가상 010-1234-5678', true);
+      check((await custNow()) === JSON.stringify({ name: '김가상', phone: '010-1234-5678', rrn: '', addr: '' }), `통째로 골라 붙인 칸: ${await custNow()}`);
       await undo.click();
-      check((await val('cust-kind')) === '개인' && (await page.locator('#slip-cust-agent').count()) === 0, '되돌렸는데 구분이 그대로예요');
+      check((await custNow()) === JSON.stringify({ name: '이가상', phone: '', rrn: '', addr: '' }) && (await box.count()) === 0, `덮어 붙인 것을 되돌린 뒤: ${await custNow()}`);
+      // switch_kind_button: 미성년자의 글이어도 구분은 저절로 안 바꾸고 단추를 보여요. 누르면 구분을 바꾸고 대리인 칸까지 다시 나눠 넣고, 되돌리면
+      // 구분도 돌아와요.
+      await page.locator('#slip-cust-name').fill('');
+      await slipPaste('cust-rrn', '김가상 120101-3234567 010-1234-5678\n법정대리인 이가상(모) 010-8765-4321 800101-2234567');
+      const kindBtn = box.getByRole('button', { name: '미성년자로 바꾸고 넣기', exact: true });
+      await kindBtn.waitFor();
+      check((await val('cust-kind')) === '개인' && (await page.locator('#slip-cust-agent').count()) === 0, '단추를 누르기 전에 구분이 저절로 바뀌었어요');
+      check((await boxText()).endsWith(' | 손님이 미성년자예요'), `단추의 까닭을 안 말했어요: ${await boxText()}`);
+      const twoBtns = await box.getByRole('button').evaluateAll((bs) => bs.map((b) => { const r = b.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom), Math.round(r.right)]; }));
+      check(twoBtns.length === 2 && twoBtns.every(([t, b, r]) => b - t >= 40 && r <= 360) && twoBtns[1][0] - twoBtns[0][1] >= 6, `알림의 단추 둘이 작거나 붙어 있거나 넘쳐요: ${JSON.stringify(twoBtns)}`);
+      await shot('slip-split-kind');
+      await kindBtn.click();
+      await page.locator('#slip-cust-agent').waitFor();
+      check((await val('cust-kind')) === '미성년자' && (await val('cust-agent')) === '이가상' && (await val('cust-agent_rel')) === '모' && (await val('cust-agent_phone')) === '010-8765-4321', '대리인 칸을 안 채웠어요');
+      check((await boxText()).startsWith('구분을 미성년자로 바꿨어요 | '), `구분을 바꾼 것을 안 말했어요: ${await boxText()}`);
+      await undo.click();
+      check((await val('cust-kind')) === '개인' && (await page.locator('#slip-cust-agent').count()) === 0 && (await custNow()) === EMPTY, '되돌렸는데 구분이나 칸이 그대로예요');
       // serial_only: 줄을 통째로 붙여도 번호만 들어가고 재고를 물어요. 여럿이면 하나를 고르지 않고, 손님 번호는 넣지도 묻지도 않아요.
       const note = async () => slip.locator('.slip-serial-note').textContent();
       const asked = async () => (await calls()).filter((c) => c.name === 'inv_slip_serial').map((c) => c.args.n);
@@ -8202,6 +8240,7 @@ async function main() {
       await undo.click();
       await nothingKept(step, ['김가상', '1234567', '12345678', '가상 메모예요']);
       await page.setViewportSize({ width: 390, height: 800 });
+      await nothingKept(step, ['1234-5678', '8765-4321']); // 전화는 줄표가 있는 꼴로 넣어요
     }
     await clean(step);
 

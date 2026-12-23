@@ -565,8 +565,8 @@ test('stage2_guide_clean: 지어낸 주소만, 긴 숫자·설치 금지 말 없
 // 앱(ui/inv)은 같은 바이트 복사본이에요.
 // 판매 ② 계획 C Task 1: 접수 칸 slip-fields.js도 같은 바이트 순수 파일이에요.
 // 판매 ④ 계획 C Task 2: 단가표 계산 price-calc.js도 같은 바이트 순수 파일이에요.
-// 붙여넣기: 붙여 넣은 글을 읽는 paste-read.js도 같은 바이트 순수 파일이에요.
-const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js', 'slip-fields.js', 'price-calc.js', 'paste-read.js'];
+// 붙여넣기: 붙여 넣은 글을 읽는 paste-read.js와 접수의 손님 글을 나누는 customer-split.js도 같은 바이트 순수 파일이에요.
+const SHARED = ['sales-calc.js', 'sales-text.js', 'consult-fields.js', 'consult-extra.js', 'slip-fields.js', 'price-calc.js', 'paste-read.js', 'customer-split.js'];
 // 판매 ④ 계획 C Task 2: 단가표 칸 price-box.js는 같은 바이트지만 화면을 그려요. 그래서 들여오는 것을 둘이 같은
 // 이름으로 가진 셋(dom.js의 h · price-data.js의 loadPrice · price-calc.js)으로만 묶어요.
 const SHARED_UI = ['price-box.js'];

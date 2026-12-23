@@ -24,7 +24,7 @@ function one(node, sel) {
     if (part[0] === '.' ? !node.classList.contains(part.slice(1)) : node.attrs.id !== part.slice(1)) return false;
   }
   for (const part of m[3].match(/\[[^\]]+\]/g) || []) {
-    const [, attr, value] = part.match(/^\[([\w-]+)(?:="([^"]*)")?\]$/);
+    const [, attr, value] = part.match(/^\[([\w-]+)(?:="?([^"]*)"?)?\]$/);
     if (attr === 'open' || attr === 'hidden') { if (!node[attr]) return false; continue; }
     if (!(attr in node.attrs) || (value !== undefined && node.attrs[attr] !== value)) return false;
   }
