@@ -1289,7 +1289,7 @@ fn an_answer_for_one_phone_outlives_the_barcode_coming_back() {
 /// 정말 같은 상자들은 지금처럼 한 번에 다 따라와요. 라벨은 글씨를 읽은 것이라, 못 읽었거나 색 · 용량 자리가 아닌 글자가 다르게 읽힌 것은 다른 상품이라고 하지 않아요.
 #[test]
 fn boxes_of_one_product_still_follow_at_once() {
-    let labels = [json!("SM-A175NZAA"), json!("SM-A175SZAA"), json!("SM-A175N"), json!("SM-A175NZAAKOC"), Value::Null];
+    let labels = ["SM-A175NZAA", "SM-A175SZAA", "SM-A175N", "SM-A175NZAAKOC", "SM-A175NZ블", ""];
     let codes = [json!("SMA175AA"), Value::Null];
     for picked in [0, 3, 6, 9] {
         let ts = TestServer::start();
@@ -1299,7 +1299,7 @@ fn boxes_of_one_product_still_follow_at_once() {
         for label in &labels {
             for code in &codes {
                 let mut unit = boxed(&format!("{:07}", units.len() + 1), code.clone());
-                unit["label_key"] = label.clone();
+                unit["label_key"] = json!(Some(label).filter(|label| !label.is_empty()));
                 units.push(unit);
             }
         }

@@ -4248,13 +4248,14 @@ pub fn same_goods(a: &Keys, b: &Keys) -> Option<bool> {
 }
 
 /// 라벨 열쇠에서 어느 상품인지 말하는 자리: 갤럭시 `SM-A175NZKA`는 기종 `A175`와 색 · 용량 `ZKA`, 아이폰 부품 번호 `MG8J4KH/A`는 앞의 다섯 자. 글씨를 읽은 것이라 같은
-/// 상품도 나머지 글자는 다르게 읽힐 수 있어요. 색과 용량까지 읽히지 않았으면 없어요.
+/// 상품도 나머지 글자는 다르게 읽힐 수 있어요. 색과 용량까지 읽히지 않았거나 둘 다 아닌 글이면 없어요.
 fn label_goods(key: &str) -> Option<String> {
-    let sku = key.strip_prefix("SM").unwrap_or(key);
-    match galaxy_code(key) {
-        Some(g) => (g.sku && sku.len() >= 8).then(|| format!("{}{}", g.four, &sku[5..8])),
-        None => key.get(..5).filter(|_| key.len() > 6).map(str::to_string),
+    if let Some(g) = galaxy_code(key).filter(|g| g.sku) {
+        let sku = key.strip_prefix("SM").unwrap_or(key);
+        return sku.get(5..8).map(|tail| format!("{}{tail}", g.four));
     }
+    let part = key.len() == 8 && key.ends_with('A') && !key.starts_with("SM");
+    key.get(..5).filter(|_| part).map(str::to_string)
 }
 
 /// 두 모델이 서로 다른 기종인지. 색 · 용량 · 폰클 이름만 다르면 아니고, 하나라도 기종을 모르면 아니에요.
