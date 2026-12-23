@@ -400,7 +400,7 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     const { puts, ...rest } = r;
     return { puts: puts.map(p => [p.u.number, p.cost]), ...rest };
   };
-  const put = (puts, more = {}) => ({ puts, strange: [], gone: [], left: 0, ...more });
+  const put = (puts, more = {}) => ({ puts, strange: [], gone: [], left: 0, twice: [], ...more });
   const stop = (text, at) => {
     const r = X.readCosts(text, units, at ?? 0);
     assert.ok(r && r.stop && !r.puts, `멈추지 않았어요: ${JSON.stringify(text)} → ${JSON.stringify(r)}`);
@@ -489,6 +489,10 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     assert.deepEqual(lines('319,000\n319,000\n638,000\n1,254,000\n1,254,000'), [sum(3, '638,000')]);
     assert.deepEqual(lines('319000\n319000\n638000\n1254000\n1254000\n2508000\n3146000'), [sum(3, '638000'), sum(6, '2508000'), sum(7, '3146000')]);
     assert.deepEqual(lines('입고가\n319000\n0\n319000\n638000\n900000'), [sum(5, '638000')]);
+    // 한 대짜리 소계는 앞 금액이 하나라 못 알아봐요. 그 줄이 섞여도 그 뒤의 소계와 총계는 알아봐야 해요
+    assert.deepEqual(lines('300,000\n300,000\n1,150,000\n1,150,000\n2,300,000'), [sum(5, '2,300,000')]);
+    assert.deepEqual(lines('300000\n300000\n1150000\n1150000\n2300000\n2600000'), [sum(5, '2300000'), sum(6, '2600000')]);
+    assert.deepEqual(lines('319000\n319000\n638000\n900000\n900000\n1254000\n1254000\n2508000'), [sum(3, '638000'), sum(8, '2508000')]);
     assert.deepEqual(read('0123456\t450000\n1234567\t450000\n1234568\t900000'), put([['0123456', 450000], ['1234567', 450000], ['1234568', 900000]]));
     // 날짜 · 차례 숫자가 붙은 금액 · 쉼표가 이상한 금액
     for (const odd of ['251220', '1 900000', '91만 1', '91만5', '1,25,000', '-900000', '900000.5']) assert.deepEqual(lines(`900000\n${odd}`), [`2번째 줄 '${odd}': 금액이 아니에요`]);
@@ -571,6 +575,29 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     assert.equal(ask('290000\n290000\n910000\n1254000', 0), '');
     assert.equal(ask('290000\n300000', 0), '');
     assert.equal(ask('1234567\t900000\n7654321\t910000', 0), '', '번호가 있으면 번호로 맞춰요');
+  });
+
+  test('한 대짜리 소계가 섞인 것 같으면 넣기 전에 물어요', () => {
+    // 한 대짜리 소계는 그 폰의 금액과 같아서, 다음 폰(다른 모델)에 같은 금액이 들어가요
+    const model = id => ({ model_id: id * 10, model_name_id: id, model_name: `M${id}`, release_price: null });
+    const phone = (i, id, o) => unit(i + 1, { number: NUMBERS[i], model: id && model(id), ...o });
+    const ask = (ids, text, more = []) => X.leftAsk(X.readCosts(text, ids.map((id, i) => phone(i, id, more[i])), 0));
+    const why = (n, which) => `바로 위와 모델이나 글이 다른데 금액은 같은 폰이 ${n}대 있어요(${which}). 한 대짜리 소계 줄이 섞였으면 그 아래가 한 칸씩 틀려요. 그래도 차례로 넣을까요?`;
+    assert.equal(ask([1, 2, 2], '300000\n300000'), why(1, '1234568'));
+    assert.equal(ask([1, 2, 2, 3, 3], '300000\n300000\n1150000\n1150000\n1150000'), why(2, '1234568, QW3RT5YU8P'), '앞에서 짚어 준 소계 줄만 빼고 다시 붙였어요');
+    assert.equal(ask([1, 1, 2, 2], '300000\n300000\n1150000\n1150000'), '', '두 대씩 같은 모델');
+    assert.equal(ask([1, 2, 3], '0\n0\n910000'), '', '0원은 따로 물어요');
+    assert.equal(ask([1, 2], '300000\n300000', [{}, { cost: 300000 }]), '', '이미 같은 금액이면 바뀌지 않아요');
+    assert.equal(ask([1, 2], '1234567\t300000\n1234568\t300000'), '', '번호가 있으면 번호로 맞춰요');
+    // 아직 이름이 없으면 글로 견줘요. 글이 없으면 다른 모델인지 몰라서 묻지 않아요
+    const texts = ['A17 블랙', 'S26 블랙', 'S26 블랙', '폴드8 크림'].map(name_text => ({ name_text }));
+    const none = [null, null, null, null];
+    assert.equal(ask(none, '300000\n300000\n1150000\n1150000', texts), why(2, '1234568, QW3RT5YU8P'));
+    assert.equal(ask(none, '300000\n1150000\n1150000\n2000000', texts), '');
+    assert.equal(ask(none, '1150000\n1150000\n1150000\n1150000'), '');
+    assert.equal(ask([1, null], '300000\n300000', [{ name_text: 'A17 블랙' }, { name_text: 'S26 블랙' }]), why(1, '1234568'));
+    // 폰이 모자라면 그 물음 하나면 돼요
+    assert.match(ask([1, 2], '300000\n300000\n1150000\n1150000'), /^금액은 4줄인데 이 칸부터 폰은 2대예요/);
   });
 
   test('넣은 뒤의 글', () => {

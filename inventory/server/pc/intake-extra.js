@@ -419,7 +419,8 @@ function costOf(cell) {
  * 입고가 칸에 붙인 글을 읽어요. units는 표의 폰들(보이는 차례, 뺀 폰도), at은 붙인 칸이 그 가운데 몇째인지예요. 번호가 같이 있으면
  * 번호로, 금액만이면 그 칸부터 아래로 맞춰요.
  * → null(값 하나거나 그사이 빠진 폰의 칸이에요. 브라우저가 지금처럼 그 칸에 넣어요) · `{stop, lines}`(아무것도 안 넣는 까닭과 그 줄들) ·
- *   `{puts: [{u, cost, said}], strange, gone, left}`(넣을 것 · 이 묶음에 없는 번호들 · 뺀 폰의 번호들 · 폰이 모자라 남은 줄 수)
+ *   `{puts: [{u, cost, said}], strange, gone, left, twice}`(넣을 것 · 이 묶음에 없는 번호들 · 뺀 폰의 번호들 · 폰이 모자라 남은 줄 수 · 소계가
+ *   들어갔을지 모르는 폰의 번호들)
  */
 export function readCosts(text, units, at) {
   if (!units[at] || !unitEditable(units[at])) return null;
@@ -471,14 +472,14 @@ export function readCosts(text, units, at) {
     const list = all.map(r => ({ r, ...(ours(r, num) ? { why: '이 묶음의 폰 번호예요' } : costOf(cell(r, num))) }));
     if (list[0].why && isCost(cell(all[0], num))) list.shift();
     else if (list[0].why) list[0].why = notCost(cell(all[0], num)) || list[0].why;
-    // 소계 · 합계 줄은 다음 폰의 입고가가 되고 그 아래가 모두 밀려요. 앞 소계 다음부터의 합이나 위 모두의 합과 같은 줄이에요.
-    const [part, every] = [[], []];
-    const adds = (won, above) => above.length > 1 && won === above.reduce((a, b) => a + b);
+    // 소계 · 합계 줄은 다음 폰의 입고가가 되고 그 아래가 모두 밀려요. 바로 위로 이어진 두 줄 넘는 합과 같은 줄이에요. 어디부터의 합인지는 위로 하나씩
+    // 더해 가며 봐요: 한 대짜리 소계는 못 알아보고 남아서, 앞 소계 다음부터라고 정해 두면 그 뒤의 소계를 모두 놓쳐요.
+    const above = []; // 가까운 줄부터
     for (const x of list.filter(x => x.won)) {
-      if (adds(x.won, part) || adds(x.won, every)) {
+      let sum = 0;
+      if (above.some((won, i) => (sum += won) === x.won && i > 0)) {
         x.why = '위 금액의 합계와 같아요. 합계 줄이면 빼 주세요. 이 폰의 입고가면 번호와 입고가 두 칸을 복사해 주세요';
-        part.length = 0;
-      } else [part, every].forEach(above => above.push(x.won));
+      } else above.unshift(x.won);
     }
     const bad = list.filter(x => x.why);
     if (bad.length) return badLines(bad.map(x => [x.r, x.why]));
@@ -487,7 +488,8 @@ export function readCosts(text, units, at) {
     if (!to.every(unitEditable)) {
       return stop('가운데에 뺀 폰이 있어서 차례로 맞출 수 없어요. 번호와 입고가 두 칸을 복사하거나, 뺀 폰의 위와 아래를 나눠 붙여 주세요');
     }
-    return { puts: to.map((u, i) => ({ u, cost: list[i].won, said: cell(list[i].r, num) })), strange: [], gone: [], left: list.length - to.length };
+    const puts = to.map((u, i) => ({ u, cost: list[i].won, said: cell(list[i].r, num) }));
+    return { puts, strange: [], gone: [], left: list.length - to.length, twice: twiceOf(puts) };
   }
 
   if (!hits.get(num)) {
@@ -527,13 +529,21 @@ export function readCosts(text, units, at) {
   if (!got.size) return stop('이 묶음에서 뺀 번호뿐이에요. 넣을 폰이 없어요');
   return {
     puts: [...got].flatMap(([number, { won, said }]) => phones.get(number).map(u => ({ u, cost: won, said }))),
-    strange: [...strange], gone: [...gone], left: 0,
+    strange: [...strange], gone: [...gone], left: 0, twice: [],
   };
 }
 
-/** 금액만 붙였는데 폰보다 많을 때 먼저 물을 글, 아니면 ''. 시트와 표가 다르다는 뜻이에요. */
-export function leftAsk({ puts, left }) {
-  return left ? `금액은 ${puts.length + left}줄인데 이 칸부터 폰은 ${puts.length}대예요. 빠진 폰이 있으면 그 아래가 한 칸씩 틀려요. 그래도 차례로 넣을까요?` : '';
+/** 한 대짜리 소계가 들어갔을지 모르는 폰들의 번호: 그런 소계는 바로 위와 같은 금액이라, 위와 다른 모델(이름이 없으면 다른 글)인데 금액이 같아요. */
+function twiceOf(puts) {
+  const other = (a, b) => (a.model && b.model ? a.model.model_name_id !== b.model.model_name_id : a.name_text !== b.name_text);
+  return puts.filter((p, i) => i && p.cost && p.cost === puts[i - 1].cost && p.cost !== p.u.cost && other(p.u, puts[i - 1].u)).map(p => p.u.number);
+}
+
+/** 금액만 붙였는데 차례가 밀렸을지 모르면 먼저 물을 글, 아니면 ''. 폰보다 많으면 시트와 표가 다르다는 뜻이에요. */
+export function leftAsk({ puts, left, twice }) {
+  const why = left ? `금액은 ${puts.length + left}줄인데 이 칸부터 폰은 ${puts.length}대예요. 빠진 폰이 있으면`
+    : twice.length ? `바로 위와 모델이나 글이 다른데 금액은 같은 폰이 ${twice.length}대 있어요(${someOf(twice)}). 한 대짜리 소계 줄이 섞였으면` : '';
+  return why && `${why} 그 아래가 한 칸씩 틀려요. 그래도 차례로 넣을까요?`;
 }
 
 /** 붙인 입고가를 넣기 전에 차례로 물을 글들(모두 '예'여야 넣어요). 이미 같은 금액인 폰은 바뀌지 않아서 묻지 않아요. */
