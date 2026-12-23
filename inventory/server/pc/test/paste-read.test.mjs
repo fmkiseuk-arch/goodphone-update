@@ -3233,8 +3233,19 @@ test("C39 다른 거래처 물건이라는 말을 붙여 쓰거나(시험도매�
   assert.deepEqual([at(kim(`한결유통 ${N} ${S1}`)), at(`한결유통 ${N} ${S1}`)], [own('(주)한결유통'), own('(주)한결유통')]);
   // 뒤에 붙은 말을 모르겠으면 비워 두고 물어요
   for (const l of ['시험도매한테 받은거예요', '시험도매껀데요', '시험도매에서받은거예요', '한결유통한테 받은거예요']) assert.deepEqual(at(`${kim(l)}\n${phone}`), [['', undefined, true, '']], l);
+  // 두세 글자 이름에 '예요'만 붙은 글은 그 거래처인지 다른 말인지 몰라서(하나예요) 비워 두고 물어요. '(주)'를 떼면 두 글자뿐인 이름도요
+  for (const l of ['가온이에요', '가온예요.', '이건 가온이에요', '전부 가온임', '네 가온이요~']) {
+    for (const t of [`${kim(l)}\n${phone}`, `${phone}\n${kim(l)}`]) assert.deepEqual(at(t), [['', undefined, true, '']], t);
+    assert.deepEqual(at(`${chat('김직원', '오후 3:11', l)}\n${phone}`), ask, l);
+  }
+  for (const l of ['가온이에요', '가온 물건이에요', '가온꺼예요', '가온입니다']) assert.deepEqual(at(`${phone}\n${kim(l)}`, { suppliers: ['가상통신', '(주)가온'], places: [] }), [['', undefined, true, '']], l);
+  // 그 사람의 거래처를 '(주)'만 빼고 말한 것은 같은 곳이라 그대로예요
+  for (const [shop, l] of [['(주)가온', '가온이에요'], ['(주)한빛샘', '한빛샘이에요'], ['한빛샘', '한빛샘이에요'], ['(주)가온', '가온 물건이에요']]) {
+    const said = [chat(`${shop} 김과장`, '오후 3:12', `${N} ${S1}`), chat(`${shop} 김과장`, '오후 3:12', l)].join('\n'), told = [chat(`${shop} 김과장`, '오후 3:12', `${N} ${S1}`), chat('김직원', '오후 3:13', l)].join('\n');
+    for (const t of [said, told]) assert.deepEqual(at(t, { suppliers: [shop, '시험도매'], places: [] }).map(([to, , lost, why]) => [to, lost, why]), [[shop, undefined, '']], t);
+  }
   // 지나가는 말이나 이름이 비슷한 다른 말은 아니에요
-  for (const l of ['시험도매상가 앞이에요', '시험도매사랑 통화했어요', '블랙 가온예요']) assert.deepEqual(at(`${kim(l)}\n${phone}`), [['가상통신', true, undefined, '']], l);
+  for (const l of ['시험도매상가 앞이에요', '시험도매사랑 통화했어요', '블랙 가온예요', '가온 사장님이에요', '새가온이에요', '가온이에요 어디']) assert.deepEqual(at(`${kim(l)}\n${phone}`), [['가상통신', true, undefined, '']], l);
   // 떼고 나서 다른 곳과 같거나, 모델 · 통신사 말이거나, 두 글자뿐이면 안 봐요
   const plain = (suppliers, t) => P.readStock(t, { suppliers, places: ['시험점'] }).rows.map((u) => [u.supplier, u.name]);
   for (const two of [['(주)한결유통', '한결유통(유)'], ['한결유통(강남)', '한결유통(서초)']]) assert.deepEqual(plain(two, `한결유통 ${N} ${S1}`)[0][0], '', two.join());

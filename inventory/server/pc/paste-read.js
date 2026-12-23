@@ -2338,6 +2338,10 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
   }
   const real = (v) => { const s = firms.get(v); return s && s.size === 1 ? squeeze([...s][0]) : v; };
   const find = knownIn({ supplier: nicks, place: opt.places }, SENDER_END, true), like = knownIn({ supplier: nicks }, ITS_LIKE, true), vague = new Set();
+  // 두세 글자 이름에 '예요'만 붙은 말은 다른 말일 수 있어서(하나예요) 그 거래처로 안 적어요. 글이 그 말뿐이면 비워 두고 물어요
+  const few = new Map();
+  for (const s of (opt.suppliers || []).map(String)) for (const k of [s, bareFirm(s)].map(squeeze)) if (k.length > 1 && k.length < 4 && !ours.has(k) && !carrierOf(k)) few.set(k, [...(few.get(k) || []), squeeze(s)]);
+  const brief = few.size ? new RegExp(`^(?:네|넵|예)?(?:[이그저요](?:거|건|것)들?[은는]?|전부|모두|다)?(${[...few.keys()].map((k) => k.replace(/\+/g, '\\+')).join('|')})(?:${IS_IT}|${ITS}|입니다)$`) : null;
   const shopOf = (who) => {
     const [hits] = [who, who.replace(FIRM, ' ')].map((w) => new Set(find.all(w).filter((x) => x.key === 'supplier').flatMap((x) => [...firms.get(squeeze(x.name))]))).filter((x) => x.size);
     return hits && hits.size === 1 ? [...hits][0] : '';
@@ -2360,6 +2364,8 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
     const shop = shopAt(i + 1), hits = known.all(l).filter((x) => x.key === 'supplier'), rest = hits.length ? squeeze(alone(known.mark(l).replace(KNOWN_MARK, ' '))) : '';
     for (const x of hits) hear(shop, squeeze(x.name), ITS_OWN.test(rest) ? 2 : MAYBE_OWN.test(rest) ? 1 : 0);
     if (!hits.length && like && /한테|에게|에서|[꺼껀거것건폰]|물량|물품|제품|상품/.test(l)) for (const x of like.all(l)) { const v = real(squeeze(x.name)); hear(shop, v, 1); if (shop === '') vague.add(v); }
+    const told = !hits.length && brief && brief.exec(squeeze(l));
+    if (told) { const at = few.get(told[1]), v = at.includes(squeeze(shop)) ? squeeze(shop) : at[0]; hear(shop, v, 1); if (shop === '') vague.add(v); }
     texts.get(shop).push(l);
   });
   for (const [shop, ls] of texts) for (const m of ls.join('\n').matchAll(SHOP_SAID)) {
