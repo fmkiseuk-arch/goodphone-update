@@ -46,15 +46,15 @@ const SPLIT_ID = new RegExp(`(앞${SP}(?:[6여]${SP}섯?${SP})?(?:번호|자리)
 
 /**
  * 앞자리와 뒷자리를 떼어 적은 주민번호(앞 900101 뒤 1234567 · 90년 1월 1일생 1234567)를 900101-1234567 꼴로 붙여요. 줄과 칸의 수는 그대로예요.
- * 뒷자리라는 말이 없으면 '21.01.05 1234567' 같은 입고일과 번호일 수 있어서, 한 줄에 있고 여섯 살은 넘은 사람일 때만이에요. guest면 이미 손님
- * 글이라 생일 바로 뒤의 일곱 자리는 다 뒷자리로 봐요. year는 올해예요.
+ * 뒷자리라는 말이 없으면 '21.01.05 1234567' 같은 입고일과 번호일 수 있어서, 한 줄에 있거나 줄표 바로 뒤에서 줄이 바뀌었고 여섯 살은 넘은
+ * 사람일 때만이에요. guest면 이미 손님 글이라 생일 바로 뒤의 일곱 자리는 다 뒷자리로 봐요. year는 올해예요.
  */
 export function joinIds(plain, year, guest = false) {
   const cols = serialCols(plain);
   return plain.replace(SPLIT_ID, (all, ahead = '', century, yy, m1, d1, m2, d2, gap, tail, at) => {
     const said = guest || ahead || /[앞뒤뒷끝생자주)]|다시|나머지/.test(gap) || /(?:주민|생년월일|생일)[^\d\n]{0,10}$/.test(plain.slice(Math.max(0, at - 16), at));
     const age = year - yy - (century ? century * 100 : '1256'.includes(tail[0]) ? 1900 : 2000);
-    const alive = said ? age >= 0 && age < 100 : age > 6 && age < 100 && /^[^\S\n]*[-._/~·ㅡ,|]?[^\S\n]*$/.test(gap) && (!century || (century === '19') === '1256'.includes(tail[0]));
+    const alive = said ? age >= 0 && age < 100 : age > 6 && age < 100 && /^(?:[^\S\n]*[-._/~·ㅡ,|]?[^\S\n]*| *[-ㅡ] *\n *)$/.test(gap) && (!century || (century === '19') === '1256'.includes(tail[0]));
     if (/\d$/.test(tail) && (!alive || inSerial(plain, gap, at + all.length, cols))) return all;
     return `${yy}${(m1 || m2).padStart(2, '0')}${(d1 || d2).padStart(2, '0')}-${tail}${(ahead + gap).replace(/[^\t\n]/g, '')}`;
   });
