@@ -15,12 +15,13 @@ const TEXT_MAX = 200;
 const TRACKING_MAX = 40;
 const BRAND = { samsung: '갤럭시', apple: '아이폰' };
 
-/** 노란 글의 까닭(readStock의 doubt, typed는 typedIn). PC 목록과 같은 글이에요. */
+/** 노란 글의 까닭(readStock의 doubt, typed는 typedIn, rrn은 plainIds의 maybe). PC 목록과 같은 글이에요. */
 const DOUBT_TEXT = {
   typed: '직접 친 번호예요. 한 번 더 봐 주세요',
   zero: '앞의 0이 빠진 것 같아 채웠어요',
   money: '금액일 수도 있어요. 번호가 맞나요?',
   above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
+  rrn: '주민번호일 수도 있어요. 폰 번호가 맞나요?',
   ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품 같은 말이 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요',
 };
 /** 못 읽은 줄의 까닭(readStock의 why). */
@@ -113,22 +114,50 @@ function supplierPlan(d, names, lists) {
 // ---- 손님 정보 · 금액(폰의 글에 남으면 초안에 저장되고 서버로 가요) ----
 
 /**
- * 읽개가 모르는 모양의 주민번호: 점 · 물결 · 가운뎃점으로 이은 것, 뒤를 가린 것, 성별 숫자까지만 적은 것(요즘 날짜 뒤의 차례 숫자 '261223-1'은
- * 아니에요). 그대로 두면 그 속의 여섯 자리 · 일곱 자리가 폰 번호가 돼요.
+ * 태어난 날(19 · 20이 앞에 있거나 점 · 줄표로 나눈 것도)과 그 뒤의 일곱 자리. 사이는 빈칸 · 기호나 '뒷자리'라는 말이에요. 시트의 칸(탭)은 안 넘어요.
  */
-const ODD_RRN = /(?<![\d-])(\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?: ?[.~·•ㆍ∙] ?([1-8]\d{6})(?!\d)| ?[-.~·•ㆍ∙]? ?(?=\d*[*●○◯xX#※×])[\d*●○◯xX#※×]{5,8}(?![\dA-Za-z])|(?<!2[4-9]\d{4})-[1-8](?![\d-]))/g;
+const RRN_PAIR = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?<dot>[.-]?)(?<mm>0[1-9]|1[0-2])\k<dot>(?<dd>0[1-9]|[12]\d|3[01])(?<gap>(?:[^\p{L}\p{N}\n\t]|ㅡ){1,4}|[^\S\t]{0,3}\(?(?:뒷|뒤)\s?(?:자리|번호)?[^\S\t]?[:=]?[^\S\t]?)(?<no>[1-8]\d{6})(?!\d)/gu;
+/** 하나로 이어 적는 기호: 태어난 날과 이걸로 이었으면 주민번호예요. */
+const JOINED = /^[-_ㅡ~.·•ㆍ∙+=]+$/;
+/** 나눠 적는 기호(없으면 빈칸이에요): 번호나 칸을 나열할 때도 써요. */
+const APART = /^[/,:;|(→]*$/;
+/** 뒤를 가린 주민번호(가림 글자 둘부터. '#1234567'은 폰 번호예요)와 성별 숫자까지만 적은 것. 요즘 날짜 뒤의 것('261223-1')은 차례예요. */
+const HIDDEN_RRN = /(?<![\d-])\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?<!2[4-9]\d{4})(?: ?[-_ㅡ~.·•ㆍ∙/]{0,2} ?(?=(?:\d*[*●○◯xX#※×]){2})(?![*●○◯xX#※×]*\d{7})[\d*●○◯xX#※×]{5,8}(?![\dA-Za-z])|[-_ㅡ][1-8](?![\d-]))/g;
+/** 읽개가 지우는 모양의 지어낸 주민번호: 앞이나 뒤가 없는 것을 이것으로 바꿔요. */
+const SOME_RRN = '900101-1000000';
+/** '주민번호 뒷자리 1234567'. */
+const BACK_RRN = /주민(?:등록)?\s?(?:번호)?\s?(?:뒷|뒤)\s?(?:자리|번호)?\s?[:=]?\s?[1-8]\d{6}(?!\d)/g;
 /** 띄어 이은 휴대폰 번호('010 - 1234 - 5678'). */
 const ODD_TEL = /(?<!\d)(01[016789]) {0,2}[-.~·_ ] {0,2}(\d{3,4}) {0,2}[-.~·_ ] {0,2}(\d{4})(?!\d)/g;
 
-/** 주민번호 · 전화를 읽개가 아는 모양으로 고친 글(`plain`)과, 읽개가 모르는 주민번호가 있었는지(`odd`). 요즘 날짜와 번호를 이은 것(261223.1234567)은 떼어 놔요. */
+/** 두 숫자 사이에 쓴 기호(없으면 빈칸 둘)가 바로 앞이나 뒤에도 있나요: 번호나 칸을 나열한 글이에요. */
+const listed = (mark, before, after) => (mark ? before.trimEnd().endsWith(mark[0]) || after.trimStart().startsWith(mark[0]) : before.endsWith('  ') || after.startsWith('  '));
+
+/**
+ * 주민번호 · 전화를 읽개가 아는 모양으로 고친 글(`plain`: 읽개가 곁의 이름과 같이 지워요)과, 주민번호를 고친 것이 있는지(`odd`). 그대로 두면 그 속의
+ * 여섯 자리 · 일곱 자리가 폰 번호가 돼요. 폰 번호를 나열한 것일 수도 있으면 고치지 않고 `maybe`에 담아 물어봐요. 요즘 날짜와 이은 번호(261223.1234567)는
+ * 떼어 놔요.
+ */
 function plainIds(text) {
   let odd = false;
-  const plain = tidy(text).replace(ODD_RRN, (m, day, no) => {
-    if (no && isLate(day)) return `${day} ${no}`;
-    odd = true;
-    return no ? `${day}-${no}` : '900101-1000000';
-  }).replace(ODD_TEL, '$1-$2-$3');
-  return { plain, odd };
+  const maybe = new Set();
+  const plain = tidy(text).replace(RRN_PAIR, (m, ...rest) => {
+    const [at, all, { cen, yy, dot, mm, dd, gap, no }] = rest.slice(-3);
+    const day = yy + mm + dd;
+    const mark = gap.replace(/\s/g, '');
+    const joined = JOINED.test(mark);
+    if (isLate(day)) return joined && mark !== '-' ? `${m.slice(0, -gap.length - no.length)} ${no}` : m;
+    const fits = (cen ? cen === '19' : yy > 29) !== '3478'.includes(no[0]); // 태어난 해와 뒷자리의 첫 숫자가 맞아요(읽개와 같아요)
+    const bare = !cen && !dot;
+    const split = bare && APART.test(mark) && !/^2/.test(day) && !listed(mark, all.slice(0, at), all.slice(at + m.length)); // 20년대 날짜는 들어온 날일 수도 있어요
+    if (joined ? bare || fits : fits && (split || /뒷|뒤/.test(mark))) {
+      odd = true;
+      return `${day}-${no}`;
+    }
+    if (fits) maybe.add(no).add(`0${day}`);
+    return m;
+  }).replace(HIDDEN_RRN, SOME_RRN).replace(BACK_RRN, SOME_RRN).replace(ODD_TEL, '$1-$2-$3');
+  return { plain, odd: odd || plain.includes(SOME_RRN), maybe };
 }
 const isLate = (day) => /^2[4-9]/.test(day);
 
@@ -299,7 +328,7 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   const got = String(text ?? '');
   const named = (list) => (list || []).map((x) => x.name);
   const names = { suppliers: named(lists && lists.suppliers), places: named(lists && lists.places) };
-  const { plain, odd } = plainIds(got);
+  const { plain, odd, maybe } = plainIds(got);
   const read = readStock(plain, names);
   const lines = linesOf(plain);
   const typed = pasted === text ? never : typedIn(pasted, readStock(plainIds(pasted).plain, names).rows.map((r) => r.number));
@@ -388,7 +417,7 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
       brand: BRAND[r.brand], number: r.number, source: typed(r.number) ? TYPED : PASTED, code: r.code || null, gtin: r.gtin || null,
       // 라벨을 읽은 폰(0.0.14 결과)처럼 봐요: 이름표에 있는 상품 바코드 · 모델 코드의 이름이 바로 나와요.
       doubt: false, label_doubt: false,
-      pasted: { name_text: clean(texts[i].name, NAME_MAX), note: clean(texts[i].note, TEXT_MAX), doubts: [...(typed(r.number) ? ['typed'] : []), ...(r.doubt || [])] },
+      pasted: { name_text: clean(texts[i].name, NAME_MAX), note: clean(texts[i].note, TEXT_MAX), doubts: [...(typed(r.number) ? ['typed'] : []), ...(r.doubt || []), ...(maybe.has(r.number) ? ['rrn'] : [])] },
     },
     ...(told[i] ? { carrier: told[i], carrier_by: 'text' } : head),
     defect: !!r.defect, retyped: null, shown: null,
@@ -483,8 +512,10 @@ const brandOf = (n) => (/^\d{7}$/.test(n) ? BRAND.samsung : /^(?=.*\d)(?=.*[A-Z]
 
 /** 번호만 붙일 때의 노란 글: 입고할 폰이 아니라서 말이 달라요. `look`은 읽개가 폰으로 안 본 번호예요. */
 const UNIT_DOUBT = {
+  typed: DOUBT_TEXT.typed,
   zero: DOUBT_TEXT.zero,
   money: DOUBT_TEXT.money,
+  rrn: DOUBT_TEXT.rrn,
   ask: '맞는 폰인가요? 판매 · 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요',
   out: '글에는 이미 나간 폰이라고 적혀 있어요. 맞나요?',
   look: '폰 번호가 맞나요? 한 번 더 봐 주세요',
@@ -533,7 +564,7 @@ const flatOf = (text) => text.toUpperCase().replace(/[\s-]/g, '');
 export function pastedUnits(text, had, pasted = text, max = LINE_MAX) {
   const got = String(text ?? '');
   const typed = pasted === text ? never : typedIn(pasted, numbersIn(plainIds(pasted).plain));
-  const { plain } = plainIds(got);
+  const { plain, maybe } = plainIds(got);
   const said = judge(plain);
   const flat = flatOf(plain);
   const all = numbersIn(joinRrn(plain, said));
@@ -559,7 +590,7 @@ export function pastedUnits(text, had, pasted = text, max = LINE_MAX) {
     title: titleOf(sure.length),
     warns: [...(left ? [`${limit} ${next ? '뒤의 ' : ''}${left}대는 안 들어가요. 넣은 폰부터 끝낸 다음에 ${next ? `${next} ` : ''}붙여 주세요`] : []), ...cutWarns(got)],
     infos: [...skipInfos(skipped, sure.length), ...(won.length ? [`금액으로 보이는 숫자 ${won.length}개는 뺐어요: ${won.slice(0, 3).join(' · ')}${won.length > 3 ? ' …' : ''}`] : [])],
-    rows: put.map((n) => ({ number: n, text: brandOf(n), warn: typed(n) ? DOUBT_TEXT.typed : (said.get(n) || ['look']).map((k) => UNIT_DOUBT[k]).filter(Boolean).join(' · ') })),
+    rows: put.map((n) => ({ number: n, text: brandOf(n), warn: [...(typed(n) ? ['typed'] : said.get(n) || ['look']), ...(maybe.has(n) ? ['rrn'] : [])].map((k) => UNIT_DOUBT[k]).filter(Boolean).join(' · ') })),
     bad: [...bad.map((t) => badLine(t, '번호 모양이 아니에요')), ...spaced.map((t) => badLine(t, SPACED_WHY))],
     phones: put.map((n) => ({ brand: brandOf(n), number: n, source: PASTED })),
     fills: {}, skipped, left, next, limit, found: sure.length > 0, canPut: put.length > 0,
@@ -576,7 +607,7 @@ const DAY = /^(?:19|20)?\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])$/;
  * 주소는 서버로 안 가요. 띄어 쓴 여덟 자리(1234-5678)는 010을 뺀 전화예요.
  */
 export function askNumbers(text) {
-  const { plain } = plainIds(text);
+  const { plain, maybe } = plainIds(text);
   const said = judge(plain);
   const flat = flatOf(plain);
   // 줄 · 쉼표마다 읽어요(금액의 쉼표는 빼고): 통째로 읽으면 알아본 번호가 있는 글의 이름 · 전화가 안 와서, 몇 개를 뺐는지 못 말해요
@@ -584,7 +615,7 @@ export function askNumbers(text) {
   const all = [...new Set(joinRrn(plain, said).split(/[\n;]|,(?!\d{3}(?!\d))/).flatMap((piece) => numbersIn(piece, { won })))];
   const mails = (plain.match(/[^\s@]+@[^\s@]+/g) || []).length; // numbersIn은 메일 주소를 안 돌려줘요
   const asked = (n) => ASKED.test(n) && !DAY.test(n) && !WON.test(n) && (n.length === 8 ? plain : flat).includes(n);
-  const numbers = all.filter((n) => (said.has(n) || asked(n)));
+  const numbers = all.filter((n) => !maybe.has(n) && (said.has(n) || asked(n)) && !flat.includes(`${n}@`));
   return { numbers, dropped: all.length - numbers.length + won.length + mails };
 }
 

@@ -6054,6 +6054,12 @@ async function main() {
       await button('찾기').click();
       await lookMsg.getByText('폰 번호가 없어요(번호가 아닌 글 3개는 뺐어요)', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
       check((await count('inv_lookup')) === asksBefore && (await lookMsg.textContent()) === '폰 번호가 없어요(번호가 아닌 글 3개는 뺐어요)', `손님 글만 넣었을 때: ${await lookMsg.textContent()}`);
+      // 앞뒤를 띄우거나 빗금으로 나눠 적은 주민번호도 뒷자리가 안 나가요.
+      for (const [text, dropped] of [['김가상 900101 - 1234567', 1], ['김가상\n900101/1234567', 2], ['900101  1234567', 1], ['앞자리 900101 뒷자리 1234567', 1]]) {
+        await page.locator('#lookup-text').fill(text);
+        await button('찾기').click();
+        check((await count('inv_lookup')) === asksBefore && (await lookMsg.textContent()) === `폰 번호가 없어요(번호가 아닌 글 ${dropped}개는 뺐어요)`, `'${text}'를 찾으면: ${await lookMsg.textContent()} · 서버에 물은 수 ${(await count('inv_lookup')) - asksBefore}`);
+      }
       await page.locator('#lookup-text').fill('김가상\n010-1234-5678\n900101-1234567\n1234567');
       await button('찾기').click();
       await lookHeads.filter({ hasText: '1234567' }).first().waitFor({ timeout: 3000 }).catch(() => {});

@@ -421,6 +421,46 @@ test('pastePlan: 손님 정보는 폰의 모델 글과 비고에 안 남아요(�
   for (const word of ['부천', '한정판', '박스만']) assert.deepEqual(got(`${S26} 1234567 ${word} 010-1234-5678`), [['1234567', S26, word], true]);
 });
 
+test('주민번호는 앞뒤를 무엇으로 이어 적어도 폰 번호 · 비고가 되지 않고, 번호 찾기로도 안 나가요', () => {
+  const PRIVATE = '손님 정보로 보이는 글은 빼고 넣어요';
+  const S26 = '갤럭시 S26 256 블랙';
+  const got = (text) => { const p = plan(text); return [...p.phones.map((dp) => [dp.phone.number, dp.phone.pasted.name_text, dp.phone.pasted.note]), p.infos.includes(PRIVATE)]; };
+  const JOINS = ['', ' ', '-', ' - ', '- ', ' -', '--', ' -- ', 'ㅡ', ' ㅡ ', 'ㅡㅡ', '_', ' _ ', '.', '..', ' .. ', '~', '~~', '·', '+', '=', '  ', '   ', '/', ' / ', '//', ':', ' : ', ',', ', ', ';', '|', ' | ', '→', '(', ' (', ' 뒷자리 ', ' 뒤 ', ' 뒷자리: ', '\n뒷자리 '];
+  for (const rrn of [...JOINS.map((join) => `900101${join}1234567`), '050101 / 3234567', '90.01.01-1234567', '1990.01.01-1234567', '19900101-1234567', '900101ㅡ1******', '900101 / 1******', '900101--*******', '900101ㅡ1', '주민번호 뒷자리 1234567']) {
+    assert.deepEqual(got(`${S26} 7654321 이가상 ${rrn}`), [['7654321', S26, null], true], rrn);
+    assert.deepEqual(plan(`이가상 ${rrn} 010-1234-5678\n${S26}\n7654321`).phones.map((dp) => dp.phone.number), ['7654321'], rrn);
+    assert.deepEqual(pastedUnits(`이가상 ${rrn}\n7654321`, []).rows.map((r) => [r.number, r.warn]), [['7654321', '']], rrn);
+    assert.deepEqual([askNumbers(`이가상 ${rrn}`).numbers, askNumbers(`이가상 ${rrn}`).dropped > 0], [[], true], rrn);
+  }
+  // 번호를 나열한 글이거나 들어온 날일 수도 있으면 말없이 빼지 않고 물어봐요. 번호 찾기는 묻지 않고 빼요(뺀 수를 말해요).
+  const ASK = '주민번호일 수도 있어요. 폰 번호가 맞나요?';
+  const asks = (text) => plan(text).phones.map((dp) => [dp.phone.number, doubtText(dp.phone)]);
+  const day = `앞의 0이 빠진 것 같아 채웠어요 · ${ASK}`;
+  assert.deepEqual(asks('7654321, 900101, 1234567'), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
+  assert.deepEqual(asks(`${S26} / 7654321 / 이가상 / 900101 / 1234567 / SKT`), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
+  assert.deepEqual(asks('7654321  900101  1234567')[2], ['1234567', ASK]);
+  assert.deepEqual(asks('230501 / 3456789')[1], ['3456789', ASK]);
+  assert.deepEqual(asks('이가상 90.01.01 1234567'), [['1234567', ASK]]);
+  for (const mark of ['#', '*', '※', '▶']) assert.deepEqual(asks(`${S26} 900101 ${mark}1234567`), [['0900101', day], ['1234567', ASK]], mark);
+  assert.deepEqual(pastedUnits('7654321, 900101, 1234567', []).rows.map((r) => [r.number, r.warn]), [['7654321', ''], ['0900101', day], ['1234567', ASK]]);
+  assert.deepEqual(askNumbers('7654321, 900101, 1234567'), { numbers: ['7654321'], dropped: 2 });
+  // 태어난 해와 뒷자리의 첫 숫자가 안 맞거나 요즘 날짜 곁이면 주민번호가 아니라 폰 번호예요. 요즘 날짜는 무엇으로 이어도 떼어서 읽어요.
+  assert.deepEqual(asks('230501/1234567'), [['0230501', '앞의 0이 빠진 것 같아 채웠어요'], ['1234567', '']]);
+  for (const join of ['/', ' / ', ' ', '  ', '.', 'ㅡ', '_', '--', '~']) assert.deepEqual([asks(`${S26}\n261223${join}1234567`), askNumbers(`261223${join}1234567`).numbers], [[['1234567', '']], ['1234567']], join);
+});
+
+test('주민번호의 뒤를 가린 것과 날짜 뒤에 기호를 붙인 폰 번호를 헷갈리지 않아요', () => {
+  const S26 = '갤럭시 S26 256 블랙';
+  for (const text of ['251223 #1234567', '251223 *1234567*', '251223 ※1234567', '251223 # 1234567', '251223-#1234567', '입고 251223 #1234567']) {
+    const p = plan(`${S26} ${text}`);
+    assert.deepEqual([p.phones.map((dp) => dp.phone.number), p.infos], [['1234567'], []], text);
+    assert.deepEqual([pastedUnits(text, []).rows.map((r) => r.number), askNumbers(text).numbers], [['1234567'], ['1234567']], text);
+  }
+  // 요즘 날짜가 아니어도, 숫자 일곱 자리가 온전하거나 가림 글자가 하나뿐이면 가린 것이 아니에요.
+  assert.ok(plan(`${S26} 230501 #1234567`).phones.some((dp) => dp.phone.number === '1234567'));
+  for (const rrn of ['900101-1******', '900101 *******', '900101-12*****', '9001011●●●●●●']) assert.deepEqual(plan(`${S26} 7654321 ${rrn}`).phones.map((dp) => [dp.phone.number, dp.phone.pasted.note]), [['7654321', null]], rrn);
+});
+
 test('pastePlan: 비고와 모델 글에 적힌 금액은 빼고 넣어요(직원에게 보이면 안 돼요)', () => {
   const PRICE = '글에 적힌 금액은 빼고 넣어요';
   const S26 = 'SM-S942N_256G 블랙';
