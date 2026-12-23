@@ -435,12 +435,12 @@ function planOf(text) {
     done(table, got);
     done(loose, byPair(loose, unit, loose.concat(head || []).some(r => r.tab && r.cells.length > 2)));
   }
-  // 고쳐서 다시 붙인 글이 뒤에 있을 수 있어요: 서버는 먼저 나온 금액을 넣어서 여기서 막아요
+  // 고쳐서 다시 붙인 글이 뒤에 있을 수 있어요: 서버는 먼저 나온 금액을 넣어서 여기서 막아요. 시트가 앞의 0을 지운 줄이 섞여도 같은 번호예요
   const wons = new Map();
   sent.forEach((said, i) => {
     const [number, won] = said.split('\t');
     if (won === undefined) return;
-    const key = number.replace(/[\s-]/g, '').toUpperCase();
+    const key = number.replace(/[\s-]/g, '').replace(/^0+/, '').toUpperCase();
     wons.set(key, [...(wons.get(key) || []), { i, won }]);
   });
   for (const [number, list] of wons) {
@@ -474,7 +474,7 @@ const hasWon = said => [...said.matchAll(new RegExp(`(?<![\\d.,A-Za-z가-힣-])$
  * [입고하기]에 붙인 글에서 금액을 꺼내요 → {costs: Map(번호 → 원), lost, maybe}. 돈이 틀리면 안 돼서 '입고가'라고 적고 번호와 한 줄에 있는 것만 넣어요.
  * lost: 입고가라고 적었는데 어느 폰의 것인지 모르는 줄의 수, no: 어느 폰의 것인지는 아는데 넣으면 안 되는 까닭들, maybe: 번호 곁의 금액인데 무슨 돈인지 안 적은 줄의 수. 시트(탭이 든 줄)는 읽개가 칸으로
  * 읽고, 여기서는 그 금액을 넣어도 되는지만 말해요. table: Map(줄 → {said, won} 또는 {said, why}). why는 넣으면 안 되는 까닭이에요(부가세가 빠졌거나, 어느
- * 칸이 입고가인지 몰라요). 번호를 몰라서 못 넣는 것은 까닭이 아니에요: 번호는 읽개가 더 잘 알아요. many: 입고가가 여러 개인 번호들(줄마다 말하지 않게 까닭에서는 빼요).
+ * 칸이 입고가인지 몰라요). 번호를 몰라서 못 넣는 것은 까닭이 아니에요: 번호는 읽개가 더 잘 알아요. many: 입고가가 여러 개인 번호들(앞의 0은 뗐어요. 줄마다 말하지 않게 까닭에서는 빼요).
  */
 export function costsSaid(text) {
   const costs = new Map(), table = new Map(), no = [];

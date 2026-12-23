@@ -1468,6 +1468,18 @@ test('said_cost: 한 글에 같은 번호의 입고가가 서로 다르면 어�
     look(bare, () => ({ ...NAMED, ...waits(11, left) }));
     assert.deepEqual([puts(bare), texts(bare, APPLE1)], [[], `가상1호점 확인 대기에 이미 있어요(12/5 입고) / ${TWICE}${more}`]);
   }
+  // 시트가 앞의 0을 지운 번호도 같은 번호예요: 두 줄 다 지웠어도, 한 줄만 지웠어도요. 금액이 같으면 넣어요
+  for (const [a, b] of [['123456', '123456'], ['123456', '0123456'], ['0123456', '123456']]) for (const [won, want] of [['970,000', [null, true]], ['950,000', [950000, false]]]) {
+    const short = L.newList();
+    add(short, sheet([a, '950,000'], [b, won]).replaceAll('UIP17PR-256 실버', 'SM-S942N_256G 블랙'));
+    look(short, () => NAMED);
+    assert.deepEqual([...costs(short), texts(short, '0123456').includes(TWICE)], want, `${a} · ${b} · ${won}`);
+  }
+  // 카톡처럼 적은 줄도 같아요. 어느 폰의 것인지는 아니까, 그것을 몰라서 안 넣었다고 또 말하지 않아요
+  const talked = L.newList();
+  add(talked, ['95만', '97만'].map(won => `UIP17PR-256 실버 ${APPLE1} KT 입고가 ${won}`).join('\n'));
+  look(talked, () => NAMED);
+  assert.deepEqual([costs(talked), texts(talked, APPLE1).includes(TWICE), talked.tips.map(t => t.text)], [[null], true, ['같은 번호가 1번 더 있어서 한 번만 넣었어요']]);
   // 직원에게는 입고가 이야기를 안 해요
   const staff = L.newList();
   const got = add(staff, text, STAFF);

@@ -785,7 +785,7 @@ function price(read, text, opt) {
   if (!costs.size && !lost && !maybe && !whys.length && !table.size && !many.size) return read;
   const bare = r => r.number.replace(/^0+/, '');
   const said = r => costs.get(r.number) ?? costs.get(bare(r)) ?? null;
-  const twice = r => many.has(r.number) || many.has(bare(r));
+  const twice = r => many.has(bare(r));
   const no = new Map();
   const add = why => no.set(why, (no.get(why) || 0) + 1);
   whys.forEach(add);
