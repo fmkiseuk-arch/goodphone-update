@@ -8569,6 +8569,12 @@ async function main() {
       check(twoBtns.length === 2 && twoBtns.every(([t, b, r]) => b - t >= 40 && r <= 360) && twoBtns[1][0] - twoBtns[0][1] >= 6, `알림의 단추 둘이 작거나 붙어 있거나 넘쳐요: ${JSON.stringify(twoBtns)}`);
       // split_over_keyboard: 자판이 올라와 화면이 낮아도 단추가 아래 띠 뒤에 안 숨어요. 단추를 누른 뒤에도요.
       const inSight = () => box.getByRole('button').evaluateAll((bs) => bs.every((b) => { const r = b.getBoundingClientRect(); return [r.top + 2, r.bottom - 2].every((y) => document.elementFromPoint(r.left + 20, y) === b); }));
+      // 붙인 뒤에 자판이 올라와도요: 치던 칸만 가운데로 데려오면 그 밑의 단추가 아래 띠 뒤로 가요.
+      await page.setViewportSize({ width: 360, height: 740 });
+      await page.evaluate(() => { document.getElementById('slip-cust-rrn').scrollIntoView({ block: 'end' }); });
+      await page.setViewportSize({ width: 360, height: 440 });
+      await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); }));
+      check(await inSight(), '붙인 뒤 화면이 낮아지자 알림의 단추가 가려졌어요');
       check(await inSight(), `낮은 화면에서 알림의 단추가 가려졌어요: ${JSON.stringify(twoBtns)}`);
       await shot('slip-split-kind');
       await kindBtn.click();

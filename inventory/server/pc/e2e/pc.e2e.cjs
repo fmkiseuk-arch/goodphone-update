@@ -106,6 +106,12 @@ async function openPage(browser, errors, beforePage) {
     document.addEventListener('securitypolicyviolation', e => {
       window.__gp_csp.push({ directive: e.violatedDirective, blocked: e.blockedURI });
     });
+    // 멈췄을 때 까닭을 알 수 있게: 붙인 때와 그동안 뜬 알림(시험 자료뿐이에요)
+    window.__gp_said = [];
+    document.addEventListener('paste', e => { window.__gp_said.push(`붙임 ${e.clipboardData ? e.clipboardData.getData('text/plain').length : 0}자`); }, true);
+    new MutationObserver(list => {
+      for (const m of list) for (const n of m.addedNodes) if (n.classList && n.classList.contains('toast')) window.__gp_said.push(n.textContent);
+    }).observe(document, { childList: true, subtree: true });
   });
   if (beforePage) await beforePage(context);
   const page = await context.newPage();
@@ -9625,7 +9631,7 @@ async function main() {
     console.log(`실패: ${step} — ${why}${at ? ` · ${at}` : ''}`);
     // 멈춘 때의 화면들: 어느 주소에서 무슨 알림이 떠 있었는지(시험 자료뿐이에요)
     for (const p of browser ? browser.contexts().flatMap(c => c.pages()) : []) {
-      const seen = p.evaluate(() => `${location.hash} [${[...document.querySelectorAll('.toast, dialog[open] h2')].map(x => x.textContent).join(' | ')}] ${document.activeElement && document.activeElement.id}`);
+      const seen = p.evaluate(() => `${location.hash} [${[...document.querySelectorAll('.toast, dialog[open] h2')].map(x => x.textContent).join(' | ')}] ${document.activeElement && document.activeElement.id} · 마지막 알림: ${(window.__gp_said || []).slice(-4).join(' | ')}`);
       console.log(`  화면: ${String(await Promise.race([seen, new Promise(r => { setTimeout(r, 2000, '답이 없어요'); })]).catch(() => '닫혔어요')).slice(0, 400)}`);
     }
     if (browser) await browser.close().catch(() => {});

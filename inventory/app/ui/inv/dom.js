@@ -135,6 +135,9 @@ export function showTyped() {
   const r = el.getBoundingClientRect();
   const seen = (y) => document.elementFromPoint(r.left + r.width / 2, y) === el;
   if (!seen(r.top + 1) || !seen(r.bottom - 1)) el.scrollIntoView({ block: 'center' });
+  // 그 칸에 붙인 손님 글의 알림과 단추([되돌리기])가 바로 밑에 있으면 그것까지 보여요
+  const note = el.parentElement.querySelector('.slip-split');
+  if (note) note.scrollIntoView({ block: 'nearest' });
 }
 
 /** 물음 차례: 둘째 물음의 [확인] 잠금을 그 물음에서만 풀어요. */
