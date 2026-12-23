@@ -2165,7 +2165,7 @@ fn code_warn_when_the_number_barcode_names_another_model() {
 fn units_that_came_within_ninety_days_help() {
     let c = table(PHONES);
     let orange = "UIP17PR-256 코스믹 오렌지";
-    let gtin = format!("gtin = '{GTIN}'");
+    let gtin = format!("gtin = '{GTIN}', confirmed_at = 1000");
     let recent = |ask: &Ask| what(&look(&c, ask));
     let only = |model: Option<&str>, days: i64, set: &str| {
         c.execute("UPDATE units SET deleted = 1", []).unwrap();
@@ -2192,12 +2192,25 @@ fn units_that_came_within_ninety_days_help() {
         only(model, days, &set);
         assert_eq!(recent(&with_gtin(GTIN, None)), (None, None), "{set} {days}");
     }
-    // 같은 바코드가 두 모델로 들어왔으면 둘 다 후보로 줘요(새 것 먼저)
-    only(Some(orange), 5, &gtin);
-    arrive(&c, 3, Some("UIP17PR-256 실버"), &gtin);
-    let f = look(&c, &with_gtin(GTIN, None));
-    assert_eq!(what(&f), (None, None));
-    assert_eq!(cands(&f), ["UIP17PR-256 실버", orange]);
+    // 같은 바코드가 두 모델로 들어왔으면 둘 다 후보로 줘요(새 것 먼저). 확인 전인 폰이 다른 말을 해도 그래요
+    let waiting = format!("gtin = '{GTIN}'");
+    for second in [&gtin, &waiting] {
+        only(Some(orange), 5, &gtin);
+        arrive(&c, 3, Some("UIP17PR-256 실버"), second);
+        let f = look(&c, &with_gtin(GTIN, None));
+        assert_eq!(what(&f), (None, None), "{second}");
+        assert_eq!(cands(&f), ["UIP17PR-256 실버", orange], "{second}");
+    }
+    // [확인]한 폰이 하나도 없으면 앞쪽 후보로만 줘요: 직원이 잘못 고른 것일 수 있어요
+    only(Some(orange), 2, &waiting);
+    arrive(&c, 1, Some("UIP17PM-256 실버"), "gtin = NULL");
+    for text in [None, Some("오렌지")] {
+        let f = look(&c, &with_gtin(GTIN, text));
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f)[0], orange, "{text:?}");
+    }
+    arrive(&c, 1, Some(orange), &gtin);
+    assert_eq!(recent(&with_gtin(GTIN, None)), found);
 
     // 한 색 코드
     let code = |one: bool| Ask {
@@ -2209,11 +2222,15 @@ fn units_that_came_within_ninety_days_help() {
         name: None,
         ..named("apple", "")
     };
-    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 1");
+    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 1, confirmed_at = 1000");
     assert_eq!(recent(&code(true)), found);
     assert_eq!(recent(&code(false)), (None, None));
-    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 0");
+    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 0, confirmed_at = 1000");
     assert_eq!(recent(&code(true)), (None, None));
+    only(Some(orange), 2, "code = 'MG6K4', code_one_colour = 1");
+    arrive(&c, 1, Some("UIP17PM-256 실버"), "gtin = NULL");
+    let f = look(&c, &code(true));
+    assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), orange), "확인 전이에요");
 
     // 같은 글(색까지 적은 것만)
     let text = |text: &'static str| named("apple", text);
@@ -2452,7 +2469,7 @@ fn a_colour_missing_from_the_suppliers_name_is_suggested_there() {
     let f = ask_from(&c, 1, "apple", "아이폰 17 프로 256 오렌지");
     assert_eq!(cands(&f)[0], "UIP17PR-256 코스믹 오렌지");
     // 90일 안에 같은 상품 바코드로 왔던 폰(기억하지는 않은 것)도 어느 폰인지만 말해요
-    came_from(&c, 2, "UIP17PR-256 코스믹 오렌지", &format!("gtin = '{GTIN}'"));
+    came_from(&c, 2, "UIP17PR-256 코스믹 오렌지", &format!("gtin = '{GTIN}', confirmed_at = 1000"));
     let coded = |supplier: i64, text: Option<&str>| {
         let ask = Ask {
             supplier: Some(supplier),

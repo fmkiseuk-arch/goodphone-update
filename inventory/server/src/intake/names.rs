@@ -2688,8 +2688,8 @@ struct Recent {
     /// 모델 번호, 최근에 들어온 차례.
     models: Vec<i64>,
     order: HashMap<i64, usize>,
-    /// 코드(한 색) → 그 코드로 들어온 모델들(90일 안).
-    codes: HashMap<String, BTreeSet<i64>>,
+    /// 코드(한 색) → 그 코드로 들어온 폰들의 (모델, [확인]했는지)(90일 안).
+    codes: HashMap<String, BTreeSet<(i64, bool)>>,
     /// 잊은 바코드 · 글((종류, 열쇠) → 잊은 때).
     forgotten: HashMap<(String, String), i64>,
 }
@@ -2706,7 +2706,8 @@ impl Recent {
             out.forgotten.insert((r.get(0)?, r.get(1)?), r.get(2)?);
         }
         let mut st = conn.prepare(
-            "SELECT u.model_id, CASE WHEN u.code_one_colour = 1 THEN u.code END, b.received_at
+            "SELECT u.model_id, CASE WHEN u.code_one_colour = 1 THEN u.code END, b.received_at,
+                    u.confirmed_at IS NOT NULL
              FROM units u JOIN batches b ON b.batch_id = u.batch_id
              WHERE u.model_id IS NOT NULL AND u.test = 0 AND u.deleted = 0 AND u.state <> 'rejected'
              ORDER BY u.unit_id DESC LIMIT ?1",
@@ -2721,7 +2722,8 @@ impl Recent {
             let code: Option<String> = r.get(1)?;
             let came: i64 = r.get(2)?;
             if let Some(code) = code.filter(|code| came >= out.since("code", code, since)) {
-                out.codes.entry(code).or_default().insert(model_id);
+                let same = out.codes.entry(code).or_default();
+                same.insert((model_id, r.get(3)?));
             }
         }
         Ok(out)
@@ -3330,8 +3332,9 @@ impl Finder {
         Ok(found)
     }
 
-    /// 90일 안에 같은 바코드 · 코드 · 글로 들어온 폰의 모델. 그 폰들의 모델이 서로 다르면 후보로만 줘요. 같은 글로 온 폰의 이름이
-    /// 여럿이면 `names`에 그 이름들을 더해요.
+    /// 90일 안에 같은 바코드 · 코드 · 글로 들어온 폰의 모델. 그 폰들의 모델이 서로 다르면 후보로만 줘요. 바코드 · 코드가 같은 폰은
+    /// [확인]한 것이 하나라도 있어야 믿어요: 직원이 고른 것은 그 폰의 모델만 정해요(설계 3-7). 같은 글로 온 폰의 이름이 여럿이면
+    /// `names`에 그 이름들을 더해요.
     fn by_recent(
         &mut self,
         conn: &Connection,
@@ -3344,15 +3347,22 @@ impl Finder {
         let recent = self.recent(conn)?;
         let since = self.now_ms - RECENT_MS;
         let k = &ask.keys;
-        let mut ids: BTreeSet<i64> = BTreeSet::new();
+        let mut boxed: Vec<(i64, bool)> = Vec::new();
         if let Some(gtin) = k.gtin.filter(|_| !k.gtin_doubt) {
             let since = recent.since("gtin", gtin, since);
             let came = recent_of(conn, "u.gtin = ?1 AND u.gtin_doubt = 0", gtin, since)?;
-            ids.extend(came.into_iter().map(|(id, _)| id));
+            boxed.extend(came.into_iter().map(|one| (one.model_id, one.confirmed)));
         }
         if let Some(code) = k.code.filter(|_| k.code_one_colour) {
-            ids.extend(recent.codes.get(code).into_iter().flatten());
+            boxed.extend(recent.codes.get(code).into_iter().flatten());
         }
+        let confirmed = boxed.iter().any(|(_, confirmed)| *confirmed);
+        let boxed = boxed.into_iter().map(|(id, _)| id);
+        let (mut ids, waiting): (BTreeSet<i64>, Vec<i64>) = if confirmed {
+            (boxed.collect(), Vec::new())
+        } else {
+            (BTreeSet::new(), boxed.collect())
+        };
         // 거래처의 평소 이름으로 정한 것과, 어느 폰인지는 알아도 이 거래처의 이름은 모르는 것
         let mut usual = None;
         let mut open: Vec<(Vec<usize>, i64)> = Vec::new();
@@ -3365,7 +3375,8 @@ impl Finder {
                     let mut seen = HashSet::new();
                     let since = recent.since("text", key, since);
                     let came = recent_of(conn, "u.name_key = ?1", key, since)?;
-                    for (id, supplier) in came.into_iter().filter(|one| seen.insert(*one)) {
+                    let came = came.into_iter().map(|one| (one.model_id, one.supplier));
+                    for (id, supplier) in came.filter(|one| seen.insert(*one)) {
                         let Some((row, shade)) = table.shade(id) else {
                             continue;
                         };
@@ -3407,6 +3418,7 @@ impl Finder {
             }
             None => (&blank, table.read(&blank, brand, &recent)),
         };
+        reading.hints.splice(0..0, waiting);
         ids.retain(|id| table.place.contains_key(id));
         if let Some((_, shade)) = usual.and_then(|id| table.shade(id)) {
             // 같은 바코드의 폰이 같은 폰의 다른 이름이면 거래처의 이름이에요
@@ -3679,19 +3691,34 @@ fn remembered(conn: &Connection, text: &str) -> rusqlite::Result<Option<(ModelHi
     }
 }
 
-/// `since` 뒤에 들어온 폰 가운데 `which`가 맞는 것의 (모델, 거래처)들(새 것부터 200대만 봐요).
+/// 90일 안에 들어온 폰 한 대.
+struct Came {
+    model_id: i64,
+    supplier: Option<i64>,
+    /// 한 번이라도 [확인]한 폰인지.
+    confirmed: bool,
+}
+
+/// `since` 뒤에 들어온 폰 가운데 `which`가 맞는 것들(새 것부터 200대만 봐요).
 fn recent_of(
     conn: &Connection,
     which: &str,
     key: &str,
     since: i64,
-) -> rusqlite::Result<Vec<(i64, Option<i64>)>> {
+) -> rusqlite::Result<Vec<Came>> {
     let mut st = conn.prepare(&format!(
-        "SELECT u.model_id, b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
+        "SELECT u.model_id, b.supplier_id, u.confirmed_at IS NOT NULL
+         FROM units u JOIN batches b ON b.batch_id = u.batch_id
          WHERE {which} AND u.model_id IS NOT NULL AND u.test = 0 AND u.deleted = 0
            AND u.state <> 'rejected' AND b.received_at >= ?2
          ORDER BY u.unit_id DESC LIMIT 200"
     ))?;
-    let rows = st.query_map(params![key, since], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows = st.query_map(params![key, since], |r| {
+        Ok(Came {
+            model_id: r.get(0)?,
+            supplier: r.get(1)?,
+            confirmed: r.get(2)?,
+        })
+    })?;
     rows.collect()
 }

@@ -3018,6 +3018,52 @@ fn confirm_remembers_what_staff_picked() {
     assert_eq!(v["units"][0]["model"]["model_name"], S26);
 }
 
+/// 처음 보는 바코드에 직원이 고른 모델은 그 폰의 것뿐이에요. 다음에 온 폰은 [확인]한 폰이 하나라도 있어야 저절로 붙어요: 한 번 잘못 고른 것이
+/// 확인도 하기 전에 모든 매장으로 퍼지면 안 돼요.
+#[test]
+fn a_barcode_picked_by_staff_waits_for_confirm() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let silver = pro(&ts).0;
+    ts.work_today("김시험", "창동");
+    ts.work_today("이시험", "다산");
+    let (staff, other) = (ts.pc_staff("김시험"), ts.pc_staff("이시험"));
+    let office = ts.pc_office("박시험");
+    let boxed = |number: &str| coded(galaxy(number, ""), GTIN);
+    let put_one = |h: &Http, unit: Value| {
+        let b = parcel(&ts, vec![unit]);
+        ok(&put(h, &b));
+        b
+    };
+    let asked = || {
+        for h in [&other, &office] {
+            let v = ask(h, &boxed("1234560"));
+            assert_eq!((&v["model"], &v["how"]), (&Value::Null, &Value::Null), "{v}");
+            assert_eq!(v["candidates"][0]["model_id"], black, "앞의 폰의 것이 첫 후보예요");
+        }
+    };
+    let first = put_one(&staff, with(boxed("1234567"), "model_id", json!(black)));
+    asked();
+    // 고르지 않고 넣으면 모델 없이 들어가요
+    put_one(&other, boxed("1234568"));
+    assert_eq!(model_of(&ts, "1234568"), None);
+    // 다른 직원이 또 골랐고 처음 것은 반려했어요. 그래도 [확인]한 폰은 없어요
+    let second = put_one(&other, with(boxed("1234569"), "model_id", json!(black)));
+    assert_eq!(reject(&office, &first).status, 200);
+    asked();
+    assert_eq!(memory(&ts), []);
+    // [확인]하면 기억하고 다음부터 저절로예요
+    assert_eq!(confirm(&office, &second).status, 200);
+    assert_eq!(memory(&ts), [kept(&format!("gtin:{GTIN}"), black)]);
+    assert_eq!(found(&other, &boxed("1234560")), (Some(black), "gtin".into()));
+
+    // 세대 · 용량 · 색을 다 적은 글은 지금처럼 앞의 폰을 따라가요
+    let text = "17P 256 실버";
+    assert_eq!(found(&other, &line("GPTEST0002", text)), (None, "".into()));
+    put_one(&staff, with(line("GPTEST0001", text), "model_id", json!(silver)));
+    assert_eq!(found(&other, &line("GPTEST0002", text)), (Some(silver), "recent".into()));
+}
+
 #[test]
 fn confirm_remembers_only_what_is_sure() {
     let ts = TestServer::start();
