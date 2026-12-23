@@ -1172,11 +1172,16 @@ impl<'a> Gist<'a> {
     }
 }
 
+/// 폰클 이름의 꼬리(`SM-S942N_256G-NEW`)이기도 하고 '새 폰'이라는 말이기도 한 낱말.
+const NEW: &str = "NEW";
+
 /// 붙인 글 하나를 풀어 놓은 것.
 struct Said {
     key: Option<String>,
     pieces: Vec<Piece>,
     words: Vec<Word>,
+    /// 이름의 자리 밖에 적은 NEW를 뺀 글인지(`without_new_mark`).
+    newish: bool,
 }
 
 impl Said {
@@ -1186,6 +1191,7 @@ impl Said {
             key: key_of(text),
             words: words_of(&pieces),
             pieces,
+            newish: false,
         }
     }
 
@@ -1211,6 +1217,28 @@ impl Said {
             key: self.key.clone(),
             pieces: self.pieces.clone(),
             words,
+            newish: self.newish,
+        })
+    }
+
+    /// 색 뒤나 맨 앞에 따로 적은 NEW(`S26 256 블랙 NEW` · `NEW S26 …`)를 뺀 글. 폰클 이름의 꼬리(`SM-S942N_256G-NEW 블랙`)는 모델 말과 색
+    /// 사이에 와서, 이런 NEW는 '새 폰'이라는 말일 수도 있어요. 없으면 `None`이에요.
+    fn without_new_mark(&self) -> Option<Said> {
+        let mark = |i: &usize| {
+            let before = &self.pieces[..*i];
+            let apart = self.pieces[*i].gap || before.last().is_none_or(|p| p.class != Class::Latin);
+            let before = words_of(before);
+            let first = before.iter().all(|w| matches!(w, Word::Maker(_)));
+            apart && (first || before.iter().any(is_shade))
+        };
+        let at = (0..self.pieces.len()).filter(|i| self.pieces[*i].text == NEW).find(mark)?;
+        let mut pieces = self.pieces.clone();
+        pieces.remove(at);
+        Some(Said {
+            key: self.key.clone(),
+            words: words_of(&pieces),
+            pieces,
+            newish: true,
         })
     }
 
@@ -1231,6 +1259,7 @@ impl Said {
             key: None,
             pieces: Vec::new(),
             words,
+            newish: self.newish,
         })
     }
 
@@ -1441,6 +1470,8 @@ fn grip(text: &str, model: &ModelHit) -> Option<bool> {
         return None;
     }
     let said = Said::of(text);
+    // 이름의 자리 밖에 적은 NEW는 어느 폰인지를 바꾸지 않아요
+    let said = said.without_new_mark().unwrap_or(said);
     let table = Table::one(Row::of(
         &model.model_name,
         model.pet_name.as_deref(),
@@ -1925,6 +1956,11 @@ impl Row {
             .unwrap_or(&self.names)
     }
 
+    /// 이름의 꼬리가 `-NEW`인지.
+    fn is_new(&self) -> bool {
+        self.tail.iter().any(|word| word == NEW)
+    }
+
     /// 폰클 이름만 다른 같은 폰인지(`UIP17PR-256` · `AIP17PR-256`, `SM-S942N_256G` · `SM-S942N_256G-NEW`). 이름을 믿을 수 없는
     /// 줄은 아니에요.
     fn same_phone(&self, other: &Row) -> bool {
@@ -2362,8 +2398,17 @@ impl Table {
         hits
     }
 
-    /// 글로 찾아요.
+    /// 글로 찾아요. 이름의 자리 밖에 적은 NEW는 `-NEW`인 이름도 있는 폰이면 빼고 읽어요: 이름의 꼬리인지 '새 폰'이라는 말인지 몰라요
+    /// (`Reading::newish`).
     fn read(&self, said: &Said, brand: Option<Maker>, news: &Recent) -> Reading {
+        let bare = said.without_new_mark();
+        if let Some(bare) = &bare {
+            let out = self.read(bare, brand, news);
+            let mut phone = out.twins.iter().map(|twin| twin.row).chain(out.named.iter().copied());
+            if phone.any(|i| self.rows[i].is_new()) {
+                return out;
+            }
+        }
         let whole = Gist::of(&said.words);
         let code = self.code_in(&said.pieces);
         let left_words = code.as_ref().map(|at| said.without(at));
@@ -2379,6 +2424,7 @@ impl Table {
         };
         let nameless = code.as_ref().is_some_and(|at| !whole_name(at))
             && coded.iter().all(|i| self.rows[*i].four.is_some());
+        let nameless = nameless || said.newish && !coded.is_empty();
 
         // 갈래가 떨어져 있으면 저절로 고르지 않아요
         let clipped = said.clipped();
@@ -2432,6 +2478,7 @@ impl Table {
         let mut out = Reading {
             coded: coded.to_vec(),
             nameless,
+            newish: said.newish || bare.is_some(),
             ..Reading::default()
         };
         for (i, fit) in &fits {
@@ -2463,7 +2510,7 @@ impl Table {
         // 꼬리만 더 붙은 이름이 있으면 어느 이름인지 몰라요. 펫네임이 꼬리를 말로도 적은 줄이면, 그 말이 없는 글은 꼬리 없는 이름이에요
         let split = twins.iter().any(|i| {
             let more = !sure.contains(i);
-            more && sure.iter().all(|k| self.rows[*k].extras == self.rows[*i].extras)
+            more && (said.newish || sure.iter().all(|k| self.rows[*k].extras == self.rows[*i].extras))
         });
         if let ([one], false) = (sure.as_slice(), either || split) {
             let row = &self.rows[*one];
@@ -2612,6 +2659,8 @@ impl Table {
         if !reading.coded.is_empty() && !reading.nameless || reading.sure == [at] {
             return Vec::new();
         }
+        let bare = said.without_new_mark();
+        let said = bare.as_ref().unwrap_or(said);
         let words: Vec<String> = said.words.iter().map(plain).collect();
         let says = |list: &[String]| list.iter().all(|word| words.contains(word));
         let tailed = |row: &Row| !row.tail.is_empty() && says(&row.tail);
@@ -2703,7 +2752,9 @@ impl Table {
         if reading.model.is_some() {
             return true;
         }
-        let whole = Gist::of(&said.words);
+        // 이름의 자리 밖에 적은 NEW는 어느 폰인지를 바꾸지 않아요
+        let bare = said.without_new_mark();
+        let whole = Gist::of(&bare.as_ref().unwrap_or(said).words);
         let row = &self.rows[i];
         let Some(fit) = row.fit_name(&whole, row.maker) else {
             // 코드는 같은데 이름을 다르게 적은 글이면 코드와 바코드를 믿어요
@@ -2724,6 +2775,8 @@ struct Reading {
     coded: Vec<usize>,
     /// 그 코드가 만든 곳의 코드뿐이라 폰클 이름은 말하지 않는지.
     nameless: bool,
+    /// 이름의 자리 밖에 적은 NEW가 있는지. `-NEW`인 이름도 있는 폰이면 그 이름을 말한 것인지 몰라요(`Usual::for_text`).
+    newish: bool,
     /// 글이 이름과 용량을 그대로 말하는 줄(펫네임이 없어 저절로는 못 고르는 줄도)과, 그 가운데 색까지 맞는 모델.
     named: Vec<usize>,
     exact: Vec<i64>,
@@ -3129,6 +3182,20 @@ enum Usual {
     /// 새것부터 열 대가 모두 이 줄이에요.
     One(usize),
     Mixed,
+}
+
+impl Usual {
+    /// 그 글의 폰을 저절로 정해도 되는 평소 이름만. NEW가 '새 폰'이라는 말일 수도 있는 글(`newish`)인데 `-NEW`인 이름도 있는 폰이면, 늘
+    /// `-NEW`로 넣던 거래처만 믿어요.
+    fn for_text(self, table: &Table, names: &[usize], newish: bool) -> Usual {
+        let new = |row: usize| table.rows[row].is_new();
+        let unsure = newish && names.iter().any(|row| new(*row));
+        match self {
+            Usual::One(row) if new(row) => self,
+            _ if unsure => Usual::Unknown,
+            _ => self,
+        }
+    }
 }
 
 impl Finder {
@@ -3597,7 +3664,8 @@ impl Finder {
             false => first.map(|id| table.names_of(&said, &reading, *id)),
         };
         reading.lead = self.leading(conn, &table, ask, first.as_ref().unwrap_or(&names))?;
-        match self.usual_of_supplier(conn, &table, ask, &names)? {
+        let usual = self.usual_of_supplier(conn, &table, ask, &names)?;
+        match usual.for_text(&table, &names, reading.newish) {
             Usual::One(row) => {
                 let twin = match taught {
                     Some(id) => Some(table.twin(row, id)),
@@ -3673,7 +3741,20 @@ impl Finder {
                 let told = table.shade(id).map(|(row, shade)| row.hit(shade, how));
                 settled(told.unwrap_or(hit))
             }
-            (Some(hit), _) if agrees(&hit) => self.by_barcode(conn, ask, hit, &said, &reading)?,
+            (Some(hit), _) if agrees(&hit) => {
+                let found = self.by_barcode(conn, ask, hit, &said, &reading)?;
+                match found.phone.filter(|_| reading.newish) {
+                    // NEW 때문에 평소 이름으로 못 정했어요. 이 거래처의 같은 글에 사람이 고른 이름이 있으면 그 이름이에요
+                    Some(id) => {
+                        let mut names = table.names_of(&said, &reading, id);
+                        let taught = Some(id);
+                        let named = Some((&said, text, Reading { taught, ..reading }));
+                        let picked = self.by_recent(conn, ask, brand, named, &mut names)?;
+                        if picked.model.is_some() { picked } else { found }
+                    }
+                    None => found,
+                }
+            }
             (Some(hit), other) => {
                 let mut first = vec![hit.model_id];
                 first.extend(other);
@@ -3710,7 +3791,8 @@ impl Finder {
             return Ok(settled(hit));
         }
         let (mut first, mut suggest) = (Vec::new(), None);
-        if let Usual::One(row) = self.usual_of_supplier(conn, &table, ask, &names)? {
+        let usual = self.usual_of_supplier(conn, &table, ask, &names)?;
+        if let Usual::One(row) = usual.for_text(&table, &names, reading.newish) {
             let twin = table.twin(row, id);
             if let Some(id) = twin.model {
                 let told_by = Some(hit.matched_kind);
@@ -3816,7 +3898,8 @@ impl Finder {
             // 이름이 여럿인 폰이면 그 글과 바코드는 어느 폰인지까지만 말해요. 번호와 갈래가 다르면 이름이 아니라 폰이 틀린 거예요
             let other = table.shade(id).is_some_and(|(row, _)| row.other_maker(brand));
             let twins = if other { Vec::new() } else { table.names_of(said, &reading, id) };
-            match self.usual_of_supplier(conn, &table, ask, &twins)? {
+            let always = self.usual_of_supplier(conn, &table, ask, &twins)?;
+            match always.for_text(&table, &twins, reading.newish) {
                 Usual::One(at) => {
                     let twin = table.twin(at, id);
                     usual = usual.or(twin.model);
@@ -3964,8 +4047,10 @@ impl Finder {
     ) -> rusqlite::Result<bool> {
         let text = ask.name.unwrap_or_default();
         let (table, reading) = self.read(conn, ask.brand, text)?;
+        let newish = reading.newish;
         let names = table.names_of(&Said::of(text), reading, model_id);
-        Ok(match self.usual_of_supplier(conn, &table, ask, &names)? {
+        let usual = self.usual_of_supplier(conn, &table, ask, &names)?;
+        Ok(match usual.for_text(&table, &names, newish) {
             Usual::One(_) => false,
             Usual::Mixed => true,
             Usual::Unknown => !by_text && !names.is_empty(),

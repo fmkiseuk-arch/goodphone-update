@@ -6900,6 +6900,36 @@ fn a_nickname_does_not_carry_the_name_of_the_supplier_that_taught_it() {
     }
 }
 
+/// 색 뒤에 따로 적은 NEW는 '새 폰'이라는 말일 수 있어요. 늘 이름 그대로 넣던 거래처면 두 이름 가운데 묻고, 사람이 고르면 그 거래처의 같은 글은
+/// 다음부터 그 이름이에요. 그 거래처의 평소 이름은 뒤집히지 않아요.
+#[test]
+fn a_new_beside_the_colour_does_not_flip_the_name_of_the_supplier() {
+    let ts = TestServer::start();
+    let plain = s26(&ts).0;
+    let new = seed::model(&ts, "SM-S942N_256G-NEW", "블랙", Some("256G"), None);
+    let old = seed::supplier_id(&ts, "시험거래처");
+    let always = seed::supplier(&ts, "가상거래처2", None);
+    stocked(&ts, old, "9000001", plain);
+    stocked(&ts, always, "9000002", new);
+    let office = ts.pc_office("박시험");
+    let late = |number: &str| galaxy(number, "S26 256 블랙 NEW");
+    let v = ask(&office, &from(late("1000001"), old));
+    assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)), "{v}");
+    let ids = [0, 1].map(|i| v["candidates"][i]["model_id"].as_i64().unwrap());
+    assert_eq!(ids, [plain, new], "평소 이름이 앞이에요");
+    assert_eq!(found(&office, &from(late("1000001"), always)), (Some(new), "supplier".into()));
+    ts.work_today("김시험", "창동");
+    assert_eq!(app_came(&ts, &kim(&ts), old, vec![with(pasted("1000003", "S26 256 블랙 NEW"), "brand", json!("samsung"))]).1, [None]);
+
+    let b = from(desk(&ts, vec![chosen(late("1000001"), plain)]), old);
+    ok(&put(&office, &b));
+    assert_eq!(confirm(&ts.pc_admin(), &b).status, 200);
+    assert_eq!(memory(&ts), []);
+    assert_eq!(found(&office, &from(late("1000002"), old)), (Some(plain), "recent".into()));
+    let bare = galaxy("1000002", "S26 256 블랙");
+    assert_eq!(found(&office, &from(bare, old)), (Some(plain), "supplier".into()));
+}
+
 /// LTE와 5G를 같은 이름으로 부르는 글은 한 거래처에서 고르고 [확인]해도, [다음부터도]라고 해도 다른 거래처의 폰까지 그 폰이 되지 않아요.
 #[test]
 fn a_text_for_an_lte_and_a_5g_phone_does_not_spread() {

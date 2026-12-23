@@ -2694,6 +2694,98 @@ fn a_name_with_only_a_tail_more_follows_the_supplier() {
     assert_eq!(blue(9), by("UIP17-256 미스트 블루", "name"));
 }
 
+/// 색 뒤(비고 칸 · 줄 끝)나 글머리에 따로 적은 NEW는 폰클 이름의 꼬리일 수도, '새 폰'이라는 말일 수도 있어요. 늘 `-NEW`로 넣던 거래처의 폰만
+/// 저절로 `-NEW`이고, 아니면 두 이름 가운데 물어요. 말없이 `-NEW`로 넣으면 그 거래처의 평소 이름까지 뒤집혀요.
+#[test]
+fn a_new_beside_the_phone_may_only_mean_a_new_phone() {
+    let c = twin_table();
+    let (old, new) = ("SM-S948N_256G 블랙", "SM-S948N_256G-NEW 블랙");
+    stocked(&c, 1, old, 2);
+    stocked(&c, 2, new, 2);
+    stocked(&c, 3, old, 1);
+    stocked(&c, 3, new, 1);
+    let ask = |supplier: i64, text: &str| ask_from(&c, supplier, "samsung", text);
+    let two = |f: &Found, why: &str| {
+        assert_eq!((what(f), f.by_supplier), ((None, None), true), "{why}");
+        let mut two = cands(f)[..2].to_vec();
+        two.sort();
+        assert_eq!(two, [old, new], "{why}");
+    };
+    let late = [
+        "S26 울트라 256 블랙 NEW",
+        "S26 울트라 256 블랙 (new)",
+        "S26 울트라 256 블랙NEW",
+        "블랙 S26 울트라 256 NEW",
+        "SM-S948N 256 블랙 NEW",
+        "SM-S948N_256G 블랙 NEW",
+        "NEW S26 울트라 256 블랙",
+        "삼성 NEW S26 울트라 256 블랙",
+        "[new] SM-S948N 256 블랙",
+    ];
+    for text in late {
+        assert_eq!(what(&ask(2, text)), by(new, "supplier"), "{text:?}");
+        for supplier in [1, 3, 9] {
+            two(&ask(supplier, text), &format!("{supplier} {text:?}"));
+        }
+        assert_eq!(cands(&ask(1, text))[0], old, "평소 이름이 앞이에요: {text:?}");
+        // 어느 이름을 골라도 글과 다른 모델을 고른 것이 아니에요
+        for want in [old, new] {
+            let mut f = Finder::new(T0);
+            let id = id_of(&c, want);
+            assert!(!f.differs(&c, "samsung", text, id).unwrap() && !f.fights(&c, "samsung", text, id).unwrap());
+        }
+    }
+    // 이름의 자리에 적은 NEW는 이름이에요
+    for text in ["S26 울트라 NEW 256 블랙", "S26 울트라 256 NEW 블랙", "블랙 SM-S948N_256G-NEW", "SM-S948N_256G-NEW 블랙 NEW"] {
+        for supplier in [1, 2, 3, 9] {
+            assert_eq!(what(&ask(supplier, text)), by(new, "name"), "{supplier} {text:?}");
+        }
+    }
+    // 바코드로 어느 폰인지 알아도 같아요
+    bind(&c, GTIN, new);
+    let boxed = |supplier: i64| {
+        let ask = Ask { brand: "samsung", supplier: Some(supplier), ..with_gtin(GTIN, Some(late[0])) };
+        look(&c, &ask)
+    };
+    assert_eq!(what(&boxed(2)), by(new, "supplier"));
+    for supplier in [1, 3, 9] {
+        two(&boxed(supplier), &format!("바코드 {supplier}"));
+    }
+    // 사람이 고르면 이 거래처의 같은 글은 그 이름이에요. 두 가지로 골랐으면 물어요
+    let set = |text: &str| format!("state = 'pending', name_text = '{text}', name_key = '{}'", key_of(text).unwrap());
+    came_from(&c, 1, old, &set(late[0]));
+    assert_eq!([what(&ask(1, late[0])), what(&boxed(1))], [by(old, "recent"), by(old, "recent")]);
+    two(&ask(3, late[0]), "다른 거래처");
+    two(&boxed(3), "바코드 다른 거래처");
+    came_from(&c, 3, new, &set(late[0]));
+    assert_eq!(what(&ask(3, late[0])), by(new, "recent"), "섞어 넣던 거래처여도 같은 글에 고른 이름이 있어요");
+    came_from(&c, 1, new, &set(late[0]));
+    two(&ask(1, late[0]), "두 가지로 골랐어요");
+    two(&boxed(1), "바코드 두 가지로 골랐어요");
+    // 저절로 붙은 이름은 그 거래처의 이름이라고 말해 주지 않아요
+    came_from(&c, 5, new, &format!("confirmed_at = 1000, {}", &set(late[0])["state = 'pending', ".len()..]));
+    logged(&c, "batch_registered", r#"{"name_how":"recent"}"#);
+    two(&ask(5, "S26 울트라 256 블랙"), "저절로 붙은 폰만 있는 거래처");
+    // 표의 이름만으로는 못 정하는 줄임말도 같아요. 다른 거래처의 같은 글에 고른 이름을 따라가지 않아요
+    let short = "S26U 256 블랙 NEW";
+    came_from(&c, 7, new, &set(short));
+    assert_eq!(what(&ask(2, short)), by(new, "supplier"));
+    for supplier in [1, 3, 9] {
+        two(&ask(supplier, short), &format!("{supplier} {short:?}"));
+    }
+    came_from(&c, 1, old, &set(short));
+    assert_eq!([what(&ask(1, short)), what(&ask(7, short))], [by(old, "recent"), by(new, "recent")]);
+    // `-NEW`가 표에 없는 폰은 물어요. 그 이름을 아직 안 만들었을 수 있어요. 바코드로 알거나 사람이 고른 글이면 하나뿐인 그 이름이에요
+    let (one, text) = ("SM-S942N_256G 블랙", "S26 256 블랙 NEW");
+    let f = ask(1, text);
+    assert_eq!((what(&f), cands(&f)[0].as_str()), ((None, None), one));
+    bind(&c, "8806097679448", one);
+    let boxed = Ask { brand: "samsung", supplier: Some(1), ..with_gtin("8806097679448", Some(text)) };
+    assert_eq!(what(&look(&c, &boxed)), by(one, "gtin"));
+    came_from(&c, 1, one, &set(text));
+    assert_eq!(what(&ask(1, text)), by(one, "recent"));
+}
+
 /// 만든 곳의 코드(`SM-S948N` · 소매 코드)는 어느 폰인지까지만 말해요. 용량이나 꼬리를 붙여 적은 것만 폰클 이름을 적은 것이에요.
 #[test]
 fn a_makers_code_tells_the_phone_and_the_supplier_the_name() {
@@ -2723,7 +2815,7 @@ fn a_makers_code_tells_the_phone_and_the_supplier_the_name() {
         for text in ["SM-S948N_256G 블랙", "S948N_256G 블랙", "SM-S948N256 블랙", "SM-S948N-256G 블랙"] {
             assert_eq!(what(&ask(supplier, text)), by(old, "name"), "{supplier} {text:?}");
         }
-        for text in ["SM-S948N_256G-NEW 블랙", "SM-S948N-NEW 256 블랙", "SM-S948N 256 블랙 NEW"] {
+        for text in ["SM-S948N_256G-NEW 블랙", "SM-S948N-NEW 256 블랙", "SM-S948N 256 NEW 블랙"] {
             assert_eq!(what(&ask(supplier, text)), by(new, "name"), "{supplier} {text:?}");
         }
         // 이름이 하나뿐인 폰은 지금 그대로예요
@@ -3376,6 +3468,10 @@ fn a_text_that_cannot_tell_the_name_is_not_learned() {
         ("samsung", "S26U 256 블랙", "SM-S948N_256G 블랙", false),
         ("samsung", "S26U 256 블랙", "SM-S948N_256G-NEW 블랙", false),
         ("samsung", "S26U NEW 256 블랙", "SM-S948N_256G-NEW 블랙", true),
+        ("samsung", "S26U 256 블랙 NEW", "SM-S948N_256G-NEW 블랙", false),
+        ("samsung", "S26U 256 블랙 NEW", "SM-S948N_256G 블랙", false),
+        // 그 폰의 이름이 하나뿐이면 NEW가 무슨 뜻이든 사람이 고른 그 폰이에요
+        ("samsung", "S26 256 블랙 NEW", "SM-S942N_256G 블랙", true),
         ("samsung", "SM-S948N_256G 블랙", "SM-S948N_256G 블랙", true),
         ("samsung", "SM-S948N 256 블랙", "SM-S948N_256G 블랙", false),
         ("samsung", "S26U 512 블랙", "SM-S948N_512G 블랙", true),

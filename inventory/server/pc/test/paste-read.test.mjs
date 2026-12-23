@@ -309,6 +309,23 @@ test('색 뒤에 따로 적은 모르는 말(울트러 · NEW · LTE)은 이름�
   assert.equal(one(`${S} +모델 1234567`)[0], `${S} 플러스`);
 });
 
+test('상태 · 구분 칸의 NEW와 글머리의 [NEW]는 새 폰이라는 말이라 비고로만 가요', () => {
+  const one = (text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note.toUpperCase()]; };
+  const S = 'S26 256 블랙', only = (text, want = [S, 'NEW']) => assert.deepEqual(one(text), want, JSON.stringify(text));
+  for (const head of ['상태', '현황', '구분', '상품상태', '신품 여부', '등급']) {
+    only(`모델\t색상\t${head}\t일련번호\nS26 256\t블랙\tNEW\t1234567`);
+    only(`${head}\t모델\t색상\t일련번호\nNEW\tS26 256\t블랙\t1234567`);
+    only(`모델\t${head}\t일련번호\nS26 256 블랙\tnew\t1234567`);
+  }
+  for (const mark of ['[NEW]', '(new)', '【NEW】', '★NEW★', '**NEW**']) only(`${mark} ${S} 1234567`);
+  only('모델\t색상\t일련번호\n[NEW] S26 256\t블랙\t1234567');
+  only(`${S} 상태 NEW 1234567`, [S, '상태 NEW']);
+  assert.equal(one(`[NEW] ${S}\n1234567\n7654321`)[0], S);
+  // 이름의 자리에도 적었으면 그것은 이름이에요
+  only('모델\t색상\t상태\t일련번호\nS26 NEW 256\t블랙\tNEW\t1234567', ['S26 NEW 256 블랙', 'NEW']);
+  only('[NEW] S26 NEW 256 블랙 1234567', ['S26 NEW 256 블랙', 'NEW']);
+});
+
 test('색 뒤의 말이어도 상태 · 때 · 사람 · 자리의 말과 번호 뒤에 적은 말은 비고로만 가요. 폰클의 코드를 적은 글도요', () => {
   const one = (text) => { const u = P.readStock(text).rows[0]; return [u.name, u.note]; };
   const S = 'S26 256 블랙';

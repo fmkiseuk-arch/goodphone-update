@@ -785,7 +785,7 @@ function wordsOf(line, names, known = null) {
   if (known) s = known.mark(s);
   s = s.replace(/\s\+\s?(?:모델|기종)(?![가-힣])/g, ' 플러스 ');
   const marks = /[^\w\s가-힣-]/.test(s); // 기호가 하나도 없는 줄은 기호를 다루는 규칙을 건너뛰어요(긴 글이 빨라요)
-  if (marks) s = s.replace(/\(\s?S\s?\)\s?Serial\s?No\.?|(?<![A-Za-z])S\s?\/\s?N(?![A-Za-z])/gi, ' 일련번호 ').replace(OUR_MARK, ' ')
+  if (marks) s = s.replace(/^\s*[^\w\s가-힣]+\s?(NEW)\s?[^\w\s가-힣]+/i, ' ($1) ').replace(/\(\s?S\s?\)\s?Serial\s?No\.?|(?<![A-Za-z])S\s?\/\s?N(?![A-Za-z])/gi, ' 일련번호 ').replace(OUR_MARK, ' ')
     .replace(/(?<=\s)\+\s?(?=[₩\\]?\s?(?:\d{1,3}(?:,\d{3})+|(?!(?:128|256|512)\s?만)\d[\d.]*\s?[만천원]))/g, ''); // S26 + 5만원
   for (const r of OTHER_NO) s = s.replace(r, ` ${OTHER} `);
   s = s.replace(/(?<![가-힣])새\s?(?:제품|상품|것|거)(?:입니다|이에요|예요|이요|임)?(?![가-힣])/g, ' ').replace(/(?<![가-힣])사전\s(?=예약)/g, '사전');
@@ -1228,6 +1228,8 @@ const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.
 const SIDE = /^(?:창고|상자|매장|택배|퀵|오전|오후|오늘|내일|어제|금일|명일|당일|아침|저녁|기변|번이|번호이동|신규|보상|법인|개인|매입|풀박|화면|액정|잔상|담당|노박|추가|포함|제외|기본|일반|노[멀말]|[가-힣A-Z]$)|(?:도착|입고|출고|발송|배송|예정|완료|대기|예약|요청|고객|손님|님|용|분|건|것|거|번째?|차|당은?|[요다죠까임함됨음])$|\d/i;
 // 폰클 이름을 가르는 말(-NEW · -NP · LTE · 2026)
 const NAME_TAIL = /^(?:NEW|NP|LTE|20[23]\d)$/i;
+// 그 가운데 NEW는 '새 폰'이라는 말이기도 해요. 상태를 적는 칸(상품상태 · 신품여부 · 등급)과 글머리의 [NEW]는 이름이 아니에요(`aside`)
+const IS_NEW = /^NEW$/i, STATE_HEAD = /(?:상태|현황|구분|유형|등급|컨디션|여부)$/;
 // 용량까지 붙여 쓴 폰클의 코드(UIP17PR-256 · SM-S942N_256G)
 const CODED = /^(?:[A-Z]{0,2}IP\d|SM-?[A-Z]\d).*(?:64|128|256|512|1TB?|2TB?)G?B?$/i;
 
@@ -1246,8 +1248,10 @@ function finish({ words, units, sheet, under, titled }) {
   const vague = titled && units.length > 0 && xs.every((x) => x.c === 'W' || x.c === 'O' || x.c === 'N') && xs.some((x) => x.c === 'W' && HANGUL.test(x.text));
   const spot = (x) => vague || BOXED.test(x.text) || (under && SPOT.test(x.text) && !xs.some(hasCap));
   let state = false;
-  // 상태 A · 등급 B · 외관 S: 갤럭시의 A · S가 아니라 폰의 상태예요
-  xs = xs.map((x, i, all) => (i && /^[SABC]$/i.test(x.text) && /^(?:상태|등급|외관|컨디션)$/.test(all[i - 1].text) ? { ...x, c: 'N' } : x));
+  // 상태 A · 등급 B · 외관 S · 상태 NEW: 갤럭시의 A · S나 폰클 이름이 아니라 폰의 상태예요
+  const start = xs.findIndex((x) => 'MCD'.includes(x.c) && !IS_NEW.test(x.text));
+  const aside = (x, i) => (x.in && i < start && IS_NEW.test(x.text)) || (i && /^(?:[SABC]|NEW)$/i.test(x.text) && /^(?:상태|등급|외관|컨디션)$/.test(xs[i - 1].text));
+  xs = xs.map((x, i) => (aside(x, i) ? { ...x, c: 'N', aside: true } : x));
   xs = xs.map((x) => (x.c === 'W' ? { ...x, c: spot(x) ? 'N' : maybe ? 'M' : 'O' } : x.c === 'O' && ((state = state || STATE.test(x.text)) || STORE.test(x.text) || PLAIN.test(x.text)) ? { ...x, c: 'N', state } : x));
   const known = xs.filter((x) => x.c !== 'O' && x.c !== 'N');
   const alien = xs.some((x) => x.c === 'O' && STRANGER.test(x.text));
@@ -1265,7 +1269,7 @@ function finish({ words, units, sheet, under, titled }) {
   // 번호 뒤의 말과, 폰클의 코드를 적은 글의 말은 비고예요
   const coded = xs.some((x) => x.c === 'M' && CODED.test(x.text)), e = (x) => /^E$/i.test(x.text) && APPLISH.test(textOf(name)); // 아이폰17 256 블랙 e
   const kind = (x) => x.c === 'O' && !x.late && !coded && (e(x) || !(SIDE.test(x.text) || hueless(x.text) || isGuest(x.text)));
-  if (model) name.push(...xs.filter((x, i) => !name.includes(x) && (NAME_TAIL.test(x.text) || (i > to && kind(x)))));
+  if (model) name.push(...xs.filter((x, i) => !name.includes(x) && ((NAME_TAIL.test(x.text) && !x.aside) || (i > to && kind(x)))));
   const text = textOf(name);
   const apple = APPLISH.test(text || maker), samsung = !apple && SAMSUNGISH.test(text || maker);
   if (apple) units = units.map(asApple);
@@ -2017,7 +2021,7 @@ function readAll(text, opt, box) {
     const kinds = rest.map((i) => { const ws = words[i] || []; return ws.some((w) => w.age || w.c === 'M' || w.c === 'C' || hasCap(w)) ? 'name' : ws.length && ws.every((w) => w.k === 'carrier') ? 'carrier' : ''; });
     const coloured = [...inName, ...rest.flatMap((i) => words[i] || [])].some((w) => w.c === 'C');
     // 상태 칸의 교환 · 보류는 묻고, 모르는 상태(예약 · 침수)는 비고예요. 폰클의 입고 · 출고 · 회수와 판매중은 그냥 재고예요
-    const others = said('status').filter((w) => (w.k === 'ask' ? /^(?:교환|교품|보류|취소|반납|제외)/.test(w.text) : w.k === 'name')).map((w) => (w.k === 'name' ? { ...w, c: 'N' } : w));
+    const others = said('status').filter((w) => (w.k === 'ask' ? /^(?:교환|교품|보류|취소|반납|제외)/.test(w.text) : w.k === 'name')).map((w) => (w.k === 'name' ? { ...w, c: 'N', aside: IS_NEW.test(w.text) } : w));
     rest.forEach((i, k) => {
       if (company(i) || (isPerson(cells[i] || '') && PEOPLE.test(squeeze(heads[i])))) return; // 손님 · 직원 이름은 폰의 비고가 아니에요
       const mark = MARK.test(cells[i] || ''); // 표시뿐이면 칸 이름이 뜻이에요(불량 TRUE)
@@ -2028,6 +2032,7 @@ function readAll(text, opt, box) {
         // 상호 속의 통신사 말(SK 가상유통)은 이 폰의 통신사가 아니에요
         if ((kinds[k] !== 'carrier' && ws.some((w) => w.k === 'carrier')) || (SENDER.test(heads[i] || '') && ws.some((w) => w.k === 'known'))) ws = [{ k: 'name', text: clean(cells[i]), c: 'N' }];
         else if (!hue) ws = ws.filter((w) => w.c !== 'D').map((w) => (w.k === 'name' ? { ...w, c: 'N' } : w));
+        if (STATE_HEAD.test(squeeze(heads[i]))) ws = ws.map((w) => (IS_NEW.test(w.text) ? { ...w, c: 'N', aside: true } : w));
       }
       others.push(...ws);
     });
