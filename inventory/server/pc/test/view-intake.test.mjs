@@ -567,6 +567,19 @@ test('paste: 주민번호처럼 보여서 뺀 줄은 글을 가린 채 알려요
   });
 });
 
+test('bad: 못 읽은 운송장은 어떻게 할지 말해요. 칸에 다시 넣을 글이 없어서 [고치기]는 없고, 여러 번이어도 하나예요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const told = () => page.$('#intake-bad').querySelectorAll('li').map(x => x.textContent.trim());
+    const ship = '운송장 번호못 읽었어요. 운송장 칸에 직접 적어 주세요  지우기', cell = '송장번호 칸엑셀이 번호를 줄여 놨어요. 칸을 숫자 서식으로 바꿔 다시 복사해 주세요  지우기';
+    await page.paste('SM-S948N256 블랙 7654321\n로젠 123-4567-8901, 8902, 8903');
+    assert.deepEqual([told(), page.$('#intake-tracking').value, page.status()], [[ship], '12345678901', '1대를 읽었어요 · 못 읽은 줄 1개는 아래에 있어요']);
+    await page.paste('한진 김과장님 1234-5678-9012');
+    assert.deepEqual([told(), page.$('#intake-tracking').value], [[ship], '12345678901']);
+    await page.paste('모델명\t일련번호\t송장번호\nSM-S948N256 블랙\t1234567\t1.23457E+11\nSM-S948N256 블랙\t1234568\t1.23457E+11');
+    assert.deepEqual([told(), page.button('고치기')], [[ship, cell], undefined]);
+  });
+});
+
 /** 보이는 [되돌리기]나 [하나 더 되돌리기(…)]. */
 const backs = page => page.$('.it-acts').querySelectorAll('button').filter(b => /되돌리기/.test(b.textContent));
 

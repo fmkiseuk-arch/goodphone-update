@@ -50,7 +50,12 @@ const KNOWN = { text: '글', gtin: '바코드' };
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
 const NO_LISTS = '목록을 못 받았어요';
-const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요` };
+const BAD_TEXT = {
+  length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요`,
+  ship: '못 읽었어요. 운송장 칸에 직접 적어 주세요', cell: '엑셀이 번호를 줄여 놨어요. 칸을 숫자 서식으로 바꿔 다시 복사해 주세요',
+};
+/** 붙인 글 그대로가 아니라서 칸에 다시 넣어도 고칠 것이 없는 까닭. */
+const NO_FIX = ['rrn', 'ship', 'cell'];
 const NO_CODE = '바코드를 못 읽었어요. 상자 앞에서 더 가까이, 흔들리지 않게 찍어 주세요';
 const NO_NUMBER = '바코드는 읽었는데 폰 번호가 없어요. 일련번호(S/N) 바코드가 보이게 찍어 주세요';
 const NO_ENV = { suppliers: [], carriers: [], receive_methods: [], places: [], work: null, default_place_id: null, names: [] };
@@ -1055,7 +1060,7 @@ function drawBad() {
         asks.map((a, i) => h('li', {}, h('span', {}, a.text), a.acts.flatMap(([text, run], k) => [' ', button(text, { class: 'link', 'data-act': `pair${i}${k}` }, run)]))),
         tips.map((t, i) => h('li', {}, h('span', {}, t.file ? `${t.file}: ${t.text}` : t.text), ' ', drop(t.id, i, '알림'))),
         bad.map((b, i) => h('li', {}, h('span', { class: 'it-line' }, b.text), h('b', {}, BAD_TEXT[b.why] || BAD_TEXT.none), ' ',
-          b.why !== 'rrn' && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
+          !NO_FIX.includes(b.why) && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
             L.dropBad(S.list, b.id);
             cur.box.value = cur.box.value.trim() ? `${cur.box.value}\n${b.text}` : b.text;
             changed();

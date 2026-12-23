@@ -401,6 +401,10 @@ const isTalk = (text) => text.split(/[^\p{L}\p{N}]+/u).every((w) => SHIP_TALK.te
 // 바로 앞의 말이 이러면 다른 것의 번호예요(주문번호 12345678901234 / 로젠 …)
 const SHIP_NOT = /(?:번호|계좌|통장|전화|문의|연락처|팩스|FAX|TEL|주문|고객센터)(?:은|는)?[^\p{L}\p{N}]*$/iu;
 const POST = /^우체국(?:으로|[은는이가])?$/, PASSBOOK = /계좌|예금|통장|입금|송금|이체|은행|뱅크/;
+// 못 읽었다고 말할 만큼 틀림없는 운송장 모양(123-4567-8901 · 1234 5678 9012 · 열에서 열세 자리). 다른 모양과 은행 말이 있는 줄의 것은 계좌일 때가 많아요
+const SHIP_PLAIN = /^(?:\d{3,5}( ?- ?| )\d{4}\1\d{4}(?:\1\d{1,2})?|\d{10,13})$/, BANKISH = /은행|뱅크|금고|계좌|통장|예금|입금|송금|이체|신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|제일/i;
+// 엑셀이 긴 숫자를 줄여 보여 준 것(1.23457E+11)
+const SHRUNK = /(?<![\dA-Za-z.])\d(?:\.\d{1,14})?E\+\d{1,3}(?![\dA-Za-z])/gi, isShrunk = (s) => s.search(SHRUNK) >= 0;
 const SHIP_HEAD = /^(?:(?:택배|배송)?(?:운?송장|등기|택배|배송)(?:번호|NO|넘버)|(?:택배|배송)?운?송장)$/, isShip = (cell) => SHIP_HEAD.test(squeeze(cell.replace(/\([^)]{0,30}\)/g, ''))); // 시트의 송장번호 칸
 
 // 줄에서 먼저 지우는 것(이름에도 번호에도 들어가면 안 되는 것)
@@ -466,8 +470,10 @@ function isParcel(text) {
 }
 
 const hasParcel = (cell = '') => [...cell.matchAll(SHIP)].some((m) => !m[1] && isParcel(m[0]));
-/** 송장번호 칸의 글. 번호면 앞에 '송장'을 붙여요(자릿수가 틀린 것도요: 못 읽었다고 말해야 해요). */
-const shipCell = (cell = '') => (hasParcel(cell) || /^\s*(?:\d[ -]?){8,}\s*$/.test(cell) ? `송장 ${cell}` : cell);
+/** 송장번호 칸의 글. 번호면 앞에 '송장'을 붙여요(자릿수가 틀린 것 · 엑셀이 줄인 것도요: 못 읽었다고 말해야 해요). */
+const shipCell = (cell = '') => (hasParcel(cell) || isShrunk(cell) || /^\s*(?:\d[ -]?){8,}\s*$/.test(cell) ? `송장 ${cell}` : cell);
+/** 송장번호 칸에 번호가 덜 적혔는지(8901 · EB123456789KR). 전화 · 날짜 · 금액은 아니에요. */
+const shipShort = (cell = '') => shipCell(cell) === cell && /\d{4}/.test([...PHONE, ...DATES, MONEY].reduce((t, r) => t.replace(r, ' '), cell));
 /** 택배사 · 택배 말 · 날짜만 적은 칸인지. */
 const shipTalk = (cell) => isTalk(DATES.reduce((t, r) => t.replace(r, ' '), cell.replace(SHIP, (m, who) => (who ? ' ' : m))));
 /**
@@ -489,16 +495,26 @@ function shipParts(cells, top) {
 /** 운송장을 지운 자리. 시트의 칸(탭)과 몇 대인지 적은 말은 남겨요. */
 const hole = (text) => GONE + (text.match(/\t|(?:총|모두|전체)\s?\d{1,3}\s?대(?![가-힣])/g) || []).map((x) => (x === '\t' ? x + GONE : ` ${x} `)).join('');
 
-/** 한 줄에서 택배사 · 송장 말과 이어 적은 운송장 번호들을 `take`에 주고, 그 말까지 지운 줄을 돌려줘요(로젠 123-4567-8901 · 1234-5678-9012 CJ대한통운). */
-function shipIn(line, take) {
-  const all = [...line.matchAll(SHIP)], end = (m) => (m ? m.index + m[0].length : 0);
-  const hits = all.filter((m, i) => {
+const end = (m) => (m ? m.index + m[0].length : 0);
+/** 한 줄의 택배사 · 송장 말(m[1])과 운송장 번호일 수 있는 글들. 카드 번호와 다른 것의 번호(주문번호 …)는 빼요. */
+function shipHits(line) {
+  const all = [...line.matchAll(SHIP)];
+  return all.filter((m, i) => {
     if (m[1]) return true;
     const before = line.slice(Math.max(end(all[i - 1]), m.index - 20), m.index), after = line.slice(end(m), end(m) + 20);
     // 네 자리가 넷 이어지면 카드 번호예요
     const card = / /.test(m[0]) && !m[0].includes('-') && ((/^ \d{4}(?![\d-])/.test(after) && !/^ \d{4} \d{4} \d{2,6}(?!\d)/.test(after)) || /(?<!\d)\d{4} $/.test(before));
     return !card && isParcel(m[0]) && (!SHIP_NOT.test(before) || isTalk(before));
   });
+}
+/** 줄에 운송장이 틀림없는 번호가 있는지. 읽은 것은 지운 줄이라, 있으면 못 읽은 거예요(로젠 김과장님 123-4567-8901). */
+const shipLeft = (line) => /\d{4}[ -]{1,3}\d{4}|\d{10}/.test(line) && !BANKISH.test(line) && shipHits(line).some((m) => !m[1] && SHIP_PLAIN.test(m[0]));
+// 운송장 뒤에 뒷자리만 이어 적은 것(로젠 123-4567-8901, 8902, 8903)
+const SHIP_TAIL = new RegExp(`(?<=${GONE}[ )\\]]?)(?:(?:\\s?[,/·~]\\s?| )\\d{4}(?![\\dA-Za-z]|[-.]\\d|\\s?(?:[원만대개장건]|박스)))+`, 'g');
+
+/** 한 줄에서 택배사 · 송장 말과 이어 적은 운송장 번호들을 `take`에 주고, 그 말까지 지운 줄을 돌려줘요(로젠 123-4567-8901 · 1234-5678-9012 CJ대한통운). */
+function shipIn(line, take) {
+  const hits = shipHits(line);
   let out = '', from = 0;
   for (let i = 0, j; i < hits.length; i = j + 1) {
     for (j = i; hits[j + 1] && hits[j + 1].index - end(hits[j]) < 40 && isTalk(line.slice(end(hits[j]), hits[j + 1].index));) j += 1;
@@ -528,7 +544,7 @@ function bankAhead(text) {
 function hideAccounts(lines) {
   const PAID = /신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|제일|우리|하나|기업|산업|카카오|KB|NH|은행|뱅크|금고|계좌|통장|입금|송금|이체|예금주/i;
   const paid = lines.map((l) => (l.length < 200 && PAID.test(l) ? bankAhead(l) || (/계좌|통장|입금|송금|이체|예금주/.test(l) && !/\d(?:[ -]?\d){7}/.test(l) ? '입금' : '') : ''));
-  const near = (i, step) => paid[lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step] || '';
+  const near = (i, step) => paid[nearBy(lines, i, step)] || '';
   for (let i = 0; i < lines.length; i += 1) {
     const up = near(i, -1), down = near(i, 1), l = lines[i];
     if ((!up && !down && !PAID.test(l)) || !/\d{4}/.test(l)) continue;
@@ -541,21 +557,23 @@ function hideAccounts(lines) {
   }
 }
 
+const noParcel = (l) => l.replace(SHIP, (m, who) => (!who && isParcel(m) ? ' ' : m));
+/** 택배사와 택배 말, 운송장 번호만 적은 줄이면 그 택배사, 아니면 ''. */
+function shipWho(l = '') {
+  const t = l.length < 200 && !l.includes('\t') ? noParcel(l.replace(/^\s*(?:택배|배송|운송)(?:사|회사|업체)명?\s?:?/, '')) : '', m = [...t.matchAll(SHIP)].find((x) => x[1]);
+  return m && isTalk(t.replace(SHIP, (x, w) => (w ? ' ' : x))) ? m[1] : '';
+}
+/** 바로 위(-1)나 아래(1) 줄의 자리. 빈 줄 하나는 건너뛰어요. */
+const nearBy = (lines, i, step) => (lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step);
 /** 번호만 적은 줄들의 바로 위나 아래가 택배사(나 '송장번호') 줄이면(로젠택배 ↵ 123-4567-8901 ↵ 123-4567-8902) 그 말을 번호 줄마다 붙여요. */
 function shipLines(lines) {
-  const bare = (l) => l.replace(SHIP, (m, who) => (!who && isParcel(m) ? ' ' : m));
-  const no = (l = '') => /^[\d /,·-]{10,200}$/.test(l.trim()) && !/\d/.test(bare(l));
-  // 택배사와 택배 말, 운송장 번호만 적은 줄이면 그 택배사
-  const who = (l = '') => {
-    const t = l.length < 200 && !l.includes('\t') ? bare(l.replace(/^\s*(?:택배|배송|운송)(?:사|회사|업체)명?\s?:?/, '')) : '', m = [...t.matchAll(SHIP)].find((x) => x[1]);
-    return m && isTalk(t.replace(SHIP, (x, w) => (w ? ' ' : x))) ? m[1] : '';
-  };
-  const near = (i, step) => (lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step), used = []; // 빈 줄 하나는 건너뛰어요
+  const no = (l = '') => /^[\d /,·-]{10,200}$/.test(l.trim()) && !/\d/.test(noParcel(l));
+  const near = (i, step) => nearBy(lines, i, step), used = [];
   for (let i = 0, end; i < lines.length; i = end + 1) {
     end = i;
     if (!no(lines[i])) continue;
     for (let k = near(i, 1); no(lines[k]); k = near(k, 1)) end = k;
-    const at = [near(i, -1), near(end, 1)].filter((k) => who(lines[k])), word = at.length ? who(lines[at[0]]) : '';
+    const at = [near(i, -1), near(end, 1)].filter((k) => shipWho(lines[k])), word = at.length ? shipWho(lines[at[0]]) : '';
     if (!word) continue;
     for (let k = i; k <= end; k += 1) if (lines[k].trim()) lines[k] = `${word} ${lines[k]}`;
     used.push(...at.filter((k) => !/\d{4}/.test(lines[k])));
@@ -1313,7 +1331,8 @@ const DOUBTS = ['zero', 'money', 'above', 'ask'];
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
  * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
- *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 모델 말과 몇 번째 줄인지만이에요: 'S26 256 블랙 · 2번째 줄(글은 가렸어요)').
+ *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'ship'(운송장으로 보이는데 못 읽은 것이 있어요. text는 '운송장 번호') · 'cell'(엑셀이 1.23457E+11로 줄인
+ *   송장번호 칸. text는 '송장번호 칸'). 둘 다 글마다 한 번이에요 · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 모델 말과 몇 번째 줄인지만이에요: 'S26 256 블랙 · 2번째 줄(글은 가렸어요)').
  * opt.names: 서버가 아는 모델명들(모양이 일련번호 같아도 모델명이면 번호로 세지 않아요). opt.suppliers · opt.places: 아는 입고처 · 매장
  *   이름들(글에 있으면 supplier · place로 가요).
  */
@@ -1364,6 +1383,12 @@ function readAll(text, opt, box) {
     taken += 1;
     if (more) bad.push({ line: no, text: `운송장 ${n}`, why: 'tracking' });
   };
+  // 운송장으로 보이는데 못 읽은 것이 있다고 한 번만 말해요. 계좌일 수도 있어서 숫자는 안 적어요. cell: 엑셀이 줄인 칸
+  const oddShip = (no, why) => {
+    taken += 1;
+    if (!bad.some((b) => b.why === why)) bad.push({ line: no, text: why === 'cell' ? '송장번호 칸' : '운송장 번호', why });
+  };
+  const shipOf = (no, cell) => { if (shipShort(cell)) oddShip(no, 'ship'); return shipCell(cell); };
   let heard = null; // 다른 모델을 이야기한 줄(S26 512 하나 더 보내 주세요). 그 아래 번호가 위 모델을 물려받으면 물어요
   // 못 읽은 줄은 줄마다 하나예요
   const missed = new Set();
@@ -1383,12 +1408,20 @@ function readAll(text, opt, box) {
 
   /** 손님 값과 링크를 지운 줄. 운송장 번호는 꺼내 둬요. top: 표의 머리줄. */
   function safe(no, line, top) {
-    const dig = (s) => shipIn(s.replace(SHIP_FOR, '$1'), (n) => parcel(no, n)).replace(TRACKING, (all, n) => { parcel(no, n); return hole(all); }).replace(SHIP_ODD, (all, n) => {
-      const digits = n.replace(/\D/g, '');
-      if (digits.length < 8 || NOT_SHIP.test(n)) return all;
-      if (isParcel(n)) parcel(no, n); else { taken += 1; bad.push({ line: no, text: `운송장 ${digits}`, why: 'length' }); }
-      return hole(all);
-    });
+    const alone = !line.includes('\t');
+    const dig = (s) => {
+      // 택배사나 '송장'을 이 줄(시트면 그 칸)이나 바로 위아래 줄에 적었는지
+      const said = () => [...s.matchAll(SHIP)].some((m) => m[1]) || (alone && [-1, 1].some((step) => shipWho(lines[nearBy(lines, no - 1, step)])));
+      let out = shipIn(s.replace(SHIP_FOR, '$1'), (n) => parcel(no, n)).replace(TRACKING, (all, n) => { parcel(no, n); return hole(all); }).replace(SHIP_ODD, (all, n) => {
+        const digits = n.replace(/\D/g, '');
+        if (digits.length < 8 || NOT_SHIP.test(n)) return all;
+        if (isParcel(n)) parcel(no, n); else { taken += 1; bad.push({ line: no, text: `운송장 ${digits}`, why: 'length' }); }
+        return hole(all);
+      }).replace(SHIP_TAIL, () => { oddShip(no, 'ship'); return GONE; });
+      if (shipLeft(out) && said()) oddShip(no, 'ship');
+      if (isShrunk(out) && said()) { oddShip(no, 'cell'); out = out.replace(SHRUNK, GONE); }
+      return out;
+    };
     line = top ? shipParts(line.split('\t'), top).map(dig).join('\t') : dig(line);
     if (isVague(line)) {
       // 어느 폰인지 알게 모델 · 용량 · 색으로 읽히는 말만 남겨요. 모르는 말은 손님 이름일 수도 있어요
@@ -1501,7 +1534,7 @@ function readAll(text, opt, box) {
       for (; i < lines.length && tabbed(lines[i]); i += 1) {
         const cells = lines[i].split('\t');
         // 운송장이 든 줄은 머리줄이 아니라 이름과 값을 번갈아 적은 줄이에요(일련번호 | … | 송장번호 | …)
-        if (topOf(cells) && !cells.some(hasParcel)) { ship = cells.findIndex(isShip); top = cells; } else if (cells[ship]) cells[ship] = shipCell(cells[ship]);
+        if (topOf(cells) && !cells.some(hasParcel)) { ship = cells.findIndex(isShip); top = cells; } else if (cells[ship]) cells[ship] = shipOf(i + 1, cells[ship]);
         const before = taken, got = lines[i].trim() ? rowsOf(i + 1, cells.join('\t'), top) : [];
         // 송장만 적은 줄은 폰의 줄이 아니라서, 번호가 없다고 하지 않아요
         if (taken === before || !got.every((r) => r.cells.every(shipTalk))) rows.push(...got);
@@ -1536,7 +1569,7 @@ function readAll(text, opt, box) {
       const chunk = values.slice(k, k + n);
       if (wordOf(lines[chunk[at]].trim(), names).k !== 'unit') break;
       const had = ships.length;
-      rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship ? shipCell(lines[c]) : lines[c]).trim()) });
+      rows.push({ no: chunk[at] + 1, cells: chunk.map((c, x) => safe(c + 1, x === ship ? shipOf(c + 1, lines[c]) : lines[c]).trim()) });
       for (const x of ships.slice(had)) x.line = chunk[at] + 1; // 그 폰의 칸이에요
       end = chunk[n - 1];
     }
