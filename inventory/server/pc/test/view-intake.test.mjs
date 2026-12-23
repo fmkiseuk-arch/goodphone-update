@@ -2390,6 +2390,35 @@ test('teach: 찾아서 고른 모델도 기억하지 않는 글이면 물어요.
   }, { session: STAFF });
 });
 
+test('teach: 폰클 이름이 거래처마다 다른 폰도 색을 별명으로 적은 글이면, 고를 때도 줄에서 바꿀 때도 다음부터도 할지 물어요', async () => {
+  const see = () => ({ by_supplier: true, candidates: [{ ...M.silver, keeps: false }, { ...AIP, keeps: false }] });
+  for (const [keeps, asked] of [[false, true], [null, false]]) {
+    await withPage(server({ see, 'GET /intake/models': finder, keeps: () => keeps }), async page => {
+      await page.paste(`거래처: 가상거래처\n아이폰 17 프로 256 새벽빛 ${APPLE1}`);
+      await page.click(page.button('실버', page.$('#intake-groups')));
+      assert.equal(page.text('.it-pick'), '다음부터도 이 모델로 할까요?이번만다음부터도');
+      await page.click(page.button('이번만'));
+      // 잘못 골라서 그 줄에서 다시 골라요. 찾을 때 그 줄도 같이 보내서, 고르면 기억하는지 알아요
+      await page.click(page.rows()[0].tr.querySelector('.it-model'));
+      await page.click(page.$('.it-pick').querySelectorAll('.it-opt').find(o => /오렌지/.test(o.textContent)));
+      assert.match(page.rows()[0].model, /오렌지/);
+      assert.equal(page.text('.it-pick'), asked ? '다음부터도 이 모델로 할까요?이번만다음부터도' : null, `${keeps}`);
+      if (asked) await page.click(page.button('다음부터도'));
+      await page.click(page.go());
+      const [{ body }] = page.posts('/intake');
+      assert.deepEqual([body.rebind, body.units.map(u => [u.model_id, u.picked])], asked ? [['text:아이폰17프로256새벽빛'], [[8, true]]] : [[], [[8, false]]]);
+    });
+  }
+  // 그렇게 가르친 글로 온 줄은 이름을 거래처가 정했어도 그 글을 잊을 수 있어요
+  const known = () => ({ by_supplier: true, model: M.silver, how: 'supplier', told_by: 'text', candidates: [AIP] });
+  await withPage(server({ see: known, 'POST /model-keys/forget': () => ({ status: 200, data: { model_id: 7, forgot_keys: [] } }) }), async page => {
+    await page.paste(`아이폰 17 프로 256 새벽빛 ${APPLE1}`);
+    assert.equal(page.rows()[0].note, '이 거래처에서 늘 들어오던 이름이에요AIP17PR-256(으)로 바꾸기이 글 잊기');
+    await page.click(page.button('이 글 잊기'));
+    assert.deepEqual(page.posts('/model-keys/forget').map(c => c.body), [{ kind: 'text', key: '아이폰 17 프로 256 새벽빛' }]);
+  });
+});
+
 /** 서버가 기억해 둔 글 · 바코드를 잊는 셈 치기. */
 const memory = (more = {}) => {
   const known = new Set(['퀀텀9블루', EAN]);

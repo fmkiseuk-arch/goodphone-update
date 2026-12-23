@@ -398,13 +398,16 @@ pub(super) fn keeps(
         return Ok(None);
     };
     let id = model.model_id;
+    let by_text = first.0 == TEXT;
     let still = match ask.name {
-        // 거래처마다 이름이 다른 폰은 사람에게 물을 것이 없어요: 이름은 거래처가 정해요
-        Some(text) if first.0 == TEXT => finder.other_names(conn, ask.brand, text, id)?,
+        // 거래처마다 이름이 다른 폰을 글이 색까지 다 말하면 사람에게 물을 것이 없어요: 남은 이름은 거래처가 정해요
+        Some(text) if by_text => {
+            names::pins(text, model) && finder.other_names(conn, ask.brand, text, id)?
+        }
         Some(text) => finder.asks_still(conn, ask.brand, text, id)?,
         None => false,
     };
-    if still || names::other_kind(model, ask.brand) {
+    if still || names::other_kind(model, ask.brand) || finder.asks_name(conn, ask, id, by_text)? {
         return Ok(None);
     }
     if writes(conn, finder, &first, id, false)?

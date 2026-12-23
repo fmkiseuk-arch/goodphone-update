@@ -817,7 +817,7 @@ function openRow(id) {
   const pick = pickBox({
     candidates: m ? L.otherNames(S.list, row).map(x => x.model) : candidates, suggest, split, said: row.name, canMake: office(), onScan: text => take(text, 'scan'),
     // 모델이 있으면 같은 모델의 다른 색부터, 없으면 최근 모델부터 보여요
-    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null, about: () => (m ? null : teaching(row)),
+    first: m && m.model ? m.model.model_name : m || !candidates.length ? '' : null, about: () => (m && !row.seen.by_supplier ? null : teaching(row)),
     onPick: (choice, byKey) => pickedRow(id, choice, byKey), onClose: () => closeRow(id),
   });
   openUnder(id, pick.el);
@@ -848,8 +848,8 @@ function pickedRow(id, choice, byKey) {
   const n = L.sameGroup(list, id);
   const all = (scope) => () => L.pickRow(list, id, choice, scope);
   const blanks = L.blanksLike(list, id);
-  // 폰클 이름이 거래처마다 다른 글은 서버가 기억하지 않아요
-  if (group && office() && !row.seen.by_supplier) {
+  // 폰클 이름이 거래처마다 다른 폰이면 색을 가르칠 때만 물어요(keeps: false). 이름은 거래처가 정해요
+  if (group && office() && (!row.seen.by_supplier || (choice.model && choice.model.keeps === false))) {
     askMore(id, `다음부터도 이 모델로 할까요?${n > 1 ? ` 같은 글 · 바코드가 ${n}대예요.` : ''}`, [[n > 1 ? '이 번호만' : '이번만', null], ...(n > 1 ? [[`이번만 ${n}대`, all('group')]] : []), ['다음부터도', all('always')]]);
   } else if (group && n > 1) {
     askMore(id, `같은 글 · 바코드인 ${n}대도 이 모델로 할까요?`, [['이 번호만', null], [`${n}대 모두`, all('group')]]);

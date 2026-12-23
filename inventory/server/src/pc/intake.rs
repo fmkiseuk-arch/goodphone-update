@@ -246,8 +246,8 @@ fn ask_of(u: &UnitIn, supplier: Option<i64>) -> Ask<'_> {
     }
 }
 
-/// 그 줄에 고를 모델들. 가르칠 수 있는 사람(`office`)에게는 고르면 다음에 저절로 붙는지(`keeps`)도 말해요. 거래처마다 이름이 다른 폰의
-/// 글과, 번호와 갈래가 다른 글은 기억하지 않아요.
+/// 그 줄에 고를 모델들. 가르칠 수 있는 사람(`office`)에게는 고르면 다음에 저절로 붙는지(`keeps`)도 말해요. 번호와 갈래가 다른 글은
+/// 기억하지 않아요.
 fn choices(
     conn: &Connection,
     finder: &mut Finder,
@@ -256,11 +256,10 @@ fn choices(
     hits: &[ModelHit],
     office: bool,
 ) -> rusqlite::Result<Value> {
-    let never = found.by_supplier || found.kind_warn || found.code_warn.is_some();
     let one = |m: &ModelHit| {
         let mut v = model_json(m);
         if office {
-            v["keeps"] = match never {
+            v["keeps"] = match found.kind_warn || found.code_warn.is_some() {
                 true => Value::Null,
                 false => json!(keeps(conn, finder, ask, m)?),
             };

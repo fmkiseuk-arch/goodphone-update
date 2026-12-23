@@ -40,6 +40,8 @@ export function groupOf({ seen }) {
   if (!seen || !seen.group) return null;
   return seen.by_supplier ? `${seen.group}@${seen.supplier_id ?? ''}` : seen.group;
 }
+/** 서버가 준 그대로의 묶음 글. held는 묶음이 바뀌기 전의 것이라 덧붙인 거래처를 떼요. */
+const sentGroup = (rows, g) => (rows.find(r => groupOf(r) === g) || { seen: { group: g.replace(/@\d*$/, '') } }).seen.group;
 /** 서버가 받지 않을 번호가 아니면 true(보는 중 · 못 찾아본 번호도 넣을 수 있어요). */
 export const canSend = row => !(row.seen && OUT.has(row.seen.verdict));
 
@@ -1787,7 +1789,7 @@ export function startSends(list, env, uuid) {
         batch_id, supplier_id: (b.supplier && b.supplier.id) || null, supplier_name: b.supplier && !b.supplier.id ? clean(b.supplier.name, SUPPLIER_MAX) : null,
         receive_method: list.head.method, tracking_no: b.tracking || null, note: clean(note, TEXT_MAX) || null,
         place_id: staff ? list.head.place : b.place, place_reason: staff && list.head.place !== null ? clean(list.head.reason, TEXT_MAX) : null,
-        rebind: staff ? [] : list.rebind.filter(g => groups.has(g)), units: b.rows.map(r => unitBody(list, r, env, took.get(r))),
+        rebind: staff ? [] : list.rebind.filter(g => groups.has(g)).map(g => sentGroup(b.rows, g)), units: b.rows.map(r => unitBody(list, r, env, took.get(r))),
       },
     };
     for (const r of b.rows) {

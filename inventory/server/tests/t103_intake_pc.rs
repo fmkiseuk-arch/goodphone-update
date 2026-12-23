@@ -6,7 +6,7 @@ use goodphone_server::ids;
 use goodphone_server::testkit::{body, forbidden_keys_in, seed, Http, Opts, Resp, TestServer};
 use rusqlite::types::Value as Sql;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 const PRO: &str = "UIP17PR-256 (아이폰 17 프로 256G)";
@@ -4712,12 +4712,13 @@ fn what_a_pick_teaches_is_told_to_the_office_only() {
             assert_eq!(rows, [vec![None; 2], vec![None; 2], vec![None], vec![None; 2]]);
             assert_eq!([found, twins], [vec![None; 4], vec![None; 4]]);
         } else {
-            let never = Some(Value::Null);
+            let (never, told) = (Some(Value::Null), Some(json!(false)));
             let two = vec![never.clone(); 2];
-            let want = [vec![Some(json!(false)); 2], two.clone(), vec![None], two];
+            let want = [vec![told.clone(); 2], two.clone(), vec![None], two];
             assert_eq!(rows, want, "{role}");
-            // 갤럭시라고 적은 글을 아이폰으로는 기억하지 않아요
-            assert_eq!([found, twins], [vec![never.clone(); 4], vec![never; 4]], "{role}");
+            // 갤럭시라고 적은 글을 아이폰으로는 기억하지 않아요. 실버라고 적은 글의 이름은 거래처가 정하지만, 딥블루라고는 가르칠 수 있어요
+            assert_eq!(found, vec![never.clone(); 4], "{role}");
+            assert_eq!(twins, [never.clone(), never, told.clone(), told], "{role}");
         }
         // 찾는 규칙은 `models`와 같아요
         let listed = ok(&h.get(&format!("/pc/api/intake/models?q={}", url("S26 256"))));
@@ -5447,6 +5448,56 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     let ask = |supplier: i64| found(&staff, &from(row("GPTEST0009", CALLED), supplier));
     assert_eq!(ask(last), (Some(uip), "text".into()));
     assert_eq!(ask(seed::supplier_id(&ts, "시험거래처")), (Some(aip), "supplier".into()));
+}
+
+/// 이름이 여럿인 폰도 색을 별명으로 적은 글은 [다음부터도]라고 가르칠 수 있어요. 글은 어느 폰의 어느 색인지만 말하고, 이름은 거래처의 것이에요.
+/// 글이 색까지 말하면 남은 것은 거래처가 정할 이름뿐이고, 거래처의 이름이 섞여 있으면 가르쳐도 또 물어서, 둘 다 묻지 않아요.
+#[test]
+fn a_nickname_is_taught_for_a_phone_with_many_names() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts), aip(&ts));
+    let both = seed::supplier(&ts, "가상거래처4", None);
+    stocked(&ts, both, "GPTEST9003", uip.0);
+    stocked(&ts, both, "GPTEST9004", aip.0);
+    let office = ts.pc_office("박시험");
+    let nick = |number: &str| row(number, "아이폰 17 프로 256 새벽빛");
+    let keeps = |unit: Value| {
+        let v = ok(&office.post("/pc/api/intake/read", &json!({"rows": [unit], "find": "프로 256"})));
+        assert_eq!(v["rows"][0]["model"], Value::Null, "{v}");
+        let models = v["models"].as_array().unwrap().iter();
+        models.map(|m| (m["model_id"].as_i64().unwrap(), m["keeps"].clone())).collect::<HashMap<_, _>>()
+    };
+    let all = |is: Value| HashMap::from([uip.0, uip.1, aip.0, aip.1].map(|id| (id, is.clone())));
+    for (supplier, is) in [(old, json!(false)), (new, json!(false)), (both, Value::Null)] {
+        assert_eq!(keeps(from(nick("GPTEST0001"), supplier)), all(is), "{supplier}");
+    }
+    // 고르기만 해서는 기억하지 않아요. 같은 글이 와도 또 물어요
+    let b = from(desk(&ts, vec![chosen(line("GPTEST0001", "아이폰 17 프로 256 새벽빛"), aip.0)]), old);
+    ok(&put(&office, &b));
+    assert_eq!(memory(&ts), []);
+    assert_eq!(found(&office, &from(nick("GPTEST0002"), old)).0, None);
+    // 가르치면 어느 거래처의 폰이든 그 색이고, 이름은 그 거래처의 것이에요
+    let b = from(desk(&ts, vec![chosen(line("GPTEST0002", "아이폰 17 프로 256 새벽빛"), aip.1)]), old);
+    let key = "text:아이폰17프로256새벽빛";
+    ok(&put(&office, &with(b, "rebind", json!([key]))));
+    assert_eq!(memory(&ts), [kept(key, aip.1)]);
+    for (supplier, model) in [(old, aip.1), (two, uip.1)] {
+        let v = ask(&office, &from(nick("GPTEST0003"), supplier));
+        assert_eq!((&v["model"]["model_id"], &v["how"]), (&json!(model), &json!("supplier")));
+        assert_eq!(v["told_by"], "text", "잊을 수 있게 말해요");
+    }
+    let v = ask(&office, &from(nick("GPTEST0003"), both));
+    assert_eq!((&v["model"], &v["candidates"][0]["colour"]), (&Value::Null, &json!("딥블루")));
+
+    // 바코드가 다른 색에 붙어 있으면 바코드를 옮길 수 있어요. 처음 온 거래처면 옮겨도 이름을 또 물어서 말하지 않아요
+    seed::model_key(&ts, "gtin", GTIN, uip.0);
+    let blue = coded(row("GPTEST0004", "아이폰 17 프로 256 딥블루"), GTIN);
+    for (supplier, is) in [(old, json!(false)), (new, Value::Null)] {
+        let got = keeps(from(blue.clone(), supplier));
+        assert_eq!([&got[&uip.1], &got[&aip.1]], [&is, &is], "{supplier}");
+        assert_eq!([&got[&uip.0], &got[&aip.0]], [&Value::Null; 2], "글이 다른 색을 말해요");
+    }
 }
 
 /// 상자의 바코드만 찍은 폰도 이름은 거래처의 것이에요. 바코드에 먼저 붙은 이름이 다른 거래처의 폰에 말없이 붙으면, 값이 틀리고 그 폰이 다시

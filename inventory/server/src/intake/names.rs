@@ -3595,6 +3595,25 @@ impl Finder {
         Ok(!names.is_empty())
     }
 
+    /// 그 줄의 글(`by_text`)이나 바코드를 이 모델로 기억해도 폰클 이름을 또 묻는지: 이 거래처가 그 폰을 여러 이름으로 넣었거나, 넣은 적이
+    /// 없는데 바코드만 기억했어요(기억한 글은 거래처로 모르면 그 이름이에요).
+    pub fn asks_name(
+        &mut self,
+        conn: &Connection,
+        ask: &Ask,
+        model_id: i64,
+        by_text: bool,
+    ) -> rusqlite::Result<bool> {
+        let text = ask.name.unwrap_or_default();
+        let (table, reading) = self.read(conn, ask.brand, text)?;
+        let names = table.names_of(&Said::of(text), reading, model_id);
+        Ok(match self.usual_of_supplier(conn, &table, ask, &names)? {
+            Usual::One(_) => false,
+            Usual::Mixed => true,
+            Usual::Unknown => !by_text && !names.is_empty(),
+        })
+    }
+
     /// 두 모델이 폰클 이름만 다른 같은 폰의 같은 색인지. 바코드는 어느 폰의 어느 색인지까지만 말해서, 이런 둘 사이에서는 바코드가 틀린
     /// 것이 아니에요.
     pub fn same_but_name(
