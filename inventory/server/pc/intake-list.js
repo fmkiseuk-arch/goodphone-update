@@ -834,8 +834,12 @@ function noted(note) {
 const NOT_THIS = /^\s?(?:색상?)?\s?[은는이가도]?\s?(?:아[니닌님닙]|말고|대신|에서|→|➡|[-=]+>|\(?[x×❌]\)?(?![a-z\d])|(?:으?로\s?)?(?:잘못|적[었혔혀힌]))/i;
 // 폰이 아니라 딸린 것의 색(블루 케이스)
 const PARTS = /케이스|필름|박스|상자|커버|스트랩|충전|이어폰|유심|스티커|파우치|봉투|가방/;
-// 고쳐 달라는 글에서 비고로 남길 것이 아닌 말
-const MEND = /^(?:번|[이그저]|이거|이건|폰[은이도]?|[xo×❌⭕]|대신|(?:색|정정|수정|변경|교체|확인|재확인|죄송|맞|아[니닌님닙]|바[꿔뀌꾸]|고[쳐침치]|적|잘못|보[내냈]|나갔|입고)\S*)$/i;
+// 고쳐 달라는 글에서 비고로 남길 것이 아닌 말. 말끝까지 맞는 꼴만이에요: 교체폰 · 맞교환건 · 확인필요 · 색상불량은 비고예요
+const PLEASE = '(?:부탁(?:드려요|드립니다|드릴게요|해요|합니다)?|바랍니다|주세요|주십시오|줘요)', DONE = '(?:어요|습니다|네요|는데요?|음)';
+const MEND = new RegExp(`^(?:번|[이그저네넵아]|이거|이건|폰[은이도]?|[xo×❌⭕]|대신|잘못|${PLEASE}|색[상깔]?[은는이가을를도]?`
+  + `|(?:색[상깔]?[은이]?)?(?:정정|수정|변경|교체|재?확인|오류|오타)(?:이?요|입니다|이?에요|예요|[합됩]니다|[함됨]|해요?|(?:했|됐|되었)${DONE})?${PLEASE}?`
+  + `|죄송(?:합니다|해요)?|맞(?:아요?|습니다|음|네요)|아(?:니(?:[고구]요?|라|요|에요|예요)|닌데요?|님|닙니다|녜요)|바(?:꿔|꾸어)(?:요|${PLEASE})?|바(?:꿨|뀌었)${DONE}|바[꿈뀜뀐]|고쳐(?:요|${PLEASE})?|고쳤${DONE}|고침`
+  + `|적어${PLEASE}|적(?:혀|힘|음)|(?:잘못)?(?:적(?:었|혔|혀있)|보냈|나갔|왔|됐|되었)${DONE}|입고(?:[함됨]|(?:했|됐|되었)${DONE})?)$`, 'i');
 const HUE_TAIL = /^(?:에서|인데|네|였|이었|이?라|폰|[이가은는도]?$)/;
 /** 토씨를 붙여 적어서 읽개가 색으로 안 본 말의 색('실버에서' · '딥블루인데' → 실버 · 딥블루). '블루투스'처럼 다른 말이면 ''. */
 function hueOf(word) {
@@ -858,16 +862,16 @@ function denied(read, text) {
   }) };
 }
 /**
- * 모델 말 없이 색이 적힌 글(note)이 말하는 이 폰의 색 {to: 색 하나, 어느 색인지 모르면 '', said: 적힌 색들, note: 색과 고쳐 달라는 말을 뺀 비고}. 폰의 색 이야기가 아니면
- * null. 용량도 같이 적었으면(512 딥블루) 색만 바꿀 글이 아니라 to가 ''이에요.
+ * 모델 말 없이 색이 적힌 글(note)이 말하는 이 폰의 색 {to: 색 하나, 어느 색인지 모르면 '', said: 적힌 색들, note: 색과 고쳐 달라는 말을 뺀 비고, odd: 모르는 말도 있는지, mend: 고쳐
+ * 달라는 말이 있는지}. 폰의 색 이야기가 아니면 null. 용량도 같이 적었으면(512 딥블루) 색만 바꿀 글이 아니라 to가 ''이에요.
  */
 function hueSaid(note, off = []) {
   const all = huesSaid(note);
   if (!all.length || PARTS.test(note)) return null;
   const to = all.filter(hue => !off.includes(hue));
-  const more = huesIn(note).rest.filter(w => !hueOf(w) && !MEND.test(w));
-  const sized = more.some(w => sizesOf(w).length);
-  return { to: to.length === 1 && !sized ? to[0] : '', said: sized ? note : all.join(' '), note: sized ? '' : more.join(' ') };
+  const words = huesIn(note).rest.filter(w => !hueOf(w)), more = words.filter(w => !MEND.test(w)), size = w => sizesOf(w).length > 0;
+  const sized = more.some(size);
+  return { to: to.length === 1 && !sized ? to[0] : '', said: sized ? note : all.join(' '), note: sized ? '' : more.join(' '), odd: !more.every(size), mend: more.length < words.length };
 }
 
 /**
@@ -1158,7 +1162,10 @@ function fill(list, row, u, via, env) {
   // 모델 글이 있는 줄에 색만 적힌 글이 왔으면 비고가 아니라 고친 색이에요. '원래 글을 봐 달라'는 의심(정정 · 아니고)도 그 말이라, 취소 이야기가 아니면 안 물어요
   const hue = row.name && !more.name && more.note ? hueSaid(more.note, u.off) : null;
   const cell = hue && more.noted && hueSaid(more.noted, u.off);
-  if (hue) Object.assign(more, { name: hue.to && recoloured(row, hue.to), note: hue.note, noted: cell ? cell.note : more.noted }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
+  const name = hue && hue.to && recoloured(row, hue.to);
+  // 색 곁에 모르는 말이 있으면(화이트 그립톡 증정) 딸린 것이나 흠의 색일 수 있어요: 글은 비고에 그대로 두고 색은 노란 글로만 말해요. 표의 비고 칸은 고쳐 달라는 말이 없을 때만이에요
+  const vague = Boolean(hue) && Boolean(more.noted ? cell && cell.odd && !cell.mend : hue.odd);
+  if (hue) Object.assign(more, vague ? { name: name === row.name ? name : '' } : { name, note: hue.note, noted: cell ? cell.note : more.noted }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
   let any = false;
   let again = false;
   if (!row.raw && more.raw) {

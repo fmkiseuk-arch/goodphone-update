@@ -608,6 +608,8 @@ test('fill: 색만 고쳐 보낸 글은 비고가 아니라 모델이 다르다�
     `${APPLE2} 딥블루`, `${APPLE2} 딥블루입니다`, `딥블루 ${APPLE2}`, `${APPLE2} 색상 딥블루`, `${APPLE2} 딥블루 맞아요`, `${APPLE2}번 딥블루로 바꿔주세요`, `${APPLE2} 딥블루로 변경부탁드립니다`, `${APPLE2} 색상오류 딥블루`,
     `${APPLE2} 실버 아니고 딥블루예요`, `${APPLE2} 딥블루예요 실버 아니고요`, `${APPLE2} 실버 말고 딥블루요`, `${APPLE2} 실버 대신 딥블루`, `${APPLE2} 실버에서 딥블루로 변경`, `${APPLE2} 실버 → 딥블루`, `${APPLE2} 실버 X 딥블루 O`,
     `${APPLE2} 실버로 잘못 적혔어요 딥블루입니다`, `${APPLE2} 딥블루인데 실버로 적었네요`, `일련번호\t색상\n${APPLE2}\t딥블루`,
+    `${APPLE2} 딥블루로 바꿔 주세요`, `${APPLE2} 딥블루로 변경해 주세요`, `${APPLE2} 수정 부탁드려요 딥블루`, `${APPLE2} 딥블루로 수정합니다`, `${APPLE2} 딥블루입니다 죄송합니다`, `${APPLE2} 딥블루 맞습니다!`, `${APPLE2} 색깔이 딥블루예요`, `${APPLE2} 딥블루(실버 아님)`,
+    `${APPLE2} 딥블루로 나갔습니다`, `${APPLE2} 딥블루로 보냈어요`, `${APPLE2} 색상 변경 딥블루`, `${APPLE2} 딥블루 확인 부탁드립니다`, `${APPLE2} 네 딥블루 맞아요`, `${APPLE2} 이건 딥블루로 수정이요`, `${APPLE2} 딥블루로 입고됐어요`,
   ]) {
     const list = start();
     assert.deepEqual(said(list, add(list, text)), [0, 1, true, '', '17프로 256 딥블루'], text);
@@ -664,6 +666,32 @@ test('fill: 색만 고쳐 보낸 글은 비고가 아니라 모델이 다르다�
   add(full, `${APPLE2} 실버 딥블루`);
   assert.match(texts(full, APPLE2), /새로 붙인 글: 실버 딥블루\. 색이 바뀐 것이면 묶음에서 고쳐 주세요/);
   assert.deepEqual(L.sweep(full, ENV), [], '아직 안 본 노란 글이 줄과 같이 없어졌어요');
+});
+
+test('fill: 색 곁에 모르는 말이 있는 글은 비고에 그대로 두고, 색은 노란 글로만 말해요. 딸린 것이나 흠의 색일 수 있어요. 같은 색이면 색은 말하지 않아요', () => {
+  const run = (text, was = '실버') => {
+    const list = L.newList();
+    paste(list, `17프로 256 ${was} ${APPLE2} SKT`);
+    look(list, hued);
+    L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
+    const said = () => (/새로 붙인 글: (.*?)\. 색이 바뀐 것이면 모델을 눌러 고쳐 주세요/.exec(texts(list, APPLE2)) || [])[1] || null;
+    const out = [row(list, APPLE2).name, row(list, APPLE2).note, L.changedText(list), said()];
+    L.pickRow(list, row(list, APPLE2).id, { model: ORANGE }, 'row');
+    assert.equal(said(), null, '모델을 골랐는데 색 이야기가 남았어요');
+    return out;
+  };
+  // 고쳐 달라는 말과 앞만 같은 말(맞교환건 · 확인필요)도 비고예요
+  for (const more of ['맞교환건', '교체폰', '확인필요', '색상불량', '색바램 있음', '입고예정', '적립금 별도', '변경신청서 있음', '그립톡 증정', '강화유리 증정', '보조배터리 포함', '사은품 증정', '케이블 추가', '스크래치', '얼룩 있음']) {
+    assert.deepEqual(run(`${APPLE2} 실버 ${more}`), ['17프로 256 실버', `실버 ${more}`, '', null], more);
+    assert.deepEqual(run(`${APPLE2} 딥블루 ${more}`), ['17프로 256 실버', `딥블루 ${more}`, '', '딥블루'], more);
+  }
+  for (const text of [`${APPLE2} 정정 부탁드려요 딥블루`, `${APPLE2} 딥블루로 정정이요`]) assert.deepEqual(run(text), ['17프로 256 실버', '', `${APPLE2}이(가) 새로 붙인 글과 달라요: 모델`, null], text);
+  // 용량이나 색이 여럿이어도 글을 버리지 않아요
+  assert.deepEqual(run(`${APPLE2} 512 딥블루 그립톡 증정`), ['17프로 256 실버', '512 딥블루 그립톡 증정', '', '512 딥블루 그립톡 증정']);
+  assert.deepEqual(run(`${APPLE2} 딥블루 블랙 그립톡 증정`), ['17프로 256 실버', '딥블루 블랙 그립톡 증정', '', '딥블루 블랙']);
+  // 표의 비고 칸에 적은 것도요. 고쳐 달라는 말이 같이 있으면 그 색이에요
+  assert.deepEqual(run(`일련번호\t비고\n${APPLE2}\t딥블루 그립톡 증정`), ['17프로 256 실버', '딥블루 그립톡 증정', '', '딥블루']);
+  assert.deepEqual(run(`일련번호\t비고\n${APPLE2}\t딥블루로 변경 급함`), ['17프로 256 실버', '급함', `${APPLE2}이(가) 새로 붙인 글과 달라요: 모델`, null]);
 });
 
 test('fill: 새 값으로 바꾸면 모델을 의심하던 까닭도 새 글의 것이에요. 취소 · 반품 이야기는 그대로 남아요', () => {
