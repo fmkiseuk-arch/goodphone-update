@@ -789,8 +789,8 @@ const toldWon = (m, tens, ten, ones, more, only) => {
   const n = c => (c ? '일이삼사오육칠팔구'.indexOf(c) + 1 : 0);
   return m.includes('만') ? `${(ten ? (n(tens) || 1) * 10 : 0) + n(ones) || 1}만${more ? `${n(more)}천` : ''}` : `${n(only) || 1}천`;
 };
-/** 붙여 적은 말을 띄우고(할인50000 · DC5만 · 125만-5만) '오만원 · 50000 · 할인 5000 · 1.15백만'도 금액으로 읽게 고친 글. 숫자 사이의 x(120만 x 2대)는 곱하기예요. */
-const plainly = said => said.replace(/D[/.]C|디씨/gi, 'DC').replace(/(?<=\d|[만천원대개]) ?x ?(?=\d)/gi, ' × ').replace(/(?<=[만천원]|\d{3},\d{3})(?=[-△▲▼]\d)/g, ' ').replace(/(?<![\d.,A-Za-z])(\d(?:\.\d{1,3})?) ?(?:M|백만)(?= ?원|[^A-Za-z가-힣\d]|$)/g, (m, n) => `${Math.round(n * 100)}만`)
+/** 붙여 적은 말을 띄우고(할인50000 · DC5만 · 125만-5만 · 5만(할인)) '오만원 · 50000 · 할인 5000 · 1.15백만'도 금액으로 읽게 고친 글. 숫자 사이의 x(120만 x 2대)는 곱하기예요. */
+const plainly = said => said.replace(/D[/.]C|디씨/gi, 'DC').replace(/([\d만천원]) ?\(((?:할인|인하|차감|공제|감액|네고|DC|정정|변경|수정|최종)가?)\)/gi, '$1 $2 ').replace(/(?<=\d|[만천원대개]) ?x ?(?=\d)/gi, ' × ').replace(/(?<=[만천원]|\d{3},\d{3})(?=[-△▲▼]\d)/g, ' ').replace(/(?<![\d.,A-Za-z])(\d(?:\.\d{1,3})?) ?(?:M|백만)(?= ?원|[^A-Za-z가-힣\d]|$)/g, (m, n) => `${Math.round(n * 100)}만`)
   .replace(TOLD_WON, toldWon).replace(/(할인|공제|차감|감액|네고|인하|DC)(?=\d)/gi, '$1 ').replace(/([\d만천원])(?=DC(?![A-Za-z]))/gi, '$1 ')
   .replace(/(?<![\d,.]|\d-)([1-9]\d)(000)(?![\d-]|[,.]\d)/g, '$1,$2').replace(/(?<![\d,.]|\d-)([1-9])(000)(?= ?원? ?(?:할인|공제|차감|감액|네고|인하|DC))|(?<=(?:할인|공제|차감|감액|네고|인하|DC) )([1-9])(000)(?![\d-]|[,.]\d)/gi, '$1$3,$2$4');
 /** 다른 돈인 줄 아는 말과 그 금액: 바로 앞의 이름(공시 50만→55만 · 출고가 155만(-5만) · 기변 -5만) · 삼성카드 24개월 할인 48만 · 월 5만원 · 5만원 할인쿠폰. */
@@ -802,6 +802,8 @@ const OTHER_WON = new RegExp([`(?:정책|기변|번이|공시|지원금|추지|�
 const WHY_NAME = /(?:로|때문에?|대신|하락|하자|불량|파손|누락|없음|이력|용)$/, MAYBE_NAME = /^(?:정산|차액|시세|기기)/;
 /** 폰의 값이 아닌 할인: 손님에게 깎아 주는 돈 · 매장 행사 · 개통한 뒤의 일. 가개통 · 고객반품 · 매장전시 · 개통 후 반품은 깎은 까닭이에요. */
 const NOT_OURS = /(?:고객|손님)(?:에게|께|한테|용|님)? ?(?:추가 ?)?(?:할인|행사|혜택|부담|지원|\d{1,2}(?:,?000)?(?![\d,]))|매장 ?(?:할인|행사|이벤트)|(?<![가미])개통 ?(?:후|시(?!세)|하[면실]|할)(?! ?(?:\d+ ?일 ?(?:이?내)? ?)?(?:반품|취소|철회|반납|회수|불량|하자|교환|변심))/;
+/** 거래처가 우리를 부르는 말일 수도 있는 '고객님 5만원 할인해 드렸습니다'. */
+const TO_US = /고객님 ?\d/;
 /** 벌써 깎였는지 모르는 할인: 앞으로의 일이거나 손님 이야기일 수 있거나, 조건을 적은 말(미개통시 5만 차감 · 2대 이상 5만 할인)이에요. */
 const IF = /(?:개통|반품|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
 const SOON = /예정|다음 ?[주달]|담주|내일|내[달년]|익월|(?:[월일]|\/\d{1,2}) ?부터|(?:고객|손님)(?! ?(?:반품|변심))/;
@@ -827,6 +829,8 @@ const shortWon = (said, won) => /^-\d{1,2}$|(?:할인|네고|차감|공제|DC) ?
 /** 글의 금액 하나와 그 앞의 부호. 날짜 · 시각 · 전화 · 용량 · 모델(12/23 · 12:30 · 010-1234 · 256GB)의 숫자는 아니에요. 말 뒤의 쌍점 · 쉼표는 괜찮아요(할인:5만 · 반품건,115만). */
 const AMOUNT = new RegExp(`(?<![\\dA-Za-z]|\\d[.,/:]|[\\dA-Za-z]-)([-+△▲▼]?) ?(${WON})(?![\\dA-Za-z%:]|[-/]\\d)`, 'g');
 const PARTS = /[()·|;\t]|,(?!\d{3})|(?<!\d)\/|\/(?!\d)/;
+/** 입고가 칸의 금액에서 아직 안 깎았다는 말(할인 전 금액 · 할인 미적용). 출고가 · 요금 · 선약 할인 이야기는 아니에요. */
+const UNCUT = new RegExp(`(?<!(?:${NAMED}|${SIDE.source}|선약|복지|가족|(?<![가-힣])월)[가-힣]{0,2} ?)(?:할인|인하|차감|네고|공제|DC) ?(?:(?:적용|반영) ?)?(?:전 ?(?:금액|가격|단가)|미(?:적용|반영))`, 'i');
 /** 부가세를 뺀 값인지 모르는 말. 도매처의 공급가는 부가세가 든 값일 때도 많아서 막지는 않아요. */
 const SUPPLY = /공급가 ?(?:임(?![가-힣])|입니다|이에요|예요)/;
 /** 다른 돈인 줄 아는 금액을 뺀 글. won: 그 폰의 입고가 */
@@ -838,15 +842,16 @@ const knownOut = (said, won) => said.replace(OTHER_WON, ' ').replace(NAMED_WON, 
  * '' 할 말이 없어요(다른 돈이거나, 입고가가 이미 고친 금액이에요). 낱말은 끝이 없어서, 모르는 금액은 모두 look이에요.
  */
 function noteSays(note, won) {
-  if (!/\d|[만천]|공급가/.test(note)) return '';
+  const uncut = UNCUT.test(note) && !NOT_OURS.test(note) ? 'look' : '';
+  if (!/\d|[만천]|공급가/.test(note)) return uncut;
   const said = knownOut(plainly(note), won);
   const list = said.split(PARTS).flatMap(part => {
     const wons = [...part.matchAll(AMOUNT)]
       .map(m => ({ at: m.index, end: m.index + m[0].length, minus: /[-△▲▼]/.test(m[1]) && !/^. /.test(m[0]), v: wonsIn(m[2])[0] })).filter(x => x.v);
     // 두 금액 사이의 말은 깎은 금액(5만 할인 120만)이나 뒤 금액(120만 할인가 115만)의 것이에요. '으로 · 에'가 붙었으면(115만으로 정정 120만) 앞 금액의 것이고요
     const gap = i => (i ? part.slice(wons[i - 1].end, wons[i].at) : ''), ahead = i => i > 0 && (wons[i - 1].v < won / 2 || /^(?:으로|로|에(?!서))/.test(gap(i)) || OLD_TAIL.test(gap(i)));
-    // 손님 할인 이야기는 폰 값이 아니에요. 그래도 입고가만 한 다른 금액(고객 할인 후 115만)이 있으면 무엇인지 몰라요
-    if (NOT_OURS.test(part)) return wons.filter(x => x.v >= won / 2).map(x => ({ ...x, is: '', part }));
+    // 손님 할인 이야기는 폰 값이 아니에요. 그래도 입고가만 한 다른 금액(고객 할인 후 115만)이나, 우리를 부르는 말일 수 있는 '고객님 5만원'은 무엇인지 몰라요
+    if (NOT_OURS.test(part)) return wons.filter(x => x.v >= won / 2 || TO_US.test(part)).map(x => ({ ...x, is: '', part }));
     return wons.map((x, i) => {
       const from = i ? wons[i - 1].end : 0, [mine] = (ahead(i) && NEW_TAIL.exec(gap(i))) || [''], head = part.slice(from + (/최종/.test(mine) ? 0 : mine.length), x.at), tail = i + 1 === wons.length ? part.slice(x.end) : ahead(i + 1) ? gap(i + 1) : '', few = x.v < won / 2;
       const is = OLD_HEAD.test(head) && !few && !FIX_TAIL.test(tail) ? (NEW_TAIL.test(tail) && x.v !== won ? '' : 'old') : x.minus && few ? 'cut' : NEW_HEAD.test(head) || NEW_TAIL.test(tail) ? (few ? 'cut' : 'new')
@@ -871,11 +876,11 @@ function noteSays(note, won) {
     const beside = list[0].v === won && list[0].all && /^[^()]*\([^()]*\)$/.test(said.trim());
     return beside || cuts.every(x => SOON.test(x.part) || IF.test(x.part) || MAYBE_DONE.test(x.part) || DONE.test(x.part) || list.some(y => !y.is && y.v === won && y.part === x.part)) ? 'look' : 'off';
   }
-  return of('old').some(x => x.v === won && x.before) ? 'off' : look;
+  return of('old').some(x => x.v === won && x.before) ? 'off' : look || (list.length ? '' : uncut);
 }
 /** 번호 없는 줄에서 위의 입고가를 고친다는 말: 깎거나 고친다는 말(CUT_SAID)과, 새 금액을 알려 주는 말. */
 const CUT_SAID = /할인|인하|인상|추가|차감|공제|감액|정정|변경|수정|죄송|잘못|오타|오류|실수|빼|빠[지집짐져졌]|깎|네고|에누리|내[려렸리린립림]|올[라랐려렸리린립림]|오[르른릅름]|떨어|다운|하락|상승|환급|페이백|캐시백|(?<![A-Z])(?:DC|UP|DOWN)/i;
-const AGAIN = new RegExp(`${CUT_SAID.source}|최종|실제|실입금|바꿔|바뀌|바뀜|(?<![가-힣])드[려리릴렸]|맞[춰추]|할게|해 ?[드주]|가져가|반영|적용|아니|더 ?[주붙]`, 'i');
+const AGAIN = new RegExp(`${CUT_SAID.source}|조정|최종|실제|실입금|바[꿔꿨뀌뀐뀜]|(?<![가-힣])드[려리릴렸]|맞[춰추]|할게|해 ?[드주]|가져가|반영|적용|아[니닌님]|더 ?[주붙]`, 'i');
 /** 여러 대를 더한 돈이나 보낼 돈이라는 말. 낼 돈은 입고가를 고친다는 말이 아니에요. */
 const SUM_SAID = /총|합(?![니의])|모두|전부|토탈|소계|(?<!실)입금|송금|이체|보내|(?<!실)결제|청구|대금|받을|[두세네\d] ?대(?![가-힣])|계좌/;
 /** 표의 줄 하나가 통째로 할인 이야기인 이름(할인 · 매입할인 · 프로모션). */
@@ -899,13 +904,13 @@ function mends({ tab, said, cells }, all = []) {
   const mine = GOODS.filter(g => said.includes(g) && all.some(r => r.said !== said && r.said.includes(g)));
   const text = mine.reduce((t, g) => t.replaceAll(g, '폰'), plainly(full.length === 1 ? full[0] : said.trim())), bare = /^[\d,.\s만천원₩]+(?:입니다|이에요|예요|이요|요|임|정)?[.!~\s]*$/.test(text);
   if (GOODS.some(g => text.includes(g))) return null;
-  const rest = knownOut(text, Infinity).split(PARTS).filter(part => !(NOT_OURS.test(part) && !wonsIn(part).some(v => v >= 700_000)) && !LATER.test(part)).join(' / '), wons = [...rest.matchAll(AMOUNT)].map(m => wonsIn(m[2])[0]).filter(Boolean);
+  const rest = knownOut(text, Infinity).split(PARTS).filter(part => !(NOT_OURS.test(part) && !TO_US.test(part) && !wonsIn(part).some(v => v >= 700_000)) && !LATER.test(part)).join(' / '), wons = [...rest.matchAll(AMOUNT)].map(m => wonsIn(m[2])[0]).filter(Boolean);
   if (SUPPLY.test(text)) return told;
-  if (!wons.length) return /(?<![\d.,A-Za-z-])(?!128|256|512)(?:[5-9]\d|\d{3})(?:으?로|에) ?(?:정정|변경|수정|할게|해|드[려릴]|맞춰)/.test(rest) ? told : null;
+  if (!wons.length) return UNCUT.test(rest) || /(?<![\d.,A-Za-z-])(?!128|256|512)(?:[5-9]\d|\d{3})(?:으?로|에) ?(?:정정|변경|수정|할게|해|드[려릴]|맞춰)/.test(rest) ? told : null;
   const sums = SUM_SAID.test(rest.replace(/(?<!\d)1 ?대/g, ' '));
-  const says = (sums ? CUT_SAID : AGAIN).test(rest) || /(?:^|[\s(:가-힣])[-△▲▼] ?\d|(?:→|[-=]>) ?\d/.test(rest)
+  const says = (sums ? CUT_SAID : AGAIN).test(rest) || /(?:^|[\s(:가-힣])[-△▲▼] ?\d|(?:→|[-=]>) ?\d|[\d만천원] ?[↓▼]/.test(rest)
     || (!sums && /[\d만천원] ?(?:(?:입니다|이에요|이예요|예요|이요|요|임)(?=[\s.!~^ㅎㅋ]|$)|(?:으로|에|만)? ?(?:부탁|주세요|주시|됩니다|돼요|가능|받겠)|에(?=\s|$))/.test(rest));
-  return bare || says ? { ...told, won: bare ? wons[0] : null, says: says && !WON_CELL.test(text), only: wons.length === 1 ? wons[0] : null } : null;
+  return bare || says ? { ...told, won: bare ? wons[0] : null, says: says && !WON_CELL.test(text), only: wons.length === 1 && !/오타|잘못|아[니닌님]/.test(rest) ? wons[0] : null } : null;
 }
 /** 이름을 아는 다른 돈(출고가 155만 · 케이스값 15,000원)을 뺀 나머지에 금액이 있는지. 단가 · 구매가 · 도매가는 입고가일 수도 있어서 넣지는 않아도 말해요. */
 const openWon = said => { const rest = said.replace(KNOWN_WON, m => (/^정산(?:가|단가)/.test(m) ? m : ' ')); return hasWon(rest) || /(?:가격?|단가|[금가]액|값|대금|매입|사입|입고|도매|공급|납품|구매|입금|결제|합계|총|최종|현금)(?:은|는)? ?[:=]? ?[1-3]?\d{4}00(?!\d)/.test(rest); };
