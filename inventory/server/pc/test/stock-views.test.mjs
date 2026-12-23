@@ -635,6 +635,38 @@ test('cost_leaving_asks_for_pasted_text_changed_while_it_goes_in', async () => {
   });
 });
 
+test('cost_paste_keeps_what_was_added_while_it_went_in', async () => {
+  // [넣기]의 답이나 새 목록을 기다리는 사이 이어 붙이거나 고친 글이, 새로 그린 빈 칸으로 바뀌어 말없이 없어졌어요. 넣은 줄까지 그대로 옮겨서
+  // 다시 미리 봐요(머리줄이 있어야 어느 칸이 입고가인지 알고, 이미 넣은 줄은 '이미 있음'이에요).
+  const late = heldAnswer();
+  const paste = applied => ({ status: 200, data: { applied, matched: [{ unit_id: 100, number: 'T000000', cost: 950000, release_price: 1000000 }], has_value: [], not_found: ['T000008'], bad_lines: [] } });
+  let left = () => null;
+  await withPage(costRoute(1, (method, path, sent) => {
+    if (path !== '/cost-wait/paste') return null;
+    return sent.apply ? late.wait : paste(false);
+  }), async page => {
+    await renderCost(page.root, { ...CTX, setLeave: fn => { left = fn; } });
+    const text = page.root.querySelector('textarea');
+    const result = () => page.root.querySelector('div.paste-result');
+    page.type(text, 'T000000\t950000\nT000008\t950000');
+    await page.click(page.button('미리 보기'));
+    page.click(page.button('넣기', result()));
+    await page.settle();
+    const more = `${text.value}\nT000009\t950000`;
+    page.type(text, more);
+    text.focus();
+    late.give(paste(true));
+    await page.settle();
+    const now = page.root.querySelector('textarea');
+    assert.notEqual(now, text, '새 목록으로 다시 그리지 않았어요');
+    assert.equal(now.value, more, '답을 기다리는 사이 더 붙인 글이 말없이 지워졌어요');
+    assert.equal(document.activeElement, now, '치던 칸에서 커서가 빠졌어요');
+    assert.deepEqual(costPaste(page).at(-1), { text: more, apply: false }, '남은 글을 다시 미리 보지 않아요');
+    assert.ok(page.button('넣기', result()), '더 붙인 글을 넣을 단추가 없어요');
+    assert.equal(left(), 1, '안 넣은 글이 있는데 떠날 때 묻지 않아요');
+  });
+});
+
 test('cost_paste_keeps_leftovers_when_new_list_fails', async () => {
   // 넣기는 됐는데 새 목록을 못 받으면 옛 목록 아래에 넣은 답이 남아요(빈 화면이 되지 않아요).
   const route = pasteRoute();

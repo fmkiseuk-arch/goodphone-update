@@ -30,11 +30,13 @@ export function costHand(said) {
 
 /**
  * 원가 대기 화면(VIEWS.cost). kept는 붙여넣기 [넣기] 뒤 다시 그릴 때 남길 것이에요: answer는 넣은 답(못 찾은 번호 등),
- * boxes는 옛 화면의 입고가 칸들(무리 열쇠 → 칸)이라 치던 값과 커서를 새 칸으로 옮겨요(최종 점검 PCSTOCK-6).
+ * boxes는 옛 화면의 입고가 칸들(무리 열쇠 → 칸)이라 치던 값과 커서를 새 칸으로 옮겨요(최종 점검 PCSTOCK-6). text는 옛 붙이는 칸, said는 넣은
+ * 글이에요: 기다리는 사이 더 붙이거나 고친 글도 옮겨요.
  */
 export async function renderCost(root, ctx, kept = { answer: null, boxes: new Map() }) {
   const r = await api('GET', '/cost-wait');
   const typing = [...kept.boxes.keys()].find(key => kept.boxes.get(key) === document.activeElement);
+  const inText = kept.text === document.activeElement;
   clear(root); // 다시 그릴 때는 새 목록이 온 뒤에 지워요: 보던 자리가 그대로고, 못 받으면 옛 화면이 남아요.
 
   let total = r.total;
@@ -198,7 +200,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
             toast(`${done.matched.length}대에 넣었어요`);
             pasted = said;
             try {
-              await renderCost(root, ctx, { answer: done, boxes });
+              await renderCost(root, ctx, { answer: done, boxes, text, said });
             } catch (e) {
               toast(e.message);
               showAnswer(done);
@@ -236,6 +238,13 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
     result);
   // 붙여넣기로 넣은 뒤: 못 찾음 · 못 읽음 · 이미 있음이 있으면 마저 처리하게 그 답을 남겨 둬요.
   const a = kept.answer;
-  if (a && (a.not_found.length || a.has_value.length || (a.bad_lines || []).length)) showAnswer(a);
+  if (kept.text?.value.trim() && kept.text.value !== kept.said) {
+    text.value = kept.text.value; // 넣은 줄은 '이미 있음'으로 나와요. 머리줄이 있어야 어느 칸이 입고가인지 알아서 통째로 옮겨요.
+    preview();
+  } else if (a && (a.not_found.length || a.has_value.length || (a.bad_lines || []).length)) showAnswer(a);
   boxes.get(typing)?.focus();
+  if (inText) {
+    text.focus();
+    text.setSelectionRange(kept.text.selectionStart, kept.text.selectionEnd);
+  }
 }
