@@ -7,7 +7,7 @@ use goodphone_server::db::insert_with_random_id;
 use goodphone_server::jobs;
 use goodphone_server::launcher::{child_exe, write_current};
 use goodphone_server::ops::{self, kv_get, kv_set, status};
-use goodphone_server::testkit::{free_port, seed, Opts, TestServer, T0};
+use goodphone_server::testkit::{free_port, seed, update_exe, Opts, TestServer, T0};
 use goodphone_server::update::fetch::{self, staged_exe, FetchOutcome};
 use serde_json::{json, Value};
 use std::fs;
@@ -419,7 +419,7 @@ fn rolled_back_version_not_restaged() {
     });
     ops::mark_setup_done(&ts.state.cfg, ts.state.clock.now_ms()).expect("설치 끝");
     ts.clock.add(10 * MIN);
-    let gz = gzip_fast(&fs::read(env!("CARGO_BIN_EXE_goodphone-server")).expect("시험 exe"));
+    let gz = gzip_fast(&update_exe(env!("CARGO_BIN_EXE_goodphone-server")));
     ts.door
         .put_update("99.0.0", &gz, ts.signed_update("99.0.0", &gz));
     assert_eq!(

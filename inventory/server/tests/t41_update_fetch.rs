@@ -4,7 +4,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use goodphone_server::door::fake::FakeMode;
 use goodphone_server::ops;
-use goodphone_server::testkit::{update_keys, Opts, TestServer, T0};
+use goodphone_server::testkit::{update_exe, update_keys, Opts, TestServer, T0};
 use goodphone_server::update::fetch::{self, FetchOutcome};
 use goodphone_server::{ids, update};
 use ring::rand::{SecureRandom, SystemRandom};
@@ -92,7 +92,7 @@ fn staged_when_all_good() {
     let tmp = tempfile::tempdir().expect("임시");
     let p = program_dir(&tmp);
     let ts = server_at(T0, Some(&p));
-    let exe = fs::read(env!("CARGO_BIN_EXE_goodphone-server")).expect("시험 exe");
+    let exe = update_exe(env!("CARGO_BIN_EXE_goodphone-server"));
     let gz = gzip_fast(&exe);
     ts.door
         .put_update("0.7.7", &gz, ts.signed_update("0.7.7", &gz));

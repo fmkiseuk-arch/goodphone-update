@@ -1299,6 +1299,20 @@ fn parse_on(text: &str) -> Result<bool, String> {
     }
 }
 
+/// 업데이트 시험에 새 판으로 올릴 시험 exe. 나가는 exe처럼(`Cargo.toml`의 `strip`) 디버그 글을 빼요: 리눅스 디버그 exe에는
+/// 줄 번호 표가 40MB 넘게 들어 있어서 그대로 올리면 풀린 exe의 상한(`update::fetch::UNZIP_MAX`)을 넘어요. 윈도우는 `.pdb`에 따로 있어요.
+pub fn update_exe(exe: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().expect("임시");
+    let lean = dir.path().join("exe");
+    let strip = || {
+        let mut cmd = std::process::Command::new("strip");
+        cmd.arg("--strip-debug").arg("-o").arg(&lean).arg(exe);
+        cmd.status().is_ok_and(|s| s.success())
+    };
+    let from = if cfg!(target_os = "linux") && strip() { lean.as_path() } else { Path::new(exe) };
+    std::fs::read(from).expect("시험 exe")
+}
+
 /// 시험 업데이트 서명 열쇠 (씨앗, 공개 열쇠): 시험 프로세스에서 한 번 무작위로 만들어 같이 써요(버리는 열쇠).
 pub fn update_keys() -> &'static ([u8; 32], [u8; 32]) {
     static KEYS: OnceLock<([u8; 32], [u8; 32])> = OnceLock::new();
