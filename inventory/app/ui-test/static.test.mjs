@@ -1077,6 +1077,21 @@ test('app_does_not_hang_on_google_fonts', () => {
   assert.match(startup, /<meta-data\s+android:name="androidx\.emoji2\.text\.EmojiCompatInitializer"\s+tools:node="remove" \/>/);
 });
 
+// 앱에 든 바코드 엔진(ZXing-C++)과 그 안의 libzueci는 프로그램을 나눠 줄 때 저작권 글을 같이 주라고 해요. PC 화면의 것(server/pc)과 같은 글이에요.
+test('engine_licence_ships_with_the_app: 바코드 엔진의 저작권 글이 앱에도 들어가고, 적힌 판이 빌드하는 판과 같아요', () => {
+  const parts = (path) => { // '===== 1. 이름 =====' 줄로 나눠요
+    const [head, ...rest] = readFileSync(join(APP, path), 'utf8').split(/^===== \d\. (.+) =====$/m);
+    return { head, ...Object.fromEntries(rest.flatMap((name, i) => (i % 2 ? [] : [[name, rest[i + 1].trim()]]))) };
+  };
+  const app = parts('plugins/boxscan/android/src/main/assets/zxing-LICENSE.txt');
+  const pc = parts('../server/pc/zxing-LICENSE.txt');
+  assert.match(app['ZXing-C++'], /Apache License/);
+  assert.match(app.libzueci, /^BSD 3-Clause License\n\nlibzueci/);
+  for (const name of ['ZXing-C++', 'libzueci']) assert.equal(app[name], pc[name], `${name}: PC의 글과 달라요`);
+  const used = /"io\.github\.zxing-cpp:android:([^"]+)"/.exec(readFileSync(join(APP, 'plugins/boxscan/android/build.gradle.kts'), 'utf8'))[1];
+  assert.ok(app.head.includes(`ZXing-C++ ${used}(`), `머리 글의 판이 빌드하는 판(${used})과 달라요: ${app.head}`);
+});
+
 /** old-webview.js를 가짜 창에서 돌려요. later: 맡긴 일(시간) 목록. */
 function oldWebview(element = { prototype: { replaceChildren() {} } }) {
   const note = { hidden: true };
