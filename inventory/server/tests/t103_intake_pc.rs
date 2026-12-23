@@ -702,6 +702,64 @@ fn a_mismatched_maker_is_told_in_the_message() {
     assert_eq!(told["units"][0]["message"], Value::Null);
 }
 
+/// 옆 상자의 상품 바코드가 붙었어도 번호 바코드에 적힌 기종과 다르면 알아봐요. 모델을 비우고 까닭을 말해요.
+#[test]
+fn another_model_than_the_number_barcode_says_is_asked() {
+    let ts = TestServer::start();
+    let model = |name: &str| seed::model(&ts, name, "블루", Some("256G"), None);
+    let (flip, a17) = (model("SM-F766N_256G"), model("SM-A175N_128G"));
+    seed::model_key(&ts, "gtin", GTIN, flip);
+    let gone = &[("samsung", "1000002", Some(flip))];
+    seed::batch(&ts, "창동", "stock", gone, "2026-12-01");
+    seed::mark_out(&ts, "1000002", "sale", true);
+    // 사진이나 찍개로 읽은 줄: 번호 바코드의 기종은 A175예요
+    let photo = |number: &str, gtin: &str| {
+        let unit = coded(galaxy(number, ""), gtin);
+        let unit = with(unit, "raw", json!(galaxy_raw(number)));
+        with(unit, "code", json!("SMA175AA"))
+    };
+    let why = "번호 바코드는 SM-A175인데 같이 온 모델은 달라요(SM-F766). 모델을 확인해 주세요";
+    ts.work_today("김시험", "창동");
+    for (_, h) in everyone(&ts) {
+        let v = read(&h, vec![photo("1000001", GTIN), photo("1000002", GTIN)]);
+        for (i, verdict) in [(0, "new"), (1, "out_before")] {
+            assert_eq!(v[i]["verdict"], verdict);
+            for cell in ["model", "how", "group", "suggest"] {
+                assert_eq!(v[i][cell], Value::Null, "{cell}");
+            }
+            assert_eq!(v[i]["candidates"][0]["model_id"], flip);
+            assert_eq!(v[i]["kind_warn"], false, "회사는 같아요");
+        }
+        assert_eq!(v[0]["message"], why);
+        let told = v[1]["message"].as_str().unwrap();
+        assert!(told.starts_with("예전에 나감: "), "{told}");
+        assert!(told.ends_with(&format!(" · {why}")), "{told}");
+    }
+    // 고르지 않고 넣으면 모델 없이 들어가고, 고른 모델에 그 상품 바코드를 붙이지 않아요
+    let office = ts.pc_office("박시험");
+    ok(&put(&office, &desk(&ts, vec![photo("1000003", GTIN)])));
+    assert_eq!(model_of(&ts, "1000003"), None);
+    let flips = kept(&format!("gtin:{GTIN}"), flip);
+    ok(&put(
+        &office,
+        &desk(&ts, vec![chosen(photo("1000004", GTIN), a17)]),
+    ));
+    assert_eq!(model_of(&ts, "1000004"), Some(a17));
+    assert_eq!(memory(&ts), [flips.clone()]);
+    // 아직 기억하지 않고 최근에 들어온 폰으로만 아는 상품 바코드도 같아요
+    let recent = &[("samsung", "1000005", Some(flip))];
+    seed::batch(&ts, "창동", "stock", recent, "2026-12-01");
+    seed::set_unit(&ts, "1000005", &format!("gtin = '{GTIN2}', gtin_doubt = 0"));
+    let v = ask(&office, &photo("1000006", GTIN2));
+    assert_eq!(v["message"], why);
+    ok(&put(
+        &office,
+        &desk(&ts, vec![chosen(photo("1000006", GTIN2), a17)]),
+    ));
+    assert_eq!(model_of(&ts, "1000006"), Some(a17));
+    assert_eq!(memory(&ts), [flips]);
+}
+
 #[test]
 fn intake_read_checks_its_body() {
     let ts = TestServer::start();

@@ -206,18 +206,22 @@ fn told(conn: &Connection, finder: &mut Finder, u: &UnitIn, test: bool) -> rusql
         judged.verdict,
         Verdict::New | Verdict::OutBefore | Verdict::RejectedBefore
     );
-    if found.kind_warn && open {
+    let why = match &found.code_warn {
+        Some(codes) => Some(code_text(codes)),
+        None => found.kind_warn.then(|| kind_text(&u.brand).to_string()),
+    };
+    if let Some(why) = why.filter(|_| open) {
         let before = judged.message.map(|m| format!("{m} · "));
-        judged.message = Some(before.unwrap_or_default() + kind_text(&u.brand));
+        judged.message = Some(before.unwrap_or_default() + &why);
     }
     let name = u
         .name_text
         .as_deref()
         .filter(|_| judged.verdict != Verdict::Invalid);
-    // 갈래가 다른 폰을 같은 글의 다른 폰들과 묶으면 하나를 고를 때 모두 바뀌어요
+    // 갈래나 기종이 다른 폰을 같은 글 · 바코드의 다른 폰들과 묶으면 하나를 고를 때 모두 바뀌어요
     let group = match judged.verdict {
         Verdict::Invalid => None,
-        _ if found.kind_warn => None,
+        _ if found.kind_warn || found.code_warn.is_some() => None,
         _ => names::group_of(&u.keys(), name),
     };
     let mut line = json!({
@@ -248,6 +252,11 @@ pub(super) fn kind_text(brand: &str) -> &'static str {
     } else {
         "번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요"
     }
+}
+
+/// 회사는 같은데 번호 바코드에 적힌 기종과 다를 때의 말.
+fn code_text([number, model]: &[String; 2]) -> String {
+    format!("번호 바코드는 SM-{number}인데 같이 온 모델은 달라요(SM-{model}). 모델을 확인해 주세요")
 }
 
 pub(super) fn model_json(m: &ModelHit) -> Value {
@@ -740,7 +749,12 @@ fn put_in(
         } else {
             finder.resolve(tx, &ask_of(u))?
         };
-        autos.push(found.model.as_ref().map(|m| m.model_id));
+        // 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을 골랐다고 그 바코드가 고른 모델의 것은 아니에요
+        let blanked = found
+            .candidates
+            .first()
+            .filter(|_| found.code_warn.is_some());
+        autos.push(found.model.as_ref().or(blanked).map(|m| m.model_id));
         models_in.push(match (line.model_id, &line.new_model) {
             (Some(id), _) => Some(models::by_id(tx, id)?.ok_or_else(|| at(i, "model_id"))?),
             (None, Some(_)) => None,

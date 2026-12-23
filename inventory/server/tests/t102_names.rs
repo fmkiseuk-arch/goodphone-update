@@ -1852,6 +1852,71 @@ fn a_barcode_that_disagrees_with_the_text_asks() {
     assert_eq!(cands(&f), ["SM-S942N_256G 블랙"]);
 }
 
+/// 갤럭시 번호 바코드에는 기종이 적혀 있어요(`SMA175AA`). 상품 바코드나 글로 찾은 모델이 다른 기종이면 옆 박스의 바코드가 붙었거나 글을 잘못 적은
+/// 것이라 고르지 않고 물어요.
+#[test]
+fn code_warn_when_the_number_barcode_names_another_model() {
+    let c = table(PHONES);
+    let (fold, black) = ("SM-F971N_256G 라벤더", "SM-S942N_256G 블랙");
+    bind(&c, GTIN, fold);
+    let mut finder = Finder::new(T0);
+    let mut ask = |code: Option<&str>, one_colour: bool, gtin: Option<&str>, text: Option<&str>| {
+        let keys = Keys {
+            gtin,
+            code,
+            code_one_colour: one_colour,
+            ..no_keys()
+        };
+        let ask = Ask {
+            brand: "samsung",
+            keys,
+            name: text,
+        };
+        finder.resolve(&c, &ask).unwrap()
+    };
+    let gtin = Some(GTIN);
+    let warned = |f: Found, codes: [&str; 2], model: &str| {
+        assert_eq!(what(&f), (None, None));
+        assert_eq!(cands(&f), [model]);
+        assert_eq!(f.code_warn, Some(codes.map(str::to_string)));
+        assert!(!f.kind_warn && f.suggest.is_none());
+    };
+    // 기종을 모르는 번호(CT85M…)와 같은 기종의 번호는 그대로예요. 같은 바코드라도 코드가 다르면 다시 봐요
+    for code in [None, Some("CT85M"), Some("SMF971EV"), Some("SMF971NZ")] {
+        let f = ask(code, false, gtin, None);
+        assert_eq!(what(&f), (Some(fold.to_string()), Some("gtin")), "{code:?}");
+        assert_eq!(f.code_warn, None);
+    }
+    let f = ask(Some("SMA175AA"), false, gtin, None);
+    warned(f, ["A175", "F971"], fold);
+    let f = ask(Some("SMA175AA"), false, None, Some("SM-S942N 256 블랙"));
+    warned(f, ["A175", "S942"], black);
+    // 사람이 그 코드에 붙인 모델은 그 사람의 말을 들어요
+    c.execute(
+        "INSERT INTO model_keys(kind, key, model_id, at) VALUES ('code', 'SMA175AB', ?1, 1000)",
+        [id_of(&c, black)],
+    )
+    .unwrap();
+    let f = ask(Some("SMA175AB"), true, None, None);
+    assert_eq!(what(&f), (Some(black.to_string()), Some("code")));
+    assert_eq!(f.code_warn, None);
+    // 이름에 코드가 없는 모델은 기종을 몰라요
+    let named = table(&[("갤럭시 S26 울트라 256G", None, None, &["블랙"])]);
+    bind(&named, GTIN, "갤럭시 S26 울트라 256G 블랙");
+    let keys = Keys {
+        gtin,
+        code: Some("SMA175AA"),
+        ..no_keys()
+    };
+    let ask = Ask {
+        brand: "samsung",
+        keys,
+        name: None,
+    };
+    let f = look(&named, &ask);
+    assert_eq!((f.how, f.code_warn), (Some("gtin"), None));
+}
+
 #[test]
 fn units_that_came_within_ninety_days_help() {
     let c = table(PHONES);

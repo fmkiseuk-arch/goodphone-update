@@ -2541,6 +2541,9 @@ pub struct Found {
     pub suggest: Option<Suggest>,
     /// 글이나 모델 이름의 갈래(아이폰 · 갤럭시)가 번호와 달라요. 그러면 고르지 않고 물어요.
     pub kind_warn: bool,
+    /// 번호 바코드에 적힌 기종과 찾은 모델의 기종(`A175` · `F766`). 서로 다를 때만 있고, 그러면 고르지 않고 물어요: 옆 박스의
+    /// 상품 바코드가 붙었거나 글을 잘못 적은 거예요.
+    pub code_warn: Option<[String; 2]>,
 }
 
 /// 표에 없는 이름의 새 모델(`아이폰 18 프로 256 실버` → 아이폰 18 프로 256G · 실버). 붙인 글을 통째로 이름으로 만들면 색이 이름에
@@ -2809,7 +2812,7 @@ impl Finder {
                 ask.brand,
                 k.gtin.filter(|_| !k.gtin_doubt),
                 k.label_key,
-                k.code.filter(|_| k.code_one_colour),
+                (k.code, k.code_one_colour),
                 ask.name,
             )
         );
@@ -2828,7 +2831,11 @@ impl Finder {
         if found.kind_warn {
             found.suggest = None;
         }
-        if let Some(hit) = found.model.take_if(|_| found.kind_warn) {
+        // 그 코드로 찾은 모델은 사람이 그 코드에 붙인 것이에요
+        let other = found.model.as_ref().filter(|m| m.matched_kind != "code");
+        found.code_warn = other.zip(k.code).and_then(|(m, code)| other_code(m, code));
+        let odd = found.kind_warn || found.code_warn.is_some();
+        if let Some(hit) = found.model.take_if(|_| odd) {
             found.how = None;
             found.candidates = vec![ModelHit {
                 matched_kind: "model_id",
@@ -3059,6 +3066,13 @@ pub fn other_kind(hit: &ModelHit, brand: &str) -> bool {
     let row = Row::of(&hit.model_name, hit.pet_name.as_deref(), None);
     let brand = maker_of_brand(brand);
     brand.is_some() && row.maker.is_some_and(|m| Some(m) != brand)
+}
+
+/// 번호 바코드의 코드(`SMA175AA`)와 모델 이름의 코드(`SM-F766N_256G`)가 서로 다른 기종이면 그 둘. 하나라도 기종을 모르면 None이에요.
+fn other_code(hit: &ModelHit, code: &str) -> Option<[String; 2]> {
+    let number = galaxy_code(code)?.four;
+    let model = Row::of(&hit.model_name, hit.pet_name.as_deref(), None).four?;
+    (number != model).then(|| [number.to_string(), model])
 }
 
 fn settled(hit: ModelHit) -> Found {
