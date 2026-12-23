@@ -1317,6 +1317,8 @@ const OUT = /(?<!미)(?:판매(?!중|가능|용|처|점|취소|대기|예정)|�
 const SOLD_HEAD = /^(?:판매|개통|분출|반품|분실|해지)(?:여부|완료|상태|유무)?$/; // 이미 나갔는지 표시하는 칸(판매여부 O · TRUE · 12/20)
 const YES = /^(?:[OVY○◯●✓✔☑유1]|YES|TRUE|있음|완료?)$|^\d{1,4}\s?[-./년월]\s?\d{1,2}/i;
 const MARK = /^(?:TRUE|FALSE|YES|NO|있음|[OXVYN○◯●✓✔☑유무])$/i; // 체크 표시뿐인 칸
+// 아직 값이 없다고 적은 입고가 칸
+const NO_COST = /^(?:[x×/_ㅡ]+|0+(?:\.0+)?\s?원?|(?:가격\s?)?(?:협의|별도|미정|추후|나중|문의|무료|무상|서비스|미입력|미확인|확인|공란|빈칸)[가-힣\s]*)$/i;
 const NOTHING = /^(?:[-.?~]+|#(?:N\/A|REF!|VALUE!|NAME\?|DIV\/0!|ERROR!|NUM!|NULL!)|N\/A|없음|해당\s?없음|미정|모름)$/i; // 값이 없다고 적은 칸 · 시트의 셈 오류
 const COMMA = /^\d(?:,\d{3}){2}$/;
 const TOLD = /^(?:S[./]?N|SERIAL|일련\s?번호|시리얼)(?![A-Za-z])/i; // 칸 안에 번호라고 적혀 있어요
@@ -1984,8 +1986,9 @@ function readAll(text, opt, box) {
     if (new Set(texts('carrier').map(carrierSaid).filter(Boolean)).size > 1) more.carrier = null;
     if (!more.carrier && (g.nets.length > 1 || texts('carrier').filter(carrierSaid).length > 1)) doubt.push('ask');
     const cost = texts('cost')[0] || '', won = costOf(cost);
-    if (won === null && /\d/.test(cost)) doubt.push('ask'); // 비고에 남기면 직원 화면에 원가가 보여요
     more.cost = won !== null && won >= 10000 && won < 10000000 ? won : null;
+    // 155(만 원 단위) · 백오십만처럼 얼마인지 모르는 값은 물어요. 비고에 남기면 직원 화면에 원가가 보여요
+    if (cost && more.cost === null && !NO_COST.test(cost)) doubt.push('ask');
     more.note = more.note.join(' ').slice(0, NOTE_MAX);
 
     if (!g.units.length) {
