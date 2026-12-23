@@ -599,10 +599,12 @@ function tokensOf(w, names, alone) {
 const isRound = (u) => !u.raw && u.brand === 'samsung' && u.number.endsWith('00');
 const isName = (x) => x.k === 'name';
 const hasCap = (x) => x.c === 'D' && CAPACITY.test(x.text);
-const isModel = (xs) => xs.some((x) => x.c === 'M') || (xs.some(hasCap) && xs.filter((x) => x.c === 'D').length > 1);
+const isModel = (xs) => xs.some((x) => x.c === 'M') || (xs.some(hasCap) && xs.some((x) => x.c === 'D' && !hasCap(x)));
 const isPart = (xs) => xs.length > 0 && xs.length <= 6 && xs.every((x) => x.c === 'C' || x.c === 'D') && xs.some((x) => x.c === 'C' || hasCap(x) || x.dial);
 /** 조각들 → 이름 글. 붙여 쓴 것은 붙여 쓴 대로예요. */
 const textOf = (xs, max = NAME_MAX) => xs.reduce((s, x, i) => s + (i ? (x.at && x.of === xs[i - 1].of && x.at === xs[i - 1].at + 1 ? x.pre : ' ') : '') + x.text, '').slice(0, max).trim();
+/** 견줄 때의 색 · 용량 글(256 · 256GB · 256기가는 같아요). */
+const plainOf = (x) => (hasCap(x) ? x.text.replace(/테라/, 'T').replace(/(?:GB?|B|기가)$/i, '') : squeeze(x.text));
 /** 모델 줄의 낱말에서 새로 적힌 것(색이면 색, 용량이면 용량)만 바꿔요. */
 const recolour = (base, part) => {
   const hue = part.some((y) => y.c === 'C'), size = part.some(hasCap), dial = part.some((y) => y.dial);
@@ -718,69 +720,81 @@ function groupsOf(ws, watch) {
     if (runs.length && gap.every((x) => x.k === 'cut' && !x.arrow)) { runs[runs.length - 1].push(...gap, gap.some((x) => x.comma) ? { ...w, listed: true } : w); gap.length = 0; } else { runs.push([w]); gaps.push([]); }
   }
   const words = (xs) => xs.filter((w) => w.k !== 'cut');
-  const unitsIn = (run) => run.filter((w) => w.k === 'unit');
-  if (runs.length < 2 && !(runs.length && unitsIn(runs[0]).length > 1 && huesOf(gaps[1].filter(isName)).length > 1)) return [{ words: words(gaps.flat()), units: runs.length ? unitsIn(runs[0]) : [] }];
+  const unitsIn = (run) => run.filter((w) => w.k === 'unit'), askOn = (units, on = true) => (on ? units.map((u) => ({ ...u, doubt: [...(u.doubt || []), 'ask'] })) : units);
+  const sort = (x) => (isName(x) ? (x.c !== 'D' ? x.c : hasCap(x) ? 'cap' : 'M') : x.k === 'known' ? x.key : x.k === 'fine' ? 'defect' : x.k), kind = (x) => (maybeHue(x) ? 'C' : sort(x)); // 말의 갈래. kind는 처음 보는 색까지요
+  // 번호 앞과 뒤에 적은 색이나 용량이 서로 다르면(실버 번호 블랙) 어느 것이 맞는지 몰라요. 번호가 여럿이면(17프로 번호 / 번호 16프로) 모델과 불량도 봐요
+  const clash = (a, b, many) => ['C', 'cap', ...(many ? ['M', 'defect'] : [])].some((k) => {
+    const of = (xs) => xs.filter((x) => (many ? kind(x) : sort(x)) === k).map((x) => (isName(x) ? plainOf(x) : x.k)), had = of(a);
+    return had.length > 0 && of(b).some((x) => !had.includes(x));
+  });
+  if (runs.length < 2 && !(runs.length && unitsIn(runs[0]).length > 1 && huesOf(gaps[1].filter(isName)).length > 1)) return [{ words: words(gaps.flat()), units: runs.length ? askOn(unitsIn(runs[0]), clash(...gaps, unitsIn(runs[0]).length > 1)) : [] }];
 
   const names = (xs) => xs.filter(isName), known = (xs) => xs.filter((x) => x.c !== 'O' && x.c !== 'N' && x.c !== 'W');
   const has = (xs, c) => xs.some((x) => x.c === c);
   const head = gaps[0], tail = gaps[gaps.length - 1];
   const numberFirst = !names(head).length && names(tail).length > 0; // 번호 이름 번호 이름
-  // "모델 번호 색 번호 색": 색이 번호 뒤에 적히는 글
-  const colourLast = !has(head, 'C') && has(tail, 'C');
-  const firstModel = head.findIndex((x) => x.c === 'M'), firstHue = head.findIndex((x) => x.c === 'C');
-  const hueFirst = firstHue >= 0 && firstModel > firstHue; // 블랙 S26울트라 256 …
-  const carrierFirst = head.some((x) => x.k === 'carrier');
+  // 한쪽에만 적은 갈래(색 · 용량 · 모델 · 통신사 · 매장 …)는 어느 번호의 것인지 확실해요: 맨 앞에만 적었으면 뒤 번호의 것(실버 번호 블랙 번호), 맨 끝에만 적었으면 앞 번호의 것(번호 실버 번호 블랙).
+  // 맨 끝의 처음 보는 말은 색일 수도 비고일 수도 있어서, 앞에 색이 없을 때만 색으로 쳐요
+  const strange = (x) => x.c === 'O' && !hueless(x.text), odd = words(head).slice(-1).some(strange); // 처음 보는 색을 번호 바로 앞에 적었어요(CHERRY 번호)
+  const first = new Set([...head.map(kind), ...(odd ? ['C'] : [])]), last = new Set(tail.map(sort)), lastish = new Set(tail.map(kind)), sided = (k) => /^(?:C|cap|M|carrier|supplier|place|defect)$/.test(k);
+  const toNext = (k) => sided(k) && first.has(k) && !last.has(k), toPrev = (k) => sided(k) && !first.has(k) && lastish.has(k);
+  // 아는 색과 처음 보는 색을 섞어 적으면(실버 번호 체리 번호 · 번호 실버 번호 체리) 그 말이 색인지 비고인지 몰라서, 색으로 보고 물어요
+  const newHues = (xs) => { // 뒤 번호의 처음 보는 색과, 그 뒤에 이어 적은 용량 · 비고
+    const list = names(xs); let from = list.length;
+    while (from > 0 && !maybeHue(list[from - 1])) from -= 1;
+    if (!from || has(xs, 'C') || (list[from] && HAS_OR_NOT.test(list[from].text) && list[from].text.length < 3)) return []; // 충전기 없음
+    while (from > 0 && maybeHue(list[from - 1])) from -= 1;
+    return list.slice(from);
+  };
+  const hueLast = toPrev('C') && !has(tail, 'C') && gaps.slice(1, -1).some((g) => has(g, 'C'));
   // 괄호를 번호 앞에 적는 글(17프로 256 (실버) 번호 (블랙) 번호): 맨 앞 괄호와 같은 갈래(색 · 통신사 · 모델)를 적은 괄호는 뒤 번호의 것이에요
-  const sort = (x) => (!isName(x) ? x.k : x.c !== 'D' ? x.c : hasCap(x) ? 'cap' : 'M');
-  const boxFirst = new Set(head.filter((x) => x.in && x.k !== 'cut').map(sort));
+  const boxFirst = new Set(head.filter((x) => x.in && x.k !== 'cut').map(kind));
   for (const x of tail) if (x.in) boxFirst.delete(sort(x));
-  // 매장 · 거래처를 맨 앞에도 번호 사이에도 적었으면 뒤 번호의 것이에요. 맨 뒤에도 적었으면 어느 것인지 몰라서 모두에게 줘요(이름이 여럿이면 비워요)
-  const isKnown = (key) => (x) => x.k === 'known' && x.key === key, both = ['supplier', 'place'].filter((key) => head.some(isKnown(key)) && gaps.slice(1, -1).flat().some(isKnown(key)));
-  const knownFirst = both.filter((key) => !tail.some(isKnown(key))), mixedUp = both.filter((key) => !knownFirst.includes(key));
-  const isState = (x) => x.k === 'defect' || x.k === 'fine', stateFirst = head.some(isState) && !tail.some(isState);
-  // 처음 보는 색을 번호보다 먼저 적는 글(다크체리 번호 노을 번호)
-  const strange = (x) => x.c === 'O' && !STATE.test(x.text) && !STORE.test(x.text), strangeFirst = head.length > 0 && strange(head[head.length - 1]) && !names(tail).length;
-  const leads = (x) => (isState(x) ? stateFirst : x.k === 'carrier' ? carrierFirst && !tail.some((y) => y.k === 'carrier') : x.k === 'known' && knownFirst.includes(x.key)); // 번호보다 먼저 적는 말
+  // 매장 · 거래처를 맨 앞 · 번호 사이 · 맨 뒤에 다 적었으면 어느 것인지 몰라서 모두에게 줘요(이름이 여럿이면 비워요)
+  const between = new Set(gaps.slice(1, -1).flat().map(sort)), mixedUp = ['supplier', 'place'].filter((key) => first.has(key) && between.has(key) && last.has(key));
 
+  // 한 번호의 말에 용량 · 색 · 모델이 떨어져서 두 번 나오면(17 에어 256 17프로맥스) 두 폰의 말이 섞인 거예요
+  const mixed = (xs) => ['C', 'cap', 'M'].some((k) => {
+    const parts = names(xs).map((x) => (sort(x) === k ? plainOf(x) : ' ')).join('').split(' ').filter((s) => s && (k !== 'M' || !/^\d+G?$/.test(s)));
+    return new Set(parts).size > 1;
+  });
+  let unsure = false; // 앞뒤 어느 번호의 것인지 알 길이 없는 말이 있었는지
   /** 번호 둘 사이의 말 → [앞 번호의 것, 뒤 번호의 것]. */
   const share = (xs) => {
+    // 두 번호의 말 사이를 끊어 적었으면(… 실버, 17프로 …) 거기서 갈라요
+    const isCut = xs.map((x) => x.k === 'cut'), cutAt = isCut.indexOf(true), cutEnd = isCut.lastIndexOf(true);
+    if (cutAt > 0 && cutEnd < xs.length - 1 && !words(xs.slice(cutAt, cutEnd)).length) return [words(xs.slice(0, cutAt)), words(xs.slice(cutEnd))];
+    const fresh = toNext('C') ? newHues(xs) : [];
+    if (fresh.length) { const [a, b] = share(xs.filter((x) => !fresh.includes(x))); return [a, [...b, ...fresh]]; }
     let n = 0;
     while (n < xs.length && xs[n].in) n += 1;
     const box = xs.slice(0, n).find((x) => boxFirst.has(sort(x)));
     if (box && !xs.slice(n).some((x) => x.k === 'cut')) { const from = xs.findIndex((x) => x.in === box.in); return [words(xs.slice(0, from)), words(xs.slice(from))]; }
-    const inside = xs.slice(0, n), rest = xs.slice(n);
+    let rest = xs.slice(n);
+    const left = xs.slice(0, n), right = [];
+    if (left.some((x) => toNext(sort(x)))) unsure = true; // 색을 번호보다 먼저 적는 줄의 번호 뒤 괄호 색(실버 번호 (블랙) 번호)
+    // 갈래로 가를 수 있는 자리까지 먼저 갈라요. 남은 말(비고)은 끊는 자리를 보고요
+    const from = rest.findIndex((x) => toNext(sort(x))), upto = rest.map((x) => toPrev(kind(x))).lastIndexOf(true), far = from > upto ? words(rest.slice(from)) : [];
+    if (from < 0 || from > upto) { left.push(...words(rest.slice(0, upto + 1))); rest = rest.slice(upto + 1, from < 0 ? rest.length : from); }
     const cuts = rest.map((x, i) => (x.k === 'cut' ? i : -1)).filter((i) => i >= 0);
-    const left = [...inside], right = [];
     let loose = rest;
     if (cuts.length) {
       const before = rest.slice(0, cuts[0]), after = rest.slice(cuts[cuts.length - 1] + 1);
       if (before.length || after.length) { left.push(...before); right.push(...after); loose = rest.slice(cuts[0], cuts[cuts.length - 1]); if (numberFirst && !after.length) { left.push(...loose); loose = []; } }
     }
     const mid = words(loose);
+    if (mid.some((x) => (isName(x) || x.k === 'carrier') && sided(sort(x)) && !left.some((y) => sort(y) === sort(x)))) unsure = true;
     if (!cuts.length) right.push(...mid.filter((x) => x.k === 'ask'));
-    let at = mid.findIndex((x) => x.c === 'M');
-    // "… 네이비 1234567, 17 프로 256 …"의 17도, 색 · 통신사를 먼저 적는 글의 색 · 통신사도 뒤 모델의 것이에요
-    while (at > 0 && ((mid[at - 1].c === 'D' && !hasCap(mid[at - 1])) || (hueFirst && (mid[at - 1].c === 'C' || hasCap(mid[at - 1]))) || (carrierFirst && mid[at - 1].k === 'carrier') || (stateFirst && isState(mid[at - 1])))) at -= 1;
-    const place = mid.findIndex((x) => x.k === 'known' && leads(x));
-    if (place >= 0) at = Math.min(place, at >= 0 ? at : isPart(names(mid)) && !colourLast ? mid.findIndex(isName) : place);
-    if (numberFirst) {
-      // SKT 번호 모델 KT 번호 모델: 끝의 KT는 뒤 번호의 것이에요
-      let k = mid.length;
-      while (k > 0 && leads(mid[k - 1])) k -= 1;
-      left.push(...mid.slice(0, k));
-      right.unshift(...mid.slice(k));
-    } else if (at >= 0) { left.push(...mid.slice(0, at)); right.unshift(...mid.slice(at)); } else {
-      const toRight = (x) => (x.k === 'carrier' ? carrierFirst : isName(x) ? (isPart(names(mid)) && !colourLast) || (strangeFirst && names(mid).every(strange)) : isState(x) && stateFirst);
-      left.push(...mid.filter((x) => !toRight(x)));
-      right.unshift(...mid.filter(toRight));
-    }
-    return [left, right];
+    // 남은 말은 갈래로 못 가른 것이에요. 모델부터는 뒤 번호에, 모델이 없으면 색 · 용량만 뒤 번호에 줘요
+    const at = numberFirst ? -1 : mid.findIndex((x) => sort(x) === 'M'), own = !numberFirst && (isPart(names(mid)) || (odd && !names(tail).length && names(mid).every(strange)));
+    left.push(...mid.filter((x, i) => !(at < 0 ? own && isName(x) : i >= at)));
+    right.unshift(...mid.filter((x, i) => (at < 0 ? own && isName(x) : i >= at)));
+    return [left, [...right, ...far]];
   };
 
   const groups = [];
   let base = names(head), next = words(head);
-  const shared = head.filter((x) => x.k === 'known' && !knownFirst.includes(x.key)); // 맨 앞에만 적은 입고처 · 매장은 줄 모두의 것
-  const lone = carrierFirst && !gaps.slice(1).flat().some((x) => x.k === 'carrier') ? head.filter((x) => x.k === 'carrier') : [];
+  const shared = head.filter((x) => (x.k === 'known' ? !toNext(x.key) || !between.has(x.key) : x.k === 'carrier' && toNext('carrier') && !between.has('carrier'))); // 맨 앞에만 적은 입고처 · 매장 · 통신사는 줄 모두의 것
   runs.forEach((run, i) => {
     const before = next;
     const [behind, right] = i + 1 < runs.length ? share(gaps[i + 1]) : [words(tail), []];
@@ -788,28 +802,30 @@ function groupsOf(ws, watch) {
     // 번호 뒤에 적은 모르는 말은 이름이 아니라 비고예요
     const after = behind.map((x) => (isName(x) && x.c === 'O' && !numberFirst ? { ...x, c: 'N' } : x));
     const own = [...names(before), ...names(after)];
-    const mine = isModel(own) || !base.length ? own : isPart(known(own)) ? [...recolour(known(base), known(own)), ...own.filter((x) => !known([x]).length)] : [...known(base), ...own];
+    const hued = i > 0 && has(base, 'C') && newHues(before).length > 0, from = known(base).filter((x) => !hued || x.c !== 'C');
+    const units = askOn(unitsIn(run), hued || hueLast || clash(before, behind, unitsIn(run).length > 1) || mixed(before) || mixed(behind));
+    const mine = isModel(own) || !base.length ? own : isPart(known(own)) ? [...recolour(from, known(own)), ...own.filter((x) => !known([x]).length)] : [...from, ...own];
     if (isModel(names(before))) base = names(before);
     else if (isPart(names(before))) base = recolour(base, names(before));
     else if (!base.length && isModel(names(after)) && !numberFirst) base = names(after);
     const other = [...before, ...after].filter((x) => !isName(x));
     const extra = mixedUp.length ? ws.filter((x) => x.k === 'known' && mixedUp.includes(x.key)) : [];
-    if (i) extra.push(...shared, ...(other.some((x) => x.k === 'carrier') ? [] : lone));
+    if (i) extra.push(...shared);
     // 번호 여럿 뒤에 색을 여럿 몰아 적었으면 수가 맞을 때 차례대로 짝짓고, 안 맞으면 색을 비워요. 어느 쪽이든 물어요
     const hues = huesOf(names(after).filter((x) => !x.in));
-    if (unitsIn(run).length > 1 && hues.length > 1) {
+    if (units.length > 1 && hues.length > 1) {
       const bare = mine.filter((x) => x.c !== 'C');
-      unitsIn(run).forEach((u, k) => groups.push({ words: [...(hues.length === unitsIn(run).length ? [...bare, ...hues[k]] : bare), ...other, ...extra], units: [{ ...u, doubt: [...(u.doubt || []), 'above'] }] }));
+      units.forEach((u, k) => groups.push({ words: [...(hues.length === units.length ? [...bare, ...hues[k]] : bare), ...other, ...extra], units: [{ ...u, doubt: [...(u.doubt || []), 'above'] }] }));
       return;
     }
     // 여러 번호 뒤의 불량 · 비고 · 괄호 말은 바로 앞 번호 하나의 것이에요. 색과 통신사는 같이 적은 번호 모두의 것
-    const units = unitsIn(run);
     const near = after.filter((x) => x.in || x.k === 'defect' || (isName(x) && (x.c === 'O' || x.c === 'N')));
     if (units.length > 1 && near.length) {
       const far = (x) => !near.includes(x);
       groups.push({ words: [...mine.filter(far), ...other.filter(far), ...extra], units: units.slice(0, -1) }, { words: [...mine, ...other, ...extra], units: units.slice(-1) });
     } else groups.push({ words: [...mine, ...other, ...extra], units });
   });
+  if (unsure) for (const g of groups) g.units = askOn(g.units);
   // 'A → B 정정합니다': 둘 다 물어요
   const ask = ws.find((w) => w.k === 'ask');
   if (ask && ws.some((w) => w.arrow)) for (const g of groups) if (!g.words.includes(ask)) g.words.push(ask);
@@ -826,7 +842,17 @@ const SERIES = /^(?:키즈|폴더폰|스타일|퀀텀|점프|와이드|버디|�
 const STATE = /^(?:(?:단순|박스)?개봉|전시|진열|리퍼|중고|가개통|급매|특가|행사|(?:사전)?예약|선약|공시|정산|벌크|데모|시연|[SABC]급|박스[가-힣]*|기스|찍힘|흠집|스크래치|파손|침수|하자|구성품[가-힣]*|배터리[가-힣]*|해외판|직수입|병행수입|정발)(?:폰|품|건|분|상품|제품)?$/i;
 
 // 모델 · 색 줄에 흔히 덧붙이는 말. 처음 보는 색도 모델도 아니에요(화이트 한대 더 추가 · 이건 512)
-const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
+const PLAIN = /^(?:[이그저요](?:건|거|것)[은는]?|아래|것은?|그리고|나머지는?|한|[한두세네]대|하나|둘|더|또|추가[로요분]?|같이|함께|상태|아주|매우|좋음|양호|급함|보냄|넣음|있음|변경|단순|(?:주문|요청|말씀)하신)$/;
+
+// 색이 아니라 딸린 것을 적은 말(충전기없음 · 필름부착). 띄어 쓰면(충전기 없음) 앞말도 색이 아니에요
+const HAS_OR_NOT = /(?:없음|훼손|교체|포함|부착|누락|손상)$/;
+// 폰에 딸린 것 · 파는 조건 · 일을 적은 흔한 말(충전기 · 선입금 · 검수중). 처음 보는 색이 아니에요
+const SIDE_NOTE = /^(?:완납|미납|요금제|충전기|케이[스블]|어댑터|이어폰|이어버드|필름|유심|액정|화면|카메라|스피커|잔상|대기|검수|점검|수리|보관|창고|개인|해외|통관|직구|단가|마진|급처|출하|발송|반[출입]|실사|대조|보증|보험|영수증|별도|포함가|할인|쿠폰|적립|회신|답장|참[고조]|메모|특이사항|불?합격|테스트|미사용|한정판?|스페셜|에디션|일반|저장|노트북|시계|풀박|생활기스)$|(?:용|[정교신본제리체]품|중|케어|계산서|지원금|입금|이동|결합|약정|기변|드림|박스)$/;
+
+/** 상태 · 상호 · 덧붙이는 말 · 사람을 부르는 말처럼 색일 수 없는 말인지. */
+const hueless = (text) => [STATE, STORE, PLAIN, HAS_OR_NOT, SIDE_NOTE].some((r) => r.test(text)) || NOT_NAME.has(text);
+/** 처음 보는 색일 수 있는 모르는 말(체리 · 노을)인지. */
+const maybeHue = (w) => w.c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(w.text) && !hueless(w.text);
 
 // 처음 보는 폰의 이름일 수 있는 말(엑스커버7 · ZEM폰). 색만 곁에 있으면 위 줄 모델인지 이 폰의 모델인지 몰라요
 const STRANGER = /^(?!창고|박스|상자|매장|구역|선반|팔레트|팔렛|묶음|회차)[가-힣]{2,6}\d{1,2}$|^(?!(?:해지|미납|법인|분실|공|새|세컨|업무|테스트|고객|선물|여분|예비|교환|반품)폰)[가-힣A-Z]{1,8}폰\d{0,2}$/i;
@@ -849,9 +875,9 @@ function finish({ words, units, sheet, under }) {
   const model = !maker && isModel(xs), part = !maker && !model && isPart(known);
   const novel = part && xs.some((x) => x.c === 'O'); // 모델 없이 섞인 모르는 말. 처음 보는 색이나 다른 모델일 수 있어요(512 다크 체리)
   // 이름은 모델 말부터 색까지예요. 색을 모르면 뒷말도 이름이에요(처음 보는 색일 수 있어요). N은 이름이 될 수 없는 칸의 말
-  const from = xs.indexOf(known[0]), to = xs.some((x) => x.c === 'C') ? xs.indexOf(known[known.length - 1]) : xs.length;
-  // 색을 두 칸에 적었으면(모델 칸과 색 칸) 한 번만
-  const fresh = (x, i, all) => x.c !== 'C' || !all.slice(0, i).some((y) => y.c === 'C' && squeeze(y.text) === squeeze(x.text));
+  const from = xs.indexOf(known[0]), to = xs.some((x) => x.c === 'C') ? xs.lastIndexOf(known[known.length - 1]) : xs.length;
+  // 색이나 용량을 두 칸에 적었으면(모델 칸과 색 칸) 한 번만
+  const fresh = (x, i, all) => !(x.c === 'C' || hasCap(x)) || !all.slice(0, i).some((y) => y.c === x.c && plainOf(y) === plainOf(x));
   const name = (model ? xs.slice(from, to + 1).filter((x) => x.c !== 'N') : part ? known : []).filter(fresh);
   const note = textOf(xs.filter((x) => !name.includes(x) && !((maker || name.length) && known.includes(x))), NOTE_MAX);
   const text = textOf(name);
@@ -1391,7 +1417,7 @@ function readAll(text, opt, box) {
       if (one.serial.length && real(j)) { picked.serial.push(j); for (const x of one.unsure) picked.unsure.add(x); }
     }
     // 맨 위에 모델 · 통신사 · 매장을 적은 열은 모두 0으로 끝나도 번호예요
-    if (!named.length) picked.serial = all.filter((i) => !keys[i] && heads[i] && real(i) && capOf(wordsOf(heads[i], names, known)));
+    if (!picked.serial.length) picked.serial = all.filter((i) => !keys[i] && heads[i] && real(i) && capOf(wordsOf(heads[i], names, known)));
     if (!picked.serial.length) picked.serial = maybe.filter((i) => some.some((r) => (r.words[i] || []).some((w) => w.k === 'unit')));
     if (!picked.serial.length) picked = named.length ? { serial: named, unsure: new Set() } : serialColumns(some, all.filter((i) => !keys[i]), apple);
     if (!picked.serial.length && keys.length) picked = serialColumns(some, all.filter((i) => keys[i] === 'model'), apple);
@@ -1646,7 +1672,7 @@ function readAll(text, opt, box) {
     else if (g.defect || g.some) { if (flaw) seq.push(flaw); }
     else if (/^\W*(?:정상|양품)/.test(line)) seq.push({ t: 'flaw', ...at, off: true });
     // 번호 바로 아래의 모르는 말 한 줄은 처음 보는 색일 수 있어요
-    else if (words.length === 1 && words[0].c === 'O' && /^[가-힣]{2,6}(?<![요다죠까네])$/.test(words[0].text) && !STATE.test(words[0].text) && !STORE.test(words[0].text) && !NOT_NAME.has(words[0].text)) {
+    else if (words.length === 1 && maybeHue(words[0])) {
       const up = seq[seq.length - 1];
       if (up && (up.t === 'unit' || up.t === 'zero')) up.hued = true;
     }
