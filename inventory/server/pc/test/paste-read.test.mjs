@@ -2280,6 +2280,17 @@ test('N28 이름표를 꾸민 모양 · 이음표 · 띄어 쓴 이름표', () =
   for (const d of ['ㅇ ', 'ㅇ', 'ㅁ ', 'ㅁ', ' ㅇ ', 'ㅇ  ']) for (const l of [': ', ' : ', ' ']) assert.deepEqual(cust(`${d}이름${l}김가상\n${d}연락처${l}010-1234-5678\n${d}주민번호${l}${ID1}\n${d}계좌${l}국민은행 ${ACC}`), { values: { name: '김가상', phone: TEL1, rrn: ID1, ...BANKED }, rest: [] }, JSON.stringify(d + l));
   for (const d of ['ㅇ ', 'ㅁ ']) assert.deepEqual(cust(`${d}김가상\n${d}010-1234-5678`).values.phone, TEL1);
   for (const w of ['ㅇㅇ', 'ㅇㅋ', 'ㅁㅁ', 'ㅇㅏ', 'ㅇ']) assert.deepEqual(cust(`${w}\n이름: 김가상\n연락처: 010-1234-5678`), { values: { name: '김가상', phone: TEL1 }, rest: [w] }, w);
+  // 대답 뒤에 이름표나 이름이 이어져도 글머리로 안 지워요
+  for (const w of ['ㅇㅇ', 'ㅇㅋ', 'ㅁㅁ', 'ㅡㅡ']) for (const l of ['이름: ', '']) assert.deepEqual(cust(`${w} ${l}김가상\n010-1234-5678`), { values: l ? { name: '김가상', phone: TEL1 } : { phone: TEL1 }, rest: l ? [w] : [`${w} 김가상`] }, w + l);
+  // 'o · O · ㆍ · ㅡ · 가. 나.'도 줄 맨 앞이면 글머리예요
+  for (const [a, b] of [['o ', 'o '], ['O ', 'O '], ['o\t', 'o\t'], ['ㆍ', 'ㆍ'], ['ㆍ ', 'ㆍ '], ['ㅡ', 'ㅡ'], ['ㅡ ', 'ㅡ '], ['가. ', '나. '], ['가.', '나.'], [' 바. ', ' 사. ']]) {
+    for (const l of [': ', ' : ', ' ']) assert.deepEqual(cust(`${a}이름${l}김가상\n${b}연락처${l}010-1234-5678`), { values: { name: '김가상', phone: TEL1 }, rest: [] }, a + l);
+    assert.deepEqual(cust(`${a}김가상\n${b}010-1234-5678`), { values: { name: '김가상', phone: TEL1 }, rest: [] }, a);
+  }
+  assert.deepEqual(cust('가) 이름: 김가상\n나) 연락처: 010-1234-5678'), { values: { name: '김가상', phone: TEL1 }, rest: [] });
+  // 줄 가운데의 O · 다른 말의 앞 글자 · 뒤에 말이 없는 것은 지금처럼 말해요
+  for (const w of ['o', 'O', 'OK', 'O형', 'ox', '하...', '사)가상협회']) assert.deepEqual(cust(`${w}\n이름: 김가상\n연락처: 010-1234-5678`), { values: { name: '김가상', phone: TEL1 }, rest: [w] }, w);
+  assert.deepEqual(cust('이름: 김가상 O\n연락처: 010-1234-5678').rest, ['O']);
   for (const t of ['개통 부탁드려요\n이름: 김가상', '이름: 김가상 (모)\n연락처: 010-1234-5678', '김가상', '010-1234-5678', `주소: ${ROAD}`]) assert.deepEqual(cust(`ㅇ ${t}`), JSON.parse(JSON.stringify(cust(`○ ${t}`)).replace('○', 'ㅇ')), t);
   // 이음표 뒤가 숫자여도 이름표예요. 다른 사람의 번호는 이 모양이어도 손님 것이 아니고요
   for (const j of [' - ', '-', ' -', ' = ', ' → ']) assert.deepEqual(cust(`이름${j}김가상\n연락처${j}010-1234-5678\n주민번호${j}${ID1}\n일련번호${j}1234567\n환불계좌${j}국민은행 ${ACC}\n판매사 연락처${j}010-2222-3333`),

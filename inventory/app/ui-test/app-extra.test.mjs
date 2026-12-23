@@ -596,6 +596,8 @@ test('주민번호의 앞뒤 사이에 말을 적은 것은 빼고, 줄 · 탭�
     assert.ok(askNumbers(text).numbers.includes('3234567'), text);
   }
   assert.deepEqual([asks(`김가상 010-1234-5678\n23년 5월 1일 3456789`), askNumbers('김가상 23년 5월 1일 3456789').numbers], [[['3456789', true]], []]);
+  // 손님이 없는 재고 글이에요. '갤럭시'를 '○○시'로 보면 '갤럭시 폴드 가상구 가상동 12'가 주소가 되고, 곁의 거래처 사람이 손님이 돼요.
+  for (const text of ['박새봄 갤럭시 폴드 가상구 가상동 12\n230501\n3456789', '박새봄 갤럭시 폴드 가상구 가상동 12\t230501\t3456789']) assert.deepEqual([askNumbers(text).numbers, askNumbers(text).unsure], [['3456789'], 0], text);
   // 시트에서 머리글이 일련번호인 칸은 옆 칸이 날짜여도 폰 번호예요.
   const sheet = '입고일\t일련번호\t손님\n200305\t3456789\t김가상 010-1234-5678';
   assert.deepEqual([asks(sheet), askNumbers(sheet).numbers.includes('3456789')], [[['3456789', false]], true]);
@@ -1410,6 +1412,10 @@ test('serialPaste: 줄을 통째로 붙여도 번호 하나만, 여럿이거나 
     assert.deepEqual(serialPaste(`${guest}\n일련번호: 7654321`, 2026), { value: '7654321', note: '' }, `${rrn} + 일련번호`);
   }
   for (const t of ['김가상 90.01.01 1234567 010-1234-5678', '김가상 90년 1월 1일 1234567 010-1234-5678', '김가상 900101생 1234567 010-1234-5678']) assert.equal(serialPaste(t, 2026).value, '', t);
+  // 넓은 숫자(전각)로 적은 주민번호도 같아요. 폰 번호는 넓은 숫자여도 넣어요.
+  const wide = (t) => t.replace(/\d/g, (d) => String.fromCharCode(0xff10 + Number(d)));
+  for (const t of ['900101 1234567', '90.01.01 1234567', '900101 뒤 1234567', '김가상 900101 1234567 010-1234-5678']) assert.deepEqual(serialPaste(wide(t), 2026), { value: '', note: '이 글에서 일련번호를 못 찾았어요(갤럭시 7자리 숫자, 아이폰 10자리)' }, wide(t));
+  assert.deepEqual(serialPaste(wide('S26 256 블랙 7654321'), 2026), { value: '7654321', note: '' });
   // 들어온 날 뒤의 번호는 3 · 4로 시작해도 진짜 일련번호예요.
   for (const t of ['25.12.01 3234567', '251201 3234567', '2025-12-01 3234567', '25년 12월 1일 3234567', '261223 4234567', 'S26 256 블랙 25.12.01 3234567']) assert.deepEqual(serialPaste(t, 2026), { value: t.slice(-7), note: '' }, t);
   // 괄호나 요일을 붙여 적은 들어온 날도 같아요. 생일일 수밖에 없는 앞자리나 뒷자리라고 적은 것은 그대로 안 넣어요.
