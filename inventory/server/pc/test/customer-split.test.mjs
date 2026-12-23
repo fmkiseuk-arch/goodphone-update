@@ -104,6 +104,130 @@ test('switch_needs_proof: 증거가 뚜렷하지 않으면 단추 없이 지금�
   for (const text of [KID, COMPANY]) assert.deepEqual(form({ kind: '법인' }).paste(text).lines, S.customerPlan(text, 'name', { ...NONE, kind: '법인' }, room).lines);
 });
 
+/** 법인번호(N)를 적는 여러 꼴: 이름표와 번호 사이에 무엇이 끼어 있어도 사람의 주민번호가 아니에요. */
+const CORP_LINES = [
+  '법인번호 N', '법인번호 - N', '법인번호-N', '법인번호(N)', '법인번호 (필수): N', '법인등록번호(13자리) : N', '등록번호(법인): N', '법인번호는 N', '법인번호는 N이에요', '법인 N', '법인: N', '법 인 등 록 번 호 : N', '법인 등록 번호 = N',
+  '법인번호 → N', '법인번호 -> N', '법인번호 ▶ N', '법인번호 [N]', '[법인번호] N', '*법인번호* : N', '법인번호* N', '법인번호, N', '법인번호/N', '법인번호; N', '법인번호 "N"', '법인번호 No. N', '법인번호\tN', '법인번호(필수)\tN',
+  '법인번호\nN', '법인번호:\n\nN', '[법인번호]\n\n\nN', '2. 법인번호\nN', '■ 법인번호 (필수)\n - N', 'N (법인번호)', 'N 법인번호',
+];
+
+test('corp_lines: 법인번호는 어떤 꼴로 적어도 개인의 주민번호 칸에 안 들어가고, 단추를 누르면 법인번호 칸에 들어가요', () => {
+  const co = ({ kind, name, rrn, agent, agent_phone }) => ({ kind, name, rrn, agent, agent_phone });
+  const all = { kind: '법인', name: '가상상사', rrn: '110111-1234567', agent: '김가상', agent_phone: '010-1234-5678' };
+  for (const line of CORP_LINES) {
+    const text = `법인명 - 가상상사\n${line.replace('N', '110111-1234567')}\n대표자 - 김가상\n연락처 - 010-1234-5678`;
+    const f = form().paste(text);
+    assert.deepEqual([f.now.rrn, f.lines[f.lines.length - 1], f.button], ['', '법인번호가 있어요', '법인으로 바꾸고 넣기'], line);
+    assert.deepEqual(co(f.press().now), all, line);
+    assert.deepEqual(co(form({ kind: '법인' }).paste(text).now), all, `${line}: 처음부터 법인`);
+  }
+  // 번호가 붙어 있거나 앞자리가 다른 등기소의 것이어도요. 시트의 머리줄에 꼬리말이 있어도요
+  for (const [text, rrn] of [
+    ['법인명: 가상상사\n법인번호 - 1101111234567', '110111-1234567'], ['법인명: 가상상사\n법인번호(220111-1234567)', '220111-1234567'],
+    ['법인명\t법인등록번호(필수)\t연락처\n가상상사\t110111-1234567\t010-1234-5678', '110111-1234567'],
+  ]) {
+    const f = form().paste(text);
+    assert.equal(f.now.rrn, '', text);
+    assert.equal(f.press().now.rrn, rrn, text);
+  }
+  // 이름표만 있고 다른 말이 이어지면 그 번호는 법인번호가 아니에요
+  for (const text of ['이름: 김가상\n법인번호 없음\n주민번호 900101-1234567', '김가상 (법인 아님) 900101-1234567', '이름\t법인번호\t주민번호\n김가상\t\t900101-1234567', '900101-1234567 김가상\n법인번호: 없음']) assert.deepEqual([form().paste(text).now.rrn, form().paste(text).button], ['900101-1234567', ''], text);
+});
+
+test('corp_bare: 이름표 없는 법인번호도 대표가 있는 글이면 사람의 주민번호가 아니에요. 미성년자라고도 안 해요', () => {
+  const corp = (text, name) => {
+    const f = form().paste(text);
+    assert.deepEqual([f.now.rrn, f.button], ['', '법인으로 바꾸고 넣기'], text);
+    const { now } = f.press();
+    assert.deepEqual([now.kind, now.name, now.agent, now.agent_phone], ['법인', name, '김가상', '010-1234-5678'], text);
+    return now;
+  };
+  assert.equal(corp('(주)가상상사\n110111-3234567\n대표 김가상 010-1234-5678', '').rrn, '110111-3234567');
+  assert.equal(corp('주식회사 가상상사\n110111-1234567\n대표이사 김가상\n010-1234-5678', '').rrn, '110111-1234567');
+  const now = corp('고객명: 가상상사\n주민번호(법인번호): 110111-3234567\n대표자: 김가상\n대표자 연락처: 010-1234-5678\n대표자 주민번호: 800101-1234567', '가상상사');
+  assert.deepEqual([now.rrn, now.agent_rrn], ['110111-3234567', '800101-1234567']);
+  // 대표를 안 적었어도 사람이면 백 살이 넘는 번호이거나, 이름은 없고 회사 이름만 적은 글이에요
+  for (const [text, rrn] of [['(주)가상상사\n110111-1234567\n010-1234-5678', '110111-1234567'], ['김가상 010-1234-5678\n110111-6234567', '110111-6234567'], ['가상상사(주)\n110111-3234567\n010-1234-5678', '110111-3234567']]) {
+    const f = form().paste(text);
+    assert.deepEqual([f.now.rrn, f.button], ['', '법인으로 바꾸고 넣기'], text);
+    assert.equal(f.press().now.rrn, rrn, text);
+  }
+  assert.deepEqual(form().paste('김가상 010-1234-5678\n가상은행 2101234567890 김가상').lines, ['이름 · 전화 · 은행 · 계좌 · 예금주를 나눠 넣었어요'], '계좌는 법인번호가 아니에요');
+  // 대표라고만 적은 사람은 부모가 아니에요
+  assert.equal(form().paste('김가상\n120101-3234567\n대표 010-1234-5678').button, '');
+  // 아이의 글은 그대로예요: 부모 · 대리인이라는 말이 있거나, 주민번호라고 적었거나, 대표가 사람 이름과 같이 있지 않아요
+  for (const text of [
+    '박가상 110111-3234567\n법정대리인(대표): 이시험 010-3333-4444', '이름: 박가상\n주민번호: 110111-3234567\n대표 이시험 010-3333-4444', '박가상 110111-3234567 010-1111-2222\n사은품은 매장 대표님께 말씀드렸어요',
+    '박가상 110111-3234567 010-1111-2222\n가족결합 대표 이시험 010-9999-8888', '박가상 110111-3234567 010-1111-2222\n가상대리점 대표번호 02-555-1234', '박가상 110111-3234567 010-1111-2222\n(주)가상통신',
+  ]) {
+    const f = form().paste(text);
+    assert.deepEqual([f.now.name, f.now.rrn, /법인/.test(f.lines.join())], ['박가상', '110111-3234567', false], text);
+  }
+});
+
+test('either_label: 주민번호와 법인번호를 같이 적은 이름표는 어떤 차례 · 어떤 말로 이어도 번호를 보고 정해요', () => {
+  for (const label of [
+    '주민번호 또는 법인번호', '주민번호 혹은 법인번호', '주민번호 or 법인번호', '주민등록번호 및 법인등록번호', '주민번호 | 법인번호', '주민번호 - 법인번호', '주민번호 (법인은 법인번호)', '주민(법인)번호', '주민(법인)등록번호',
+    '법인번호(주민번호)', '법인등록번호(주민등록번호)', '법인(주민)번호', '법인/주민번호', '법인번호 / 주민번호', '법인번호 또는 주민번호', '생년월일(법인번호)',
+  ]) {
+    const kid = form().paste(`고객명: 박가상\n${label}: 150101-3234567\n법정대리인: 이시험(모) 010-3333-4444`);
+    assert.deepEqual([kid.now.rrn, kid.button], ['150101-3234567', '미성년자로 바꾸고 넣기'], label);
+    const adult = form().paste(`고객명: 김가상\n${label}: 900101-1234567\n연락처: 010-1234-5678`);
+    assert.deepEqual([adult.cells, adult.lines], [{ kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' }, ['이름 · 전화 · 주민번호를 나눠 넣었어요']], label);
+    const corp = form({ kind: '법인' }).paste(`법인명: 가상상사\n${label}: 110111-1234567\n대표자: 김가상\n연락처: 010-1234-5678`);
+    assert.deepEqual([corp.now.rrn, /못 넣|없어요/.test(corp.lines.join())], ['110111-1234567', false], label);
+  }
+});
+
+test('vertical_sheet: 이름표와 값이 두 열로 내려오는 시트에서 관계 줄 뒤의 칸도 다 넣어요', () => {
+  const rows = rel => [['이름', '박가상'], ['주민번호', '200101-3234567'], ['연락처', '010-1111-2222'], ['법정대리인', '이시험'], ['관계', rel], ['대리인 연락처', '010-3333-4444'], ['대리인 주민번호', '800101-2234567'], ['주소', '서울시 가상구 가상로 12']].map(row => row.join('\t')).join('\n');
+  for (const rel of ['모', '부', '어머니', '아버지', '엄마', '친권자', '법정대리인']) {
+    const f = form().paste(rows(rel)).press();
+    assert.deepEqual(f.cells, { kind: '미성년자', name: '박가상', phone: '010-1111-2222', rrn: '200101-3234567', addr: '서울시 가상구 가상로 12', agent: '이시험', agent_rel: rel, agent_phone: '010-3333-4444', agent_rrn: '800101-2234567' }, rel);
+    assert.equal(/못 넣/.test(f.lines.join()), false, rel);
+  }
+  for (const rel of ['대표', '대표이사']) {
+    const f = form({ kind: '법인' }).paste(`법인명\t가상상사\n법인번호\t110111-1234567\n대표자\t김가상\n가입자와의 관계\t${rel}\n대표자 연락처\t010-1234-5678\n대표자 주민번호\t800101-1234567\n주소\t서울시 가상구 가상로 12`);
+    assert.deepEqual(f.cells, { kind: '법인', name: '가상상사', rrn: '110111-1234567', addr: '서울시 가상구 가상로 12', agent: '김가상', agent_rel: rel, agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' }, rel);
+  }
+  // 신청한 사람이 본인이라는 줄도 머리줄이 아니에요
+  assert.deepEqual(form().paste('이름\t김가상\n신청인\t본인\n연락처\t010-1234-5678\n주민번호\t900101-1234567\n주소\t서울시 가상구 가상로 12').cells, { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567', addr: '서울시 가상구 가상로 12' });
+  // 진짜 머리줄은 그대로예요
+  assert.deepEqual(form({ kind: '미성년자' }).paste('관계\t이름\t연락처\n모\t이시험\t010-3333-4444', 'agent').cells, { kind: '미성년자', agent: '이시험', agent_rel: '모', agent_phone: '010-3333-4444' });
+});
+
+test('corp_name: 회사 이름을 어떤 이름표로 적어도 이름표가 아니라 회사 이름이 이름 칸에 들어가요', () => {
+  for (const label of ['법인명(단체명)', '법인명 (단체명)', '상호명', '기업명', '단체명', '회사명', '상호(명칭)', '상호(법인명)', '상 호 명']) for (const name of ['가상상사', '가상상사 주식회사']) {
+    const f = form().paste(`${label} : ${name}\n대표자 : 김가상\n법인등록번호 : 110111-1234567\n사업장 소재지 : 서울시 가상구 가상로 12`);
+    assert.equal(f.now.name, name, label);
+    assert.deepEqual([f.press().now.name, f.now.addr, f.now.rrn, f.now.agent, /못 넣/.test(f.lines.join())], [name, '서울시 가상구 가상로 12', '110111-1234567', '김가상', false], label);
+  }
+  assert.equal(form().paste('사업장 소재지 : 서울시 가상구 가상로 12\n연락처 : 010-1234-5678').now.name, '', '사업장은 사람 이름이 아니에요');
+  // 이름이 따로 있으면 다니는 회사예요
+  for (const text of ['이름: 김가상\n회사명: 가상전자\n연락처: 010-1234-5678\n주민번호: 900101-1234567', '김가상 010-1234-5678 900101-1234567\n기업명: 가상전자']) {
+    const f = form().paste(text);
+    assert.deepEqual(f.cells, { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567' }, text);
+    assert.match(f.lines[1], /^이 글은 못 넣었어요: .*가상전자$/, text);
+  }
+});
+
+test('corp_main_line: 회사의 대표번호는 대표의 전화가 아니에요. 휴대폰이면 대표의 것이에요', () => {
+  const text = '법인명: 가상상사\n법인번호: 110111-1234567\n대표자: 김가상\n대표번호: 02-555-1234\n휴대폰: 010-1234-5678';
+  const { now } = form().paste(text).press();
+  assert.deepEqual([now.phone, now.agent_phone], ['02-555-1234', '010-1234-5678']);
+  const f = form({ kind: '법인' }).paste('법인명: 가상상사\n연락처: 010-9876-5432\n대표자: 김가상\n대표전화: 02-555-1234');
+  assert.deepEqual([f.now.phone, f.now.agent_phone, f.lines[1]], ['010-9876-5432', '', '이 글은 못 넣었어요: 대표전화 02-555-1234']);
+  assert.equal(form({ kind: '법인' }).paste('법인명: 가상상사\n대표자: 김가상\n대표번호: 010-1234-5678').now.agent_phone, '010-1234-5678');
+  // 대표의 전화가 따로 있으면 휴대폰이어도 회사의 대표번호예요
+  const two = form({ kind: '법인' }).paste('법인명: 가상상사\n대표번호: 010-1234-5678\n대표자: 김가상\n대표자 연락처: 010-9876-5432').now;
+  assert.deepEqual([two.phone, two.agent_phone], ['010-1234-5678', '010-9876-5432']);
+  // 매장의 번호가 손님이나 부모의 것이 되면 안 돼요
+  for (const kind of ['개인', '미성년자']) {
+    const g = form({ kind }).paste('박가상 120101-3234567\n가상대리점 대표번호 02-555-1234');
+    assert.deepEqual([g.now.phone, g.now.agent_phone, g.button, g.lines[1]], ['', '', '', '이 글은 못 넣었어요: 대표번호 02-555-1234, 가상대리점'], kind);
+  }
+});
+
 test('switch_by_hand: 구분을 손으로 바꾸면 단추는 없어지고, 다시 붙이라고 해요', () => {
   const f = form().paste(KID);
   f.now.kind = '미성년자';
