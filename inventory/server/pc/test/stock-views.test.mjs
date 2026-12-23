@@ -2720,6 +2720,109 @@ test('model_cost_retyped_while_waiting_stays_in_its_box', async () => {
   }
 });
 
+/** 입고가 칸 하나에 값을 치고 그 칸을 떠나요(브라우저의 change). */
+function putCost(page, unitId, text) {
+  const box = page.root.querySelector(`#u${unitId}-cost`);
+  box.focus();
+  page.type(box, text);
+  box.dispatchEvent({ type: 'change' });
+  return box;
+}
+
+test('confirm_waits_for_the_saves_under_way', async () => {
+  // 입고가를 치자마자 [확인]을 누르면 저장과 확인이 같이 떠나요. 확인이 먼저 닿거나 저장만 실패하면 빈 칸에 출고가가 들어가서, 저장이 끝난 뒤에 보내요.
+  const { renderBatch } = await import('../view-batch.js');
+  const saves = {
+    '폰의 입고가': [page => putCost(page, 1, '300000'), '/units/1', { status: 200, data: pendingUnit(1, MODEL_A, { cost: 300000 }) }],
+    '송장 번호': [page => editTracking(page), '/batches/b-1', { status: 200, data: pendingBatch([pendingUnit(1, MODEL_A)], { tracking_no: 'T-1' }) }],
+    '모델별 입고가': [page => {
+      page.type(page.root.querySelector('#mc-0'), '300000');
+      page.click(page.button('넣기', page.root.querySelector('.model-costs')));
+    }, '/cost-wait/apply', { status: 200, data: { updated: 1, skipped: [], changed: 0 } }],
+  };
+  for (const [what, [save, path, answer]] of Object.entries(saves)) {
+    const late = heldAnswer();
+    const now = () => pendingBatch([pendingUnit(1, MODEL_A)]);
+    const route = liveBatch(now, (method, to) => (to === '/batches/b-1/confirm'
+      ? { status: 200, data: { state: 'confirmed', stock_count: 1, sold_count: 0, cost_wait_count: 0 } } : late.wait));
+    await withPage(route, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      save(page);
+      const bar = () => page.root.querySelector('.batch-bar');
+      page.click(page.button('확인', bar()));
+      await page.settle();
+      assert.deepEqual(page.sends().map(c => c.path), [path], `${what}: 저장이 끝나기 전에 [확인]을 보냈어요`);
+      const wait = bar().querySelector('button.primary');
+      assert.deepEqual([wait.textContent, wait.disabled], ['저장을 기다리는 중…', true], what);
+      late.give(answer);
+      await page.settle();
+      assert.deepEqual(page.sends().map(c => c.path), [path, '/batches/b-1/confirm'], what);
+    });
+  }
+});
+
+test('confirm_stops_when_a_save_failed', async () => {
+  // 앞의 저장이 실패했으면 확인하지 않아요. 까닭을 알리고, 다시 누르면 그대로 확인해요.
+  const { renderBatch } = await import('../view-batch.js');
+  const late = heldAnswer();
+  const route = liveBatch(() => pendingBatch([pendingUnit(1, MODEL_A)]), (method, to) => (to === '/batches/b-1/confirm'
+    ? { status: 200, data: { state: 'confirmed', stock_count: 1, sold_count: 0, cost_wait_count: 0 } } : late.wait));
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    putCost(page, 1, '300000');
+    const button = () => page.root.querySelector('.batch-bar').querySelector('button.primary');
+    page.click(button());
+    await page.settle();
+    late.give({ status: 503, data: { error: { code: 'busy', message: '잠시 뒤에 다시 해 주세요' } } });
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.path), ['/units/1'], '저장이 실패했는데 [확인]했어요');
+    assert.deepEqual(page.toasts(), ['잠시 뒤에 다시 해 주세요', '방금 고친 것이 저장되지 않아서 확인하지 않았어요. 고친 칸을 보고 다시 눌러 주세요']);
+    assert.deepEqual([button().textContent, button().disabled], ['확인', false]);
+    page.click(button());
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.path), ['/units/1', '/batches/b-1/confirm']);
+  });
+});
+
+test('value_put_back_before_the_answer_is_sent_too', async () => {
+  // 저장하는 사이 처음 값으로 되돌리면 그것도 보내요. 화면이 아는 값은 아직 처음 값이라, 그것과만 견주면 안 보내고 앞의 값이 서버에 남아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const first = heldAnswer();
+  let cost = 250000;
+  let carrier = 'SKT';
+  const unit = () => pendingUnit(1, MODEL_A, { cost, carrier });
+  const lists = { suppliers: [], batches: [], receive_methods: ['parcel'], carriers: ['SKT', 'KT'], places: [], payment_methods: [] };
+  let n = 0;
+  const route = async (method, path, sent) => {
+    if (method === 'GET') return { status: 200, data: path === '/batches/b-1' ? pendingBatch([unit()]) : lists };
+    n += 1;
+    if (n === 1) await first.wait;
+    if ('cost' in sent) cost = sent.cost;
+    if ('carrier' in sent) carrier = sent.carrier;
+    return { status: 200, data: unit() };
+  };
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const pickCarrier = value => {
+      const box = page.root.querySelector('#u1-carrier');
+      box.value = value;
+      box.dispatchEvent({ type: 'change' });
+    };
+    putCost(page, 1, '300000');
+    pickCarrier('KT');
+    putCost(page, 1, '250000');
+    pickCarrier('SKT');
+    await page.settle();
+    first.give();
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ cost: 300000 }, { carrier: 'KT' }, { cost: 250000 }, { carrier: 'SKT' }]);
+    assert.deepEqual([cost, carrier], [250000, 'SKT'], '친 차례대로 보내서 마지막 값이 남아요');
+    putCost(page, 1, '250000');
+    await page.settle();
+    assert.equal(page.sends().length, 4, '바뀐 것이 없으면 안 보내요');
+  });
+});
+
 test('confirm_next_button_waits_for_typing', async () => {
   // [확인] 뒤 [다음 묶음] 목록이 늦게 오는 사이 입고가를 치고 있으면 커서를 그 단추로 빼앗지 않아요. 안 치고 있으면 그 단추로 가요.
   const { renderBatch } = await import('../view-batch.js');

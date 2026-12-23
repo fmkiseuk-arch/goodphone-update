@@ -165,8 +165,22 @@ export async function renderBatch(root, ctx) {
     }
   }
 
+  // 서버로 가고 있는 저장들과, 실패한 수. [확인]은 이것들이 다 끝난 뒤에 보내고 그사이 하나라도 실패했으면 안 보내요: 입고가를 치자마자 누르면
+  // 저장보다 먼저 닿거나 저장만 실패해서, 빈 입고가에 출고가가 들어갈 수 있어요.
+  const saving = new Set();
+  let failedSaves = 0;
+  let confirming = false; // [확인]을 눌러서 기다리는 중이에요.
+  const SAVING_TEXT = '저장을 기다리는 중…';
+  function track(job) {
+    const done = () => saving.delete(job);
+    saving.add(job);
+    job.then(done, done);
+    return job;
+  }
+
   /** 바꾸는 요청 하나: 성공하면 답(또는 다시 읽은 묶음)으로 그리고, 실패하면 글을 띄우고 다시 그려요. from은 고친 글 칸이에요(있으면). */
-  async function change(method, p, body, after, from) {
+  const change = (...given) => track(sendChange(...given));
+  async function sendChange(method, p, body, after, from) {
     const sent = sentBox(from);
     try {
       const r = await api(method, p, body);
@@ -174,6 +188,7 @@ export async function renderBatch(root, ctx) {
       if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r, sent);
       else await reload(sent);
     } catch (e) {
+      failedSaves += 1;
       toast(e.message);
       if (from) unsaved.add(from);
       await reload(sent);
@@ -399,13 +414,31 @@ export async function renderBatch(root, ctx) {
     } else landNext();
   }
 
+  // 폰마다 {last: 마지막으로 보낸 것의 답(앞의 답이 와야 다음 것이 가요), waits: 아직 답이 안 온 것들}.
+  const lanes = new Map();
+  /** 이 폰의 그 칸에 마지막으로 보낸 값, 답을 기다리는 것이 없으면 화면이 아는 값. 저장하는 사이 처음 값으로 되돌린 것도 보내려고 이것과 견줘요. */
+  const lastOf = (u, key) => {
+    const { waits = [] } = lanes.get(u.unit_id) || {};
+    return (waits.filter(body => key in body).pop() || view.units.find(x => x.unit_id === u.unit_id) || u)[key];
+  };
+
   /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
-  async function patchUnit(u, body, from) {
-    const sent = sentBox(from);
+  function patchUnit(u, body, from) {
+    const lane = lanes.get(u.unit_id) || { last: Promise.resolve(), waits: [] };
+    lanes.set(u.unit_id, lane);
+    lane.waits.push(body);
+    const answer = lane.last.then(() => api('PATCH', `/units/${u.unit_id}`, body));
+    const done = () => lane.waits.splice(lane.waits.indexOf(body), 1);
+    lane.last = answer.then(done, done);
+    track(unitSaved(u, answer, from, sentBox(from)));
+  }
+
+  async function unitSaved(u, answer, from, sent) {
     let r;
     try {
-      r = await api('PATCH', `/units/${u.unit_id}`, body);
+      r = await answer;
     } catch (e) {
+      failedSaves += 1;
       toast(e.message);
       if (from) unsaved.add(from);
       await reload(sent);
@@ -589,7 +622,7 @@ export async function renderBatch(root, ctx) {
         .map(({ text, kind }) => h('div', { class: `unit-said ${NOTE_CLASS[kind]}`, title: text }, text)),
       nameable ? h('button', {
         type: 'button',
-        on: { click: () => openNaming(u, ({ price }) => named(u, price), { rename: Boolean(u.model) }) },
+        on: { click: () => openNaming(u, ({ price }) => track(named(u, price)), { rename: Boolean(u.model) }) },
       }, u.model ? '이름 바꾸기' : '이름 붙이기') : null);
 
     let carrierCell;
@@ -597,7 +630,7 @@ export async function renderBatch(root, ctx) {
       const carriers = (lists.carriers || []).map(c => [c, c]);
       if (!carriers.some(([c]) => c === u.carrier)) carriers.unshift([u.carrier, carrierText(u.carrier)]);
       carrierCell = selectBox(`${idp}-carrier`, carriers, u.carrier, value => {
-        if (value !== cur().carrier) patchUnit(u, { carrier: value });
+        if (value !== lastOf(u, 'carrier')) patchUnit(u, { carrier: value });
       });
     } else {
       carrierCell = carrierText(u.carrier);
@@ -632,7 +665,7 @@ export async function renderBatch(root, ctx) {
           cost.value = now.cost === null ? '' : String(now.cost);
           return;
         }
-        if (n !== now.cost) patchUnit(u, { cost: n }, cost);
+        if (n !== lastOf(u, 'cost')) patchUnit(u, { cost: n }, cost);
       });
       // 시트의 여러 줄은 폰마다 나눠 넣어요. 값 하나는 브라우저가 지금처럼 이 칸에 넣어요.
       cost.addEventListener('paste', ev => {
@@ -748,13 +781,32 @@ export async function renderBatch(root, ctx) {
   function drawBar(v) {
     const state = confirmState(v);
     const confirmBtn = h('button', {
-      type: 'button', class: 'primary', disabled: !state.enabled || putting,
+      type: 'button', class: 'primary', disabled: !state.enabled || putting || confirming,
       on: {
         click: async () => {
-          // 적고 [넣기]를 안 한 값은 [확인]이 쓰지 않아요. 모르고 확인하면 출고가가 들어가서 먼저 물어요(최종 점검 PCSTOCK-2).
-          if (leftCosts().length && !(await askYes('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?'))) return;
-          const asked = new Map(typedCosts);
+          confirming = true;
+          const failed = failedSaves;
           confirmBtn.disabled = true;
+          if (saving.size) confirmBtn.textContent = SAVING_TEXT;
+          while (saving.size) await Promise.all(saving);
+          // 기다리는 사이 작업 줄을 다시 그렸을 수 있어서, 지금 화면에 있는 단추를 되살려요.
+          const stop = () => {
+            confirming = false;
+            const btn = barEl.querySelector('button.primary');
+            btn.disabled = !confirmState(view).enabled || putting;
+            btn.textContent = '확인';
+          };
+          if (failedSaves !== failed) {
+            toast('방금 고친 것이 저장되지 않아서 확인하지 않았어요. 고친 칸을 보고 다시 눌러 주세요');
+            stop();
+            return;
+          }
+          // 적고 [넣기]를 안 한 값은 [확인]이 쓰지 않아요. 모르고 확인하면 출고가가 들어가서 먼저 물어요(최종 점검 PCSTOCK-2).
+          if (leftCosts().length && !(await askYes('모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?'))) {
+            stop();
+            return;
+          }
+          const asked = new Map(typedCosts);
           try {
             const r = await api('POST', `${path}/confirm`, {});
             agreed = asked;
@@ -764,11 +816,12 @@ export async function renderBatch(root, ctx) {
           } catch (e) {
             toast(e.message);
           }
+          confirming = false;
           await reload();
           ctx.refreshTitle();
         },
       },
-    }, '확인');
+    }, confirming && saving.size ? SAVING_TEXT : '확인');
     const hasPending = v.units.some(u => u.state === 'pending');
     const rejectBtn = hasPending ? h('button', {
       type: 'button',
@@ -859,14 +912,17 @@ export async function renderBatch(root, ctx) {
               return;
             }
             const sent = { el: input, text: input.value };
-            try {
-              const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost, model_id: key });
-              if (typedCosts.get(key) === sent.text) typedCosts.delete(key); // 답을 기다리는 사이 새로 친 값은 둬요.
-              toast(costDoneText(r, '바뀐 모델 줄에서 넣어 주세요'));
-            } catch (e) {
-              toast(e.message);
-            }
-            await reload(sent);
+            await track((async () => {
+              try {
+                const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost, model_id: key });
+                if (typedCosts.get(key) === sent.text) typedCosts.delete(key); // 답을 기다리는 사이 새로 친 값은 둬요.
+                toast(costDoneText(r, '바뀐 모델 줄에서 넣어 주세요'));
+              } catch (e) {
+                failedSaves += 1;
+                toast(e.message);
+              }
+              await reload(sent);
+            })());
             const next = root.querySelector(`#mc-${i + 1}`);
             // 그사이 다른 칸을 치고 있거나 이 모델에 안 넣은 값(다시 친 값 · 못 넣은 값)이 있으면 커서를 빼앗지 않아요.
             const at = focusBox();
