@@ -606,7 +606,7 @@ fn item_keeps_draft_snapshot() {
     b["photo"] = json!(p2.to_string_lossy());
     draft_with(&core, vec![a, b], Some(7));
     let mut d = core.draft().unwrap();
-    d.phones[0].shown = Some(goodphone_client::draft::AppModel { model: "고친 이름".into(), colour: "블랙".into(), capacity: "".into() });
+    d.phones[0].shown = Some(goodphone_client::draft::AppModel { model: "고친 이름".into(), colour: "블랙".into(), capacity: "".into(), from: None });
     core.draft_save(&d).unwrap();
     let item = core.register(&none()).ok().unwrap();
     let snap = item.draft.clone().unwrap();

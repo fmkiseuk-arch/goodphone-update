@@ -14,6 +14,9 @@ pub const RECEIVE_METHODS: [&str; 4] = ["parcel", "quick", "direct", "other"];
 const SUPPLIER_ID_MAX: i64 = 2_147_483_647;
 /// 알린 대수(`declared_count`)의 가장 큰 값.
 const DECLARED_MAX: i64 = 9999;
+/// 앱이 그 이름을 무엇으로 얻었는지. 폰의 칸 `name_from`으로 와서 `app_model` 안에 적어 둬요(내용 해시에 안 들어가는 칸이라 따로 와요).
+const NAME_FROM: &str = "from";
+const BY_GTIN: &str = "gtin";
 
 /// 폰 한 대에 붙는 사진.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,8 +70,14 @@ impl UnitIn {
 
     /// 앱이 상자에서 읽은 모델 이름.
     pub fn read_name(&self) -> Option<&str> {
-        self.app_model.as_ref()?.get("model")?.as_str()
+        self.app_model.as_ref().filter(|m| on_box(m))?["model"].as_str()
     }
+}
+
+/// 앱이 보여 준 이름(`app_model`)이 그 상자에서 읽은 것인지. 라벨을 못 읽어서 상품 바코드로 얻은 이름(`name_from`이 `gtin`: 같은 바코드로 읽은 옆 상자의
+/// 것이거나 이름표에 적힌 것)은 그 바코드가 하는 말이라 아니에요: 그것으로 그 바코드를 의심하면 맞는 폰이 이름 없이 들어와요.
+pub fn on_box(app_model: &Value) -> bool {
+    app_model[NAME_FROM] != BY_GTIN
 }
 
 /// 등록 묶음 하나(약속 2-5). 글은 받은 그대로이고 `supplier_name`만 앞뒤 빈칸을 뺐어요.
@@ -282,6 +291,9 @@ pub fn parse_unit(place: &str, item: &Value) -> Result<UnitIn, ApiError> {
             for k in ["model", "colour", "capacity"] {
                 let t = text(m.get(k), &at("app_model"), 60)?;
                 norm.insert(k.to_string(), json!(t));
+            }
+            if norm["model"].is_string() && o.get("name_from").is_some_and(|from| from == BY_GTIN) {
+                norm.insert(NAME_FROM.to_string(), json!(BY_GTIN));
             }
             Some(Value::Object(norm))
         }

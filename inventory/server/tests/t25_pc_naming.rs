@@ -390,6 +390,65 @@ fn a_phone_read_as_another_galaxy_does_not_follow_the_barcode() {
     assert!(doubted(&ts, one));
 }
 
+/// 라벨을 못 읽은 상자의 이름을 앱이 상품 바코드로 얻었어요: 같은 바코드로 읽은 옆 상자의 이름이거나, 이름표에 틀리게(덜) 적은 이름이에요. 그 이름으로 그
+/// 바코드를 의심하지 않아요: 모델은 바코드의 것이고, 이름 창도 그 모델을 권하고, 같은 바코드의 폰을 따라가요.
+#[test]
+fn a_name_the_app_got_from_the_barcode_does_not_doubt_it() {
+    let ts = TestServer::start();
+    let model = |name: &str, pet: &str| seed::model(&ts, name, "블랙", None, Some(pet));
+    let pro = model("UIP17PR-256", "아이폰 17 프로");
+    let base = model("UIP17-256", "아이폰 17");
+    let (ultra, fold) = (model("SM-S948N_256G", "갤럭시 S26 울트라"), model("SM-F976N_256G", "갤럭시 Z 폴드8 울트라"));
+    let gtins = ["8800000000022", "8800000000039", "8800000000046", "8800000000053"];
+    for (gtin, model) in gtins.iter().zip([pro, ultra, fold]) {
+        seed::model_key(&ts, "gtin", gtin, model);
+    }
+    seed::model_key(&ts, "label_key", "MZ002KH/A", base);
+    let phone = |number: &str, gtin: &str, read: &str, from: Value| {
+        let mut unit = boxed(number, Value::Null);
+        unit["brand"] = json!(if number.starts_with('0') { "samsung" } else { "apple" });
+        unit["gtin"] = json!(gtin);
+        unit["app_model"] = json!({ "model": read, "colour": "블랙", "capacity": "256GB" });
+        unit["name_from"] = from;
+        unit
+    };
+    let by_gtin = || json!("gtin");
+    // 아이폰 17의 제 라벨을 읽었는데 상품 바코드는 옆 17 프로의 것이에요. 진짜 17 프로는 라벨을 못 읽어서 그 이름이 따라 붙었어요
+    let mut neighbour = phone("GPTEST0001", gtins[0], "아이폰 17", Value::Null);
+    neighbour["label_key"] = json!("MZ002KH/A");
+    let units = vec![
+        neighbour,
+        phone("GPTEST0002", gtins[0], "아이폰 17", by_gtin()),
+        phone("0000001", gtins[1], "26울트라", by_gtin()),
+        phone("0000002", gtins[2], "폴드8", by_gtin()),
+        // 아직 아무도 모르는 바코드예요
+        phone("GPTEST0003", gtins[3], "아이폰 17", by_gtin()),
+        phone("GPTEST0004", gtins[3], "아이폰 17", by_gtin()),
+    ];
+    let batch = ts.app_batch("김시험", "0420", units);
+    let all = ["GPTEST0001", "GPTEST0002", "0000001", "0000002", "GPTEST0003", "GPTEST0004"];
+    let all = all.map(|n| unit_id(&ts, n));
+    let now = || all.map(|u| (model_of(&ts, u), doubted(&ts, u)));
+    let sure = |model: i64| (Some(model), false);
+    let unknown = (None, false);
+    assert_eq!(now(), [(Some(base), true), sure(pro), sure(ultra), sure(fold), unknown, unknown]);
+
+    // 개통실에는 앱이 보여 준 이름 그대로 보여요
+    let h = ts.pc_office("박시험");
+    let view = h.get(&format!("/pc/api/batches/{batch}")).json();
+    let names: Vec<&Value> = view["units"].as_array().unwrap().iter().map(|u| &u["app_model"]["model"]).collect();
+    assert_eq!(names, ["아이폰 17", "아이폰 17", "26울트라", "폴드8", "아이폰 17", "아이폰 17"]);
+
+    // 들어온 뒤에 알게 된 바코드의 모델도 이름 창이 빼지 않고, 고르면 같은 바코드의 폰도 따라와요
+    let [.., three, four] = all;
+    seed::model_key(&ts, "gtin", gtins[3], pro);
+    let told = hints(&h, three)["candidates"].as_array().unwrap().iter().map(|m| m["model_id"].as_i64()).collect::<Vec<_>>();
+    assert!(told.contains(&Some(pro)), "{told:?}");
+    let r = name(&h, three, &json!({ "model_id": pro }));
+    assert_eq!((r.status, &r.json()["applied_unit_ids"]), (200, &json!([three, four])));
+    assert_eq!(now()[4..], [sure(pro), sure(pro)]);
+}
+
 /// 다른 갤럭시로 잘못 기억된 상품 바코드예요. 맞는 이름을 한 번 붙이면서 [바코드도 바꾸기]라고 하면, 그 바코드로 같이 온 폰도 다음에 오는 폰도 저절로
 /// 맞아요.
 #[test]

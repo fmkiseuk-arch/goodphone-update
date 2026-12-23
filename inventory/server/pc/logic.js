@@ -660,11 +660,12 @@ export function modelText(model) {
   return [model.model_name, model.pet_name, model.colour].filter(Boolean).join(' · ');
 }
 
-/** 앱이 읽은 이름: '앱이 읽은 이름: 갤럭시 A17 그레이 128GB', null → ''. */
+/** 앱이 읽은 이름: '앱이 읽은 이름: 갤럭시 A17 그레이 128GB', null → ''. 라벨을 못 읽어서 상품 바코드로 얻은 이름(from)은 '앱이 보여 준 이름'이에요. */
 export function appModelText(appModel) {
   if (!appModel) return '';
   const parts = [appModel.model, appModel.colour, appModel.capacity].filter(Boolean);
-  return parts.length ? `앱이 읽은 이름: ${parts.join(' ')}` : '';
+  const said = appModel.from === 'gtin' ? '앱이 보여 준 이름' : '앱이 읽은 이름';
+  return parts.length ? `${said}: ${parts.join(' ')}` : '';
 }
 
 const FIELD_TEXT = {

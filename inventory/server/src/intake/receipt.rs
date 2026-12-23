@@ -251,6 +251,7 @@ mod tests {
         let mut extra = body();
         extra["unknown"] = json!("무시해요");
         extra["units"][0]["unknown"] = json!(1);
+        extra["units"][0]["name_from"] = json!("gtin");
         extra["units"][0]["photos"][0]["unknown"] = json!(true);
         assert_eq!(content_hash(&extra), HASH);
         // `note` 한 글자만 바꿔도 달라요.

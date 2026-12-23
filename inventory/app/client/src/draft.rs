@@ -21,6 +21,9 @@ pub struct AppModel {
     pub model: String,
     pub colour: String,
     pub capacity: String,
+    /// 그 이름을 무엇으로 얻었는지(화면의 `nameInfo`: own · gtin · code · matrix). 예전 초안에는 없어요.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -282,6 +285,11 @@ pub fn unit_of(p: &DraftPhone, photos: Vec<Value>) -> Value {
     }
     if s.source == PASTED {
         unit["via"] = json!("paste");
+    }
+    // 라벨을 못 읽어서 상품 바코드로 얻은 이름(옆 상자 · 이름표)이에요: 서버가 그 이름으로 그 바코드를 의심하면 맞는 폰이 이름 없이 들어가요.
+    let by_gtin = p.shown.as_ref().is_some_and(|m| m.from.as_deref() == Some("gtin"));
+    if by_gtin && unit["app_model"]["model"].is_string() {
+        unit["name_from"] = json!("gtin");
     }
     // 거래처로 몰라서 모델이 늘 쓰던 것으로 채운 통신사예요: 개통실의 확인 화면이 맞는지 봐 달라고 해요.
     if p.carrier_by.as_deref() == Some("model") && p.carrier != "unknown" {

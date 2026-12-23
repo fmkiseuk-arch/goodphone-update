@@ -596,6 +596,9 @@ test('modelText·appModelText', () => {
   assert.equal(modelText(null), '모델 없음');
   assert.equal(appModelText({ model: '갤럭시 A17', colour: '그레이', capacity: '128GB' }),
     '앱이 읽은 이름: 갤럭시 A17 그레이 128GB');
+  // 라벨을 못 읽어서 상품 바코드로 얻은 이름은 그 상자에서 읽은 것이 아니에요
+  assert.equal(appModelText({ model: '갤럭시 A17', colour: '그레이', capacity: '128GB', from: 'gtin' }),
+    '앱이 보여 준 이름: 갤럭시 A17 그레이 128GB');
   assert.equal(appModelText(null), '');
 });
 

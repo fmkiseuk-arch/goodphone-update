@@ -817,6 +817,7 @@ impl AppCore {
                     model: m.get("model").and_then(Value::as_str).unwrap_or("").into(),
                     colour: m.get("colour").and_then(Value::as_str).unwrap_or("").into(),
                     capacity: m.get("capacity").and_then(Value::as_str).unwrap_or("").into(),
+                    from: us("name_from"),
                 });
                 DraftPhone {
                     phone: ScanPhone {

@@ -172,7 +172,7 @@ fn kakao_uses_the_shown_name() {
     g["label"] = json!({"model":"갤럭시 A17","colour":"블랙","capacity":"128GB","key":"SM-A175N"});
     let id = draft_with(&core, "SKT", vec![g], Some(7));
     let mut d = core.draft().unwrap();
-    d.phones[0].shown = Some(AppModel { model: "갤럭시 A17 고친 이름".into(), colour: "블랙".into(), capacity: "128GB".into() });
+    d.phones[0].shown = Some(AppModel { model: "갤럭시 A17 고친 이름".into(), colour: "블랙".into(), capacity: "128GB".into(), from: None });
     core.draft_save(&d).unwrap();
     s.push(Reply::json(200, received(&id)));
     core.register(&none()).ok().unwrap();

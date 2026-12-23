@@ -8,6 +8,7 @@ use super::record::{record, setting};
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, BATCH_REGISTERED, MODEL_BOUND, OBS_SAME_NUMBER_OTHER_MODEL};
 use crate::http::scope::{ApiJson, ApiResult, Out};
+use crate::intake::body;
 use crate::intake::judge::ro;
 use crate::intake::names::{self, Ask, Finder};
 use crate::limits::{NAME_MAX, NAME_TEXT_MAX};
@@ -70,7 +71,7 @@ struct Held {
     /// 붙인 글로 이름을 정한 폰인지: 붙여넣기 입고로 왔거나(`via`), 확인 대기에 있을 때 글로 채웠어요(`name_by_text`).
     pasted: bool,
     test: bool,
-    /// 앱이 읽은 이름(JSON 글).
+    /// 앱이 보여 준 이름(JSON 글).
     app_model: Option<String>,
     /// 이 폰만 따로 이름을 붙였는지(`ONLY`).
     only: bool,
@@ -133,22 +134,22 @@ impl Held {
     }
 
     /// 화면에서 '한 가지'로 셀 때의 열쇠: `unit_keys`에, 다 적지 않아서 기억하지 않는 글도 같은 글이면 한 가지예요(사람이 '예'라고
-    /// 하면 한 번에 붙어요). 아무것도 없으면(서버가 의심한 상품 바코드뿐이어도) 앱이 읽은 이름이에요.
+    /// 하면 한 번에 붙어요). 아무것도 없으면(서버가 의심한 상품 바코드뿐이어도) 앱이 보여 준 이름이에요: 어디서 얻었든 같은 이름이면 한 가지예요.
     fn kind_keys(&self) -> Vec<(String, String)> {
         let mut keys = self.unit_keys();
         let text = self.name_text.as_deref().and_then(names::key_of);
         keys.extend(text.map(|key| (TEXT.to_string(), key)));
         if keys.iter().all(|(kind, _)| kind == "gtin" && self.unsettled) {
-            keys.extend(self.app_model.clone().map(|name| ("app".to_string(), name)));
+            keys.extend(self.words().map(|name| ("app".to_string(), name)));
         }
         keys
     }
 
-    /// 앱이 상자에서 읽은 모델 이름. 붙인 글이 있는 폰의 것은 그 글을 나눈 것이라 아니에요.
+    /// 앱이 상자에서 읽은 모델 이름(`body::on_box`). 붙인 글이 있는 폰의 것은 그 글을 나눈 것이라 아니에요.
     fn read_name(&self) -> Option<String> {
         let read = self.app_model.as_deref().filter(|_| self.name_text.is_none())?;
         let read: Value = serde_json::from_str(read).ok()?;
-        read["model"].as_str().map(str::to_string)
+        read["model"].as_str().filter(|_| body::on_box(&read)).map(str::to_string)
     }
 
     /// 붙은 열쇠로 찾은 모델과, 옆 상자의 것으로 보이는 상품 바코드의 모델(`Finder::by_box`).
@@ -171,7 +172,7 @@ impl Held {
         Ok(next.is_some() || had && !sure)
     }
 
-    /// 두 폰이 같은 글(붙인 글이나 앱이 읽은 이름)로 왔고 번호의 갈래도 같은지.
+    /// 두 폰이 같은 글(붙인 글이나 앱이 보여 준 이름)로 왔고 번호의 갈래도 같은지.
     fn same_words(&self, other: &Held) -> bool {
         let mut words = self.kind_keys();
         words.retain(|(kind, _)| !KEY_KINDS.contains(&kind.as_str()));
@@ -179,7 +180,7 @@ impl Held {
         self.brand == other.brand && words.iter().any(|key| theirs.contains(key))
     }
 
-    /// 모델을 찾을 글: 붙인 글, 없으면 앱이 읽은 이름.
+    /// 모델을 찾을 글: 붙인 글, 없으면 앱이 보여 준 이름.
     fn words(&self) -> Option<String> {
         self.name_text.clone().or_else(|| {
             let read: Value = serde_json::from_str(self.app_model.as_deref()?).ok()?;

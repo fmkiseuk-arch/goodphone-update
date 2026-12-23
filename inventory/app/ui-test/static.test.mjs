@@ -69,6 +69,21 @@ test('intake_can_go_back: 입고 2/3에서 1/3으로 돌아가고, 폰 하나를
   assert.ok(readFileSync(join(APP, 'client/src/register.rs'), 'utf8').includes(range), 'register.rs의 1~9999 글');
 });
 
+// 라벨을 못 읽은 상자의 이름은 상품 바코드로 얻은 것(같은 바코드의 옆 상자 · 이름표)이라, 서버가 그 이름으로 그 바코드를 의심하면 안 돼요. 초안에 출처까지 적어야
+// Rust(draft.rs unit_of)가 그렇다고 보내요.
+test('intake_says_where_the_name_came_from: 보이는 이름과 함께 무엇으로 얻었는지도 초안에 적어요(NAMEEND-2)', async () => {
+  const js = readFileSync(join(INV, 'intake.js'), 'utf8');
+  const at = js.indexOf('async function saveShown()');
+  assert.ok(at >= 0, 'intake.js의 saveShown');
+  const fn = js.slice(at, js.indexOf('\n}\n', at) + 3);
+  const name = { model: '아이폰 17', colour: '실버', capacity: '256GB' };
+  const said = { a: { name, from: 'gtin', text: '아이폰 17' }, b: { name, from: 'own' }, c: { name: null, from: 'paste', text: '17프로' } };
+  const draft = { phones: ['a', 'b', 'c'].map((phone) => ({ phone })), label_keys: [], label_marks: {} };
+  const ctx = { draft, gp0: () => ({ nameOf: (phone) => said[phone] }), save: async () => true, show2: () => {} };
+  await vm.runInNewContext(`${fn}; saveShown()`, ctx);
+  assert.deepEqual(JSON.parse(JSON.stringify(draft.phones.map((dp) => dp.shown))), [{ ...name, from: 'gtin' }, { ...name, from: 'own' }, null]);
+});
+
 test('intake_guide_names_ways_out: 안내서 입고 2/3 절이 한 대 빼기 · 1/3으로 돌아가기 · 입고 버리기를 화면 글 그대로 알려 줘요(APPSTOCK-1)', () => {
   const guide = readFileSync(join(APP, '..', 'docs/1단계-앱-안내.md'), 'utf8');
   const from = guide.indexOf('\n**입고 2/3');

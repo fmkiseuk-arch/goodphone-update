@@ -420,9 +420,12 @@ async function scanRound(carrier, msgEl) {
 
 // ---- 2/3 ----
 
-/** 모든 폰의 보이는 이름(shown)을 다시 정해 라벨 표시와 함께 저장해요. 폰을 빼거나 더 찍은 것도 여기서 저장돼서, 안 되면 까닭을 보여요. */
+/** 모든 폰의 보이는 이름(shown)과 그것을 무엇으로 얻었는지(from)를 다시 정해 라벨 표시와 함께 저장해요. 폰을 빼거나 더 찍은 것도 여기서 저장돼서, 안 되면 까닭을 보여요. */
 async function saveShown() {
-  for (const dp of draft.phones) dp.shown = gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).name || null;
+  for (const dp of draft.phones) {
+    const { name, from } = gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks);
+    dp.shown = name ? { ...name, from } : null;
+  }
   if (!(await save())) show2(true); // 이어지는 검사에 글의 자리가 바뀌어요
 }
 

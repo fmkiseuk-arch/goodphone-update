@@ -305,6 +305,19 @@ fn the_name_read_from_the_box_tells_the_next_boxs_barcode() {
     assert_eq!(galaxy(json!({ "code": "SMA175AA" })), is("SM-A175N_128G"));
     let known = json!({ "code": "CTKSM", "code_one_colour": true });
     assert_eq!(galaxy(known), is("SM-F976N_256G"));
+
+    // 라벨을 못 읽은 상자에 앱이 상품 바코드로 붙인 이름(같은 바코드의 옆 상자 · 이름표)은 그 바코드를 의심할 까닭이 못 돼요
+    let copied = json!({ "code": "CT85M", "name_from": "gtin" });
+    assert_eq!(galaxy(copied), is("SM-A175N_128G"));
+    let iphone = |from: Value| {
+        let extra = json!({ "name_from": from });
+        named(unit("apple", "TESTSN0001"), GTIN_A, "아이폰 17", extra)
+    };
+    assert_eq!(iphone(json!("gtin")), is("UIP17PR-256"));
+    // 제 라벨 · 제 코드로 얻은 이름은 말하지 않아요. 모르는 값도 없는 것과 같아요
+    for from in [Value::Null, json!("own"), json!("code"), json!(1)] {
+        assert_eq!(iphone(from.clone()), doubted, "{from}");
+    }
 }
 
 /// 같은 폰의 열쇠들이 서로 다른 모델이면 제 라벨의 것(제품 코드 · 한 색뿐인 번호 코드)이 상품 바코드를 이겨요: 상품 바코드만 옆 상자의 것일 수

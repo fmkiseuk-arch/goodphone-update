@@ -223,6 +223,33 @@ fn a_carrier_guessed_from_the_model_says_so() {
     assert_eq!(guess("unknown", Some("model")), None);
 }
 
+/// 상품 바코드로 얻은 이름(같은 바코드의 옆 상자 · 이름표)은 그렇다고 같이 보내요: 그 이름으로 그 바코드를 의심할 수는 없어요. 다른 폰은 예전 모양 그대로 가요.
+#[test]
+fn a_name_taken_from_the_barcode_says_so() {
+    let unit = |from: Option<&str>, model: &str| {
+        let phone: ScanPhone = serde_json::from_value(galaxy("0000001")).unwrap();
+        let mut shown = json!({"model":model,"colour":"블랙","capacity":"128GB"});
+        if let Some(from) = from {
+            shown["from"] = json!(from);
+        }
+        let shown: Option<AppModel> = serde_json::from_value(shown).unwrap();
+        unit_of(&DraftPhone { phone, carrier: "SKT".into(), shown, ..DraftPhone::default() }, vec![])
+    };
+    let copied = unit(Some("gtin"), "갤럭시 A17");
+    assert_eq!(copied["name_from"], "gtin");
+    // 이름은 세 칸 그대로예요(영수증의 해시에 들어가는 칸이에요)
+    assert_eq!(copied["app_model"], json!({"model":"갤럭시 A17","colour":"블랙","capacity":"128GB"}));
+    for from in [None, Some("own"), Some("code"), Some("matrix")] {
+        let u = unit(from, "갤럭시 A17");
+        assert!(u.get("name_from").is_none(), "{from:?}");
+        assert_eq!(u["app_model"], copied["app_model"], "{from:?}");
+    }
+    assert!(unit(Some("gtin"), "").get("name_from").is_none(), "모델 이름이 없으면 말할 것도 없어요");
+    // 예전 초안(어디서 온 이름인지 안 적혀 있어요)도 그대로 읽고, 새 초안은 적어 둬요
+    let old: AppModel = serde_json::from_value(json!({"model":"갤럭시 A17","colour":"","capacity":""})).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), json!({"model":"갤럭시 A17","colour":"","capacity":""}));
+}
+
 /// 붙여 넣은 번호를 박스에서 찍으면: 찍은 것이 더 확실해서 읽은 것을 바꿔요(더 찍은 대수는 0). 붙인 글의 모델 · 비고와 통신사 · 불량은 그대로고,
 /// '앞의 0을 채웠어요' 같은 노란 표시는 없어져요. 손으로 다시 넣은 것은 더 확실한 것이 아니라 그대로예요.
 #[test]
@@ -375,7 +402,7 @@ fn app_model_is_the_shown_name() {
         .draft_attach(json!({"phones":[{"brand":"갤럭시","number":"0000001","source":"자동","raw":galaxy_raw("0000001"),
                                          "format":"CODE_128","label":label}]}))
         .unwrap();
-    d.phones[0].shown = Some(AppModel { model: "갤럭시 A17 고친 이름".into(), colour: "블랙".into(), capacity: "128GB".into() });
+    d.phones[0].shown = Some(AppModel { model: "갤럭시 A17 고친 이름".into(), colour: "블랙".into(), capacity: "128GB".into(), from: None });
     d.label_marks.rejected = vec!["0000001".into()];
     c.draft_save(&d).unwrap();
     let back = core(t.path()).draft().unwrap();

@@ -70,7 +70,7 @@ export function modelNotes(u, differs = false, byKey = false) {
   return u.via ? usual : [{ text: from, kind: '' }];
 }
 
-/** 이름을 붙이는 창의 글: '붙인 글: …', 앱이 읽은 것이면 '앱이 읽은 이름: …', 둘 다 없으면 ''. */
+/** 이름을 붙이는 창의 글: '붙인 글: …', 앱의 이름이면 '앱이 읽은 이름: …'(또는 '앱이 보여 준 이름: …'), 둘 다 없으면 ''. */
 export function namingText(u) {
   const said = (u.name_text || '').trim();
   return said ? `붙인 글: ${said}` : appModelText(u.app_model);

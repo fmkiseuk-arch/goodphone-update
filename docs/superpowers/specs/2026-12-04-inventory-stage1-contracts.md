@@ -411,6 +411,7 @@ GET /api/v1/lists →
 | `label_key` | 글 또는 `null` | 스캐너의 `label.key`(갤럭시 `SM-A175NZAA` 꼴, 아이폰 부품 번호) |
 | `code` · `code_one_colour` | 글 또는 `null` · 참·거짓 | 모델 코드. `code_one_colour`가 참일 때만 열쇠로 써요(6-3) |
 | `app_model` | `{model, colour, capacity}` 또는 `null` | 앱이 화면에 보여 준 이름(라벨 글씨·이름표·같은 모델 박스). 개통실에 힌트로 보여요(6-3). 기종이 안 적힌 상자면 옆 상자의 상품 바코드를 가려낼 때도 봐요(2-4) |
+| `name_from` | `"gtin"` 또는 `null` | `app_model`을 무엇으로 얻었는지. 라벨을 못 읽은 상자의 이름을 상품 바코드로 얻었으면(같은 바코드로 읽은 옆 상자의 이름 · 이름표) `"gtin"`이에요: 그 이름은 그 바코드가 하는 말이라, 그 바코드를 의심할 때 안 봐요. 개통실에 주는 `app_model`에는 `"from":"gtin"`이 더 있어요. 없어도 되고(옛 앱), 다른 값은 없는 것과 같고, 내용 해시(4-4)에는 안 들어가요 **[2026-12-24]** |
 | `photos` | `[{sha256, kind}]` | 그 폰의 사진 0~4장. 사진 하나가 여러 폰에 붙어도 돼요(5-5) |
 | `via` · `name_text` | `"paste"` 또는 `null` · 글(120자까지) 또는 `null` | 앱의 [붙여넣기]로 넣은 폰과 그 줄에 적힌 이름(2026-12-23 붙여넣기 입고 3-9). 모델을 찾는 데 써요. 없어도 되고, 내용 해시(4-4)에는 안 들어가요 |
 
@@ -430,7 +431,7 @@ POST /api/v1/check  {"batch_id":"0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11","units":[
 ```
 
 - `check`는 모양이 맞으면 늘 200이고 폰마다 한 줄을 줘요. `counts`는 판정(1-7)마다의 대수이고, `new_model`만 판정이 아니라 `model`이 `null`인 폰의 수예요(다른 수와 겹쳐요). 규칙에 안 맞는 번호는 판정 `invalid`예요(400 `bad_number`·`bad_carrier`는 `POST batches`에만 있어요). `check`의 400은 `bad_request`(모양, 500대 넘음)뿐이에요.
-- `model`은 서버 모델 표가 그 폰의 열쇠로 아는 모델이에요. `null`이면 새 모델이에요. 출고가는 안 가요. 열쇠는 `gtin`(의심이 아닐 때) → `label_key` → `code`(`code_one_colour`일 때) 순으로 찾아 처음 맞은 것을 써요 **[정함]**. 다만 여러 상자를 같이 비추다 옆 상자의 상품 바코드가 붙어 올 수 있어요: `label_key`나 `code`가 다른 모델이라고 하거나, 둘 다 모르는데 `gtin`의 모델이 번호의 회사나 `code`(기종이 없는 짧은 코드면 `label_key`, 거기에도 없으면 `app_model`의 이름)에 적힌 기종과 다르면 `gtin`을 의심으로 보고 다음 열쇠를 써요. 그래도 모르면 `message`가 "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요"예요. 등록할 때도 같고, 그 폰은 `gtin_doubt`가 참으로 남아요(붙여넣기 입고 3-2 · 3-7) **[2026-12-23]**.
+- `model`은 서버 모델 표가 그 폰의 열쇠로 아는 모델이에요. `null`이면 새 모델이에요. 출고가는 안 가요. 열쇠는 `gtin`(의심이 아닐 때) → `label_key` → `code`(`code_one_colour`일 때) 순으로 찾아 처음 맞은 것을 써요 **[정함]**. 다만 여러 상자를 같이 비추다 옆 상자의 상품 바코드가 붙어 올 수 있어요: `label_key`나 `code`가 다른 모델이라고 하거나, 둘 다 모르는데 `gtin`의 모델이 번호의 회사나 `code`(기종이 없는 짧은 코드면 `label_key`, 거기에도 없으면 `app_model`의 이름. `name_from`이 `"gtin"`이면 안 봐요)에 적힌 기종과 다르면 `gtin`을 의심으로 보고 다음 열쇠를 써요. 그래도 모르면 `message`가 "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요"예요. 등록할 때도 같고, 그 폰은 `gtin_doubt`가 참으로 남아요(붙여넣기 입고 3-2 · 3-7) **[2026-12-23]**.
 - `blocked_other_model`: 막혔는데, 이미 있는 그 번호의 모델과 지금 보낸 열쇠로 찾은 모델이 **둘 다 있고** `model_id`가 달라요(모델명(용량 포함) + 색상 한 쌍, 6장 11번). 어느 한쪽이라도 모델을 모르면 그냥 `blocked`예요. 이때만 관찰 기록 `obs_same_number_other_model`을 (`batch_id`, 번호)마다 한 번 남겨요(9-5). 앱에서는 `blocked`와 똑같이 막아요.
 - 관찰 기록은 나중에 따져 볼 수 있게 이만큼 적어요. 기록의 `batch_id` = 보낸 묶음, `actor` = 보낸 사람, 그리고 `data`:
   `{"via":"check","brand":"samsung","number":"0000002","have":{"unit_id":77,"model_id":9,"batch_id":"…","state":"stock","place_id":3},"incoming":{"model_id":7,"matched_kind":"gtin","keys":{"gtin":"8800000000015","label_key":"SM-A175NZAA","code":"SMA175AA"}},"place_id":3}`

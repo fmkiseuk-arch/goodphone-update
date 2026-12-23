@@ -253,7 +253,7 @@ fn back_to_draft_restores_snapshot() {
     b["photo"] = json!(jpeg(scans.path(), "label-2.jpg", 2).to_string_lossy());
     let id = draft_with(&core, "KT", vec![a, b], Some(sid));
     let mut d = core.draft().unwrap();
-    d.phones[1].shown = Some(goodphone_client::draft::AppModel { model: "고친 이름".into(), colour: "블랙".into(), capacity: "".into() });
+    d.phones[1].shown = Some(goodphone_client::draft::AppModel { model: "고친 이름".into(), colour: "블랙".into(), capacity: "".into(), from: None });
     core.draft_save(&d).unwrap();
     let first = core.register(&none()).ok().unwrap();
     assert_eq!(first.fix.as_ref().unwrap().code, "batch_blocked");
@@ -356,6 +356,40 @@ fn back_to_draft_keeps_marked_kind_for_older_batches() {
         assert_eq!(it.state, State::Received, "{old}");
         assert_eq!(it.body["units"][0]["photos"], first.body["units"][1]["photos"], "{old}");
         assert_eq!(it.photos.iter().map(|p| p.kind.as_str()).collect::<Vec<_>>(), vec!["marked"], "{old}");
+    }
+}
+
+/// 상품 바코드로 얻은 이름(라벨을 못 읽었어요)은 되돌렸다가 다시 [등록]해도 그렇다고 같이 가요. 초안 사본이 없는 예전 묶음도 같아요.
+#[test]
+fn back_to_draft_keeps_where_the_name_came_from() {
+    for copy in [true, false] {
+        let mut kit = Kit::start(&[]);
+        let t = TempDir::new();
+        let (core, _c) = logged_in(&mut kit, t.path(), "김시험", "0420", true);
+        let sid = supplier_id(&core);
+        draft_with(&core, "SKT", vec![galaxy("0000095")], Some(sid));
+        core.register(&none()).ok().unwrap();
+        let id = draft_with(&core, "SKT", vec![galaxy("0000095"), galaxy("0000096")], Some(sid));
+        let mut d = core.draft().unwrap();
+        let shown = json!({"model":"갤럭시 A17","colour":"블랙","capacity":"128GB","from":"gtin"});
+        d.phones[1].shown = serde_json::from_value(shown).unwrap();
+        core.draft_save(&d).unwrap();
+        let first = core.register(&none()).ok().unwrap();
+        assert_eq!(first.fix.as_ref().unwrap().code, "batch_blocked");
+        assert_eq!(first.body["units"][1]["name_from"], "gtin");
+        if !copy {
+            core.update_item(&id, |x| x.draft = None).unwrap();
+        }
+        core.fix(&id, FixAction::BackToDraft).unwrap();
+        let mut d = core.draft().unwrap();
+        d.drop_phone("samsung", "0000095");
+        d.declared_count = Some(1);
+        core.draft_save(&d).unwrap();
+        let it = core.register(&none()).ok().unwrap();
+        assert_eq!(it.state, State::Received, "{copy}");
+        for part in ["app_model", "name_from"] {
+            assert_eq!(it.body["units"][0][part], first.body["units"][1][part], "{copy}");
+        }
     }
 }
 
