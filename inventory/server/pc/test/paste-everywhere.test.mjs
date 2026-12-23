@@ -1386,6 +1386,26 @@ test('원가 붙여넣기: 총수량을 줄마다 적은 표에 소계 · 택배
   assert.deepEqual(got('일련번호\t수량\t소비자가\t입고가', two.map(x => x.replace('\t2\t', '\t2\t1,250,000\t'))).slice(0, 2), [0, 2]);
 });
 
+test('원가 붙여넣기: 수량과 금액이 첫 줄에만 있는(칸을 합친) 표의 두 대 값은 한 대 값으로 안 넣어요', () => {
+  const count = text => { const { text: put, bad } = costPlan(text); return [put.trim().split('\n').filter(Boolean).length, bad.length > 0]; };
+  for (const name of ['입고가', '입고금액', '매입가', '공급금액']) for (const end of ['', '\n합계\t\t\t4\t4,600,000']) {
+    const text = `모델\t색상\t일련번호\t수량\t${name}\n가상폰 A\t블랙\tGPTEST0001\t2\t2,300,000\n\t\tGPTEST0002\t\t\n가상폰 A\t실버\tGPTEST0003\t2\t2,300,000\n\t\tGPTEST0004\t\t${end}`;
+    assert.deepEqual(count(text), [0, true], text);
+  }
+  // 두 대 값을 줄마다 적은 표는 다른 폰이 많거나, 합계 줄의 이름이 달라도 막아요
+  const two = ['가상폰 A\tGPTEST0001\t2\t2,300,000', '가상폰 A\tGPTEST0002\t2\t2,300,000'], head = '모델\t일련번호\t수량\t입고가';
+  const more = Array.from({ length: 12 }, (_, k) => `가상폰 B\tGPTEST01${String(k).padStart(2, '0')}\t1\t1,250,000`);
+  assert.deepEqual(count([head, ...two, ...more, '합계\t\t14\t17,300,000'].join('\n')), [12, true]);
+  for (const name of ['청구금액', '입금하실 금액', '합', '계']) assert.deepEqual(count([head, ...two, `${name}\t\t\t2,300,000`].join('\n')), [0, true], name);
+});
+
+test("원가 붙여넣기: '단가 125만 할인 5만'처럼 셈이 맞는 뺄셈을 말로 적었어도 입고가를 넣어요", () => {
+  assert.deepEqual(wrong('비고', '들어감', '단가 125만 할인 5만|단가 125만 네고 5만|단가 125만 5만 차감|단가 125만 DC 5만|단가 125만(5만 할인)', 1200000), []);
+  assert.deepEqual(wrong('비고', '막음', '단가 125만(5만 인상)|5만 할인 취소, 125만으로 정정|5만 할인 미적용 단가 125만|단가 125만 5만 할인 취소', 1200000), []);
+  // 할인을 거둔 금액이 따로 있으면 말없이 넣지 않아요
+  assert.deepEqual(wrong('비고', '말없이 아님', '5만 할인 취소 125만|125만 5만 할인 취소', 1200000), []);
+});
+
 test('원가 붙여넣기: 총수량을 줄마다 적은 표라도 표의 다른 숫자가 여러 대의 합계라고 하면 안 넣어요', () => {
   const got = (head, rows, no = 'GPTEST000') => { const { text, look, bad } = costPlan([head, ...rows].join('\n').replaceAll('#', no)); return [text.trim().split('\n').filter(Boolean).length, bad.map(b => b.why), looksText(look || [])]; };
   const two = '수량이 2 이상인 줄이 2개 있어요. 넣은 입고가가 한 대 값인지 봐 주세요', three = two.replace('2개', '3개');

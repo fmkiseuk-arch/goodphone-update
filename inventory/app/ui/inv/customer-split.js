@@ -358,7 +358,7 @@ function otherRows(text, today) {
   if (!theirs.size) return plain;
   // 그대로 읽어도 그 사람의 이름과 번호가 손님 · 대리인의 칸에 안 들어가면 옮겨 적지 않아요: 옮기면 그 아래의 손님 번호가 그 사람의 것으로 읽혀요
   const asIs = splitCustomer(birthIds(plain, today)).values;
-  if (!men.some(m => (m.name.length === 2 && !KIN.test(m.name)) || [asIs.name, asIs.agent].map(bare).includes(bare(m.name))) && !['rrn', 'phone', 'agent_rrn', 'agent_phone'].some(key => theirs.has(bare(asIs[key])))) return plain;
+  const safe = !men.some(m => (m.name.length === 2 && !KIN.test(m.name)) || [asIs.name, asIs.agent].map(bare).includes(bare(m.name))) && !['rrn', 'phone', 'agent_rrn', 'agent_phone'].some(key => theirs.has(bare(asIs[key])));
   const all = new Map(men.flatMap(m => [...m.rows]));
   const { name = guest, rrn, phone } = splitCustomer(lines.map((line, i) => (all.has(i) ? line.slice(0, all.get(i)[0]) + line.slice(all.get(i)[1]) : line)).join('\n')).values;
   if (name === undefined || (rrn === undefined && phone === undefined)) return plain;
@@ -375,7 +375,13 @@ function otherRows(text, today) {
       out[i] = [lines[i].slice(0, from).replace(/[\s,/|·]+$/, ''), row, ...his.map(x => `다른사람${x.id ? '주민번호' : '연락처'}: ${x.no}`), lines[i].slice(to).replace(/^[\s,/|·]+/, '').replace(GUEST_NEXT, colon)].filter(t => t.trim());
     }
   }
-  return out.flat().join('\n');
+  const moved = out.flat().join('\n');
+  // 그대로 읽어도 되는 글은, 옮겨 적으면 손님의 칸이 더 차고 나머지가 그대로일 때만 옮겨요(카드주 박나무 010-… ⏎ 국민 123456-…)
+  if (safe) {
+    const is = splitCustomer(birthIds(moved, today)).values, more = Object.keys(is).filter(key => is[key] !== undefined && asIs[key] === undefined);
+    if (!more.length || Object.keys(asIs).some(key => asIs[key] !== undefined && is[key] !== asIs[key]) || more.some(key => theirs.has(bare(is[key])) || men.some(m => bare(m.name) === bare(is[key])))) return plain;
+  }
+  return moved;
 }
 
 /** 아랫줄로 떼어 적은 다른 사람의 번호를, 못 넣은 글로 말할 때는 적은 그대로 다시 붙여요(배우자 박나무 010-…). */
@@ -396,7 +402,7 @@ const HIS = '\uE0FE';
 const TEL_LABEL = '(?:연락처|(?:휴대)?전화(?: ?번호)?|(?:휴대|핸드)?폰(?: ?번호)?|모바일|(?:연락 ?)?번호|H\\.?P|TEL)[은는]?[^\\S\\n]{0,3}[:=-]?[^\\S\\n]{0,3}(?=(?:82[- ]?)?0?1\\d)';
 const HIS_TEL = new RegExp(`${HIS}([\\s,/|·-]{0,9}${BULLET})${TEL_LABEL}`, 'gi');
 /** 손님이 아닌 사람의 것이라고 적은 휴대폰(예금주 연락처: 010-…). */
-const OTHER_TEL = new RegExp(`(${OTHER}(?:의|님|분)?[^\\S\\n]?)${TEL_LABEL}`, 'gi');
+const OTHER_TEL = new RegExp(`(${OTHER}(?:의|님|분)?[^\\S\\n]?)(?:(?:개통|이동|회선) ?(?=번호))?${TEL_LABEL}`, 'gi');
 /** 손님이 아닌 사람의 것이라고 적은 주민번호(카드주 주민번호: 850505-…). */
 const OTHER_ID = new RegExp(`(${OTHER}(?:의|님|분)?[^\\S\\n]?)(?:주민(?:등록)? ?(?:번호)?|주번)[은는]?[^\\S\\n]{0,3}[:=-]?[^\\S\\n]{0,3}(?=\\d{6}[\\s-]{0,3}\\d{7})`, 'g');
 /** 줄 맨 앞의 손님 이름표(이름: · 고객명 · 가입자). */
@@ -452,7 +458,7 @@ function birthIds(plain, today) {
     if ((!young(id, today) && !grown(id, today)) || /다른사람$/.test(who)) return was;
     const ahead = plain.slice(Math.max(0, at - 200), at), near = `${ahead}${who}`;
     // 그 사람의 주민번호를 벌써 적었으면 이 번호는 그 사람의 것이 아니에요(보증인: 박나무 ⏎ 주민번호: … ⏎ 주민번호: … ⏎ 고객명: 김가상)
-    const had = word => /\d{6}[\s-]{0,3}\d{7}/.test(near.slice(near.lastIndexOf(word))), found = near.match(PAYER) || [], [, payer, said] = found[1] && had(found[1]) ? [] : found;
+    const had = word => /\d{6}[\s-]{0,3}\d{7}/.test(near.slice(near.lastIndexOf(word))), kin = PARENT.test(who), found = (!kin && near.match(PAYER)) || [], [, payer, said] = found[1] && had(found[1]) ? [] : found;
     const birth = label[0] === '생', his = Boolean(payer) && who.includes(payer);
     const to = `주민번호${gap.replace(/[=-]/, ':')}${id}`;
     // splitCustomer는 'ㅇ생년월일 · 생년월일(성별)'을 이름표로 몰라서 번호만 손님의 칸에 넣어요
@@ -474,11 +480,13 @@ function birthIds(plain, today) {
       return agent && !agents ? left : own + to;
     }
     // 바로 앞에 적은 사람이 손님도 대리인도 아니면(양도인 · 결합가족 · 계좌 줄의 예금주) 그 사람의 것이에요
-    const last = known().name ? person(near) : '', other = last && last !== known().name && last !== known().agent && !had(last);
+    const last = known().name ? person(near) : '', other = last && !kin && last !== known().name && last !== known().agent && !had(last);
     // 손님이 아닌 사람이라고 적은 이름(결합가족: 박나무)이면 그 뒤의 전화도 그 사람의 것이에요. 모르는 말 뒤의 이름이면 번호만 안 넣어요
     // 그 뒤에 손님의 이름표(이름: NGUYEN VAN …)나 그 사람의 주민번호가 이미 있으면 이 번호는 그 사람의 것이 아니에요
     const since = near.slice(near.lastIndexOf(last)), his2 = other && !NAMED.test(since) && [...near.matchAll(OTHER_MAN)].some(m => (m[1] || m[2]) === last);
-    if (!birth) return his2 && first.size > 1 ? his_ : was;
+    // 같은 줄에 다른 사람의 이름을 적었으면(결합가족: 박나무 주민 …, 김새봄 주민 …) 글에 번호가 하나뿐이어도 그 사람의 것이에요
+    const row = `${plain.slice(plain.lastIndexOf('\n', at) + 1, at)}${who}`;
+    if (!birth) return (his2 && first.size > 1) || (other && row.includes(last) && !row.includes(known().name) && new RegExp(OTHER).test(row)) ? his_ : was;
     // 신청자 · 부모를 먼저 적은 글의 가입자 · 학생은 손님이에요(이름: 박나무 … 학생: 김새봄 / 생년월일: …)
     if (his2 || (other && !GUEST_AT.test(near.slice(0, near.lastIndexOf(last))))) return his2 ? his_ : left;
     const { values, rest } = splitCustomer(`${who}주민번호: ${id}`);
@@ -494,7 +502,8 @@ function birthIds(plain, today) {
   const self = new RegExp(`${OTHER}[^가-힣\\n]{0,9}(?:본인|동일|상동|위와|손님|고객)`).test(plain) || [...plain.matchAll(OTHER_MAN)].some(m => (m[1] || m[2]) === known().name);
   // 예금주가 손님 본인이면 '예금주 연락처'는 손님의 것이에요. 예금주 아랫줄의 연락처는 손님의 것일 수 있는 휴대폰이 따로 있을 때만 예금주의 것으로 봐요
   const mark = t => {
-    const out = (self ? t : t.replace(OTHER_TEL, '$1다른사람연락처: ').replace(OTHER_ID, '$1다른사람주민번호: ')).replace(HIS_TEL, '$1다른사람연락처: ').split(HIS).join('');
+    // 손님이 예금주 본인이어도 비상연락처 · 결합가족의 번호는 손님의 전화가 아니에요
+    const out = (self ? t.replace(OTHER_TEL, (was, who) => (/^(?:비상|결합|가족|추천|소개|배우자|와이프|남편|아내)/.test(who) ? `${who}다른사람연락처: ` : was)) : t.replace(OTHER_TEL, '$1다른사람연락처: ').replace(OTHER_ID, '$1다른사람주민번호: ')).replace(HIS_TEL, '$1다른사람연락처: ').split(HIS).join('');
     return self || new Set((out.match(FREE_TEL) || []).map(bare)).size < 2 ? out : out.replace(UNDER_TEL, (was, head, one, two) => (manLike(one || two) ? `${head}다른사람연락처: ` : was));
   };
   const [mine, both] = [mark(turn(false)), mark(turn(true))];

@@ -1038,6 +1038,45 @@ test('one_id_each: 보증인 · 계좌 줄 아래에 손님의 번호를 이름�
   assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
 });
 
+test('same_row_id: 손님의 주민번호를 안 적은 글에서 결합가족 · 배우자와 같은 줄에 적은 주민번호는 손님 칸에 안 들어가요', () => {
+  const TEL = '010-1234-5678', I = '850505-2345678', KID = '120101-3234567';
+  for (const label of ['주민', '주번', '주민번호']) {
+    for (const word of ['결합가족', '비상연락처', '배우자', '예금주']) for (const me of [`이름: 김가상\n연락처: ${TEL}`, `김가상\n${TEL}`]) {
+      const text = `${me}\n${word}: 박나무 ${label} ${I}`;
+      assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, undefined], text);
+    }
+    // 식구 둘을 한 줄에 적은 글의 둘째도 같아요
+    const text = `김가상 ${TEL}\n결합가족: 박나무 ${label} ${I}, 김새봄 ${label} ${KID}`;
+    assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, undefined], text);
+  }
+});
+
+test('below_him: 카드주 · 결합가족 줄 아래에 적은 계좌 · 주소 · 일련번호와, 한 줄 끝에 적은 카드주 앞의 손님 전화도 넣어요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', me = `이름: 김가상\n주민번호: ${ID}\n연락처: ${TEL}`;
+  for (const his of ['카드주 박나무 010-2222-3333', '결합가족 박나무 850505-2345678', '배우자 박나무 850505-2345678 010-2222-3333']) {
+    const at = (tail, key) => form().paste(`${me}\n${his}\n${tail}`).cells[key];
+    assert.deepEqual([at('국민 123456-04-123456', 'bank'), at('국민 123456-04-123456', 'account')], ['국민은행', '123456-04-123456'], his);
+    assert.equal(at('서울시 가상구 가상로 12', 'addr'), '서울시 가상구 가상로 12', his);
+    assert.equal(at('일련번호 GPTEST0001', 'serial'), 'GPTEST0001', his);
+    assert.deepEqual(guestOf(form().paste(`${me}\n${his}\n국민 123456-04-123456`)), ['김가상', TEL, ID], his);
+  }
+  for (const gap of [' / ', '\t', ', ']) assert.deepEqual(guestOf(form().paste([`주민 ${ID}`, '이름 김가상', `폰 ${TEL}`, '카드주 박나무 010-2222-3333'].join(gap))), ['김가상', TEL, ID], gap);
+});
+
+test('parent_label: 예금주 아래에 엄마 · 보호자의 것이라고 적은 주민번호와 전화는 대리인의 것이에요', () => {
+  const kid = '이름: 김새봄\n주민: 120101-3234567\n번호: 010-1234-5678';
+  for (const [payer, who] of [['예금주: 박나무(엄마)', '엄마'], ['자동이체 명의자: 박나무', '보호자'], ['예금주: 박나무', '대리인']]) for (const label of ['주민', '주민번호']) {
+    const { cells } = form({ kind: '미성년자' }).paste(`${kid}\n${payer}\n${who} ${label}: 850505-2345678\n${who} 연락처: 010-2222-3333`);
+    assert.deepEqual([cells.rrn, cells.agent_rrn, cells.agent_phone], ['120101-3234567', '850505-2345678', '010-2222-3333'], `${payer} ${who} ${label}`);
+  }
+});
+
+test('other_tel_words: 손님이 예금주 본인이거나 개통번호라고 적었어도 비상연락처 · 결합가족의 번호는 손님의 전화가 아니에요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', me = `김가상\n${ID}\n${TEL}`;
+  for (const word of ['비상연락처', '결합가족', '추천인', '배우자']) assert.deepEqual(guestOf(form().paste(`${me}\n국민 123456-04-123456 김가상\n${word} 번호: 010-2222-3333`)), ['김가상', TEL, ID], word);
+  for (const word of ['결합가족', '카드주', '예금주', '추천인']) assert.deepEqual(guestOf(form().paste(`${me}\n${word} 개통번호: 010-2222-3333`)), ['김가상', TEL, ID], word);
+});
+
 test('visitor_only: 손님을 방문자라고만 적은 글도 나눠요', () => {
   assert.deepEqual(guestOf(form().paste('방문자 김가상\n주민번호 900101-1234567\n연락처 010-1234-5678')).slice(1), ['010-1234-5678', '900101-1234567']);
 });
