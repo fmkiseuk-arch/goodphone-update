@@ -4248,6 +4248,37 @@ test('S53 통신사 이름표에 통신사를 둘 적은 글(통신사: SKT 3대
   assert.deepEqual(nets(`통신사: SKT 1대, KT 1대\n17프로 256 실버 SKT ${A1}\n17프로 256 실버 KT ${A2}`).map(([c]) => c), ['SKT', 'KT']);
 });
 
+test('S54 번호 말고는 돈 칸뿐인 표와 번호 칸이 없는 거래명세서의 금액을 폰 번호로 안 읽어요', () => {
+  // 부가세를 뺀 금액은 끝까지 채운 일곱 자리(1045455)라 갤럭시 번호와 꼴이 같아요
+  const WON = '1045455', MORE = '1172727', nums = (text) => P.readStock(text).rows.map((r) => r.number).join(' ');
+  const money = ['공급가액', '공급가', '부가세', '합계', '총액', '금액', '가격', '정산금액', '할부원금', '현금가', '카드가', '결제금액', '이체금액', '지원금', '장려금', '미수금', '잔금', '최종입고가', '실입금액', '매출가', '소비자가', '수수료', '공급가액(원)', '관리번호'];
+  for (const h of money) {
+    assert.equal(nums(`일련번호\t${h}\n${S1}\t${WON}\n${S2}\t${MORE}`), `${S1} ${S2}`, h);
+    assert.equal(nums(`${h}\t일련번호\n${WON}\t${S1}`), S1, `${h} 앞`);
+    assert.equal(nums(`일련번호 | ${h}\n${S1} | ${WON}`), S1, `${h} 세로줄`);
+    assert.equal(nums(`일련번호,${h}\n${S1},${WON}`), S1, `${h} 쉼표`);
+  }
+  assert.equal(nums(`일련번호\t공급가액\t세액\t합계\n${A2}\t${WON}\t104545\t1150000`), A2);
+  assert.equal(nums(`번호\t금액\n${S1}\t${WON}`), S1);
+  assert.equal(nums(`번호\t금액\n1\t${WON}\n2\t${MORE}`), '', '번호가 차례예요');
+  // 칸 이름이 왼쪽에 있는 표 · 휴대폰에서 복사해 한 칸씩 줄이 바뀐 표
+  assert.equal(nums(`일련번호\t${S1}\t${S2}\n공급가액\t${WON}\t${MORE}\n세액\t104545\t117273`), `${S1} ${S2}`);
+  assert.equal(nums(`일련번호\n공급가액\n세액\n${S1}\n${WON}\n104545\n${S2}\n${MORE}\n117273`), `${S1} ${S2}`);
+  // 돌린 표에 이름을 모르는 줄(결제 · 확인)이나 빈 줄이 섞여도요
+  for (const more of ['결제\t외상\t외상', '확인\t\t교환', '내용\t\t', '비고\t\t']) {
+    const got = P.readStock(`모델\tS26 256 블랙\tS26 256 실버\n공급가액\t${WON}\t${MORE}\n일련번호\t${S1}\t${S2}\n${more}`).rows;
+    assert.deepEqual(got.map((r) => [r.number, r.name]), [[S1, 'S26 256 블랙'], [S2, 'S26 256 실버']], more);
+  }
+  // 번호 칸이 없는 거래명세서: 모델까지 붙은 틀린 폰이 돼요
+  assert.equal(nums(`품목\t수량\t공급가액\t세액\nS26 256 블랙\t1\t${WON}\t104545`), '');
+  assert.equal(nums(`모델명\t금액\nS26 256 블랙\t${WON}`), '');
+  // 값으로도 적는 말은 칸 이름이 아니에요
+  for (const said of ['입금', '협의', '완납', '할인', '정산', '선입금']) assert.deepEqual(P.readStock(`모델\tS26 256 블랙\n일련번호\t${S1}\n결제\t${said}`).rows.map((r) => [r.number, r.name]), [[S1, 'S26 256 블랙']], said);
+  // 이름을 모르는 칸의 번호는 그대로 읽어요
+  assert.equal(nums(`모델\t기기정보\nS26 256 블랙\t${S1}`), S1);
+  assert.equal(nums(`일련번호\t확인\n${S1}\t${S2}`), `${S1} ${S2}`);
+});
+
 test('C18 위의 모든 글은 아는 모델명을 줘도 같은 답이에요', () => {
   assert.ok(EXAMPLES.length > 300);
   const names = ['UIP17PR-256 (아이폰 17 프로 256G)', 'UIP17-256 (아이폰 17 256G)', 'UIP17-256-NP (아이폰 17 2026 256G)', 'SM-S948N_256G', 'SM-S942N_256G', 'SM-A175N_128G', 'SM-F766N_256G', '아이폰 17 프로 256G'];

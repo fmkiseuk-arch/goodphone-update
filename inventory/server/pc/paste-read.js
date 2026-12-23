@@ -1331,6 +1331,8 @@ function finish({ words, units, sheet, under, titled }) {
 
 // ───────── 시트의 칸 ─────────
 
+// 돈을 적는 칸의 이름. 부가세를 뺀 금액은 일곱 자리를 다 채워서(1045455) 갤럭시 번호와 꼴이 같아요. 값으로도 적는 말(입금 · 협의 · 완납 · 할인)은 아니에요
+const WON_HEAD = /^(?:공급(?:가액?|대가|금액)|부가(?:가치)?세액?|세액|합계(?:금?액)?|총(?:액|합계|금액|계)|금액|가격|정산(?:가|금액?|액)|할부(?:원금|금액?)|(?:현금|카드|소비자|도매|소매|매출|판매|출고|완납|이체|입금|할인|정정|협의)가격?|(?:결제|이체|입금|매출|판매|반품|할인|차감|잔여|선입)금?액|잔[금액]|미(?:수|지급)금|차액|대금|(?:공통|추가|판매|전환|기타|매장)?지원금|(?:판매)?장려금|리베이트|보조금|수수료|마진|이익금?|실(?:입금|구매|입고|매입|판매)?(?:가|금?액)|최종(?:입고|매입|판매)?(?:가격?|금액|단가)|(?:입고|매입)(?:총액|합계)|PRICE|AMOUNT|TOTAL|VAT|TAX)$/;
 const HEAD = [
   ['serial', /^(?:단말기?|기기|제품|상품|휴대폰|핸드폰|폰|입고)?(?:일련(?:번호|NO)?|시리얼(?:번호|넘버|NO)?|SERIAL(?:NO|NUMBER)?|SN)(?:(?:뒤|뒷|끝)?\d{1,2}자리)?$|^(?:단말기?|기기|제품|폰|제조|고유|식별)번호$|^IMEI일련번호$/],
   ['maybe', /^(?:번호|NO|바코드)$/], // 차례 숫자일 수도, 폰 번호일 수도 있어서 값을 보고 정해요
@@ -1346,6 +1348,7 @@ const HEAD = [
   ['kind', /^(?:종류|제조사|브랜드)$/],
   ['status', /^(?:재고)?(?:현황|상태|구분)$/],
   ['sold', /^(?:판매|개통|분출|반품|분실|해지)일자?$/],
+  ['other', WON_HEAD],
   ['other', /^(?:순번|연번|입고일자?|날짜|일자|결제(?:방식|방법)?|출고가|판매가|공시(?:지원금)?|출고일자?|IMEI\d?|연락처|전화(?:번호)?|고객명?|생년월일|주민번호|담당(?:자|사원)|처리직원|수량|(?:택배|배송)?(?:운?송장|등기|택배|배송)(?:번호|NO|넘버)|(?:택배|배송)?운?송장|(?:택배|배송|운송)(?:사|회사|업체)명?)$/],
 ];
 // 사람 이름 칸. 사람 말이 들었어도 다른 것을 적는 칸(고객지역 · 담당매장)은 아니에요
@@ -1364,15 +1367,20 @@ const headOfCell = (cell) => {
   return keys.includes('serial') ? (keys.includes('model') ? null : 'serial') : keys[0] || null;
 };
 
-/** 머리줄이면 칸마다의 쓰임(모르는 이름은 null), 아니면 null. 아는 칸 이름이 둘 넘고, 그 가운데 번호나 모델이 있어야 해요. */
+/** 머리줄이면 칸마다의 쓰임(모르는 이름은 null), 아니면 null. 아는 칸 이름이 둘 넘고, 그 가운데 번호나 모델이 있어야 해요. 번호 칸 곁에 다른 번호를
+ *  적는 칸뿐이어도(일련번호 | 관리번호) 머리줄이에요. */
 function headOf(cells) {
   const keys = cells.slice(0, 60).map(headKey);
-  return keys.filter(Boolean).length >= 2 && keys.some((k) => k === 'serial' || k === 'maybe' || k === 'model') ? keys : null;
+  if (!keys.some((k) => k === 'serial' || k === 'maybe' || k === 'model')) return null;
+  return keys.filter(Boolean).length >= 2 || (keys.includes('serial') && onlyFigures(cells, keys)) ? keys : null;
 }
+/** 이름을 모르는 칸이 있고, 모두 돈이나 다른 번호를 적는 칸(관리번호 · 손님할인)인지. */
+const onlyFigures = (cells, keys) => { const others = cells.filter((c, i) => c && !keys[i]); return others.length > 0 && others.every((c) => c.length <= 12 && !/\d/.test(c) && isFigure(c)); };
 
 // 폰의 번호가 아니어도 긴 숫자를 적는 칸(관리번호 · 판매가 · 연락처)
 const FIGURES = /번호|코드|넘버|NO$|ID$|KEY|키$|[가금액세]$|합계|정산|수수료|마진|할인|공시|IMEI|연락처|전화|생년|주민|송장|등기|택배|배송/;
-const notNumber = (key, head) => !!head && !/^(?:serial|maybe|cost)$/.test(key) && !((!key || key === 'other') && FIGURES.test(squeeze(head)));
+const isFigure = (head) => { const name = squeeze(head.replace(/\([^)]{0,30}\)/g, '')) || squeeze(head); return FIGURES.test(name) || WON_HEAD.test(name); };
+const notNumber = (key, head) => !!head && !/^(?:serial|maybe|cost)$/.test(key) && !((!key || key === 'other') && isFigure(head));
 
 const NEWLINE = '\uE00A'; // 칸 안의 줄바꿈
 const MIXED = '\uE00C'; // 표에서 떼어 줄 글로 읽는 줄 끝에: 숫자 가운데 금액이나 관리번호가 있을 수 있어요
@@ -1389,8 +1397,8 @@ function sheeted(all, names) {
       ',': (l, money) => l.replace(money ? /"(?:[^"]|"")*"|(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)|,/g : /"(?:[^"]|"")*"|,/g, (m) => (m === ',' ? '\t' : m)),
     };
     const by = Object.keys(cut).find((c) => {
-      const keys = lines[i].includes(c) ? headOf(cellsOf(cut[c](lines[i]))) : null;
-      return keys && keys.some((k) => k === 'serial' || k === 'maybe') && keys.filter(Boolean).length * 2 > keys.length;
+      const cells = lines[i].includes(c) ? cellsOf(cut[c](lines[i])) : [], keys = headOf(cells);
+      return keys && keys.some((k) => k === 'serial' || k === 'maybe') && (keys.filter(Boolean).length * 2 > keys.length || onlyFigures(cells, keys));
     });
     if (!by) continue;
     const heads = cellsOf(cut[by](lines[i])), keys = headOf(heads), width = heads.length, own = keys.includes('serial') ? 'serial' : 'maybe';
@@ -1781,13 +1789,13 @@ function readAll(text, opt, box) {
    *  이름에 맞는 값이 하나라도 있거나 이름 바로 아래가 다른 글이 아닐 때만요. `head`: 위 머리줄의 칸 쓰임. */
   function pairsOf(row, next, head) {
     const at = row.cells.map((c, i) => i).filter((i) => row.cells[i]), out = [];
-    const cell = (k) => row.cells[at[k]] || '', lettered = (s) => /\p{L}/u.test(s), is = (key, list) => list.split(' ').includes(key), titled = (s) => headKey(s) || PEOPLE.test(squeeze(s));
+    const cell = (k) => row.cells[at[k]] || '', lettered = (s) => /\p{L}/u.test(s), is = (key, list) => list.split(' ').includes(key), named = (s) => (SUM.test(s) ? null : headKey(s)), titled = (s) => named(s) || PEOPLE.test(squeeze(s)); // 합계 줄은 이름과 값이 아니에요
     const look = (s) => { const ws = wordsOf(s, names, known), some = (t) => ws.some(t); return { some, model: some((w) => w.c === 'M'), phone: some((w) => w.k === 'zero' || w.k === 'short' || (w.k === 'unit' && !isRound(w))) }; };
     let fit = false, clear = !headOf(row.cells), last = null;
     for (let k = 0; at.length > 1 && k < at.length; k++) {
       const name = cell(k), value = titled(cell(k + 1)) ? '' : cell(k + 1);
       // 모델이나 번호가 든 칸(S26 256 블랙 7654321 고객 김가상)은 '고객'이 적혔어도 이름표가 아니라 폰이에요
-      const key = headKey(name) || (PEOPLE.test(squeeze(name)) && (isPerson(value) || value.includes(GONE)) && !look(name).phone && !look(name).model ? 'other' : null);
+      const key = named(name) || (PEOPLE.test(squeeze(name)) && (isPerson(value) || value.includes(GONE)) && !look(name).phone && !look(name).model ? 'other' : null);
       if (key && ((head && head[at[k]] === key) || (!value && at[k + 1] === at[k] + 1))) return null; // 칸 이름이 나란하면 머리줄이에요
       if (!key) {
         // 이름이 아닌 칸은 제목이나 모르는 이름(작성일 | 날짜), 거래처 뒤의 날짜만요. 값이 여럿이면(매장 | 1호점 | 2호점) 어느 것인지 몰라요
@@ -1817,8 +1825,11 @@ function readAll(text, opt, box) {
 
   /** 이름이 왼쪽에 있는 세로 표를 돌린 줄들, 세로 표가 아니면 null. */
   function turned(rows) {
-    const side = rows.map((r) => headKey(r.cells[0]));
-    if (!side.every(Boolean) || !rows.every((r) => r.cells.slice(1).some(Boolean) && !r.cells.slice(1).some(headKey)) || !headOf(rows.map((r) => r.cells[0]))) return null;
+    const side = rows.map((r) => headKey(r.cells[0])), full = (r) => r.cells.slice(1).some(Boolean);
+    // 이름을 모르는 줄(결제 | 외상)이나 값이 빈 줄(비고 |)이 섞였어도, 아는 이름과 값이 있는 줄이 더 많으면 세로 표예요
+    const plain = (c) => /^\p{L}\D{0,11}$/u.test(c) && wordsOf(c, names, known).every((w) => w.k === 'name' && w.c === 'O');
+    const most = (test) => rows.filter(test).length * 2 > rows.length;
+    if (!rows.every((r, k) => (side[k] || plain(r.cells[0])) && !r.cells.slice(1).some(headKey)) || !most((r, k) => side[k]) || !most(full) || !headOf(rows.map((r) => r.cells[0]))) return null;
     // 번호가 딴 이름의 줄에 있으면(매장 | QW3…) 줄마다 폰인 표예요
     if (rows.some((r, k) => !/^(?:serial|maybe|cost|other)$/.test(side[k]) && r.cells.some((c, i) => i && c && wordsOf(c, names, known).some((w) => w.k === 'unit' && !isRound(w))))) return null;
     const at = Math.max(0, side.findIndex((k) => k === 'serial' || k === 'maybe')), width = Math.max(...rows.map((r) => r.cells.length));
