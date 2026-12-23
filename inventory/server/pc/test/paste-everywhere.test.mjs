@@ -2838,6 +2838,15 @@ test('찍기: 끝 글쇠를 기다리는 사이에 다른 곳을 누르거나 [�
     page.hand('1234567');
     await page.click(page.$('#intake-go'));
     assert.match(page.text('#intake-status'), /큰 칸에 남은 글을 먼저 읽었어요/);
+    // 붙이기만 하고 바로 누르면 기다리라는 말이 안 나와요
+    for (const press of [() => page.click(page.$('#intake-go')), async () => { page.key('Enter', 5, { ctrlKey: true }); }]) {
+      await openBox();
+      await page.paste('1234567\nGPTEST0001');
+      await press();
+      await page.settle();
+      assert.deepEqual(listed(), ['1234567', 'GPTEST0001']);
+      assert.doesNotMatch(page.text('#intake-status'), /찍은 것을 읽고/);
+    }
     // [번호 찾기]에서도요
     await enter('office', '#lookup', [APPLE]);
     newScanner();
