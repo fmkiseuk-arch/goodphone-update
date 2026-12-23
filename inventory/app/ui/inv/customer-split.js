@@ -487,8 +487,10 @@ function birthIds(plain, today) {
     // 그 뒤에 손님의 이름표(이름: NGUYEN VAN …)나 그 사람의 주민번호가 이미 있으면 이 번호는 그 사람의 것이 아니에요
     const since = near.slice(near.lastIndexOf(last)), his2 = other && !NAMED.test(since) && [...near.matchAll(OTHER_MAN)].some(m => (m[1] || m[2]) === last);
     // 같은 줄에 다른 사람의 이름을 적었으면(결합가족: 박나무 주민 …, 김새봄 주민 … · 계좌 뒤의 박나무 주민번호 …) 글에 번호가 하나뿐이어도 그 사람의 것이에요
-    const row = `${plain.slice(plain.lastIndexOf('\n', at) + 1, at)}${who}`;
-    if (!birth) return (his2 && first.size > 1) || (other && row.includes(last) && !row.includes(known().name) && (last === known().holder || new RegExp(OTHER).test(row))) ? his_ : was;
+    // '고객 주민번호 · 본인 주민번호'라고 적었거나 손님의 이름(띄어 적은 LI WEI도)이 같은 줄에 있으면 손님의 것이고, 부모라고 적은 줄은 그 부모가 예금주여도 대리인의 것이에요
+    const row = `${plain.slice(plain.lastIndexOf('\n', at) + 1, at)}${who}`, ours = /(?<![가-힣])(?:고객|손님|가입자|명의자|개통자|본인)(?:의|님)?[^\S\n]*$/.test(who) || bare(row).includes(known().name);
+    const parents = first.size > 1 && (PARENT.test(row) || /^[^가-힣]*[모부](?![가-힣])/.test(row));
+    if (!birth) return (his2 && first.size > 1) || (other && !ours && row.includes(last) && ((last === known().holder && !parents) || new RegExp(OTHER).test(row))) ? his_ : was;
     // 신청자 · 부모를 먼저 적은 글의 가입자 · 학생은 손님이에요(이름: 박나무 … 학생: 김새봄 / 생년월일: …)
     if (his2 || (other && !GUEST_AT.test(near.slice(0, near.lastIndexOf(last))))) return his2 ? his_ : left;
     const { values, rest } = splitCustomer(`${who}주민번호: ${id}`);

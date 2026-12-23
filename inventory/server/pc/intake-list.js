@@ -1456,10 +1456,10 @@ const SLOW_SEVEN = 0.6;
 
 /**
  * 끝 글쇠(Enter · Tab)에 대해 아는 것. 글 칸 밖과 칸들이 같이 써요. sends: 마지막에 찍은 것이 끝 글쇠를 보냈는지(아직 모르면 null) ·
- * from ~ till: 이때 더 오는 끝 글쇠는 방금 끝난 찍기의 덤이에요 · front: 끝 글쇠 없이 저절로 넣은 글(마지막 글자의 때 at). 바로 뒤에 이어 오는
+ * from ~ till: 이때 더 오는 끝 글쇠는 방금 끝난 찍기의 덤이에요(아직 안 찍었으면 덤도 없어요. 화면을 연 때가 0이라, 0부터로 두면 막 연 화면의 Ctrl+V가 막혀요) · front: 끝 글쇠 없이 저절로 넣은 글(마지막 글자의 때 at). 바로 뒤에 이어 오는
  * 조각은 그것의 나머지일 수 있어요(seam: 이만큼 안에) · told(글, at, pace): 칸이 그렇게 넣기 바로 앞에 알려요(app.js).
  */
-export const endKey = { sends: null, from: 0, till: -1, front: '', at: -Infinity, seam: 0, told: () => {} };
+export const endKey = { sends: null, from: -Infinity, till: -Infinity, front: '', at: -Infinity, seam: 0, told: () => {} };
 /** 끝의 Enter 뒤에 Enter나 Ctrl+J를 한 번 더 치는 찍개가 있어요. 끝 글쇠를 기다리다 넣은 뒤에는, 멈칫한 그 글쇠가 늦게 와요. */
 const TRAIL_MS = 100;
 const LATE_MS = 700;

@@ -1090,6 +1090,25 @@ test("family_plan: 요금 할인 메모로 적은 '가족결합' 뒤의 개통�
   for (const text of [`이름 김가상 주민번호 ${ID} SK 번호이동 가족결합 개통번호 ${TEL}`, `김가상\t${ID}\t가족결합\t개통번호\t${TEL}`, `가족결합 연락처 ${TEL} 김가상 주민번호 ${ID}`]) assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
 });
 
+test("own_row: 같은 줄에 다른 사람의 이름이 있어도, 이름을 띄어 적었거나 '고객 · 본인'이라고 적은 주민번호는 손님의 것이에요", () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', F = '900101-5234567', I = '850505-2345678', H = '010-2222-3333';
+  // 이름에 빈칸이 있는 손님(외국인 · 띄어 적은 이름)
+  assert.deepEqual(guestOf(form({ kind: '외국인' }).paste(`LI WEI / 배우자 박나무 / 주민번호 ${F} / ${TEL}`)), ['LI WEI', TEL, F]);
+  assert.deepEqual(guestOf(form({ kind: '외국인' }).paste(`이름: LI WEI, 결합가족: 박나무, 주민번호: ${F}, 연락처: ${TEL}`)), ['LI WEI', TEL, F]);
+  assert.deepEqual(guestOf(form().paste(`김 가상, 배우자 박나무, 주민번호 ${ID}, ${TEL}`)), ['김 가상', TEL, ID]);
+  assert.deepEqual(guestOf(form().paste(`김 가상 ${TEL} 국민 123456-04-123456 박나무 주민번호 ${ID}`)), ['김 가상', TEL, ID]);
+  // 이름표가 손님의 것이라고 해요. '예금주: 박나무 / 본인 주민번호'의 본인은 누구인지 몰라서 비워 둬요
+  for (const own of ['고객', '고객님', '본인', '가입자', '명의자', '손님']) for (const row of ['예금주: 박나무 /', '결합가족 박나무 /', '배우자 박나무,', '국민 123456-04-123456 박나무 /'].slice(own === '본인' ? 1 : 0)) assert.deepEqual(guestOf(form().paste(`이름: 김가상\n연락처: ${TEL}\n${row} ${own} 주민번호: ${ID}`)), ['김가상', TEL, ID], `${row} ${own}`);
+  // 카드 명의자는 손님이 아니에요
+  assert.deepEqual(guestOf(form().paste(`이름: 김가상\n연락처: ${TEL}\n카드 명의자: 박나무 카드 명의자 주민번호: ${I}`)), ['김가상', TEL, undefined]);
+  // 부모가 예금주이기도 한 미성년자 글: 부모라고 적은 줄은 대리인의 것이에요
+  const kid = `이름: 김새봄\n주민번호: 120101-3234567\n연락처: ${TEL}`;
+  for (const text of [`엄마 / 박나무 / 주민번호 ${I} / ${H}\n${kid}\n예금주: 박나무`, `${kid}\n국민 123456-04-123456 예금주 박나무\n엄마 / 박나무 / 주민번호 ${I} / ${H}`, `${kid}\n국민 123456-04-123456 예금주 박나무\n모 / 박나무 / 주민번호 ${I} / ${H}`]) {
+    const { cells } = form({ kind: '미성년자' }).paste(text);
+    assert.deepEqual([cells.name, cells.rrn, cells.phone, cells.agent, cells.agent_rrn, cells.agent_phone], ['김새봄', '120101-3234567', TEL, '박나무', I, H], text);
+  }
+});
+
 test('other_tel_words: 손님이 예금주 본인이거나 개통번호라고 적었어도 비상연락처 · 결합가족의 번호는 손님의 전화가 아니에요', () => {
   const ID = '900101-1234567', TEL = '010-1234-5678', me = `김가상\n${ID}\n${TEL}`;
   for (const word of ['비상연락처', '결합가족', '추천인', '배우자']) assert.deepEqual(guestOf(form().paste(`${me}\n국민 123456-04-123456 김가상\n${word} 번호: 010-2222-3333`)), ['김가상', TEL, ID], word);

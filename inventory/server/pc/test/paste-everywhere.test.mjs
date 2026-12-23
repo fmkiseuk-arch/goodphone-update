@@ -25,6 +25,8 @@ const press = (key, timeStamp, more = {}) => ({
 function run(spot, keys, { gap = 10, from = 1000 } = {}) {
   return keys.map((k, i) => spot.down(typeof k === 'string' ? press(k, from + i * gap) : { ...press(k.key, from + i * gap), ...k }));
 }
+/** 화면을 막 연 때의 끝 글쇠 기억(아직 아무것도 안 찍었어요). */
+const untouched = { ...endKey };
 const stops = got => got.map(r => Boolean(r.stop));
 
 test('찍개: 빠르게 일곱 자 넘게 치고 Enter나 Tab이면 찍은 글이에요. 셋째 글쇠부터 막아요', () => {
@@ -235,6 +237,19 @@ test('찍개: 글 칸에 커서가 가 있으면 새로 찍는 글자는 그 칸
   spot.down(press('7', 1080));
   assert.ok(spot.running(press('6', 1085)));
   assert.ok(spot.down(press('6', 1085), null, true).stop);
+});
+
+test('찍개: 화면을 연 바로 뒤의 붙이기 글쇠(Ctrl+V)는 찍은 것이 없으니 막지 않아요', t => {
+  const kept = { ...endKey };
+  t.after(() => Object.assign(endKey, kept));
+  Object.assign(endKey, untouched);
+  const spot = E.scanSpotter();
+  assert.ok(!spot.down({ ...press('v', 60), ctrlKey: true }).stop);
+  assert.ok(!spot.down({ ...press('Tab', 70) }).stop);
+  // 찍은 바로 뒤에 덤으로 온 Ctrl+J는 그대로 막아요
+  run(spot, [...'4400012', 'Enter'], { from: 200 });
+  const after = endKey.from + 20;
+  assert.ok(spot.down({ ...press('j', after), ctrlKey: true }).stop);
 });
 
 test('찍개: 끝 글쇠를 안 보내면 찍은 글을 따로 꺼내 줘요. 아직 치는 중이거나 사람이 친 것이면 없어요', t => {
@@ -1409,6 +1424,29 @@ test("원가 붙여넣기: '단가 125만 할인 5만'처럼 셈이 맞는 뺄�
     assert.deepEqual(wrong(place, '말없이 아님', '단가 125만 할인 5만, 추가 3만 할인|단가 125만 5만 할인, 스크래치 3만 차감|단가 125만 할인 5만 하자 3만 차감|125만으로 정정(5만 할인 제외)|최종 125만 5만 할인 제외|120만→125만(5만 할인 제외)', 1200000), [], place);
     assert.deepEqual(wrong(place, '말없이 아님', '단가 125만 할인 5만 취소|단가 125만 할인 5만 미적용|단가 125만 할인 5만 없음|단가 125만 5만 할인 별도|단가 125만 5만 할인 X|단가 125만 할인 5만 오류|단가 125만 할인 5만 예정|단가 125만 할인 5만은 다음달 정산|단가 125만 추가 할인 5만|5만 할인 취소 단가 125만 할인 5만', 1200000), [], place);
   }
+});
+
+test("원가 붙여넣기: 단가 앞에 '2대 · 총'이 있거나 뒤에 만 없는 숫자가 더 있으면 셈이 맞아도 말없이 넣지 않아요", () => {
+  for (const place of ['비고', '카톡 한 줄']) {
+    assert.deepEqual(wrong(place, '말없이 아님', '2대 결제금액 250만 할인 10만|두 대 결제금액 250만 할인 10만|총 결제금액 250만 할인 10만|2대 총 결제금액 250만 할인 10만|합계 결제금액 250만 할인 10만', 2400000), [], place);
+    assert.deepEqual(wrong(place, '말없이 아님', '단가 125만 할인 5만 네고 2|단가 125만 할인 5만 / 차감 3|단가 125만 할인 5만 = 117|단가 125만 할인 5만/2', 1200000), [], place);
+  }
+  assert.deepEqual(wrong('비고', '들어감', '공급단가 125만 할인 5만|단가 1,250,000 할인 50,000|단가 125만 할인 5만원 적용|단가 125만 할인 5만 = 120만', 1200000), []);
+});
+
+test('원가 붙여넣기: 총수량을 줄마다 적은 표는 반품 · 선입금을 뺀 합계나 계좌 메모가 있어도 한 대 값을 넣어요', () => {
+  const count = rows => { const { text, bad } = costPlan(['모델\t일련번호\t수량\t입고가', '가상폰 A\tGPTEST0001\t2\t1,150,000', '가상폰 A\tGPTEST0002\t2\t1,150,000', ...rows].join('\n')); return [text.trim().split('\n').filter(Boolean).length, bad.filter(b => b.why.startsWith('수량이')).length]; };
+  const six = [3, 4, 5, 6, 7, 8].map((n, i) => `가상폰 ${'BCDEFG'[i]}\tGPTEST000${n}\t1\t1,${i}00,000`);
+  assert.deepEqual(count([...six, '반품\t\t\t-1,150,000', '합계\t\t\t8,650,000']), [8, 0]);
+  assert.deepEqual(count([...six, '선입금\t\t\t-1,000,000', '합계\t\t\t8,800,000']), [8, 0]);
+  assert.deepEqual(count(['가상폰 B\tGPTEST0003\t1\t1,150,000', '반품\t\t\t-1,150,000', '청구금액\t\t\t2,300,000']), [3, 0]);
+  for (const word of ['계정 해제비', '계산서 발행비']) assert.deepEqual(count([`${word}\t\t\t20,000`]), [2, 0], word);
+  // 뺀 돈이 없는데 합계가 한 번씩만 더한 금액이면 그대로 여러 대의 값이에요
+  assert.deepEqual(count(['가상폰 B\tGPTEST0003\t1\t1,150,000', '합계\t\t\t2,300,000']), [1, 2]);
+  // 번호 칸이 맨 앞이면 표 아래의 메모도 번호 칸에 있어요: 숫자가 있어도 번호가 아니에요
+  const memo = row => { const { text, bad } = costPlan(['일련번호\t모델\t수량\t입고가', 'GPTEST0001\t가상폰 A\t2\t1,150,000', 'GPTEST0002\t가상폰 A\t2\t1,150,000', row].join('\n')); return [text.trim().split('\n').filter(Boolean).length, bad.filter(b => b.why.startsWith('수량이')).length]; };
+  for (const row of ['입금계좌 국민 123456-04-123456', '총 2대', '12/23 출고분', '택배 1박스', '7일 이내 반품 가능']) assert.deepEqual(memo(row), [2, 0], row);
+  assert.deepEqual(memo('GPTEST0003\t\t\t'), [0, 2]);
 });
 
 test('원가 붙여넣기: 총수량을 줄마다 적은 표는 아랫줄의 다른 폰에 값이 없거나, 선입금을 뺀 청구금액 줄이 있어도 한 대 값을 넣어요', () => {
