@@ -126,20 +126,22 @@ export function openNaming(unit, onDone, opts = {}) {
   /**
    * 붙인 뒤(r) 글이 같은 폰이 더 있으면 한 번만 묻고 다 붙여요: 'S26 블랙'처럼 다 적지 않은 글은 서버가 기억하지 않아서 저절로 붙지 않아요.
    * 이름을 바꿨으면 그 폰들은 바꾸기 전과 같은 모델(had)이에요: 한 번에 잘못 붙인 이름이라면 한 대만 고쳐지고 나머지가 틀린 채로 남아요. 이미
-   * 붙은 이름을 덮는 것이라 커서는 [아니요]예요. 몇 대에 붙였는지 말할 글을 돌려줘요.
+   * 붙은 이름을 덮는 것이라 커서는 [아니요]예요. 몇 대에 붙였는지, 상품 바코드는 같은데 안 바꾼 폰(gtin_kept)이 몇 대인지 말할 글을 돌려줘요:
+   * 그런 폰은 [확인]한 재고이거나 다른 묶음에 있으면 표시가 안 보여요.
    */
-  async function bindRest({ model_id, applied_unit_ids: ids, same_text_unit_ids: rest, same_text_model_id: had }, state) {
+  async function bindRest({ model_id, applied_unit_ids: ids, same_text_unit_ids: rest, same_text_model_id: had, gtin_kept: kept }, state) {
     const [n, left] = [(ids || []).length, (rest || []).length];
     const says = `${n}대에 이름을 붙였어요`;
-    if (!left) return says;
+    const but = k => (k ? ` · 같은 바코드의 ${k}대는 안 바꿨어요. 상자를 보고 이름을 확인해 주세요` : '');
+    if (!left) return says + but(kept);
     const yes = await (had ? ask(`같은 글의 폰 ${left}대도 지금 같은 모델이에요. ${n + left}대를 모두 바꿀까요?`)
       : ask(`같은 글의 폰이 ${left}대 더 있어요. ${n + left}대에 모두 붙일까요?`, true));
-    if (!yes) return had ? `${says} · 같은 글의 폰 ${left}대는 그대로예요` : says;
+    if (!yes) return (had ? `${says} · 같은 글의 폰 ${left}대는 그대로예요` : says) + but(kept);
     try {
       const all = await send({ model_id, rebind: false, same: true, same_text_model_id: had, was: { model_id, state } });
-      return `${all.applied_unit_ids.length}대에 이름을 붙였어요`;
+      return `${all.applied_unit_ids.length}대에 이름을 붙였어요${but(all.gtin_kept)}`;
     } catch (e) {
-      return `${says} · 나머지 ${left}대에는 못 붙였어요: ${e.code === 'changed' ? '그사이 이 폰이 바뀌었어요' : e.message}`;
+      return `${says} · 나머지 ${left}대에는 못 붙였어요: ${e.code === 'changed' ? '그사이 이 폰이 바뀌었어요' : e.message}${but(kept)}`;
     }
   }
 

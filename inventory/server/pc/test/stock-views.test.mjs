@@ -2187,6 +2187,32 @@ test('renaming_asks_about_the_phones_that_had_the_same_name', async () => {
   });
 });
 
+test('naming_says_how_many_phones_of_the_barcode_it_left_alone', async () => {
+  // [확인]한 재고와 다른 묶음의 폰에는 표시가 안 보여서, 말하지 않으면 틀린 이름이 남은 줄 몰라요.
+  const hints = { candidates: [HIT_A], suggest: null, pet_name: null, warn: null };
+  const one = { model_id: 7, saved_keys: [], applied_unit_ids: [1], same_text_unit_ids: [], same_text_model_id: null };
+  const more = { ...one, same_text_unit_ids: [2, 3], same_text_model_id: 8, gtin_kept: 2 };
+  const kept = n => ` · 같은 바코드의 ${n}대는 안 바꿨어요. 상자를 보고 이름을 확인해 주세요`;
+  const said = async (first, rest, word) => {
+    let toasts;
+    const bind = sent => (sent.same ? rest : { status: 200, data: first });
+    await withNaming({ unit: { model: MODEL_B }, hints, bind }, async (page, dlg, { press, say }) => {
+      await page.settle();
+      await press('블랙');
+      if (word) await say(word);
+      toasts = page.toasts();
+    });
+    return toasts;
+  };
+  assert.deepEqual(await said({ ...one, gtin_kept: 2 }), [`1대에 이름을 붙였어요${kept(2)}`]);
+  // 글이 같은 폰까지 바꾸고 나면 남은 수는 나중 답의 것이에요.
+  const all = { ...one, applied_unit_ids: [1, 2, 3] };
+  assert.deepEqual(await said(more, { status: 200, data: { ...all, gtin_kept: 1 } }, '예'), [`3대에 이름을 붙였어요${kept(1)}`]);
+  assert.deepEqual(await said(more, { status: 200, data: all }, '예'), ['3대에 이름을 붙였어요']);
+  assert.deepEqual(await said(more, null, '아니요'), [`1대에 이름을 붙였어요 · 같은 글의 폰 2대는 그대로예요${kept(2)}`]);
+  assert.deepEqual(await said(more, BUSY, '예'), [`1대에 이름을 붙였어요 · 나머지 2대에는 못 붙였어요: 잠깐 뒤 다시 해 주세요${kept(2)}`]);
+});
+
 test('naming_asks_before_changing_what_someone_else_named', async () => {
   // 창을 연 사이 옆 사람이 이름을 붙였거나 확인했는데 말없이 바꾸면, 확인이 끝난 재고의 모델이 바뀌어요.
   const question = '그사이 다른 사람이 확인까지 했어요. 지금 모델은 SM-T002N 화이트예요. 바꿀까요?';
