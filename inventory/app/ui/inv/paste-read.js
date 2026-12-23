@@ -2150,7 +2150,8 @@ const SENDER_END = `()(?=$|[^가-힣A-Za-z0-9]|님|[가-힣]{0,4}(?:${RANK}|담�
  *  이름 칸에 거래처나 직함이 들었거나 글 칸이 숫자 없는 말일 때만요. 아니면 시트의 칸에 적힌 말이 말없이 빠져요. */
 function isSaved(all, names, known) {
   if (!all.includes('\t')) return false;
-  if (SAVED_TOP.test(all)) return true;
+  // 따옴표로 싼 글에 탭이 들었으면 시트의 칸이 아니라 대화로 보낸 시트예요
+  if (SAVED_TOP.test(all) || [...all.matchAll(WRAPPED)].some((m) => m[2].includes('\t'))) return true;
   let talk = false;
   for (const l of all.split('\n')) {
     const m = l.includes('\t') && l.match(SAVED);
