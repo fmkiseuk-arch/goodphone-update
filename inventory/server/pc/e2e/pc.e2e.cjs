@@ -5156,6 +5156,17 @@ async function main() {
       await ob.getByRole('button', { name: '통신사 넣기', exact: true }).click();
       await anyNote.waitFor({ state: 'detached' });
       check((await carrierSel.inputValue()) === 'LG U+', `[통신사 넣기]가 '${await carrierSel.inputValue()}'를 넣었어요`);
+      // 이 묶음을 열어 둔 사이 앞 묶음을 다시 고치면, 칸 하나만 고쳐도 표시 줄과 그 줄의 노란 글이 같이 바뀌어요.
+      const keyMark = ob.locator('.marks', { hasText: '바코드와 다른 모델 1대' });
+      await keyMark.waitFor();
+      await nameIt(wrong, '실버');
+      await carrierSel.selectOption('KT');
+      await keyMark.waitFor({ state: 'detached' });
+      await ob.locator('table.units .unit-said.differs').waitFor({ state: 'detached' });
+      await nameIt(wrong, '딥블루');
+      await carrierSel.selectOption('LG U+');
+      await keyMark.waitFor();
+      await noted('바코드와 다른 모델이에요', '.unit-said.differs');
       for (const b of [wrong, waiting]) await call('POST', `/batches/${b.batch_id}/reject`, { reason: '시험' });
       await ob.close();
     }

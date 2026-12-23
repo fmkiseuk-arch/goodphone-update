@@ -1728,6 +1728,63 @@ test('batch_table_says_when_the_barcode_means_another_model', async () => {
   });
 });
 
+test('batch_model_notes_follow_a_fix', async () => {
+  // 묶음을 열어 둔 사이 앞 묶음을 고치거나 반려하면, 칸 하나를 고쳤을 때 위의 표시 줄만 '바코드와 다른 모델 2대'라고 하고 어느 폰인지는 안 보였어요.
+  // 달라진 폰의 모델 칸도 같이 바뀌고, 나머지 칸은 치던 글과 커서까지 그대로예요.
+  const { renderBatch } = await import('../view-batch.js');
+  let note = null;
+  let second = MODEL_A;
+  let over = {};
+  const now = () => pendingBatch([
+    pendingUnit(1, MODEL_A, { via: 'scan', note }), pendingUnit(2, second, { via: 'scan' }),
+    pendingUnit(3, MODEL_A, { via: 'paste', name_text: '가상폰 A 화이트' }),
+  ], { supplier: { supplier_id: 5, name: '가상대리점' }, ...over });
+  const live = liveBatch(now, (method, path, sent) => {
+    ({ note } = sent);
+    return { status: 200, data: now().units[0] };
+  });
+  const suppliers = [{ supplier_id: 5, name: '가상대리점', active: true, cost_rule: 'release_price', default_carrier: null }];
+  await withPage((method, path, sent) => (path === '/suppliers' ? { status: 200, data: { suppliers } } : live(method, path, sent)), async page => {
+    page.root.isConnected = true; // 표 밖(표시 줄)은 이 화면이 아직 떠 있을 때만 다시 그려요.
+    await renderBatch(page.root, BATCH_CTX);
+    const row = n => page.root.querySelector(`tr[data-unit="${n}"]`);
+    const said = () => [1, 2, 3].map(n => row(n).querySelectorAll('.unit-said').map(el => el.textContent));
+    const marks = () => page.root.querySelectorAll('.marks').filter(p => !p.hidden).map(p => p.textContent);
+    const write = async text => {
+      const box = page.root.querySelector('#u1-note');
+      box.value = text;
+      box.dispatchEvent({ type: 'change' });
+      await page.settle();
+    };
+    assert.deepEqual([marks(), said()], [[], [[], [], ['붙인 글: 가상폰 A 화이트']]]);
+
+    over = { key_differs: [1, 2], text_differs: [3], marks: { key_differs: 2, text_differs: 1 } };
+    const typing = page.root.querySelector('#u2-cost');
+    typing.focus();
+    page.type(typing, '95');
+    await write('상자 눌림');
+    assert.deepEqual(marks(), ['표시: 글과 다른 모델 1대 · 바코드와 다른 모델 2대']);
+    assert.deepEqual(said(), [['바코드와 다른 모델이에요'], ['바코드와 다른 모델이에요'], ['글과 다른 모델이에요 · 붙인 글: 가상폰 A 화이트']]);
+    assert.equal(page.root.querySelector('#u2-cost'), typing, '치던 칸을 화면에서 뗐어요');
+    assert.deepEqual([globalThis.document.activeElement === typing, typing.value], [true, '95']);
+
+    // 옆 사람이 2번 폰의 이름을 바꿨어요. 노란 글만 지우면 옛 모델이 맞는 것처럼 보여서 그 줄을 새 모델로 그려요. 단추에 있던 커서도 남아요.
+    page.type(typing, '');
+    second = MODEL_B;
+    over = {};
+    const rename = () => row(2).children[2].querySelector('button');
+    rename().focus();
+    await write('상자 눌림 · 봤음');
+    assert.deepEqual([marks(), said()], [[], [[], [], ['붙인 글: 가상폰 A 화이트']]]);
+    assert.equal(row(2).children[2].textContent, 'SM-T002N · 가상폰 B · 블랙이름 바꾸기');
+    assert.equal(globalThis.document.activeElement, rename());
+    assert.deepEqual(page.root.querySelectorAll('.mc-name').map(el => el.textContent),
+      ['SM-T001N · 가상폰 A · 블랙 · 2대 · 빈 2', 'SM-T002N · 가상폰 B · 블랙 · 1대 · 빈 1']);
+    assert.deepEqual([1, 2].map(n => page.root.querySelector(`#u${n}-cost`).placeholder), ['확인하면 1,000,000원', '확인하면 500,000원'],
+      '새 모델 옆에 옛 모델의 출고가가 남았어요');
+  });
+});
+
 const PRO_NAME = 'UIP17PR-256 (아이폰 17 프로 256G)';
 /** 서버가 주는 비슷한 모델의 모양 그대로예요(t103_intake_pc가 봐요): 이름의 번호(`model_name_id`)는 없어요. */
 const PRO = (model_id, colour) => ({ model_id, model_name: PRO_NAME, pet_name: '아이폰 17 프로', colour, capacity: '256G' });

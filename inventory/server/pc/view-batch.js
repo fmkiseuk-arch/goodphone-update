@@ -283,7 +283,10 @@ export async function renderBatch(root, ctx) {
     return true;
   }
 
-  /** [확인] 막힘·요약과 표시·기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그것들만 그려요(커서가 있는 마디는 두어요). */
+  /**
+   * [확인] 막힘·요약과 표시·기록은 묶음이 정해요: 묶음을 다시 읽어 표 밖의 그것들과, 표에서는 모델 칸의 노란 글(redrawModels)만 그려요(커서가 있는
+   * 마디는 두어요).
+   */
   async function refreshAside() {
     const gen = ++asideGen;
     let v;
@@ -298,6 +301,7 @@ export async function renderBatch(root, ctx) {
     view.last_costs = v.last_costs;
     view.marks = v.marks;
     root.querySelector('.marks').replaceWith(marksLine(view));
+    redrawModels(v);
     if (!barEl.contains(document.activeElement)) redrawBar();
     if (!costsEl.contains(document.activeElement)) {
       const next = drawModelCosts(view);
@@ -307,6 +311,27 @@ export async function renderBatch(root, ctx) {
     const next = drawEvents(view);
     eventsEl.replaceWith(next);
     eventsEl = next;
+  }
+
+  /**
+   * 글 · 바코드와 다른 모델이라는 노란 글도 위의 표시 줄처럼 새로 읽은 묶음 v를 따라요. 달라진 폰의 모델 칸만 바꿔서, 다른 칸은 치던 글과 커서까지
+   * 그대로예요. 옆 사람이 그 폰의 이름을 바꿨으면 출고가 안내도 달라져서 그 줄을 모두 바꿔요(putUnit): 노란 글만 없어지고 옛 모델이 남으면 그 모델이
+   * 맞는 것처럼 보여요.
+   */
+  function redrawModels(v) {
+    const said = (from, u) => ['text_differs', 'key_differs'].map(k => (from[k] || []).includes(u.unit_id)).join();
+    const changed = v.units.filter(u => said(view, u) !== said(v, u));
+    view.text_differs = v.text_differs;
+    view.key_differs = v.key_differs;
+    for (const u of changed) {
+      const now = view.units.find(x => x.unit_id === u.unit_id);
+      const tr = root.querySelector(`tr[data-unit="${u.unit_id}"]`);
+      if (!now || !tr) continue;
+      const here = tr.children[2].contains(document.activeElement);
+      tr.children[2].replaceWith(unitRow(now).children[2]);
+      if (now.model?.model_id !== u.model?.model_id) putUnit(u);
+      if (here) tr.children[2].querySelector('button')?.focus();
+    }
   }
 
   function redrawBar() {
