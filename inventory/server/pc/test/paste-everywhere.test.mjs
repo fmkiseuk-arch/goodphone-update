@@ -1331,6 +1331,49 @@ test("원가 붙여넣기: 총수량을 줄마다 적은 표(같은 모델 세 �
   for (const rows of [[['S26 울트라', 2380000, 2], ['S26 플러스', 1900000, 2]], same(2).slice(1), same(3).slice(1), [...same(2), ['S26 플러스', 1900000, 2]].slice(1)]) assert.equal(sheet('수량', rows).text.trim(), '', JSON.stringify(rows));
 });
 
+test("원가 붙여넣기: '5만 차감 후 금액 입금 부탁드립니다 · 5만 할인 포함되지 않음'은 이미 깎은 금액이라는 말이 아니에요", () => {
+  const ask = '5만 차감 후 금액 입금 부탁드립니다|5만 할인 후 금액으로 입금|5만 차감 후 금액으로 보내주세요|5만원 차감 후 금액으로 결제 부탁드립니다|5만 공제 후 금액 입금|5만 할인된 금액으로 입금해주세요|5만 할인된 금액으로 부탁드려요|5만 할인 포함해서 입금해주세요|5만 할인 포함되지 않은 금액|5만 할인 포함되지 않음|5만 할인 포함하지 않은 금액|5만 할인 포함 아님|5만 할인 포함 여부 확인|5만 할인 받은 금액 아님';
+  for (const place of ['비고', '카톡 한 줄']) assert.deepEqual(wrong(place, '말없이 아님', ask), [], place);
+  // 이미 깎은 금액이라는 말은 그대로예요
+  assert.deepEqual(wrong('비고', '말없이', '5만 할인된 금액|5만 할인 후 금액입니다|5만 할인된 금액으로 드렸습니다|5만 할인 포함가|5만 할인 포함된 금액입니다|이미 5만 할인|5만 할인 포함'), []);
+  // 깎은 금액까지 적혀 있으면 입고가 칸은 깎기 전이에요
+  const told = '5만 할인 후 금액 115만|5만 할인가 115만|5만 할인 포함가 115만|5만 할인받은 금액 115만|5만 차감 후 금액 115만|5만 깎은 금액 115만|5만 할인 후 115만';
+  for (const place of ['비고', '카톡 한 줄']) assert.deepEqual(wrong(place, '막음', told), [], place);
+  assert.deepEqual(wrong('비고', '들어감', told, 1150000), []);
+});
+
+test("원가 붙여넣기: 비고의 '단가 120만-5만'처럼 붙여 적은 뺄셈도 말해요", () => {
+  assert.deepEqual(wrong('비고', '말없이 아님', '단가 120만-5만|단가 1,200,000-50,000|단가:120만-5만|결제금액 120만-5만|단가 1,200,000원-50,000원|단가 120만 -5만|최종 120만-5만|120만-5만'), []);
+  assert.deepEqual(wrong('비고', '말없이', '단가 125만-5만|125만-5만|단가 120만|최종 120만'), []);
+});
+
+test("원가 붙여넣기: '개통 후 취소시 5만 차감'은 조건이라 넣고 말해요. '개통 후 취소 5만 차감'은 깎은 까닭이라 막아요", () => {
+  assert.deepEqual(wrong('비고', '말함', '개통 후 14일 이내 취소시 5만 차감|개통 후 취소시 5만 차감|개통후 14일내 취소시 5만 차감|개통 후 철회시 10만 차감|개통 후 불량시 5만 차감|개통 후 반납시 5만 차감|개통 후 변심 취소시 5만 차감|개통 후 반품시 5만 차감|교환시 3만 차감|하자시 5만 차감'), []);
+  assert.deepEqual(wrong('비고', '막음', '개통 후 취소 5만 차감|개통 후 반납 5만 차감|개통 후 교환 3만 차감|개통 후 철회 10만 차감'), []);
+});
+
+test("원가 붙여넣기: 입고가를 모두 더한 금액을 달라는 줄은 '할인 · 정정 이야기'가 아니에요", () => {
+  const why = said => costPlan(`S26 울트라 256 블랙 GPTEST0001 입고가 120만\nS26 플러스 256 실버 GPTEST0002 입고가 95만\n${said}`).bad.map(b => b.why);
+  for (const said of ['215만원 부탁드립니다', '215만원 주시면 됩니다', '215만원 주세요', '215만원 가능하실까요', '내일까지 215만원 부탁드려요']) assert.deepEqual(why(said), ['번호가 없어요'], said);
+  assert.doesNotMatch(why('210만원 부탁드립니다')[0], /^번호가 없어요$/);
+});
+
+test('원가 붙여넣기: 총수량을 줄마다 적은 표라도 표의 다른 숫자가 여러 대의 합계라고 하면 안 넣어요', () => {
+  const got = (head, rows, no = 'GPTEST000') => { const { text, look, bad } = costPlan([head, ...rows].join('\n').replaceAll('#', no)); return [text.trim().split('\n').filter(Boolean).length, bad.map(b => b.why), looksText(look || [])]; };
+  const two = '수량이 2 이상인 줄이 2개 있어요. 넣은 입고가가 한 대 값인지 봐 주세요', three = two.replace('2개', '3개');
+  // 번호 없는 합계 줄: 줄들의 합과 다르면 줄의 금액이 두 대 값이에요. 같으면 한 대 값이고요
+  const rows = ['가상폰 A\t그레이\t2\t#1\t570,000', '가상폰 A\t그레이\t2\t#2\t570,000', '가상폰 B\t블랙\t1\t#3\t1,045,000'], head = '모델명\t색상\t수량\t일련번호\t입고가';
+  assert.deepEqual(got(head, [...rows, '합계\t\t3\t\t1,615,000']).slice(0, 2), [1, [eachOf(2), eachOf(2), '번호가 없어요']]);
+  assert.deepEqual(got(head, [...rows, '합계\t\t3\t\t2,185,000']), [3, ['번호가 없어요'], [two]]);
+  assert.deepEqual(got(head, rows), [3, [], [two]]);
+  // 한 대 값이나 출고가가 옆 칸에 있어요
+  const beside = (name, won) => got(`모델명\t일련번호\t수량\t${name}\t입고가`, [1, 2, 3].map(i => `가상폰 A\t#${i}\t3\t${won}\t855,000`));
+  for (const [name, won] of [['매입단가', '285,000'], ['개당', '285,000'], ['출고가', '319,000']]) assert.deepEqual(beside(name, won).slice(0, 2).flat().filter(x => x !== eachOf(3, '이라서')), [0], name);
+  assert.deepEqual(beside('출고가', '990,000'), [3, [], [three]]);
+  // '매입금액 · 입고금액'은 단가 × 수량일 때가 많아요
+  for (const name of ['매입금액', '입고금액']) assert.deepEqual(got(`모델명\t수량\t일련번호\t${name}`, [1, 2].map(i => `가상폰 A\t2\t#${i}\t2400000`)).slice(0, 2), [0, [eachOf(2), eachOf(2)]], name);
+});
+
 const eachOf = (n, more = '라서') => `수량이 ${n}${more} 한 대 값인지 알 수 없어요. 한 대 값만 남기고 붙여 주세요`;
 test('원가 붙여넣기: 수량이 2 넘는 줄의 금액은 한 대 값인지 알 때만 넣어요', () => {
   for (const [head, row, why] of [

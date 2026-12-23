@@ -322,8 +322,14 @@ function oddIn(table, head, unit, no) {
     const each = () => { const next = table[table.indexOf(r) + 1]; return inCell.get(r) < 2 && next && !next.cells[count] && (!next.cells[model] || next.cells[model] === cells[model]) && wonAt(next, cost) > 0 && /\d/.test(next.cells[no] || ''); };
     // 그 모델의 대수를 줄마다 적은 표(세 줄이 모두 3): 줄의 수가 그 대수와 똑같으면 한 줄이 한 대예요. 그래도 합계일 수 있어서 말해요
     const whole = () => { const same = table.filter(x => phones.get(x) === n && inCell.get(x) < 2 && (model < 0 || x.cells[model] === cells[model])); return same.length === n && same.every(x => wonAt(x, cost) > 0 && /\d/.test(x.cells[no] || '')); };
+    // 표가 스스로 여러 대의 값이라고 해요: '…금액' 칸(단가 × 수량) · 옆 칸 × 대수가 이 금액 · 출고가보다 큼 · 번호 없는 합계 줄이 줄들의 합과 다름
+    const bundled = () => {
+      const has = x => /\d/.test(x.cells[no] || '') && wonAt(x, cost) > 0, sum = table.filter(has).reduce((a, x) => a + wonAt(x, cost), 0);
+      return /[금가]?액$/.test(names[cost]) || cells.some((c, i) => i !== cost && i !== no && i !== count && wonAt(r, i) > 0 && (close(wonAt(r, i) * n, won) || (/출고/.test(names[i]) && wonAt(r, i) < won)))
+        || table.some(x => no >= 0 && !(x.cells[no] || '').trim() && wonAt(x, cost) > 0 && !close(wonAt(x, cost), sum));
+    };
     if (n > 1 && !unitPrice && !each() && (won === null || won > 0) && (cells[count] || /[금가]?액$/.test(names[cost]))) {
-      if (!whole()) return { why: eachOf(n), row: true };
+      if (bundled() || !whole()) return { why: eachOf(n), row: true };
       look = look || { where: COUNTS, said: String(n) };
     }
     // 비고 칸의 'VAT별도'와 부가세 칸의 '별도' · 'X' · '아니오'는 그 폰의 입고가 이야기예요. 이름 없는 칸이나 '과세' 칸에 '별도'만 적기도 해요
@@ -632,7 +638,7 @@ function planOf(text) {
       const g = less || (p.got[i].sent && over.has(p) ? { why: sumOver(over.get(p)), odd: true } : p.got[i]);
       const again = () => {
         const told = mends(r, lines) || {};
-        return near.has(r.line) ? sumOff(near.get(r.line)) : told.says && (g.why === NO_NUMBER || told.only) ? MENDS : g.why;
+        return near.has(r.line) ? sumOff(near.get(r.line)) : told.says && !sums.some(x => x.sum === told.only) && (g.why === NO_NUMBER || told.only) ? MENDS : g.why;
       };
       if (g.why) bad.push({ line: r.line, why: [NO_NUMBER, NO_WON, WHICH_CELL, WHICH_WON].includes(g.why) || (g.why === NOT_DIGITS && CUT_SAID.test(r.said)) ? again() : g.why, ...(g.turned && { turned: g.turned }), same: g.same, odd: Boolean(g.odd), row: Boolean(g.row) });
       else sent[r.line - 1] = g.sent;
@@ -808,12 +814,14 @@ const NOT_OURS = /(?:고객|손님)(?:에게|께|한테|용|님)? ?(?:추가 ?)?
 /** 거래처가 우리를 부르는 말일 수도 있는 '고객님 5만원 할인해 드렸습니다'. */
 const TO_US = /고객님/;
 /** 벌써 깎였는지 모르는 할인: 앞으로의 일이거나 손님 이야기일 수 있거나, 조건을 적은 말(미개통시 5만 차감 · 2대 이상 5만 할인)이에요. */
-const IF = /(?:개통|반품|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
+const IF = /(?:개통|반품|취소|철회|교환|반납|불량|하자|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
 const SOON = /예정|다음 ?[주달]|담주|내일|내[달년]|익월|(?:[월일]|\/\d{1,2}) ?부터|(?:고객|손님)(?! ?(?:반품|변심))/;
 /** 깎는 것 자체가 나중인 말(내일부터 5만 인하 · 다음달 5만 할인 예정). 입금 · 발송 · 계산서가 내일이라는 말과, 언제인지 없는 '5만 차감 예정'은 아니에요. */
 const LATER = /(?:[월일주달년]|\/\d{1,2}) ?부터|(?:다음 ?[주달]|담주|내일|내[달년]|익월|\d ?[월일]|\/\d{1,2})(?![가-힣]).*(?:할인|인하|인상|차감|올릴|내릴)[가-힣]{0,3} ?예정/;
 /** 이미 깎은 금액이라는 말과, 깎았다는 것인지 깎으라는 것인지 모르는 말. */
 const DONE = /(?:(?:할인|인하|차감|공제|감액|네고) ?(?:된|한|받은|후|포함된?|들어간)|깎은) ?(?:금액|가격|단가|값|거)|(?:할인|차감|네고) ?포함(?! ?(?:안|전|X))|(?:적용|반영)(?:된|됨|되[어었]|돼|됐|가)|이미/i;
+/** 그 금액으로 보내라는 말(5만 차감 후 금액 입금 부탁드립니다)이거나 할인이 안 들었다는 말(5만 할인 포함되지 않음)이라서, 이미 깎은 금액이라는 말이 아니에요. */
+const UNDONE = /(?:금액|가격|단가|값)(?:으로|로|을|를|만)? ?(?:입금|결제|송금|이체|보내|청구|계산|부탁|주[세시])|(?:포함|금액|가격|단가|값) ?(?:되지|하지|아[니닌님]|여부|인지|못|해서|하여)/;
 const MAYBE_DONE = /반영|적용|완료|[됨됐]|되[어었]|뺀 ?(?:금액|가격|단가|값|거)|(?:할인|인하|차감|공제|감액|네고)(?:가|함|했음|했어요|했습니다)(?![가-힣])|[\d만천원] ?(?:할인|인하|차감|공제|감액|네고) ?(?:금액|가격)(?![가-힣]* ?[:=]? ?\d)/;
 const CUTS = '할인|인하|인상|차감|공제|감액|네고|에누리|(?<![A-Z])DC', FIXES = '정정|변경|수정|조정|최종|바꿔|바뀌|바뀜';
 /** 금액의 앞뒤에 붙은 말: 옛 금액(기존 120만 · 120만에서 · 120만은 오타) · 고치거나 깎은 금액(115만으로 정정 · 할인 후 115만 · 단가 115만 · 5만 할인) · 화살표. */
@@ -868,13 +876,17 @@ function noteSays(note, won) {
   const sure = x => !SOON.test(x.part) && !IF.test(x.part) && (x.is !== 'to' || list.some(y => y.v === won) || (x.v > won / 2 && x.v < won * 1.5));
   const news = list.filter(x => x.is === 'new' || x.is === 'to'), cuts = of('cut'), odd = news.filter(x => x.v !== won);
   const other = list.some(x => !x.is && x.v !== won) ? 'look' : '', mine = list.findLast(x => x.v === won && x.is !== 'old');
+  // 새 금액에서 깎은 돈을 뺀 것이 입고가예요(단가 125만-5만)
+  if (odd.length && odd.every(y => cuts.some(x => y.v - x.v === won))) return '';
   // 고친 금액 뒤에 입고가와 같은 금액이 또 있으면 어느 것이 마지막인지 몰라요
   if (odd.length) return odd.some(sure) && !(mine && list.indexOf(mine) > list.indexOf(odd.at(-1))) ? 'off' : 'look';
-  if (news.length) return cuts.some(x => !x.all && list.indexOf(x) > list.indexOf(news.at(-1)) && x.part === news.at(-1).part) ? 'look' : other;
+  if (news.length) return cuts.some(x => list.indexOf(x) > list.indexOf(news.at(-1)) && x.part === news.at(-1).part) ? 'look' : other;
   if (cuts.length) {
+    // 깎은 금액까지 적혀 있으면(5만 할인 후 금액 115만) 입고가 칸은 깎기 전이에요
+    if (cuts.some(x => !SOON.test(x.part) && !IF.test(x.part) && list.some(y => y !== x && y.v === won - x.v))) return 'off';
     if (cuts.every(x => list.some(y => y.v - x.v === won))) return '';
     // '이미 5만 차감 (기존 120만)'인데 입고가도 120만이면 깎기 전 금액일 수 있어요
-    if (cuts.every(x => DONE.test(x.part) || list.some(y => y.v - x.v === won))) return of('old').some(x => x.v === won) ? 'look' : other;
+    if (cuts.every(x => (DONE.test(x.part) && !UNDONE.test(x.part)) || list.some(y => y.v - x.v === won))) return of('old').some(x => x.v === won) ? 'look' : other;
     // '120만(5만 할인)'은 깎아서 120만이라는 말일 때가 많아요
     const beside = list[0].v === won && list[0].all && /^[^()]*\([^()]*\)$/.test(said.trim());
     return beside || cuts.every(x => SOON.test(x.part) || IF.test(x.part) || MAYBE_DONE.test(x.part) || DONE.test(x.part) || list.some(y => !y.is && y.v === won && y.part === x.part)) ? 'look' : 'off';
