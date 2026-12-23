@@ -249,6 +249,32 @@ fn scanning_a_pasted_phone_upgrades_what_was_read() {
     assert_eq!(d.phones[1].phone.source, "붙임");
 }
 
+/// 여러 박스를 같이 비추다 옆 박스의 상품 바코드가 붙었으면 서버가 '그 상자만 따로 비춰 주세요'라고 해요. 다시 비춘 폰은 그때 확실하게 읽은 상품
+/// 바코드로 바꿔요. 못 읽었거나 헷갈렸으면 앞의 것 그대로이고, 통신사는 먼저 찍은 라운드의 것이에요.
+#[test]
+fn scanning_again_fixes_the_product_barcode() {
+    let (next, own) = ("8800000000022", "8800000000015");
+    let with = |number: &str, gtin: Option<&str>, doubt: bool| {
+        let mut p = galaxy(number);
+        p["gtin"] = json!(gtin);
+        p["doubt"] = json!(doubt);
+        p
+    };
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    d.begin_scan("KT");
+    let first = vec![with("0000001", Some(next), false), with("0000002", None, true), with("0000003", Some(own), false), with("0000004", Some(own), false)];
+    assert_eq!(d.attach(&scan(first), &carriers()), 4);
+    d.begin_scan("SKT");
+    let mut typed = with("0000004", Some(next), false);
+    typed["source"] = json!("직접");
+    let again = vec![with("0000001", Some(own), false), with("0000002", Some(own), false), with("0000003", Some(next), true), typed];
+    assert_eq!(d.attach(&scan(again), &carriers()), 0);
+    for p in &d.phones {
+        let u = unit_of(p, vec![]);
+        assert_eq!((&u["gtin"], &u["gtin_doubt"], &u["carrier"]), (&json!(own), &json!(false), &json!("KT")), "{}", p.phone.number);
+    }
+}
+
 /// 창에서 손으로 친 번호도 뒤에 박스를 찍으면 찍은 것이 돼요: 한 번 더 치기와 라벨 사진 없이 등록돼요. 카메라의 [직접 넣기]로 다시 넣은 것은 그대로예요.
 #[test]
 fn scanning_a_number_typed_in_the_paste_window_makes_it_scanned() {

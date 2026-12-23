@@ -73,11 +73,11 @@ class HoldSimTest {
         }
     }
 
-    /** [n]번 들어 보고 정해지기까지의 영상 수를 작은 것부터(끝내 안 정해지면 [FRAMES] + 1). */
-    private fun hold(s: Shape, tilt: IntRange, far: IntRange, n: Int): List<Int> = (0 until n).map { k ->
+    /** [way] 쪽(도)으로 [n]번 들어 보고 정해지기까지의 영상 수를 작은 것부터(끝내 안 정해지면 [FRAMES] + 1). */
+    private fun hold(s: Shape, tilt: IntRange, far: IntRange, n: Int, way: IntRange = 0..360): List<Int> = (0 until n).map { k ->
         val dice = Random(k * 7919L + tilt.first * 31 + far.first)
         fun between(r: IntRange) = r.first + dice.nextDouble() * (r.last - r.first)
-        val base = Pose(between(tilt), between(0..360), between(0..360), between(far), between(-6..6), between(-6..6))
+        val base = Pose(between(tilt), between(way) + k % 2 * 180, between(0..360), between(far), between(-6..6), between(-6..6))
         val glare = s.bars.map { if (dice.nextDouble() < 0.15) 0.25 else 1.0 }
         val votes = KeyTracker()
         fun shake(size: Double) = dice.nextGaussian() * size
@@ -90,19 +90,25 @@ class HoldSimTest {
 
     /**
      * 넓은 칸이던 때는 갤럭시가 가운데 2장 · 열에 아홉은 8장 안, 끝내 안 정해지는 것이 200번에 한 번 아래였어요. 칸을 좁힌 뒤에도 가운데는 한 장까지만
-     * 늘고, 많이 비스듬할 때(30 ~ 40도)만 열에 하나가 15장쯤까지 가요. 아이폰을 멀리서 비추면 바코드가 작아서 덜 읽히는 것이라(칸과 상관없어요) 재기만 해요.
+     * 늘고, 열에 아홉은 14장 안이에요(많이 비스듬하면 17장). 옆에서 비스듬히 비추면(라벨의 왼쪽이나 오른쪽이 더 가까워요) 라벨의 길이가 눌려서, 네모 코드가
+     * 읽혀야 그만큼을 되돌려요. 큰 라벨을 가까이에서 비추면 네모 코드가 화면 밖일 때가 많아서 열에 하나까지는 끝내 안 정해져요. 멀리서 비춘 아이폰과 멀리
+     * 옆에서 비춘 것은 줄이 가늘어서 덜 읽히는 것이라(칸과 상관없어요) 재기만 해요.
      */
     @Test fun one_box_in_the_hand_is_decided_soon() {
         val (tilts, places) = Pair(listOf(0..10, 10..20, 20..30, 30..40), listOf("가까이" to 150..250, "멀리" to 250..420))
+        val poses = tilts.map { Triple("", it, 0..360) } + listOf(30..40, 40..50).map { Triple(" 옆에서", it, 80..100) }
+        val late = mutableListOf<String>()
         println("라벨 · 기울기 · 거리: 가운데 값 / 열에 아홉은 이 안에 / 끝내 안 정해짐($FRAMES 장)")
-        for (s in shapes) for (tilt in tilts) for ((place, far) in places) {
-            val got = hold(s, tilt, far, HOLDS)
+        for (s in shapes) for ((from, tilt, way) in poses) for ((place, far) in places) {
+            val got = hold(s, tilt, far, HOLDS, way)
             val (middle, most) = Pair(got[HOLDS / 2], got[HOLDS * 9 / 10])
             val never = got.count { it > FRAMES } * 100.0 / HOLDS
-            val line = "%-9s %2d~%2d도 %s: %2d / %2d / %.1f%%".format(s.name, tilt.first, tilt.last, place, middle, most, never)
+            val line = "%-9s%s %2d~%2d도 %s: %2d / %2d / %.1f%%".format(s.name, from, tilt.first, tilt.last, place, middle, most, never)
             println(line)
-            if (s.name != "아이폰" || place == "가까이") assertTrue("늦어졌어요: $line", middle <= 4 && most <= 20 && never <= 3.0)
+            val soon = if (from.isEmpty()) middle <= 4 && most <= 20 && never <= 3.0 else middle <= 5 && never <= 12.0
+            if (!soon && (place == "가까이" || s.name != "아이폰" && from.isEmpty())) late += line
         }
+        assertTrue("늦어졌어요:\n" + late.joinToString("\n"), late.isEmpty())
     }
 
     private companion object {

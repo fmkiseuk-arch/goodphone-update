@@ -189,19 +189,28 @@ class ScanMathTest {
     // 찍는 화면의 '곧게 2배' 읽기는 자리를 비스듬히 되돌려요. 그러면 감싸는 사각형이 네모 코드보다 커져서, 거기서 재면 비스듬한 라벨이 정면으로 보이고
     // 옆 박스의 상품 바코드가 제자리에 있는 것처럼 가까워져요.
     @Test fun flatness_of_a_square_code_survives_turning_and_scaling() {
-        // 위아래가 0.8배로 눌리고 10도 돌아간 네모 코드(100 × 80픽셀)
+        // 10도 돌아간 바코드(길이 × 높이 픽셀)
         val (c, s) = Math.toRadians(10.0).let { Pair(cos(it).toFloat(), sin(it).toFloat()) }
-        val (w, h) = Pair(100 * c + 80 * s, 100 * s + 80 * c)
-        val square = RawRead(
-            FakeLabel.DM, "DATA_MATRIX", Box(500 - w / 2, 500 - h / 2, 500 + w / 2, 500 + h / 2), axis = Axis(500 - 50 * c, 500 - 50 * s, 500 + 50 * c, 500 + 50 * s),
-        )
+        fun leaning(raw: String, format: String, long: Float, high: Float): RawRead {
+            val (w, h) = Pair(long * c + high * s, long * s + high * c)
+            val (x, y) = Pair(long / 2 * c, long / 2 * s)
+            return RawRead(raw, format, Box(500 - w / 2, 500 - h / 2, 500 + w / 2, 500 + h / 2), axis = Axis(500 - x, 500 - y, 500 + x, 500 + y))
+        }
+        // 위아래가 0.8배로 눌린 네모 코드
+        val square = leaning(FakeLabel.DM, "DATA_MATRIX", 100f, 80f)
         assertEquals(0.8f, square.flatness()!!, 0.001f)
         val back = unrotatePoint(30f, 2000, 1500)
         val moved = square.moved { x, y -> back(x / 2, y / 2) }
         assertEquals(0.8f, moved.flatness()!!, 0.001f)
         assertEquals(0.8f, moved.moved(uprightPoint(90, 2000, 1500)).flatness()!!, 0.001f)
-        // 줄 바코드와, 방향을 모르는 네모 코드로는 몰라요
-        assertEquals(null, RawRead("A", "CODE_128", Box(100f, 100f, 400f, 140f), axis = Axis(100f, 120f, 400f, 120f)).moved(back).flatness())
+        // 옆에서 비추면 거꾸로 길쭉해 보여요. 끝없이 믿지는 않아요
+        fun tall(h: Float) = RawRead(FakeLabel.DM, "DATA_MATRIX", Box(100f, 100f, 200f, 100f + h), axis = Axis(100f, 100f + h / 2, 200f, 100f + h / 2)).flatness()!!
+        assertEquals(listOf(1.3f, 1.6f, 0.3f), listOf(130f, 200f, 20f).map { tall(it) })
+        // 줄 바코드의 높이도 그대로예요(번호 바코드의 위 끝을 이것으로 재요)
+        val line = leaning("A", "CODE_128", 300f, 30f).moved(back)
+        assertEquals(0.1f, line.moved(uprightPoint(90, 2000, 1500)).tallness()!!, 0.001f)
+        // 줄 바코드와, 방향을 모르는 네모 코드로는 얼마나 비스듬한지 몰라요
+        assertEquals(null, line.flatness())
         assertEquals(null, square.copy(axis = null).moved(back).flatness())
     }
 

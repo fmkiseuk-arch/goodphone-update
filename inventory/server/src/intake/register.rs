@@ -97,8 +97,8 @@ pub struct NewBatch<'a> {
     pub app_version: Option<String>,
     /// 서명이 맞는 영수증으로 다시 넣을 때만 참이에요(번호 규칙과 통신사 목록을 다시 보지 않아요).
     pub trusted: bool,
-    /// 폰마다 이미 정한 모델(PC [입고하기]는 사람이 고른 것이 있어서 먼저 정해요). `None`이면 여기서 찾아요.
-    pub models: Option<Vec<Option<ModelHit>>>,
+    /// 폰마다 이미 정한 모델과 상품 바코드가 의심스러운지(PC [입고하기]는 사람이 고른 것이 있어서 먼저 정해요). `None`이면 여기서 찾아요.
+    pub models: Option<Vec<(Option<ModelHit>, bool)>>,
 }
 
 /// `insert`의 결과.
@@ -210,7 +210,13 @@ fn judge_all(conn: &Connection, n: &NewBatch) -> rusqlite::Result<Vec<Judged>> {
     if let Some(models) = &n.models {
         let units = n.b.units.iter().zip(models);
         return units
-            .map(|(u, m)| judge::judge_with(conn, u, n.test, !n.trusted, || Ok(m.clone())))
+            .map(|(u, (m, gtin_doubt))| {
+                let judged = judge::judge_with(conn, u, n.test, !n.trusted, || Ok(m.clone()))?;
+                Ok(Judged {
+                    gtin_doubt: *gtin_doubt,
+                    ..judged
+                })
+            })
             .collect();
     }
     let mut finder = Finder::new(n.received_at);
@@ -487,10 +493,13 @@ fn write_rows(
         }
         // 짐작한 통신사를 적어 둬요: 확인 화면은 지금 통신사가 이것 그대로일 때만 짐작이라고 말해요(`usual::LOOK_SQL`).
         let guess = u.carrier.as_ref().filter(|c| u.carrier_guess && *c != "unknown");
+        // 화면은 확실하다고 했는데 여기서 의심한 상품 바코드도요: 이름을 붙일 때 그 바코드가 이 상자의 것인지 물어요(`pc::naming`).
+        let doubted = j.gtin_doubt && !u.gtin_doubt;
         // 모델을 어떻게 정했는지도 적어 둬요(`names::named_by`): 거래처를 바로잡으면 저절로 정한 폰클 이름만 새 거래처를 따라가요
         let how = j.model.as_ref().map(|m| m.matched_kind);
         let mut told = serde_json::Map::new();
         told.extend(guess.map(|carrier| ("carrier_guess".to_string(), json!(carrier))));
+        told.extend(doubted.then(|| ("gtin_doubt".to_string(), json!(true))));
         told.extend(how.map(|how| ("name_how".to_string(), json!(how))));
         let told = (!told.is_empty()).then_some(serde_json::Value::Object(told));
         events::append(

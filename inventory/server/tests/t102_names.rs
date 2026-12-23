@@ -2164,10 +2164,13 @@ fn code_warn_when_the_number_barcode_names_another_model() {
         finder.resolve(&c, &ask).unwrap()
     };
     let gtin = Some(GTIN);
-    let warned = |f: Found, codes: [&str; 2], model: &str| {
-        assert_eq!(what(&f), (None, None));
-        // 번호에 적힌 기종의 모델이 먼저이고, 틀린 모델은 맨 뒤예요
-        assert_eq!(cands(&f), [&a175[..], &[model.to_string()]].concat());
+    // 번호에 적힌 기종의 모델이 먼저이고, 틀린 모델은 맨 뒤예요
+    let own_first = |wrong: &[&str]| {
+        let wrong = wrong.iter().map(|m| m.to_string());
+        a175.iter().cloned().chain(wrong).collect::<Vec<_>>()
+    };
+    let warned = |f: Found, codes: [&str; 2], wrong: &[&str]| {
+        assert_eq!((what(&f), cands(&f)), ((None, None), own_first(wrong)));
         assert_eq!(f.code_warn, Some(codes.map(str::to_string)));
         assert!(!f.kind_warn && f.suggest.is_none());
     };
@@ -2177,14 +2180,22 @@ fn code_warn_when_the_number_barcode_names_another_model() {
         assert_eq!(what(&f), (Some(fold.to_string()), Some("gtin")), "{code:?}");
         assert_eq!(f.code_warn, None);
     }
+    // 상품 바코드가 틀린 것이면 그 바코드만 빼고 찾아요: 글이 번호와 같은 말을 하면 그 모델이에요
+    let next = |f: &Found| f.next.as_ref().map(|m| format!("{} {}", m.model_name, m.colour));
     let f = ask(Some("SMA175AA"), false, gtin, None);
-    warned(f, ["A175", "F971"], fold);
+    assert_eq!((what(&f), cands(&f)), ((None, None), own_first(&[fold])));
+    assert_eq!((next(&f), f.code_warn), (Some(fold.to_string()), None));
+    let f = ask(Some("SMS942NB"), false, gtin, Some("SM-S942N 256 블랙"));
+    assert_eq!(what(&f), (Some(black.to_string()), Some("name")));
+    assert_eq!(next(&f), Some(fold.to_string()));
     let f = ask(Some("SMA175AA"), false, None, Some("SM-S942N 256 블랙"));
-    warned(f, ["A175", "S942"], black);
-    // 글은 번호와 맞는데 상품 바코드만 달라도 물어요. 그때도 번호와 같은 기종이 먼저예요
-    let f = ask(Some("SMA175AA"), false, gtin, Some("A17 128 블랙"));
-    assert_eq!((what(&f), &f.code_warn), ((None, None), &None));
-    assert_eq!(cands(&f), [a175[2].as_str(), fold]);
+    warned(f, ["A175", "S942"], &[black]);
+    // 글도 바코드도 틀렸으면 둘 다 뒤예요
+    let f = ask(Some("SMA175AA"), false, gtin, Some("SM-S942N 256 블랙"));
+    assert_eq!(next(&f), Some(fold.to_string()));
+    warned(f, ["A175", "S942"], &[black, fold]);
+    let f = ask(Some("SMA175AA"), false, gtin, Some("SM-F971N 256 라벤더"));
+    warned(f, ["A175", "F971"], &[fold]);
     // 그 기종의 모델이 많아도 여덟까지이고 틀린 모델도 들어 있어요. 표에 그 기종이 없으면 틀린 모델뿐이에요
     let f = ask(Some("SMS942EK"), false, gtin, None);
     let mut all = cands(&f);
@@ -2193,6 +2204,14 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     assert!(all.iter().all(|m| m.starts_with("SM-S942N_")), "{all:?}");
     let f = ask(Some("SMA366NK"), false, gtin, None);
     assert_eq!(cands(&f), [fold]);
+    // 다른 까닭으로 물을 때도(아는 것이 없어서 최근에 들어온 것만 있어요) 기종이 다른 후보는 뒤예요
+    arrive(&c, 1, Some(black), "brand = 'samsung'");
+    let keys = Keys {
+        code: Some("SMA175AA"),
+        ..no_keys()
+    };
+    let f = look(&c, &Ask { keys, name: None, ..named("samsung", "") });
+    assert_eq!(cands(&f), [a175[0].as_str(), black]);
     // 사람이 그 코드에 붙인 모델은 그 사람의 말을 들어요
     c.execute(
         "INSERT INTO model_keys(kind, key, model_id, at) VALUES ('code', 'SMA175AB', ?1, 1000)",
@@ -2203,29 +2222,43 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     assert_eq!(what(&f), (Some(black.to_string()), Some("code")));
     assert_eq!(f.code_warn, None);
     // 이름에 코드가 없는 모델은 기종을 몰라요
-    let named = table(&[("갤럭시 S26 울트라 256G", None, None, &["블랙"])]);
-    bind(&named, GTIN, "갤럭시 S26 울트라 256G 블랙");
-    let keys = Keys {
-        gtin,
-        code: Some("SMA175AA"),
-        ..no_keys()
+    let ultra = "갤럭시 S26 울트라 256G";
+    let grey: &[&str] = &["그레이"];
+    let all = [
+        (ultra, None, None, grey),
+        ("SM-A175N_128G", None, None, grey),
+        ("SM-F971N_256G", None, None, grey),
+    ];
+    let c = table(&all);
+    let [ultra, a17, fold] = all.map(|(name, ..)| format!("{name} 그레이"));
+    let with = |text: Option<&str>| {
+        let keys = Keys {
+            gtin,
+            code: Some("SMA175AA"),
+            ..no_keys()
+        };
+        let ask = Ask {
+            keys,
+            name: text,
+            ..named("samsung", "")
+        };
+        look(&c, &ask)
     };
-    let ask = Ask {
-        brand: "samsung",
-        keys,
-        name: None,
-        supplier: None,
-        carrier: None,
-    };
-    let f = look(&named, &ask);
+    bind(&c, GTIN, &ultra);
+    let f = with(None);
     assert_eq!((f.how, f.code_warn), (Some("gtin"), None));
+    // 그런 모델이 글과 상관없이 최근에 들어온 것일 뿐이면 그 기종의 것 뒤예요
+    bind(&c, GTIN, &fold);
+    arrive(&c, 1, Some(&ultra), "brand = 'samsung'");
+    assert_eq!(cands(&with(Some("키즈폰"))), [a17, ultra, fold]);
 }
 
-/// 그 바코드로 아는 모델이 모두 번호와 다른 회사나 기종이면 옆 상자의 상품 바코드예요. 모르는 바코드는 의심하지 않아요.
+/// 기억하지 않은 상품 바코드라도, 90일 안에 그 바코드로 들어온 폰들이 모두 번호와 다른 회사나 기종이면 옆 상자의 것이에요. 모르는 바코드는 의심하지
+/// 않아요.
 #[test]
-fn a_barcode_known_as_another_model_is_of_the_next_box() {
+fn a_barcode_that_came_with_another_galaxy_is_of_the_next_box() {
     let c = table(PHONES);
-    let next_box = |brand: &str, code: Option<&str>, doubt: bool| {
+    let next = |brand: &str, code: Option<&str>, doubt: bool| {
         let keys = Keys {
             gtin: Some(GTIN),
             gtin_doubt: doubt,
@@ -2233,34 +2266,55 @@ fn a_barcode_known_as_another_model_is_of_the_next_box() {
             ..no_keys()
         };
         let mut finder = Finder::new(T0);
-        let first = finder.next_box(&c, brand, &keys).unwrap();
-        assert_eq!(finder.next_box(&c, brand, &keys).unwrap(), first);
-        first
+        let (model, next) = finder.by_keys(&c, brand, &keys).unwrap();
+        assert_eq!(finder.by_keys(&c, brand, &keys).unwrap().1, next);
+        // 최근 폰을 보고 모델을 정하지는 않아요(카메라로 온 폰은 기억한 열쇠로만 찾아요)
+        assert!(model.is_none_or(|m| m.matched_kind == "gtin"));
+        next.map(|m| format!("{} {}", m.model_name, m.colour))
     };
-    let a175 = || next_box("samsung", Some("SMA175AA"), false);
+    let a175 = || next("samsung", Some("SMA175AA"), false);
     let (fold, other) = ("SM-F971N_256G 라벤더", "SM-S942N_256G 블랙");
     arrive(&c, 1, Some("UIP17PR-256 실버"), "gtin = NULL");
-    assert!(!a175(), "처음 보는 바코드");
-    // 90일 안에 들어온 폰으로만 알아도, 그 폰들의 모델이 서로 달라도 모두 다른 기종이면 옆 상자의 것이에요
-    let gtin = format!("gtin = '{GTIN}'");
+    assert_eq!(a175(), None, "처음 보는 바코드");
+    let gtin = format!("gtin = '{GTIN}', brand = 'samsung'");
     arrive(&c, 100, Some(fold), &gtin);
-    assert!(!a175(), "오래된 폰");
-    arrive(&c, 2, Some(fold), &gtin);
-    assert!(a175());
+    assert_eq!(a175(), None, "오래된 폰");
+    // 제 번호와 다른 기종으로 잘못 넣은 폰은 그 바코드가 누구의 것인지 말해 주지 못해요
+    arrive(&c, 2, Some(fold), &format!("{gtin}, code = 'SMA175AA'"));
+    arrive(&c, 2, Some(fold), &format!("gtin = '{GTIN}', brand = 'apple'"));
+    assert_eq!(a175(), None, "잘못 넣은 폰");
+    arrive(&c, 2, Some(fold), &format!("{gtin}, code = 'SMF971NZ'"));
+    assert_eq!(a175().as_deref(), Some(fold));
+    // 그 폰들의 모델이 서로 달라도 모두 다른 기종이면 옆 상자의 것이에요
     arrive(&c, 2, Some(other), &gtin);
-    assert!(a175());
-    assert!(!next_box("samsung", Some("SMF971EV"), false));
-    // 기억한 것이 먼저예요
-    bind(&c, GTIN, fold);
-    assert!(a175());
-    assert!(next_box("samsung", Some("SMS942EK"), false));
+    assert_eq!(a175().as_deref(), Some(other), "가장 나중에 온 폰의 것");
     for code in [None, Some("CT85M"), Some("SMF971EV")] {
-        assert!(!next_box("samsung", code, false), "{code:?}");
+        assert_eq!(next("samsung", code, false), None, "{code:?}");
     }
     // 회사가 다른 것은 코드가 없어도 알아요
-    assert!(next_box("apple", None, false));
-    // 이미 의심인 것은 아무것도 말하지 않아요
-    assert!(!next_box("samsung", Some("SMA175AA"), true));
+    assert_eq!(next("apple", None, false).as_deref(), Some(other));
+    // 다시 보는 묶음의 폰은 세지 않아요(맨 끝에 들어온 것이 `B5`예요)
+    let keys = Keys {
+        gtin: Some(GTIN),
+        code: Some("SMA175AA"),
+        ..no_keys()
+    };
+    let mut apart = Finder::new(T0).apart_from("B5");
+    let (_, left) = apart.by_keys(&c, "samsung", &keys).unwrap();
+    assert_eq!(left.map(|m| m.model_name).as_deref(), Some("SM-F971N_256G"));
+    // 앱이 이미 의심한 것은 아무것도 말하지 않아요
+    assert_eq!(next("samsung", Some("SMA175AA"), true), None);
+    // 기억한 것이 먼저예요
+    bind(&c, GTIN, fold);
+    assert_eq!(a175().as_deref(), Some(fold));
+    assert_eq!(next("samsung", Some("SMF971EV"), false), None);
+    // 잊은 바코드면 잊은 뒤에 온 폰만 봐요
+    c.execute(
+        "UPDATE model_keys SET deleted = 1, at = ?1",
+        [T0 - 86_400_000],
+    )
+    .unwrap();
+    assert_eq!(a175(), None);
 }
 
 #[test]

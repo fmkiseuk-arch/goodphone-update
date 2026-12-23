@@ -2856,12 +2856,24 @@ pub struct Found {
     /// 번호 바코드에 적힌 기종과 찾은 모델의 기종(`A175` · `F766`). 서로 다를 때만 있고, 그러면 고르지 않고 물어요: 옆 박스의
     /// 상품 바코드가 붙었거나 글을 잘못 적은 거예요. 찾은 모델은 후보의 맨 뒤예요.
     pub code_warn: Option<[String; 2]>,
+    /// 옆 상자의 것으로 본 상품 바코드(`Finder::by_keys`)의 모델. 그 바코드는 빼고 찾았어요.
+    pub next: Option<ModelHit>,
     /// 폰클 이름이 여럿인 폰이라 거래처가 바뀌면 다시 찾아야 하는지.
     pub by_supplier: bool,
     /// 어느 폰의 어느 색인지는 알고 이름만 모를 때, 그 폰 · 그 색의 모델 하나.
     pub phone: Option<i64>,
     /// `supplier`로 정했을 때, 어느 폰인지를 말한 기억(`gtin` · `label_key` · `code` · `text`). 글과 모델 표로만 알았으면 `None`이에요.
     pub told_by: Option<&'static str>,
+}
+
+impl Found {
+    /// 옆 상자의 것으로 본 상품 바코드를 의심으로 둔 열쇠.
+    pub fn sure<'a>(&self, keys: &Keys<'a>) -> Keys<'a> {
+        Keys {
+            gtin_doubt: keys.gtin_doubt || self.next.is_some(),
+            ..*keys
+        }
+    }
 }
 
 /// 표에 없는 이름의 새 모델(`아이폰 18 프로 256 실버` → 아이폰 18 프로 256G · 실버). 붙인 글을 통째로 이름으로 만들면 색이 이름에
@@ -3095,7 +3107,7 @@ pub struct Finder {
     usual: HashMap<(String, Vec<usize>), Usual>,
     /// 세지 않을 묶음.
     apart: String,
-    /// `next_box`가 이미 찾은 상품 바코드 → 그것으로 아는 모델들.
+    /// 기억하지 않은 상품 바코드마다 그것으로 들어온 폰들의 모델(`owners_of`).
     owners: HashMap<String, Vec<ModelHit>>,
     /// `fights`가 이미 읽은 글((brand, 글) → 읽은 것).
     said: HashMap<(String, String), Reading>,
@@ -3132,7 +3144,7 @@ impl Finder {
         }
     }
 
-    /// 거래처의 평소 이름을 셀 때 이 묶음의 폰은 빼요: [확인]한 묶음을 다시 볼 때 제 폰이 저를 뒷받침하면 안 돼요.
+    /// 거래처의 평소 이름과 상품 바코드의 임자를 볼 때 이 묶음의 폰은 빼요: [확인]한 묶음을 다시 볼 때 제 폰이 저를 뒷받침하면 안 돼요.
     pub fn apart_from(mut self, batch_id: &str) -> Finder {
         self.apart = batch_id.to_string();
         self
@@ -3365,8 +3377,78 @@ impl Finder {
         Ok(None)
     }
 
+    /// 붙은 열쇠로 찾은 모델과, 옆 상자의 것으로 보이는 상품 바코드의 모델. 여러 상자를 같이 비추면 옆 상자의 상품 바코드가 붙어 올 수
+    /// 있어요: 제 라벨의 열쇠(`label_key` · 한 색뿐인 `code`)가 다른 모델이라고 하거나, 그런 것이 없는데 번호의 회사나 상자에 적힌 기종과
+    /// 다르면 상품 바코드를 의심하고 제 라벨의 것을 써요. 기억하지 않은 바코드는 90일 안에 그것으로 들어온 폰들이 모두 다른 회사나 기종일 때만
+    /// 의심해요(그때 모델의 `matched_kind`는 `recent`).
+    pub fn by_keys(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        keys: &Keys,
+    ) -> rusqlite::Result<(Option<ModelHit>, Option<ModelHit>)> {
+        let hit = models::find_by_keys(conn, keys)?;
+        let Some(coded) = hit.as_ref().filter(|m| m.matched_kind == "gtin") else {
+            let Some(gtin) = keys.gtin.filter(|_| !keys.gtin_doubt) else {
+                return Ok((hit, None));
+            };
+            let known = self.owners_of(conn, gtin)?;
+            let next = known.iter().all(|m| of_next_box(m, brand, keys));
+            return Ok((hit, known.first().filter(|_| next).cloned()));
+        };
+        let own = Keys {
+            gtin_doubt: true,
+            ..*keys
+        };
+        let own = models::find_by_keys(conn, &own)?;
+        let (id, next) = (coded.model_id, of_next_box(coded, brand, keys));
+        let next = match own.as_ref().map(|own| own.model_id) {
+            Some(own) => own != id && !self.only_named_apart(conn, own, id)?,
+            None => next,
+        };
+        Ok(if next { (own, hit) } else { (hit, None) })
+    }
+
+    /// 기억하지 않은 상품 바코드로 90일 안에 들어온 폰들의 모델(새것부터). 제 상자에 적힌 기종과 다른 모델이 붙은 폰은 그 바코드가 누구의 것인지
+    /// 말해 주지 못해요: 한 묶음에 틀린 모델을 고른 것을 고칠 때, 그 폰들이 서로를 뒷받침하면 안 돼요.
+    fn owners_of(&mut self, conn: &Connection, gtin: &str) -> rusqlite::Result<&[ModelHit]> {
+        if !self.owners.contains_key(gtin) {
+            let recent = self.recent(conn)?;
+            let since = recent.since("gtin", gtin, self.now_ms - RECENT_MS);
+            let mut st = conn.prepare(
+                "SELECT u.model_id, u.brand, u.code, u.label_key
+                 FROM units u JOIN batches b ON b.batch_id = u.batch_id
+                 WHERE u.gtin = ?1 AND u.gtin_doubt = 0 AND u.model_id IS NOT NULL AND u.test = 0
+                   AND u.deleted = 0 AND u.state <> 'rejected' AND b.received_at >= ?2
+                   AND b.batch_id <> ?3
+                 GROUP BY 1, 2, 3, 4 ORDER BY MAX(u.unit_id) DESC",
+            )?;
+            let mut rows = st.query(params![gtin, since, self.apart])?;
+            let mut known = Vec::new();
+            while let Some(r) = rows.next()? {
+                let (id, brand): (i64, String) = (r.get(0)?, r.get(1)?);
+                let (code, label_key): (Option<String>, Option<String>) = (r.get(2)?, r.get(3)?);
+                let keys = Keys {
+                    gtin: None,
+                    gtin_doubt: false,
+                    label_key: label_key.as_deref(),
+                    code: code.as_deref(),
+                    code_one_colour: false,
+                };
+                let model = models::by_id(conn, id)?;
+                let model = model.filter(|m| !of_next_box(m, &brand, &keys));
+                known.extend(model.map(|m| ModelHit {
+                    matched_kind: "recent",
+                    ..m
+                }));
+            }
+            self.owners.insert(gtin.to_string(), known);
+        }
+        Ok(&self.owners[gtin])
+    }
+
     /// 열쇠 → 기억한 글 → 모델 표의 이름 → 90일 안의 같은 것. 서로 다른 말을 하면 고르지 않고 후보로 줘요. 폰은 알아도 폰클 이름이
-    /// 여럿이면 그 거래처가 늘 넣던 이름이에요.
+    /// 여럿이면 그 거래처가 늘 넣던 이름이에요. 옆 상자의 상품 바코드는 빼고 찾아요.
     pub fn resolve(&mut self, conn: &Connection, ask: &Ask) -> rusqlite::Result<Found> {
         let k = &ask.keys;
         let same = format!(
@@ -3384,12 +3466,18 @@ impl Finder {
         if let Some(found) = self.done.get(&same) {
             return Ok(found.clone());
         }
-        let mut found = self.look(conn, ask)?;
+        let next = self.by_keys(conn, ask.brand, k)?.1;
+        let keys = Keys {
+            gtin_doubt: k.gtin_doubt || next.is_some(),
+            ..*k
+        };
+        let mut found = self.look(conn, &Ask { keys, ..*ask })?;
         // 번호와 갈래가 다르면 시트의 줄이 밀렸거나 이름을 잘못 적은 거예요
         let brand = maker_of_brand(ask.brand);
         let said = ask.name.and_then(|text| Said::of(text).maker());
         let phone = found.candidates.iter().find(|m| Some(m.model_id) == found.phone);
-        found.kind_warn = (found.model.as_ref().or(phone)).is_some_and(|m| other_kind(m, ask.brand))
+        found.kind_warn = (found.model.as_ref().or(phone).or(next.as_ref()))
+            .is_some_and(|m| other_kind(m, ask.brand))
             || (brand.is_some() && said.is_some_and(|m| Some(m) != brand));
         if found.kind_warn {
             found.suggest = None;
@@ -3398,25 +3486,52 @@ impl Finder {
         let other = found.model.as_ref().filter(|m| m.matched_kind != "code");
         found.code_warn = other.zip(k.code).and_then(|(m, code)| other_code(m, code));
         let odd = found.kind_warn || found.code_warn.is_some();
+        // 틀린 모델들: 글이나 열쇠가 말하는 것과, 옆 상자의 바코드가 말하는 것
+        let mut wrong = Vec::new();
         if let Some(hit) = found.model.take_if(|_| odd) {
             found.how = None;
-            found.candidates = vec![ModelHit {
-                matched_kind: "model_id",
-                ..hit
-            }];
+            found.candidates.clear();
+            wrong.push(hit);
         }
-        if let Some([number, _]) = &found.code_warn {
-            let recent = self.recent(conn)?;
-            let own = self.table(conn)?.series(number, &recent).into_iter();
-            found.candidates.extend(own.take(CANDIDATES_MAX - 1));
+        if found.model.is_none() {
+            let more = |m: &ModelHit| wrong.iter().all(|had| had.model_id != m.model_id);
+            let more = next.clone().filter(more);
+            wrong.extend(more);
+            self.own_first(conn, ask, wrong, &mut found.candidates)?;
         }
-        // 번호에 적힌 기종의 모델이 먼저예요: 틀린 모델이 맨 앞이나 혼자 있으면 그것을 누르기 쉬워요
-        if let Some(code) = k.code {
-            let other = |m: &ModelHit| other_code(m, code).is_some();
-            found.candidates.sort_by_key(other);
-        }
+        found.next = next;
         self.done.insert(same, found.clone());
         Ok(found)
+    }
+
+    /// 고르지 못한 폰의 후보(`all`)는 상자에 적힌 기종의 것이 먼저예요. 틀린 모델(`wrong`)이 있으면 그 기종의 모델을 최근 것부터 채우고 틀린 것은
+    /// 맨 뒤에 둬요: 맨 앞이나 혼자 있으면 그것을 누르기 쉬워요.
+    fn own_first(
+        &mut self,
+        conn: &Connection,
+        ask: &Ask,
+        wrong: Vec<ModelHit>,
+        all: &mut Vec<ModelHit>,
+    ) -> rusqlite::Result<()> {
+        let k = &ask.keys;
+        if wrong.is_empty() {
+            all.sort_by_cached_key(|m| other_galaxy(m, k).is_some());
+            return Ok(());
+        }
+        if let Some((_, four)) = galaxy_on(k) {
+            let recent = self.recent(conn)?;
+            all.extend(self.table(conn)?.series(&four, &recent));
+        }
+        // 글과 상관없이 최근에 들어온 것은 그 기종의 것 뒤예요
+        all.sort_by_key(|m| m.matched_kind == "apart");
+        let mut seen: HashSet<i64> = wrong.iter().map(|m| m.model_id).collect();
+        all.retain(|m| seen.insert(m.model_id) && !of_next_box(m, ask.brand, k));
+        all.truncate(CANDIDATES_MAX - wrong.len());
+        all.extend(wrong.into_iter().map(|hit| ModelHit {
+            matched_kind: "model_id",
+            ..hit
+        }));
+        Ok(())
     }
 
     fn look(&mut self, conn: &Connection, ask: &Ask) -> rusqlite::Result<Found> {
@@ -3771,43 +3886,6 @@ impl Finder {
         Ok(found)
     }
 
-    /// 상품 바코드가 옆 상자의 것으로 보이는지: 그 바코드로 아는 모델이 모두 번호와 다른 회사나 기종이에요. 글은 안 봐요: 글을 잘못
-    /// 적었다고 제 바코드를 의심하거나, 글이 번호와 맞는다고 옆 상자의 바코드를 믿으면 안 돼요.
-    pub fn next_box(&mut self, conn: &Connection, brand: &str, k: &Keys) -> rusqlite::Result<bool> {
-        let Some(gtin) = k.gtin.filter(|_| !k.gtin_doubt) else {
-            return Ok(false);
-        };
-        if !self.owners.contains_key(gtin) {
-            let known = self.owners_of(conn, gtin)?;
-            self.owners.insert(gtin.to_string(), known);
-        }
-        let other = |m: &ModelHit| {
-            other_kind(m, brand) || k.code.is_some_and(|code| other_code(m, code).is_some())
-        };
-        let known = &self.owners[gtin];
-        Ok(!known.is_empty() && known.iter().all(other))
-    }
-
-    /// 그 상품 바코드로 아는 모델: 기억한 것, 없으면 90일 안에 그 바코드로 들어온 폰들의 것.
-    fn owners_of(&mut self, conn: &Connection, gtin: &str) -> rusqlite::Result<Vec<ModelHit>> {
-        let only = Keys {
-            gtin: Some(gtin),
-            gtin_doubt: false,
-            label_key: None,
-            code: None,
-            code_one_colour: false,
-        };
-        if let Some(hit) = models::find_by_keys(conn, &only)? {
-            return Ok(vec![hit]);
-        }
-        let table = self.table(conn)?;
-        let recent = self.recent(conn)?;
-        let since = recent.since("gtin", gtin, self.now_ms - RECENT_MS);
-        let came = recent_of(conn, "u.gtin = ?1 AND u.gtin_doubt = 0", gtin, since)?;
-        let came = came.iter().filter_map(|one| table.shade(one.model_id));
-        Ok(came.map(|(row, shade)| row.hit(shade, "recent")).collect())
-    }
-
     /// `came`에 들어온 폰이 온 뒤에 그 열쇠를 잊었는지. 그 폰은 잊은 모델로 들어온 것일 수 있어요.
     pub fn forgot_after(
         &mut self,
@@ -3994,12 +4072,25 @@ pub fn other_code(hit: &ModelHit, code: &str) -> Option<[String; 2]> {
     (number != model).then(|| [number.to_string(), model])
 }
 
-/// 상품 바코드로 찾은 모델이 그 상자에 적힌 기종과 달라서 옆 상자의 바코드로 보이는지. 갤럭시는 번호 바코드의 코드(`SMA175AA`)에, 거기에 없으면
-/// (자가유통 `CT85M`) 라벨의 제품 코드(`SM-A175NZKA`)에 기종이 있어요.
-pub fn of_next_box(hit: &ModelHit, keys: &Keys) -> bool {
-    let mut told = [keys.code, keys.label_key].into_iter().flatten().filter_map(key_of);
-    let told = told.find(|key| galaxy_code(key).is_some());
-    told.is_some_and(|key| other_code(hit, &key).is_some())
+/// 상자에 적힌 갤럭시의 기종과 그 자리(`번호 바코드는` · `A175`). 번호 바코드의 코드(`SMA175AA`)에, 거기에 없으면(자가유통 `CT85M`) 라벨의 제품
+/// 코드(`SM-A175NZKA`)에 있어요.
+pub fn galaxy_on(keys: &Keys) -> Option<(&'static str, String)> {
+    let read = [("번호 바코드는", keys.code), ("라벨은", keys.label_key)];
+    read.into_iter().find_map(|(on, code)| {
+        let code = key_of(code?)?;
+        Some((on, galaxy_code(&code)?.four.to_string()))
+    })
+}
+
+/// 그 모델이 상자에 적힌 기종과 다르면 어디에 적혔는지와 그 둘(`번호 바코드는` · `A175` · `S942`).
+pub fn other_galaxy(hit: &ModelHit, keys: &Keys) -> Option<(&'static str, [String; 2])> {
+    let (on, number) = galaxy_on(keys)?;
+    Some((on, other_code(hit, &number)?))
+}
+
+/// 그 모델이 번호의 회사나 상자에 적힌 기종과 달라서 이 상자의 것일 수 없는지.
+pub fn of_next_box(hit: &ModelHit, brand: &str, keys: &Keys) -> bool {
+    other_kind(hit, brand) || other_galaxy(hit, keys).is_some()
 }
 
 /// 폰클 이름만 다른 같은 폰의 같은 색인지. 이름은 거래처마다 달라서, 바코드를 다른 거래처의 이름으로 기억하고 있을 수 있어요.

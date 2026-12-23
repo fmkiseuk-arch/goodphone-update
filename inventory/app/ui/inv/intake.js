@@ -3,7 +3,7 @@
 import { call, lostScan, scanner } from './api.js';
 import { $, copyText, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
 import { askPerson } from './login.js';
-import { carrierFollow, fixFirst, intakeBar, roParticle } from './app-extra.js';
+import { asksAgain, carrierFollow, fixFirst, intakeBar, roParticle } from './app-extra.js';
 import { pasteBusy, pasteSheet, redrawPaste } from './paste.js';
 import {
   copiedText,
@@ -541,7 +541,7 @@ function renderList() {
   order = fixFirst(draft.phones.map((dp, i) => ({
     i,
     blocked: badVerdict(units.get(unitKey(dp))),
-    unnamed: gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).state !== 'NAMED' || !!doubtText(dp.phone),
+    unnamed: gp0().nameOf(dp.phone, draft.label_keys, draft.label_marks).state !== 'NAMED' || !!doubtText(dp.phone) || asksAgain(units.get(unitKey(dp))),
   }))).map((x) => x.i);
   gp0().renderPhones($('intake-phones'), { phones: order.map((i) => draft.phones[i].phone), label_keys: draft.label_keys, marks: draft.label_marks, fold: true }, onMarks);
   decorate();

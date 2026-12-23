@@ -837,15 +837,31 @@ fn a_product_barcode_of_another_galaxy_is_kept_as_a_doubt() {
         let u = json!({ "brand": "samsung", "number": number, "read": "manual", "carrier": "SKT" });
         with(with(u, "gtin", json!(GTIN_B)), "code", json!(code))
     };
-    let units = vec![unit("0000001", "SMA175AA"), unit("0000002", "SMS942NB")];
+    // 앱의 [붙여넣기]로 글이 같이 온 폰도 같은 셈이에요. 글이 번호 바코드의 기종을 말하면 그 모델이에요
+    let a17 = seed::model(&ts, "SM-A175N_128G", "그레이", None, None);
+    let mut pasted = unit("0000003", "SMA175AA");
+    pasted["via"] = json!("paste");
+    pasted["name_text"] = json!("A17 LTE 128 그레이");
+    // 제 라벨이 말하는 모델과 달라도 상품 바코드가 의심이에요
+    let black = seed::model(&ts, "SM-S942N_256G", "블랙", None, None);
+    seed::model_key(&ts, "code", "SMS942EK", black);
+    let label = with(unit("0000004", "SMS942EK"), "code_one_colour", json!(true));
+    let own = with(unit("0000005", "SMS942NB"), "gtin_doubt", json!(true));
+    let units = vec![unit("0000001", "SMA175AA"), unit("0000002", "SMS942NB"), pasted, label, own];
     ok(&ts, &t, &batch(BATCH_1, supplier(&ts), units));
-    let row = |number: &str| -> (Option<i64>, String, bool) {
-        let sql = "SELECT model_id, gtin, gtin_doubt FROM units WHERE number = ?1";
-        ts.read(|c| c.query_row(sql, [number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+    // 서버가 의심으로 바꾼 것만 등록 기록에 적어 둬요: 이름을 붙일 때 다시 물어요
+    let row = |number: &str| -> (Option<i64>, String, bool, Option<bool>) {
+        let sql = "SELECT u.model_id, u.gtin, u.gtin_doubt, json_extract(e.data, '$.gtin_doubt')
+                   FROM units u JOIN events e ON e.unit_id = u.unit_id WHERE u.number = ?1";
+        ts.read(|c| c.query_row(sql, [number], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))
             .unwrap()
     };
-    assert_eq!(row("0000001"), (None, GTIN_B.to_string(), true));
-    assert_eq!(row("0000002"), (Some(other), GTIN_B.to_string(), false));
+    let gtin = || GTIN_B.to_string();
+    assert_eq!(row("0000001"), (None, gtin(), true, Some(true)));
+    assert_eq!(row("0000002"), (Some(other), gtin(), false, None));
+    assert_eq!(row("0000003"), (Some(a17), gtin(), true, Some(true)));
+    assert_eq!(row("0000004"), (Some(black), gtin(), true, Some(true)));
+    assert_eq!(row("0000005"), (None, gtin(), true, None));
 }
 
 #[test]

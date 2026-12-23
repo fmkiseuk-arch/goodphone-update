@@ -1,8 +1,9 @@
 // [이름 붙이기]·[이름 바꾸기]: 맨 위에 비슷한 모델의 단추가 있고(붙인 글 · 바코드로 서버가 찾아요), 앱이 읽은 이름(바꾸기면 지금
 // 모델명)으로 열자마자 모델 표에서 찾아요. 없으면 새 모델을 만들어 붙여요: 칸은 붙인 글로 채워 두고 출고가도 받아요. 열쇠가 다른
-// 모델에 붙어 있거나(409 key_bound) 옆 사람이 먼저 붙였거나 확인했으면(409 changed) 서버의 물음을 그대로 묻고 '예'면 다시 보내요.
+// 모델에 붙어 있거나(409 key_bound) 상자에 적힌 기종과 다른 모델이거나(409 code_differs) 옆 사람이 먼저 붙였거나 확인했으면(409 changed)
+// 서버의 물음을 그대로 묻고 '예'면 다시 보내요.
 import { api } from './api.js';
-import { h, clear, askYes, toast } from './dom.js';
+import { h, clear, askChoice, askYes, toast } from './dom.js';
 import { modelText, parseMoney, priceAskText } from './logic.js';
 import { namingText, newModelOf } from './intake-extra.js';
 import { keyMeter, modelLine } from './intake-list.js';
@@ -39,6 +40,16 @@ export function landOn(btn) {
 function ask(question, yes = false) {
   const answer = askYes(question);
   landOn([...document.body.querySelectorAll('dialog.ask button')].at(yes ? -1 : -2));
+  return answer;
+}
+
+/**
+ * 다른 모델로 기억된 상품 바코드가 이 상자의 것인지 물어요. 옆 상자의 것이면 이 폰의 이름만 붙여요. 모르고 누른 Enter가 다른 폰의 바코드를
+ * 옮기지 않게 커서는 [이 폰만 이름 붙이기]예요.
+ */
+function askWhose(question) {
+  const answer = askChoice(question, [['move', '바코드도 바꾸기'], ['leave', '이 폰만 이름 붙이기']]);
+  landOn([...document.body.querySelectorAll('dialog.ask button')].at(-2));
   return answer;
 }
 
@@ -84,12 +95,18 @@ export function openNaming(unit, onDone, opts = {}) {
         try {
           r = await send(said);
         } catch (e) {
-          if (e.code !== 'key_bound' && e.code !== 'changed') throw e;
+          if (!['key_bound', 'code_differs', 'changed'].includes(e.code)) throw e;
+          if (e.gtin_only) {
+            said.gtin = await askWhose(e.message);
+            if (!said.gtin) return;
+            continue;
+          }
           if (!(await ask(e.message))) {
             if (e.code === 'changed') finish('', null); // 옆 사람이 붙인 이름이 보이게
             return;
           }
           if (e.code === 'changed') said.was = e.now;
+          else if (e.code === 'code_differs') said.other_code = true;
           else said.rebind = true;
         }
       }

@@ -2224,6 +2224,62 @@ test('naming_asks_before_changing_what_someone_else_named', async () => {
   });
 });
 
+test('naming_asks_whose_product_barcode_it_is', async () => {
+  // 상품 바코드만 다른 모델의 것이면 답이 둘이에요: 잘못 기억한 바코드면 옮기고, 옆 상자의 바코드면 이 폰의 이름만 붙여요.
+  const question = '이 상품 바코드는 지금 SM-T002N 화이트로 기억돼 있어요. 이 상자의 바코드가 맞으면 [바코드도 바꾸기], 옆 상자의 것이면 [이 폰만 이름 붙이기]를 눌러 주세요';
+  const mine = { status: 409, data: { error: { code: 'key_bound', gtin_only: true, message: question } } };
+  const label = { status: 409, data: { error: { code: 'key_bound', message: '이 바코드는 지금 SM-T003N 블랙이에요. 바꿀까요?' } } };
+  const named = { status: 200, data: { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [] } };
+  const bind = sent => (!sent.gtin ? mine : sent.gtin === 'leave' && !sent.rebind ? label : named);
+  const start = { unit: CODE_UNIT, hints: { ...CODE_HINTS, candidates: [HIT_A] }, bind };
+  const body = { model_id: 7, rebind: false, was: BLANK };
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    // 모르고 누른 Enter가 다른 폰의 바코드를 옮기면 안 돼요.
+    const here = globalThis.document.activeElement;
+    assert.deepEqual([here.textContent, pressEnter(here)], ['이 폰만 이름 붙이기', true]);
+    assert.equal(await say('이 폰만 이름 붙이기'), question);
+    // 제 라벨의 코드도 다른 모델에 붙어 있으면 그것은 따로 물어요.
+    assert.equal(await say('예'), label.data.error.message);
+    assert.deepEqual(page.sends().map(c => c.body), [body, { ...body, gtin: 'leave' }, { ...body, gtin: 'leave', rebind: true }]);
+    assert.deepEqual([page.toasts(), page.dialog()], [['1대에 이름을 붙였어요'], null]);
+  });
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    await say('바코드도 바꾸기');
+    assert.deepEqual(page.sends().map(c => c.body), [body, { ...body, gtin: 'move' }]);
+    assert.equal(page.dialog(), null);
+  });
+  // [취소]면 아무것도 안 하고 창에 남아요.
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    await say('취소');
+    assert.deepEqual([page.sends().length, page.toasts(), page.dialog()], [1, [], dlg]);
+  });
+});
+
+test('naming_asks_before_a_model_of_another_galaxy', async () => {
+  const question = '번호 바코드는 SM-S942인데 SM-A175 모델을 골랐어요. 그래도 붙일까요?';
+  const bind = sent => (sent.other_code ? { status: 200, data: { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [] } }
+    : { status: 409, data: { error: { code: 'code_differs', message: question } } });
+  const start = { unit: CODE_UNIT, hints: { ...CODE_HINTS, candidates: [HIT_A] }, bind };
+  const body = { model_id: 7, rebind: false, was: BLANK };
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    assert.equal(globalThis.document.activeElement.textContent, '아니요');
+    assert.equal(await say('아니요'), question);
+    assert.deepEqual([page.sends().length, page.toasts(), page.dialog()], [1, [], dlg], '다른 모델을 고를 수 있게 창에 남아요');
+    await press('블랙');
+    await say('예');
+    assert.deepEqual(page.sends().map(c => c.body), [body, body, { ...body, other_code: true }]);
+    assert.equal(page.dialog(), null);
+  });
+});
+
 test('naming_says_when_the_phone_is_gone', async () => {
   // 그사이 빼거나 반려한 폰이면 이 창에서 할 수 있는 것이 없어요. '지금 상태에서는 할 수 없어요'만 말하고 창에 남아 있었어요.
   const cases = [

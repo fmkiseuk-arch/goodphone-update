@@ -1039,6 +1039,25 @@ async function main() {
     await page.locator('#outbox-list').getByText(`${BAD}막힌 번호가 있어요`).waitFor();
     await clean(step);
 
+    step = '6c-1. 서버가 다시 비춰 달라는 폰(옆 상자의 상품 바코드)의 카드가 맨 위에 와요(KOT3-3)';
+    // 그대로 등록하면 개통실이 이름을 붙여야 해요. 전에는 이름이 다 나온 폰이라 아래에 섞여 안 보였어요.
+    const askAgain = '옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요';
+    for (const [message, first] of [[null, 'TESTSN0001'], [askAgain, '0000001']]) {
+      await open('register-fix');
+      await visible('inv-home');
+      await page.evaluate((m) => {
+        const real = window.__fake.inv_check;
+        window.__fake.inv_check = () => ({ ...real(), units: real().units.map((u) => ({ ...u, verdict: 'new', message: u.number === '0000001' ? m : null })) });
+      }, message);
+      await button('입고').click();
+      await visible('inv-intake2');
+      await page.waitForFunction(() => document.querySelector('#check-line').textContent.startsWith('새로 들어옴'));
+      const top = page.locator('#intake-phones article.card').first();
+      check((await top.locator('.rep').textContent()) === first, `서버의 글이 ${message ? '있는데' : '없는데'} 맨 위 카드: ${await top.locator('.rep').textContent()}`);
+      if (message) check((await top.locator('.verdict').textContent()) === `새로 들어옴 · ${message}`, `다시 비출 카드의 글: ${await top.locator('.verdict').textContent()}`);
+    }
+    await clean(step);
+
     step = '6c-2. 라벨 사진을 못 붙인 등록은 사진이 빠진 폰 수를 알려요(NEWEYE-4)';
     // 저장 공간이 거의 없는 폰: 찍은 번호는 사진 없이 등록돼요. 전에는 사진이 빠진 것을 아무도 몰랐어요.
     for (const [state, done] of [['received', '등록했어요 · 확인 대기 2대'], ['sending', '보내기 대기에 넣었어요. 연결되면 저절로 보내요']]) {

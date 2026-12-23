@@ -32,6 +32,7 @@ pub enum Code {
     ConfirmBlocked,
     Duplicate,
     KeyBound,
+    CodeDiffers,
     Changed,
     NumberAlive,
     PhotoNotWanted,
@@ -149,6 +150,11 @@ impl Code {
                 "key_bound",
                 409,
                 "이 바코드는 이미 다른 모델에 붙어 있어요",
+            ),
+            Code::CodeDiffers => (
+                "code_differs",
+                409,
+                "고른 모델이 상자에 적힌 기종과 달라요",
             ),
             Code::Changed => (
                 "changed",

@@ -3,13 +3,16 @@
 //! 판정은 읽기 연결로 해요. 관찰 기록(`observe`)만 쓰기 트랜잭션 안에서 불러요.
 
 use super::body::UnitIn;
-use super::names::{self, Ask, Finder};
+use super::names::{Ask, Finder};
 use crate::clock::kst_md;
 use crate::events::{self, Actor, NewEvent};
-use crate::models::{self, Keys, ModelHit};
+use crate::models::ModelHit;
 use crate::numbers::{self, LiveUnit};
 use rusqlite::{Connection, Transaction};
 use serde_json::{json, Value};
+
+/// 상품 바코드를 의심하고 나니 이름을 모르는 폰에서 직원이 할 일.
+const NEXT_BOX: &str = "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -48,8 +51,24 @@ pub struct Judged {
     pub have: Option<LiveUnit>,
     /// 지금 열쇠로 찾은 모델(`Invalid`만 늘 `None`).
     pub model: Option<ModelHit>,
-    /// 상품 바코드가 의심스러운지: 앱이 그렇다고 했거나 옆 상자의 것으로 드러났어요(`by_camera`). 의심이면 열쇠로 안 써요.
+    /// 상품 바코드가 의심스러운지: 앱이 그렇다고 했거나 옆 상자의 것으로 드러났어요(`Finder::by_keys`). 의심이면 열쇠로 안 써요.
     pub gtin_doubt: bool,
+}
+
+impl Judged {
+    /// 넣을 수 있는 번호인지.
+    pub fn open(&self) -> bool {
+        let open = [Verdict::New, Verdict::OutBefore, Verdict::RejectedBefore];
+        open.contains(&self.verdict)
+    }
+
+    /// 판정 글 뒤에 까닭을 더해요. 어차피 못 넣는 번호는 못 넣는 까닭만 말해요.
+    pub fn also(&mut self, why: &str) {
+        if self.open() {
+            let before = self.message.take().map(|m| format!("{m} · "));
+            self.message = Some(before.unwrap_or_default() + why);
+        }
+    }
 }
 
 /// 입고일(`YYYY-MM-DD`)의 `월/일`(앞 0 없이). 모양이 틀리면 그대로 돌려줘요.
@@ -125,11 +144,11 @@ pub fn judge(
     sender_test: bool,
     check_rules: bool,
 ) -> rusqlite::Result<Judged> {
-    let mut gtin_doubt = u.gtin_doubt;
-    let judged = judge_with(conn, u, sender_test, check_rules, || {
+    let mut next = None;
+    let mut judged = judge_with(conn, u, sender_test, check_rules, || {
         if !u.pasted() {
-            let (model, doubt) = by_camera(conn, u)?;
-            gtin_doubt = doubt;
+            let (model, other) = finder.by_keys(conn, &u.brand, &u.keys())?;
+            next = other;
             return Ok(model);
         }
         let ask = Ask {
@@ -139,27 +158,17 @@ pub fn judge(
             supplier,
             carrier: None,
         };
-        Ok(finder.resolve(conn, &ask)?.model)
+        let found = finder.resolve(conn, &ask)?;
+        next = found.next;
+        Ok(found.model)
     })?;
-    Ok(Judged {
-        gtin_doubt,
-        ..judged
-    })
-}
-
-/// 카메라로 읽은 폰의 모델과, 그 상품 바코드가 의심스러운지. 여러 상자를 같이 비추면 옆 상자의 상품 바코드가 붙어 올 수 있어요: 그 모델이 번호 바코드에
-/// 적힌 기종과 다르면 의심으로 보고 다음 열쇠를 봐요.
-fn by_camera(conn: &Connection, u: &UnitIn) -> rusqlite::Result<(Option<ModelHit>, bool)> {
-    let hit = models::find_by_keys(conn, &u.keys())?;
-    let by_gtin = hit.as_ref().filter(|m| m.matched_kind == "gtin");
-    if !by_gtin.is_some_and(|m| names::of_next_box(m, &u.keys())) {
-        return Ok((hit, u.gtin_doubt));
+    if next.is_some() {
+        judged.gtin_doubt = true;
+        if judged.model.is_none() {
+            judged.also(NEXT_BOX);
+        }
     }
-    let keys = Keys {
-        gtin_doubt: true,
-        ..u.keys()
-    };
-    Ok((models::find_by_keys(conn, &keys)?, true))
+    Ok(judged)
 }
 
 /// 판정. 모델은 `find`가 찾아요(번호 규칙에 안 맞는 폰은 찾지 않아요).

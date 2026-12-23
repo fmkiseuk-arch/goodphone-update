@@ -223,6 +223,9 @@ export function fixFirst(phones) {
   return (Array.isArray(phones) ? phones : []).map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
 }
 
+/** 검사 답(`u`)이 그 박스를 다시 비춰 달라는 폰인지. 새로 들어온 폰에 서버의 글이 있는 것은 옆 박스의 상품 바코드가 붙었을 때뿐이에요. */
+export const asksAgain = (u) => !!u && u.verdict === 'new' && !!u.message;
+
 /** 이름 뒤 '로'/'으로'(받침이 없거나 ㄹ이면 '로'). 한글이 아니면 읽는 소리로: M·N·0·3·6으로 끝나면 '으로'. */
 export function roParticle(word) {
   const last = String(word).slice(-1);

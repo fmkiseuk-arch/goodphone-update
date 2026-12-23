@@ -263,6 +263,10 @@ fn choices(
     hits: &[ModelHit],
     office: bool,
 ) -> rusqlite::Result<Value> {
+    let ask = &Ask {
+        keys: found.sure(&ask.keys),
+        ..*ask
+    };
     let one = |m: &ModelHit| {
         let mut v = model_json(m);
         if office {
@@ -361,7 +365,7 @@ fn mismatch(
                 (what, "이름 바꾸기")
             })
         }
-        (None, Some(m)) if disputes(conn, unit, m)? => Some((
+        (None, Some(m)) if disputes(conn, finder, unit, m)? => Some((
             "그 폰의 상자 바코드는 다른 모델이에요".to_string(),
             "이름 붙이기",
         )),
@@ -405,19 +409,14 @@ fn told(
             gtin_doubt: judged.gtin_doubt,
         };
     }
-    // 모델을 비워 두는 까닭이에요. 어차피 못 넣는 번호는 못 넣는 까닭만 말해요
-    let open = matches!(
-        judged.verdict,
-        Verdict::New | Verdict::OutBefore | Verdict::RejectedBefore
-    );
-    if found.kind_warn && open {
-        let before = judged.message.map(|m| format!("{m} · "));
-        judged.message = Some(before.unwrap_or_default() + kind_text(&u.brand));
+    // 모델을 비워 두는 까닭이에요. 기종이 다른 것은 사람이 모델을 고르면 없어지거나 달라져서 `message`와 따로 줘요
+    let ask = &ask_of(u, supplier);
+    let empty = found.model.is_none();
+    if found.kind_warn {
+        judged.also(kind_text(&u.brand));
     }
-    let why = match &found.code_warn {
-        Some(codes) => Some(code_text(codes)),
-        None => found.kind_warn.then(|| kind_text(&u.brand).to_string()),
-    };
+    let code_warn = code_text(&found, ask).filter(|_| empty && judged.open());
+    let why = why_unsure(&found, ask).filter(|_| empty);
     let warn = match &there {
         Some(there) if why.is_none() => mismatch(conn, finder, u, there, found.model.as_ref())?,
         _ => why,
@@ -427,19 +426,13 @@ fn told(
         .as_deref()
         .filter(|_| judged.verdict != Verdict::Invalid);
     // 갈래나 기종이 다른 폰을 같은 글 · 바코드의 다른 폰들과 묶으면 하나를 고를 때 모두 바뀌어요. 옆 상자의 바코드로도 안 묶어요
-    let next_box = finder.next_box(conn, &u.brand, &u.keys())?;
-    let keys = Keys {
-        gtin_doubt: u.gtin_doubt || next_box,
-        ..u.keys()
-    };
     let group = match judged.verdict {
         Verdict::Invalid => None,
         _ if found.kind_warn || found.code_warn.is_some() => None,
-        _ => names::group_of(&keys, name),
+        _ => names::group_of(&found.sure(&u.keys()), name),
     };
-    let asks = office && found.model.is_none();
     let hits = &found.candidates;
-    let candidates = choices(conn, finder, &ask_of(u, supplier), &found, hits, asks)?;
+    let candidates = choices(conn, finder, ask, &found, hits, office && empty)?;
     let mut line = json!({
         "message": null,
         "where": null,
@@ -463,9 +456,8 @@ fn told(
     if let (Some(line), Value::Object(judged)) = (line.as_object_mut(), judge::line(u, &judged)) {
         line.extend(judged);
     }
-    // 사람이 모델을 고르면 없어지거나 달라지는 까닭이라 `message`와 따로 줘요
-    if let Some(codes) = found.code_warn.filter(|_| open) {
-        line["code_warn"] = json!(code_text(&codes));
+    if let Some(why) = code_warn {
+        line["code_warn"] = json!(why);
     }
     if let (Some(place), Some(there)) = (line["where"].as_object_mut(), there) {
         place.insert("unit_id".to_string(), json!(there.unit.unit_id));
@@ -480,7 +472,7 @@ fn told(
 }
 
 /// 번호와 글 · 바코드가 다른 회사 폰이라고 할 때의 말.
-pub(super) fn kind_text(brand: &str) -> &'static str {
+fn kind_text(brand: &str) -> &'static str {
     if brand == "apple" {
         "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"
     } else {
@@ -488,9 +480,23 @@ pub(super) fn kind_text(brand: &str) -> &'static str {
     }
 }
 
-/// 회사는 같은데 번호 바코드에 적힌 기종과 다를 때의 말.
-fn code_text([number, model]: &[String; 2]) -> String {
-    format!("번호 바코드는 SM-{number}인데 같이 온 모델은 달라요(SM-{model}). 모델을 확인해 주세요")
+/// 상자에 적힌 기종과 다른 모델이 같이 왔으면 그 말(회사는 같아요).
+fn code_text(found: &Found, ask: &Ask) -> Option<String> {
+    if let Some([number, model]) = &found.code_warn {
+        return Some(format!(
+            "번호 바코드는 SM-{number}인데 같이 온 모델은 달라요(SM-{model}). 모델을 확인해 주세요"
+        ));
+    }
+    let (on, [number, model]) = names::other_galaxy(found.next.as_ref()?, &ask.keys)?;
+    Some(format!(
+        "{on} SM-{number}인데 같이 온 모델은 달라요(SM-{model}). 모델을 확인해 주세요"
+    ))
+}
+
+/// 번호와 글 · 바코드가 다른 말을 하면 그 말: 상자에 적힌 기종과 다르거나 회사가 달라요.
+pub(super) fn why_unsure(found: &Found, ask: &Ask) -> Option<String> {
+    let kind = found.kind_warn.then(|| kind_text(ask.brand).to_string());
+    code_text(found, ask).or(kind)
 }
 
 pub(super) fn model_json(m: &ModelHit) -> Value {
@@ -1033,6 +1039,15 @@ async fn owner_of(st: &St, s: &PcSession, b: &BatchIn) -> Result<Owner, ApiError
     })
 }
 
+/// 그 줄에서 저절로 찾은 모델과, 가르칠 바코드 · 글의 이름(`rebind`에 오는 것). 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을
+/// 골랐다고 그 바코드가 고른 모델의 것은 아니에요.
+fn taught(u: &UnitIn, found: &Found) -> (Option<i64>, Option<String>) {
+    let blanked = found.candidates.last(); // 비운 모델은 맨 뒤예요
+    let blanked = blanked.filter(|_| found.code_warn.is_some());
+    let auto = found.model.as_ref().or(blanked).map(|m| m.model_id);
+    (auto, names::group_of(&found.sure(&u.keys()), u.name_text.as_deref()))
+}
+
 /// 쓰기 한 번에서: 모델 정하기 → 등록 → 새 모델 · 입고가 · 기억하기. 막힌 번호가 있거나 뒤의 것이 틀리면 앞의 것도 남지
 /// 않아요.
 fn put_in(
@@ -1046,18 +1061,14 @@ fn put_in(
     let b = &order.batch;
     let at = |i: usize, cell: &str| bad(&format!("units[{i}].{cell}"));
     let mut finder = Finder::new(now);
-    // 폰마다: 저절로 찾은 것, 넣을 모델
+    // 폰마다: 저절로 찾은 것과 가르칠 바코드 · 글의 이름, 넣을 모델과 상품 바코드가 의심스러운지
     let mut autos = Vec::with_capacity(order.lines.len());
     let mut models_in = Vec::with_capacity(order.lines.len());
     for (i, (u, line)) in b.units.iter().zip(&order.lines).enumerate() {
         let found = finder.resolve(tx, &ask_of(u, b.supplier_id))?;
-        // 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을 골랐다고 그 바코드가 고른 모델의 것은 아니에요
-        let blanked = found
-            .candidates
-            .last() // 비운 모델은 맨 뒤예요
-            .filter(|_| found.code_warn.is_some());
-        autos.push(found.model.as_ref().or(blanked).map(|m| m.model_id));
-        models_in.push(match (line.model_id, &line.new_model) {
+        let gtin_doubt = found.sure(&u.keys()).gtin_doubt;
+        autos.push(taught(u, &found));
+        let model = match (line.model_id, &line.new_model) {
             (Some(id), _) => {
                 let mut hit = models::by_id(tx, id)?.ok_or_else(|| at(i, "model_id"))?;
                 if line.by_hand {
@@ -1069,16 +1080,9 @@ fn put_in(
             }
             (None, Some(_)) => None,
             (None, None) => found.model,
-        });
+        };
+        models_in.push((model, gtin_doubt));
     }
-    // 옆 상자의 상품 바코드는 의심으로 적어요: 나중에 [이름 붙이기]나 [확인]이 그 바코드까지 이 폰의 모델에 붙이면 그 상자의
-    // 폰이 따라 바뀌고, 다음 상자도 틀려요
-    let mut batch = order.batch.clone();
-    for u in &mut batch.units {
-        let next_box = finder.next_box(tx, &u.brand, &u.keys())?;
-        u.gtin_doubt |= next_box;
-    }
-    let b = &batch;
     let new = NewBatch {
         b,
         raw_body: &order.raw,
@@ -1123,11 +1127,10 @@ fn put_in(
             put_cost(tx, &actor, *unit_id, cost, now)?;
         }
         if line.picked {
-            let u = &b.units[i];
-            let group = names::group_of(&u.keys(), u.name_text.as_deref());
-            let again = group.is_some_and(|group| order.rebind.contains(&group));
+            let (auto, group) = &autos[i];
+            let again = group.as_ref().is_some_and(|group| order.rebind.contains(group));
             // 저절로 맞은 모델을 [이번만] 바꾼 폰에서는 배우지 않아요
-            if again || autos[i].is_none_or(|auto| Some(auto) == model_id) {
+            if again || auto.is_none_or(|auto| Some(auto) == model_id) {
                 picks.insert(*unit_id, again);
             }
         }
@@ -1259,34 +1262,37 @@ fn hows_of(conn: &Connection, rows: &[Blank], now: i64) -> Result<HashMap<i64, &
     Ok(hows)
 }
 
-/// 고른 줄 가운데 기억할 것(폰 → 다른 모델에 붙은 것도 바꿀지). 새 폰을 넣을 때(`put_in`)와 같은 규칙이고, 넣기 전에 봐요: 넣고 나면 그 폰들이 저를
-/// 뒷받침해요.
-fn picks_of(
+/// 고른 줄마다 물은 바코드 · 글(옆 상자의 것으로 보이는 상품 바코드는 의심으로)과, 그 가운데 기억할 것(폰 → 다른 모델에 붙은 것도 바꿀지). 새 폰을 넣을
+/// 때(`put_in`)와 같은 규칙이고, 넣기 전에 봐요: 넣고 나면 그 폰들이 저를 뒷받침해요.
+fn picks_of<'a>(
     conn: &Connection,
-    rows: &[Blank],
+    rows: &'a [Blank],
     rebind: &HashSet<String>,
     now: i64,
-) -> rusqlite::Result<HashMap<i64, bool>> {
+) -> rusqlite::Result<(HashMap<i64, Ask<'a>>, HashMap<i64, bool>)> {
     let mut finder = Finder::new(now);
     let mut supplier = conn.prepare(
         "SELECT b.supplier_id FROM units u JOIN batches b ON b.batch_id = u.batch_id
          WHERE u.unit_id = ?1",
     )?;
-    let mut picks = HashMap::new();
+    let (mut asks, mut picks) = (HashMap::new(), HashMap::new());
     for row in rows {
         let Some(u) = &row.picked else {
             continue;
         };
         let supplier = supplier.query_row([row.unit_id], |r| r.get(0)).optional()?;
-        let auto = finder.resolve(conn, &ask_of(u, supplier.flatten()))?.model;
-        let group = names::group_of(&u.keys(), u.name_text.as_deref());
+        let ask = ask_of(u, supplier.flatten());
+        let found = finder.resolve(conn, &ask)?;
+        let (auto, group) = taught(u, &found);
         let again = group.is_some_and(|group| rebind.contains(&group));
         // 저절로 맞은 모델을 [이번만] 바꾼 폰에서는 배우지 않아요
-        if again || auto.is_none_or(|auto| Some(auto.model_id) == row.model_id) {
+        if again || auto.is_none_or(|auto| Some(auto) == row.model_id) {
             picks.insert(row.unit_id, again);
         }
+        let keys = found.sure(&ask.keys);
+        asks.insert(row.unit_id, Ask { keys, ..ask });
     }
-    Ok(picks)
+    Ok((asks, picks))
 }
 
 fn fill_in(
@@ -1301,12 +1307,15 @@ fn fill_in(
             models::by_id(tx, id)?.ok_or_else(|| bad(&format!("rows[{i}].model_id")))?;
         }
     }
-    let (hows, mut picks) = (hows_of(tx, rows, now)?, picks_of(tx, rows, rebind, now)?);
+    let hows = hows_of(tx, rows, now)?;
+    let (asks, mut picks) = picks_of(tx, rows, rebind, now)?;
+    let mut finder = Finder::new(now);
     let (mut filled, mut batches) = (Vec::new(), Vec::new());
     let (mut kept, mut same, mut clash) = (Vec::new(), Vec::new(), Vec::new());
     for (i, row) in rows.iter().enumerate() {
         let id = row.unit_id;
-        let put = put_blank(tx, row, hows.get(&id).copied(), actor, now);
+        let (ask, how) = (asks.get(&id), hows.get(&id).copied());
+        let put = put_blank(tx, &mut finder, row, ask, how, actor, now);
         let put = put.map_err(|e| match e.status {
             400 => bad(&format!("rows[{i}].new_model")).msg(e.message),
             _ => e,
@@ -1331,10 +1340,7 @@ fn fill_in(
         picks.remove(&id);
         kept.push(id);
     }
-    let asks = rows
-        .iter()
-        .filter_map(|row| Some((row.unit_id, ask_of(row.picked.as_ref()?, None))));
-    remember_filled(tx, &batches, &asks.collect(), &picks, actor, now)?;
+    remember_filled(tx, &batches, &asks, &picks, actor, now)?;
     Ok(json!({
         "filled": filled, "kept": kept, "same": same, "clash": clash, "batches": batches,
     }))
@@ -1351,10 +1357,12 @@ struct There {
     no_text: bool,
 }
 
-/// 줄 하나. 새 모델의 칸이 틀리면 400이에요(나머지 칸은 벌써 봤어요).
+/// 줄 하나. `ask`는 고른 줄의 바코드 · 글이에요. 새 모델의 칸이 틀리면 400이에요(나머지 칸은 벌써 봤어요).
 fn put_blank(
     tx: &Transaction,
+    finder: &mut Finder,
     row: &Blank,
+    ask: Option<&Ask>,
     how: Option<&str>,
     actor: &Actor,
     now: i64,
@@ -1396,7 +1404,7 @@ fn put_blank(
             && row.cost.is_none_or(|cost| Some(cost) == there.cost);
         return Ok(Put::Kept(said && same));
     }
-    if model && !put_model(tx, row, how, actor, now)? {
+    if model && !put_model(tx, finder, row, how, actor, now)? {
         return Ok(Put::Clash);
     }
     fill_unit(tx, row.unit_id, put_carrier.cloned(), put_cost, actor, now)?;
@@ -1409,11 +1417,11 @@ fn put_blank(
         )?;
     }
     // 고른 줄의 상품 바코드도 그 상자의 것이라 비어 있으면 적어요: 반려하면 기억한 것을 그 폰의 것으로 찾아 잊어요
-    let asked = row.picked.as_ref().filter(|_| model);
-    if let Some((gtin, u)) = asked.and_then(|u| Some((u.gtin.as_ref()?, u))) {
+    let asked = ask.filter(|_| model).map(|ask| &ask.keys);
+    if let Some((gtin, keys)) = asked.and_then(|keys| Some((keys.gtin?, keys))) {
         tx.execute(
             "UPDATE units SET gtin = ?2, gtin_doubt = ?3 WHERE unit_id = ?1 AND gtin IS NULL",
-            params![row.unit_id, gtin, u.gtin_doubt],
+            params![row.unit_id, gtin, keys.gtin_doubt],
         )?;
     }
     Ok(Put::Filled(there.batch_id, cells))
@@ -1422,6 +1430,7 @@ fn put_blank(
 /// 모델을 붙여요. 그 폰의 바코드나 번호가 다른 모델이라고 하면 `false`이고, 만들던 새 모델도 남기지 않아요.
 fn put_model(
     tx: &Transaction,
+    finder: &mut Finder,
     row: &Blank,
     how: Option<&str>,
     actor: &Actor,
@@ -1433,7 +1442,7 @@ fn put_model(
     let model = made.transpose()?.or(row.model_id);
     let model = model.map(|id| models::by_id(tx, id)).transpose()?.flatten();
     let put = match &model {
-        Some(model) => !disputes(tx, row.unit_id, model)?,
+        Some(model) => !disputes(tx, finder, row.unit_id, model)?,
         None => false,
     };
     if let Some(model) = model.filter(|_| put) {

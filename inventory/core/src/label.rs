@@ -413,12 +413,13 @@ struct Cell {
 /// 위에 없는데, 박스가 앞뒤로 어긋나 있거나 아이폰을 계단처럼 겹쳐 쌓으면 옆 박스의 것이 바로 그 위에 보여요. `u`와 `long`은 잰 자리까지 좁히지
 /// 않아요: 번호가 긴 라벨(S26 · 폴드)은 u 0.31 · 길이 0.43쯤으로 어림되고, 제 것이 칸 밖이면 옆 박스의 것이 들어와도 둘인 줄 몰라요.
 /// 폰 앱의 `ModelLink`도 같은 규칙과 값이에요. 한쪽만 바꾸면 둘이 같이 읽는 자리 표(tests/data/same_label_cases.txt)의 시험이 떨어져요.
-const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.40, -0.10], long: [0.30, 0.85] };
+const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.45, -0.10], long: [0.30, 0.85] };
 const IPHONE_CELL: Cell = Cell { u: [0.90, 3.00], v: [-0.50, 0.30], long: [0.50, 1.60] };
-/// 갤럭시의 상품 바코드는 번호보다 제 길이의 이만큼까지만 위에 있어요. 제 것은 0.55~0.58(두 줄인 번호의 아랫줄에서 재면 0.72)이고, 박스가 앞뒤로 어긋나
-/// 바로 위에 보이는 뒤 박스의 것은 0.81부터예요. 번호 바코드의 길이는 글자 수를 따라가서, 번호가 긴 라벨에서는 위의 칸만으로는 그것이 들어와요. 거꾸로
-/// 뒤 박스의 상품 바코드가 더 길면(S947N 뒤의 A17) 0.66부터라 위의 칸이 막아요.
-const GALAXY_UP_MAX: f32 = 0.72;
+/// 갤럭시의 상품 바코드는 번호 바코드의 위 끝에서 번호 바코드 길이의 0.30배, 제 길이의 0.55배까지만 위에 있어요. 제 것은 0.20~0.21 · 0.37~0.40이고, 박스가
+/// 앞뒤로 어긋나 바로 위에 보이는 뒤 박스의 것은 0.32 · 0.60부터예요. 번호 바코드의 길이는 글자 수를 따라가서 번호가 긴 라벨에서는 앞의 것이, 뒤 박스의 상품
+/// 바코드가 더 길면(S947N 뒤의 A17) 뒤의 것이 못 막아서 둘 다 봐요. 위 끝에서 재는 까닭: 두 줄인 번호는 하나로 합쳐 읽히기도, 윗줄만 읽히기도 하는데 위 끝은
+/// 같아요. 아랫줄만 읽히면 뒤 박스의 것과 못 가려서 물어요.
+const GALAXY_UP_MAX: [f32; 2] = [0.30, 0.55];
 /// 두 바코드의 방향이 이보다(도) 더 다르면 같은 라벨이 아니에요.
 const LABEL_TURN_MAX: f32 = 20.0;
 
@@ -427,16 +428,18 @@ const LABEL_TURN_MAX: f32 = 20.0;
 /// 어긋나 바로 위아래에 보이는 박스의 것은 3.7부터예요.
 const SQUARE_CELL: Cell = Cell { u: [0.15, 0.95], v: [1.50, 3.20], long: [0.10, 0.35] };
 
-/// 네모 코드가 하나도 안 읽힌 사진은 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요.
+/// 제 네모 코드가 안 읽히면 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요. 옆 박스의 것이 안 눌려 보여도 그래요: 가까이에서 찍으면 같은
+/// 사진에서도 박스마다 다르게 눌려 보여요.
 const FLAT_UNKNOWN: f32 = 0.85;
 
-/// 바코드를 읽는 방향(길이 1), 가운데, 길이, 라벨의 위아래가 눌려 보이는 만큼(정면이면 1).
+/// 바코드를 읽는 방향(길이 1), 가운데, 길이, 보이는 높이, 라벨의 위아래가 눌려 보이는 만큼(정면이면 1).
 struct Line {
     x: f32,
     y: f32,
     ux: f32,
     uy: f32,
     long: f32,
+    high: f32,
     flat: f32,
 }
 
@@ -444,11 +447,11 @@ fn line_of(read: &Read) -> Option<Line> {
     let [x0, y0, x1, y1] = read.axis?;
     let long = (x1 - x0).hypot(y1 - y0);
     let (ux, uy) = ((x1 - x0) / long, (y1 - y0) / long);
-    // 네모 코드는 정사각형이라 눌린 만큼 납작해요. 감싼 네모의 가로 + 세로가 (길이 + 높이) × (|ux| + |uy|)예요
+    // 감싼 네모의 가로 + 세로가 (길이 + 높이) × (|ux| + |uy|)예요. 네모 코드는 정사각형이라 눌린 만큼 납작하고, 옆에서 찍으면 길이가 눌려서 거꾸로 1보다 커요
     let [left, top, right, bottom] = read.bbox;
-    let both = (right - left + bottom - top) / (ux.abs() + uy.abs());
-    let flat = if read.format == "DATA_MATRIX" { (both / long - 1.0).clamp(0.3, 1.0) } else { 1.0 };
-    (long > 1.0).then_some(Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux, uy, long, flat })
+    let high = (right - left + bottom - top) / (ux.abs() + uy.abs()) - long;
+    let flat = if read.format == "DATA_MATRIX" { (high / long).clamp(0.3, 1.6) } else { 1.0 };
+    (long > 1.0).then_some(Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux, uy, long, high, flat })
 }
 
 /// 번호 바코드마다 회사, 번호, 네모 코드인지, 방향. 갤럭시의 줄 바코드가 얼마나 눌려 보이는지는 제 네모 코드로, 안 읽혔으면 가장 가까운 것으로 재요.
@@ -460,7 +463,7 @@ fn numbers_of(reads: &[Read]) -> Vec<(Brand, String, bool, Option<Line>)> {
         let mut line = line_of(r);
         if let (Some(line), Brand::Samsung, false) = (&mut line, &brand, square(r)) {
             let far = |(n, s): &(String, Line)| if *n == number { -1.0 } else { (s.x - line.x).hypot(s.y - line.y) };
-            line.flat = squares.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(FLAT_UNKNOWN, |(_, s)| s.flat);
+            line.flat = squares.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(FLAT_UNKNOWN, |(n, s)| if *n == number { s.flat } else { s.flat.min(FLAT_UNKNOWN) });
         }
         Some((brand, number, square(r), line))
     };
@@ -491,7 +494,8 @@ fn in_cell(brand: &Brand, number: &Line, gtin: &str, product: &Line) -> bool {
     // 880은 한국에서 만든 물건이에요: 갤럭시 박스의 상품 바코드는 880으로 시작하고 아이폰은 아니에요
     match (brand, gtin.starts_with("880")) {
         (Brand::Samsung, true) => {
-            fits(&GALAXY_CELL, number, product, number.long * number.flat) && below(product, number, number) <= GALAXY_UP_MAX * product.long * number.flat
+            let up = (below(product, number, number) - number.high / 2.0) / number.flat;
+            fits(&GALAXY_CELL, number, product, number.long * number.flat) && up <= GALAXY_UP_MAX[0] * number.long && up <= GALAXY_UP_MAX[1] * product.long
         }
         // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서(u 1.89) 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요. 상품
         // 바코드의 방향으로 재도 그 높이여야 해요

@@ -12,8 +12,8 @@ import kotlin.math.sin
  * 줄의 뜻은 그 파일 머리에 있어요.
  */
 class ModelLinkCasesTest {
-    /** 갤럭시인지, 상품 바코드의 옆 · 아래 · 길이, 네모 코드의 옆 · 아래 · 크기. */
-    private class Label(val galaxy: Boolean, val product: List<Float>, val square: List<Float>?)
+    /** 갤럭시인지, 번호 바코드의 높이, 상품 바코드의 옆 · 아래 · 길이, 네모 코드의 옆 · 아래 · 크기. */
+    private class Label(val galaxy: Boolean, val high: Float, val product: List<Float>, val square: List<Float>?)
 
     /** 라벨 위의 바코드 하나: 옆 [u] · 아래 [v] · 길이 [long] · 높이 [high](번호 바코드 길이의 배수), 더 돌아간 각도 [deg]. */
     private class Bar(val name: String, val raw: String, val format: String, val u: Float, val v: Float, val long: Float, val high: Float, val deg: Float)
@@ -42,7 +42,7 @@ class ModelLinkCasesTest {
             val gtin = FakeLabel.ean((if (label.galaxy) GALAXY_BODIES else IPHONE_BODIES)[p])
             val at = more["상품"]?.split(",")?.map { it.toFloat() } ?: (label.product + 0f)
             val bars = listOfNotNull(
-                Bar("번호", if (label.galaxy) FakeLabel.galaxy("SMA175AA$number") else "S$number", "CODE_128", 0f, 0f, 1f, 0.06f, 0f),
+                Bar("번호", if (label.galaxy) FakeLabel.galaxy("SMA175AA$number") else "S$number", "CODE_128", 0f, 0f, 1f, of("높이", label.high), 0f),
                 Bar("상품", gtin, "EAN_13", at[0], at[1], at[2], 0.06f, at[3]),
                 label.square?.let { Bar("네모", FakeLabel.galaxy("AXE$number"), "DATA_MATRIX", it[0], it[1], it[2], it[2], 0f) },
             )
@@ -77,9 +77,9 @@ class ModelLinkCasesTest {
             if (line.isBlank() || line.startsWith("#")) return@forEachIndexed
             if (line.startsWith("라벨 ")) {
                 val w = line.split(" ")
-                assertTrue(line, w[3] == "상품" && (w.size == 7 || w[7] == "네모"))
+                assertTrue(line, w[4] == "상품" && (w.size == 8 || w[8] == "네모"))
                 fun three(from: Int) = w.subList(from, from + 3).map { it.toFloat() }
-                labels[w[1]] = Label(w[2] == "갤럭시", three(4), if (w.size > 7) three(8) else null)
+                labels[w[1]] = Label(w[2] == "갤럭시", w[3].toFloat(), three(5), if (w.size > 8) three(9) else null)
                 return@forEachIndexed
             }
             val (what, shot, boxes, answer) = line.split("|").map { it.trim() }
@@ -107,7 +107,7 @@ class ModelLinkCasesTest {
     private companion object {
         /** 번호 바코드 길이(픽셀). */
         const val L = 400f
-        val WORDS = setOf("옆", "아래", "돌림", "크기", "눌림", "없음", "방향없음", "상품")
+        val WORDS = setOf("옆", "아래", "돌림", "크기", "눌림", "없음", "방향없음", "상품", "높이")
         val SERIALS = listOf("QW3RT5YU8P", "V7M2K9QXD4", "K7QX2MPL4D")
         val GALAXY_BODIES = listOf("880609767943", "880609512345", "880609700001")
         val IPHONE_BODIES = listOf("019595141919", "019595140001", "019595140002")

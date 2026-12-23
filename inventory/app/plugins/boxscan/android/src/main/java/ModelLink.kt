@@ -34,13 +34,20 @@ object ModelLink {
 
     private class Window(val u: ClosedFloatingPointRange<Float>, val v: ClosedFloatingPointRange<Float>, val ratio: ClosedFloatingPointRange<Float>)
 
-    private val GALAXY = Window(0.10f..1.20f, -0.40f..-0.10f, 0.30f..0.85f)
+    private val GALAXY = Window(0.10f..1.20f, -0.45f..-0.10f, 0.30f..0.85f)
     private val IPHONE = Window(0.90f..3.00f, -0.50f..0.30f, 0.50f..1.60f)
 
-    /** 갤럭시의 상품 바코드는 번호보다 제 길이의 이만큼까지만 위에 있어요. 앞뒤로 어긋난 박스의 것은 그보다 더 위에 보여요. */
-    private const val GALAXY_UP_MAX = 0.72f
+    /**
+     * 갤럭시의 상품 바코드는 번호 바코드의 위 끝에서 번호 바코드 길이의 0.30배, 제 길이의 0.55배까지만 위에 있어요. 앞뒤로 어긋난 박스의 것은 그보다 더 위에
+     * 보여요. 위 끝에서 재는 까닭: 번호 바코드는 두 줄인데 하나로 합쳐 읽히기도, 윗줄만 읽히기도 하고, 그래도 위 끝은 같아요.
+     */
+    private const val UP_BY_NUMBER = 0.30f
+    private const val UP_BY_PRODUCT = 0.55f
 
-    /** 네모 코드가 하나도 안 읽힌 영상은 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요. */
+    /**
+     * 제 네모 코드가 안 읽히면 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요. 옆 박스의 것이 안 눌려 보여도 그래요: 가까이에서 비추면 같은
+     * 영상에서도 박스마다 다르게 눌려 보여요.
+     */
     private const val FLAT_UNKNOWN = 0.85f
 
     /** 상품 바코드 값(13자리 EAN-13). UPC-A(12자리)는 앞에 0을 붙여요. 검사 숫자가 틀리거나 다른 형식이면 null. */
@@ -76,8 +83,8 @@ object ModelLink {
         return raw.uppercase().substring(0, 3)
     }
 
-    /** 방향을 아는 번호 바코드. [flat]은 라벨의 위아래가 눌려 보이는 만큼이에요(정면이면 1). */
-    private class Anchor(val number: String, val galaxy: Boolean, val axis: Axis, val flat: Float)
+    /** 방향을 아는 번호 바코드. [high]는 보이는 높이(픽셀), [flat]은 라벨의 위아래가 눌려 보이는 만큼이에요(정면이면 1). */
+    private class Anchor(val number: String, val galaxy: Boolean, val axis: Axis, val high: Float, val flat: Float)
     private class Product(val gtin: String, val axis: Axis)
 
     private val Axis.ux: Float get() = (x1 - x0) / length
@@ -98,7 +105,7 @@ object ModelLink {
         val u = ((p.axis.cx - a.axis.cx) * a.axis.ux + (p.axis.cy - a.axis.cy) * a.axis.uy) / l
         val down = below(a.axis, p.axis, a.axis)
         if (u !in w.u || down / (l * a.flat) !in w.v || p.axis.length / l !in w.ratio || !sameWay(a.axis, p.axis)) return false
-        if (a.galaxy) return -down <= GALAXY_UP_MAX * p.axis.length * a.flat
+        if (a.galaxy) return (-down - a.high / 2) / a.flat <= minOf(UP_BY_NUMBER * l, UP_BY_PRODUCT * p.axis.length)
         // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요
         return below(a.axis, p.axis, p.axis) / l in w.v
     }
@@ -118,9 +125,11 @@ object ModelLink {
                 samsungCode(r.raw, r.format)?.let { codes.putIfAbsent(number, it) }
                 matrixOf(r.raw, r.format)?.let { matrices.putIfAbsent(number, it) }
                 val axis = r.axis
-                if (axis != null && axis.length > 1f) {
+                val tall = r.tallness()
+                if (axis != null && tall != null) {
                     val flat = r.flatness()
-                    if (flat != null) squares += Anchor(number, true, axis, flat) else lines += Anchor(number, brand == "갤럭시", axis, 1f)
+                    val anchor = Anchor(number, brand == "갤럭시", axis, tall * axis.length, flat ?: 1f)
+                    if (flat != null) squares += anchor else lines += anchor
                 }
             }
             val gtin = gtinOf(r.raw, r.format)
@@ -136,7 +145,8 @@ object ModelLink {
         val anchors = lines.map { a ->
             if (!a.galaxy) return@map a
             val near = squares.minByOrNull { if (it.number == a.number) -1f else hypot(it.axis.cx - a.axis.cx, it.axis.cy - a.axis.cy) }
-            Anchor(a.number, true, a.axis, near?.flat ?: FLAT_UNKNOWN)
+            val flat = if (near?.number == a.number) near.flat else minOf(near?.flat ?: FLAT_UNKNOWN, FLAT_UNKNOWN)
+            Anchor(a.number, true, a.axis, a.high, flat)
         }
         // 방향을 모르는 번호(데이터매트릭스만 읽힘 등)가 있으면 그 라벨의 칸을 몰라요. 쌓인 박스를 비스듬히 비추면
         // 그 라벨의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 장면에서는 같은 브랜드의 상품 바코드를 붙이지 않아요.

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  REASONS, byModel, carrierFollow, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
+  REASONS, asksAgain, byModel, carrierFollow, confirmDetail, eventLine, expectLeft, expectProgress, fixFirst, homeDoing, homeTodo, intakeBar, missingSorted, modelSummary, moreLabel, navStep,
   openCount, roundText, sellConfirmText, sendConfirmText, stateLine,
 } from '../ui/inv/app-extra.js';
 import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
@@ -169,6 +169,12 @@ test('fixFirst: 막힘 → 모델 모름 → 나머지, 같은 묶음 안은 받
   fixFirst(input);
   assert.deepEqual(input.map((x) => x.n), [1, 2], '받은 배열은 그대로예요');
   assert.deepEqual(fixFirst(null), []);
+});
+
+test('asksAgain: 새로 들어온 폰에 서버의 글이 있으면(옆 상자의 상품 바코드) 다시 비출 카드예요', () => {
+  const next = '옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요';
+  assert.equal(asksAgain({ verdict: 'new', message: next, model: null }), true);
+  for (const u of [undefined, { verdict: 'new', model: null }, { verdict: 'new', message: null }, { verdict: 'out_before', message: '예전에 나감: 12/4 판매' }]) assert.equal(asksAgain(u), false);
 });
 
 test('homeTodo: 받을 이동 n건 · 보내기 대기 n건(고칠 것이 있으면 맨 앞에 ⚠)', () => {

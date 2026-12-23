@@ -201,7 +201,7 @@ fn model_lookup_order() {
         }
         check(&ts, &t, vec![u])["units"][0]["model"].clone()
     };
-    let m = model_of(json!({ "gtin": GTIN_A, "label_key": "SM-A175NZAA" }));
+    let m = model_of(json!({ "gtin": GTIN_A, "label_key": "SM-A175NZKA" }));
     assert_eq!(
         m,
         json!({ "model_name": "SM-A175N_128G", "pet_name": "갤럭시 A17",
@@ -209,6 +209,9 @@ fn model_lookup_order() {
     );
     assert_eq!(m.as_object().unwrap().len(), 4);
     let m = model_of(json!({ "gtin": GTIN_A, "gtin_doubt": true, "label_key": "SM-A175NZAA" }));
+    assert_eq!(m["colour"], "블랙");
+    // 제 라벨이 다른 모델이라고 하면 상품 바코드는 옆 상자의 것이에요
+    let m = model_of(json!({ "gtin": GTIN_A, "label_key": "SM-A175NZAA" }));
     assert_eq!(m["colour"], "블랙");
     // 코드는 한 색뿐일 때만 열쇠예요.
     assert_eq!(model_of(json!({ "code": "SMA175AA" })), Value::Null);
@@ -250,6 +253,84 @@ fn a_product_barcode_of_another_galaxy_does_not_name_the_phone() {
     assert_eq!(named(json!({ "code": "SMA175AA", "label_key": "SM-A175NZKA" })), mine);
     assert_eq!(named(json!({ "code": "SMA175AB", "code_one_colour": true })), mine);
     assert_eq!(named(json!({ "code": "CT85M", "label_key": "SM-A175NZKA" })), mine);
+    // 번호는 갤럭시인데 아이폰 상자의 바코드예요. 코드를 못 읽었어도 회사로 알아봐요
+    let iphone = seed::model(&ts, "UIP17PR-256", "실버", None, None);
+    seed::model_key(&ts, "gtin", GTIN_A, iphone);
+    let mut u = with(unit("samsung", "0000001"), "gtin", json!(GTIN_A));
+    let line = check(&ts, &t, vec![u.clone()])["units"][0].clone();
+    let why = "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요";
+    assert_eq!((&line["model"], &line["message"]), (&Value::Null, &json!(why)));
+    u["label_key"] = json!("SM-A175NZKA");
+    let line = check(&ts, &t, vec![u])["units"][0].clone();
+    assert_eq!((&line["model"]["model_name"], &line["message"]), (&json!("SM-A175N_128G"), &Value::Null));
+}
+
+/// 같은 폰의 열쇠들이 서로 다른 모델이면 제 라벨의 것(제품 코드 · 한 색뿐인 번호 코드)이 상품 바코드를 이겨요: 상품 바코드만 옆 상자의 것일 수
+/// 있어요. 번호 바코드에 기종이 없는 자가유통 · 아이폰과 같은 기종의 다른 색은 이것으로만 알아요.
+#[test]
+fn the_label_of_the_phone_beats_the_product_barcode() {
+    let ts = TestServer::start();
+    let t = ts.login("김시험", "0420");
+    let model = |name: &str, colour: &str| seed::model(&ts, name, colour, None, None);
+    let s26 = model("SM-S942N_256G", "블랙");
+    let free = model("SM-S947N_256G", "블랙");
+    let (orange, silver) = (model("UIP17PR-256", "오렌지"), model("UIP17PR-256", "실버"));
+    let named_apart = model("SM-S942N_256G-NEW", "블랙");
+    seed::model_key(&ts, "gtin", GTIN_A, s26);
+    seed::model_key(&ts, "gtin", GTIN_B, silver);
+    seed::model_key(&ts, "code", "CT85M", free);
+    seed::model_key(&ts, "code", "SMS942EV", model("SM-S942N_256G", "화이트"));
+    seed::model_key(&ts, "code", "SMS942EK", named_apart);
+    seed::model_key(&ts, "label_key", "MG6K4KH/A", orange);
+    let named = |unit: Value, gtin: &str, extra: Value| {
+        let mut u = with(unit, "gtin", json!(gtin));
+        for (k, v) in extra.as_object().unwrap() {
+            u[k] = v.clone();
+        }
+        let line = check(&ts, &t, vec![u])["units"][0].clone();
+        assert_eq!(line["message"], Value::Null, "이름을 알면 다시 비추라고 하지 않아요");
+        let cell = |k: &str| line["model"][k].as_str().unwrap_or("").to_string();
+        (cell("model_name"), cell("colour"))
+    };
+    let is = |name: &str, colour: &str| (name.to_string(), colour.to_string());
+    let galaxy = || unit("samsung", "0000001");
+    let one = |code: &str| json!({ "code": code, "code_one_colour": true });
+    assert_eq!(named(galaxy(), GTIN_A, one("CT85M")), is("SM-S947N_256G", "블랙"));
+    assert_eq!(named(galaxy(), GTIN_A, one("SMS942EV")), is("SM-S942N_256G", "화이트"));
+    let part = json!({ "label_key": "MG6K4KH/A" });
+    assert_eq!(named(unit("apple", "TESTSN0001"), GTIN_B, part), is("UIP17PR-256", "오렌지"));
+    // 폰클 이름만 다른 같은 폰 · 같은 색은 다른 모델이 아니에요
+    assert_eq!(named(galaxy(), GTIN_A, one("SMS942EK")), is("SM-S942N_256G", "블랙"));
+    // 라벨이 아는 말을 안 하면 지금처럼 상품 바코드예요
+    assert_eq!(named(galaxy(), GTIN_A, one("CT85X")), is("SM-S942N_256G", "블랙"));
+}
+
+/// 옆 상자의 상품 바코드가 붙어서 이름을 못 찾으면, 그 상자만 다시 비추라고 까닭을 말해요. 못 넣는 번호는 못 넣는 까닭만이에요.
+#[test]
+fn a_barcode_of_the_next_box_is_told_to_the_staff() {
+    let ts = TestServer::start();
+    let t = ts.login("김시험", "0420");
+    seed::model_key(&ts, "gtin", GTIN_B, seed::model(&ts, "SM-S942N_256G", "화이트", None, None));
+    let boxed = |number: &str| {
+        let u = with(unit("samsung", number), "gtin", json!(GTIN_B));
+        with(u, "code", json!("SMA175AA"))
+    };
+    let stock = &[("samsung", "0000002", None)];
+    seed::batch(&ts, "창동", "stock", stock, "2026-12-01");
+    seed::batch(&ts, "창동", "rejected", &[("samsung", "0000003", None)], "2026-12-01");
+    let mut doubted = boxed("0000004");
+    doubted["gtin_doubt"] = json!(true);
+    let mut pasted = boxed("0000005");
+    pasted["via"] = json!("paste");
+    let units = vec![boxed("0000001"), boxed("0000002"), boxed("0000003"), doubted, pasted];
+    let v = check(&ts, &t, units);
+    let told = |i: usize| v["units"][i]["message"].as_str().unwrap_or("").to_string();
+    let why = "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요";
+    assert_eq!(told(0), why);
+    assert_eq!(told(1), "창동 재고에 이미 있어요(12/1 입고)");
+    assert!(told(2).ends_with(&format!("반려: 다른 매장 박스 · {why}")), "{}", told(2));
+    assert_eq!(told(3), "", "앱이 이미 모른다고 한 바코드예요");
+    assert_eq!(told(4), why);
 }
 
 #[test]

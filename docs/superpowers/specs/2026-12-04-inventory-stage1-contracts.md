@@ -226,7 +226,8 @@
 | `bad_state` | 409 | 지금 상태에서는 안 되는 일(재고를 다시 확인, 반려를 확인 등) | |
 | `confirm_blocked` | 409 | [확인] 조건이 안 됨(6-2) | `blockers[]` |
 | `duplicate` | 409 | "이미 있는 이름이에요": 거래처·위치·모델명·같은 모델명의 색상이 겹침(2-7) | `field` |
-| `key_bound` | 409 | 그 열쇠가 이미 다른 모델에 붙어 있음(6-3) | `keys[]` |
+| `key_bound` | 409 | 그 열쇠가 이미 다른 모델에 붙어 있음(6-3) | `keys[]`, 걸린 것이 상품 바코드뿐이면 `gtin_only`(참. 2-11) |
+| `code_differs` | 409 | [이름 붙이기]: 고른 모델이 상자에 적힌 기종과 다름(2-11) | |
 | `number_alive` | 409 | 반려 취소: 그 번호가 다른 곳에 살아 있음(6-4) | `units[]` |
 | `photo_not_wanted` | 409 | 어느 묶음도 기다리지 않는 사진(5-5) | |
 | `too_large` | 413 | JSON 1MB, 사진 8MB를 넘음 | |
@@ -429,7 +430,7 @@ POST /api/v1/check  {"batch_id":"0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11","units":[
 ```
 
 - `check`는 모양이 맞으면 늘 200이고 폰마다 한 줄을 줘요. `counts`는 판정(1-7)마다의 대수이고, `new_model`만 판정이 아니라 `model`이 `null`인 폰의 수예요(다른 수와 겹쳐요). 규칙에 안 맞는 번호는 판정 `invalid`예요(400 `bad_number`·`bad_carrier`는 `POST batches`에만 있어요). `check`의 400은 `bad_request`(모양, 500대 넘음)뿐이에요.
-- `model`은 서버 모델 표가 그 폰의 열쇠로 아는 모델이에요. `null`이면 새 모델이에요. 출고가는 안 가요. 열쇠는 `gtin`(의심이 아닐 때) → `label_key` → `code`(`code_one_colour`일 때) 순으로 찾아 처음 맞은 것을 써요 **[정함]**. 다만 `gtin`으로 찾은 갤럭시의 기종이 `code`(기종이 없는 짧은 코드면 `label_key`)에 적힌 기종과 다르면 여러 상자를 같이 비추다 옆 상자의 상품 바코드가 붙은 거예요: 의심으로 보고 다음 열쇠를 써요. 등록할 때도 같고, 그 폰은 `gtin_doubt`가 참으로 남아요 **[2026-12-23]**.
+- `model`은 서버 모델 표가 그 폰의 열쇠로 아는 모델이에요. `null`이면 새 모델이에요. 출고가는 안 가요. 열쇠는 `gtin`(의심이 아닐 때) → `label_key` → `code`(`code_one_colour`일 때) 순으로 찾아 처음 맞은 것을 써요 **[정함]**. 다만 여러 상자를 같이 비추다 옆 상자의 상품 바코드가 붙어 올 수 있어요: `label_key`나 `code`가 다른 모델이라고 하거나, 둘 다 모르는데 `gtin`의 모델이 번호의 회사나 `code`(기종이 없는 짧은 코드면 `label_key`)에 적힌 기종과 다르면 `gtin`을 의심으로 보고 다음 열쇠를 써요. 그래도 모르면 `message`가 "옆 상자의 상품 바코드가 붙은 것 같아요. 그 상자만 따로 비춰 주세요"예요. 등록할 때도 같고, 그 폰은 `gtin_doubt`가 참으로 남아요(붙여넣기 입고 3-2 · 3-7) **[2026-12-23]**.
 - `blocked_other_model`: 막혔는데, 이미 있는 그 번호의 모델과 지금 보낸 열쇠로 찾은 모델이 **둘 다 있고** `model_id`가 달라요(모델명(용량 포함) + 색상 한 쌍, 6장 11번). 어느 한쪽이라도 모델을 모르면 그냥 `blocked`예요. 이때만 관찰 기록 `obs_same_number_other_model`을 (`batch_id`, 번호)마다 한 번 남겨요(9-5). 앱에서는 `blocked`와 똑같이 막아요.
 - 관찰 기록은 나중에 따져 볼 수 있게 이만큼 적어요. 기록의 `batch_id` = 보낸 묶음, `actor` = 보낸 사람, 그리고 `data`:
   `{"via":"check","brand":"samsung","number":"0000002","have":{"unit_id":77,"model_id":9,"batch_id":"…","state":"stock","place_id":3},"incoming":{"model_id":7,"matched_kind":"gtin","keys":{"gtin":"8800000000015","label_key":"SM-A175NZAA","code":"SMA175AA"}},"place_id":3}`
@@ -629,7 +630,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 ### 2-11. [이름 붙이기] (6-3)
 
 ```jsonc
-POST /pc/api/units/101/model  {"model_id":7,"rebind":false}
+POST /pc/api/units/101/model  {"model_id":7,"rebind":false}     (더 보낼 수 있는 것: gtin · other_code · same · same_text_model_id · was)
      또는 새로 만들면서  {"new":{"model_name":"SM-A175N_128G","pet_name":"갤럭시 A17","capacity":"128GB","kind":"휴대폰","colour":"그레이"},"rebind":false}
 → 200 {"model_id":7,"applied_unit_ids":[101,102,103],"saved_keys":[{"kind":"gtin","key":"8800000000015"},{"kind":"label_key","key":"SM-A175NZAA"}]}
 → 409 {"error":{"code":"key_bound","message":"이 바코드는 지금 SM-A175N_128G 블랙이에요. 바꿀까요?","keys":[{"kind":"gtin","key":"8800000000015","model_id":9}]}}
@@ -638,6 +639,7 @@ POST /pc/api/units/101/model  {"model_id":7,"rebind":false}
 - 그 폰이 가진 열쇠(2-3)를 표에 저장하고, 같은 묶음에서 같은 열쇠를 가진 폰에도 한꺼번에 붙여요. 열쇠가 하나도 없는 폰(손입력 등)은 그 폰에만 붙어요. 상품 바코드만 같고 번호 바코드에 다른 기종이 적힌 폰에는 안 붙어요(2-4) **[2026-12-23]**.
 - 이름은 `pending`·`stock` 폰과 확인 전에 팔린 폰(`out`인데 확인 표시가 없는 폰)에 붙여요. [확인]이 그 폰의 모델도 보기 때문이에요. 한꺼번에 붙는 같은 열쇠의 폰도 같은 범위예요. 그 밖의 상태는 409 `bad_state`예요 **[점검 STOCK-1]**.
 - 열쇠가 이미 다른 모델에 붙어 있으면 아무것도 바꾸지 않고 409 `key_bound`예요. 사람이 "바꿀까요?"에 답하면 `rebind:true`로 다시 보내요. `POST model-keys`도 같아요.
+- 걸린 것이 상품 바코드뿐이면 옆 상자의 것일 수도 있어서 `gtin_only`(참)도 와요. 답은 `gtin`이에요: `"move"`는 그 바코드도 이 모델로 바꾸고, `"leave"`는 이 폰만 이름을 붙이고 그 바코드를 의심(`gtin_doubt`)으로 둬요. 고른 모델이 상자에 적힌 기종과 다르면 409 `code_differs`이고, 그래도 붙이면 `other_code:true`예요(그 상자의 바코드는 그 모델로 배우지 않아요). 자세한 것은 붙여넣기 입고 3-8이에요 **[2026-12-23]**.
 - 2026-12-23 붙여넣기 입고 3-8에서 더한 것: 붙인 글도 열쇠예요(`kind` `text`). 몸의 `was`(화면이 알던 모델과 상태)가 지금과 다르면 409 `changed`예요(`PATCH units`도 `was`를 받아요). 답의 `same_text_unit_ids`는 글이 같은데 저절로 따라 바뀌지 않은 폰(바꾸기 전과 같은 모델인 폰, 없으면 이름 없는 폰)이고, `same_text_model_id`가 그 폰들의 지금 모델이에요(이름 없는 폰이면 `null`). `same`을 참으로 하고 받은 `same_text_model_id`와 같이 다시 보내면 그 폰에도 붙여요.
 
 ### 2-12. 붙여넣기 · 원가 대기 · PC 번호 찾기

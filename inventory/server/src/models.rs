@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 /// 한 대가 가진 열쇠들.
+#[derive(Clone, Copy)]
 pub struct Keys<'a> {
     pub gtin: Option<&'a str>,
     pub gtin_doubt: bool,

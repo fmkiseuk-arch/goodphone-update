@@ -7,8 +7,8 @@ const CASES: &str = include_str!("data/same_label_cases.txt");
 /// 번호 바코드 길이(픽셀).
 const L: f32 = 400.;
 
-/// 갤럭시인지, 상품 바코드의 옆 · 아래 · 길이, 네모 코드의 옆 · 아래 · 크기.
-struct Label { galaxy: bool, product: Vec<f32>, square: Option<Vec<f32>> }
+/// 갤럭시인지, 번호 바코드의 높이, 상품 바코드의 옆 · 아래 · 길이, 네모 코드의 옆 · 아래 · 크기.
+struct Label { galaxy: bool, high: f32, product: Vec<f32>, square: Option<Vec<f32>> }
 
 fn floats<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<f32> { texts.into_iter().map(|t| t.parse().unwrap_or_else(|_| panic!("숫자가 아니에요: {t}"))).collect() }
 fn turned(x: f32, y: f32, deg: f32) -> (f32, f32) { let (s, c) = deg.to_radians().sin_cos(); (x * c - y * s, x * s + y * c) }
@@ -35,7 +35,7 @@ fn photo(labels: &HashMap<&str, Label>, shot: &str, boxes: &str, deg: f32) -> (V
         let words: Vec<&str> = one.split_whitespace().collect();
         let label = &labels[words[0]];
         let more: HashMap<&str, &str> = words[3..].iter().map(|t| t.split_once('=').unwrap()).collect();
-        for key in more.keys() { assert!(["옆", "아래", "돌림", "크기", "눌림", "없음", "방향없음", "상품"].contains(key), "모르는 말: {key}"); }
+        for key in more.keys() { assert!(["옆", "아래", "돌림", "크기", "눌림", "없음", "방향없음", "상품", "높이"].contains(key), "모르는 말: {key}"); }
         let of = |key: &str, or: f32| more.get(key).map_or(or, |v| v.parse().unwrap());
         let has = |key: &str, what: &str| more.get(key).is_some_and(|v| v.split(',').any(|w| w == what));
         let (number, gtin) = if label.galaxy {
@@ -46,7 +46,7 @@ fn photo(labels: &HashMap<&str, Label>, shot: &str, boxes: &str, deg: f32) -> (V
         let mut product = more.get("상품").map_or_else(|| label.product.clone(), |v| floats(v.split(',')));
         product.resize(4, 0.);
         let mut bars = vec![
-            ("번호", if label.galaxy { sam(format!("SMA175AA{number}")) } else { format!("S{number}") }, "CODE_128", [0., 0., 1., 0.06, 0.]),
+            ("번호", if label.galaxy { sam(format!("SMA175AA{number}")) } else { format!("S{number}") }, "CODE_128", [0., 0., 1., of("높이", label.high), 0.]),
             ("상품", gtin.clone(), "EAN_13", [product[0], product[1], product[2], 0.06, product[3]]),
         ];
         if let Some(square) = &label.square { bars.push(("네모", sam(format!("AXE{number}")), "DATA_MATRIX", [square[0], square[1], square[2], square[2], 0.])); }
@@ -78,8 +78,9 @@ fn photo(labels: &HashMap<&str, Label>, shot: &str, boxes: &str, deg: f32) -> (V
     for (row, line) in CASES.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#')) {
         if let Some(label) = line.strip_prefix("라벨 ") {
             let w: Vec<&str> = label.split_whitespace().collect();
-            assert!(w[2] == "상품" && w.get(6).is_none_or(|w| *w == "네모"), "{row}: {line}");
-            labels.insert(w[0], Label { galaxy: w[1] == "갤럭시", product: floats(w[3..6].iter().copied()), square: w.get(7..10).map(|s| floats(s.iter().copied())) });
+            assert!(w[3] == "상품" && w.get(7).is_none_or(|w| *w == "네모"), "{row}: {line}");
+            let of = |at: std::ops::Range<usize>| w.get(at).map(|s| floats(s.iter().copied()));
+            labels.insert(w[0], Label { galaxy: w[1] == "갤럭시", high: floats([w[2]])[0], product: of(4..7).unwrap(), square: of(8..11) });
             continue;
         }
         let [what, shot, boxes, answer] = line.split('|').map(str::trim).collect::<Vec<_>>()[..] else { panic!("{}째 줄: {line}", row + 1) };
