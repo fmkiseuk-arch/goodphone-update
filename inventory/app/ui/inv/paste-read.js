@@ -552,25 +552,52 @@ function bankAhead(text) {
   const man = m[3].match(/^[\s(:/,]{0,3}([가-힣]{3,4}?)(?:\s?(?:사장님|님|씨))?(?:입니다|이에요|예요|이요|임)?(?![가-힣])/);
   return (m[2] ? bankOf(m[1] + m[2]) : SURE_BANK.test(m[1]) || (MAYBE_BANK.test(m[1]) && man && isGuest(man[1]))) ? m[1] : '';
 }
+const PAID = /신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|제일|우리|하나|기업|산업|카카오|KB|NH|은행|뱅크|금고|계좌|통장|입금|송금|이체|예금주/i;
+/** 번호의 위(-1)나 아래(1), 바로 뒤(1)에 적은 글이 그 번호를 계좌라고 하는지: 3 그래요(신한 김가상 · 예금주 김가상 · 위 계좌로 …) · 2 은행 이름이 든 부탁이에요(국민은행으로 부탁드려요) ·
+ *  1 돈 이야기뿐이에요(입금 부탁드려요) · 0 아니에요. 보냈거나 보내겠다는 말(토스로 보냈어요)의 은행은 보내는 쪽의 것이에요. */
+function accountSaid(l, step) {
+  if (l.length > 199 || !PAID.test(l) || /\d(?:[ -]?\d){7}/.test(l)) return 0;
+  const talk = /계좌|통장|입금|송금|이체|예금주/.test(l), bank = bankAhead(l), rest = bank && l.match(BANK_HEAD)[3];
+  if (/[했됐냈쐈셨]|넣었|완료|보냄|[할낼릴]게|겠습|예정/.test(l)) return talk ? 1 : 0;
+  const man = bank && rest.match(/^[\s(:/,]{0,3}([가-힣]{2,4}?)(?:\s?(?:사장님|님|씨))?(?:입니다|이에요|예요|이요|임)?[^\p{L}\p{N}]*$/u);
+  if (bank && (!/[\p{L}\p{N}]/u.test(rest) || (man && isGuest(man[1])))) return 3;
+  const its = step > 0 ? /예금주|위\s?(?:의\s?)?(?:계좌|통장)|(?:계좌|통장)(?:번호)?(?:입니다|이에요|예요|임)[^\p{L}\p{N}]*$/u : /예금주|(?:아래|밑)\s?(?:의\s?)?(?:계좌|통장)|(?:계좌|통장)\s?(?:번호)?(?:입니다|이에요|예요|임|[은는])?[^\p{L}\p{N}]*$/u;
+  if (its.test(l)) return 3;
+  if (bank ? talk || /부탁|주세요|주시|바랍|요망/.test(rest) : talk && /신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|[가-힣]은행|뱅크|금고/i.test(l)) return 2;
+  return talk ? 1 : 0;
+}
 /** 은행 이름이 바로 뒤나 위아래 줄에 적힌 긴 숫자는 돈 받을 계좌예요(로젠택배로 보냈습니다 ↵ 110-123-456789 ↵ 신한 김가상). 운송장으로 읽지 않게 지워요.
- *  송장번호라고 적은 것과, 은행이 다른 줄에 있고 택배사 번호 모양(123-4567-8901)인 것은 그대로 둬요. */
+ *  송장번호라고 적은 것과, 은행이 다른 줄에 있고 택배사 번호 모양(123-4567-8901)인 것은 그대로 둬요. 돈 이야기뿐이면 택배사나 송장번호를 곁에 적은 것도 그대로 두고, 어느
+ *  쪽인지 모르겠으면 지우되 그 줄들을 돌려줘요. 시트의 위아래 줄은 다른 폰의 것이라 안 봐요. */
 function hideAccounts(lines) {
-  const PAID = /신한|국민|농협|신협|수협|새마을|카뱅|토스|토뱅|케뱅|IBK|씨티|제일|우리|하나|기업|산업|카카오|KB|NH|은행|뱅크|금고|계좌|통장|입금|송금|이체|예금주/i;
-  const paid = lines.map((l) => (l.length < 200 && PAID.test(l) ? bankAhead(l) || (/계좌|통장|입금|송금|이체|예금주/.test(l) && !/\d(?:[ -]?\d){7}/.test(l) ? '입금' : '') : ''));
-  const near = (i, step) => paid[nearBy(lines, i, step)] || '';
-  for (let i = 0; i < lines.length; i += 1) {
-    const up = near(i, -1), down = near(i, 1), l = lines[i];
-    if ((!up && !down && !PAID.test(l)) || !/\d{4}/.test(l)) continue;
+  const was = [...lines], odd = [], short = (l) => !!l && l.length < 20;
+  // 칸마다 한 줄씩 붙은 표에 송장번호 칸이 있으면, 그 아래 번호만 적은 줄도 송장번호라고 적은 것이에요
+  const flat = was.findIndex((l, i) => short(l) && isShip(l) && [was[i - 1], was[i + 1]].some((x) => short(x) && headKey(x)));
+  const courier = (i, step) => { let k = nearBy(was, i, step); while (onlyShips(was[k])) k = nearBy(was, k, step); return shipWho(was[k]); };
+  was.forEach((l, i) => {
+    if (!/\d{4}/.test(l)) return;
+    const near = (step) => { const t = was[nearBy(was, i, step)] || '', n = l.includes('\t') || t.includes('\t') ? 0 : accountSaid(t, step); return n && { n, bank: bankAhead(t) }; };
+    const up = near(-1), down = near(1);
+    if (!up && !down && !PAID.test(l)) return;
+    const here = [...l.matchAll(SHIP)].some((x) => x[1]) || (flat >= 0 && i > flat && onlyShips(l)), beside = here || courier(i, -1) || courier(i, 1);
     lines[i] = l.replace(SHIP, (m, who, dash, at) => {
       const before = l.slice(0, at), after = l.slice(at + m.length);
       if (who || !isParcel(m) || /운?송장\s?(?:번호|넘버|NO\.?)?(?:은|는)?[\s:.]*$/i.test(before)) return m;
-      const bank = (!/[\p{L}\p{N}]/u.test(after) && down) || (!/[\p{L}\p{N}]/u.test(before) && up), plain = /^\d{3,4}([ -])\d{4}\1\d{4}$/.test(m);
-      return bankAhead(after) || (bank && (!plain || /^(?:토스|토뱅)$/.test(bank))) ? GONE : m;
+      const own = bankAhead(after) && accountSaid(after, 1), other = [!/[\p{L}\p{N}]/u.test(after) && down, !/[\p{L}\p{N}]/u.test(before) && up].filter(Boolean).sort((x, y) => y.n - x.n)[0];
+      const split = /^\d{3,5}([ -])\d{4}\1\d{2,4}$/.test(m), fits = split || /^\d{10,14}$/.test(m);
+      if (!own && (!other || (split && !/^(?:토스|토뱅)$/.test(other.bank)))) return m;
+      const n = own || other.n;
+      if (n === 1 && fits && beside) return m;
+      if (n === 1 ? here : fits && (n === 2 ? beside : here && !own)) odd.push(i + 1);
+      return GONE;
     });
-  }
+  });
+  return odd;
 }
 
 const noParcel = (l) => l.replace(SHIP, (m, who) => (!who && isParcel(m) ? ' ' : m));
+/** 운송장 번호일 수 있는 것만 적은 줄인지. */
+const onlyShips = (l = '') => /^[\d /,·-]{10,200}$/.test(l.trim()) && !/\d/.test(noParcel(l));
 /** 택배사와 택배 말, 운송장 번호만 적은 줄이면 그 택배사, 아니면 ''. */
 function shipWho(l = '') {
   const t = l.length < 200 && !l.includes('\t') ? noParcel(l.replace(/^\s*(?:택배|배송|운송)(?:사|회사|업체)명?\s?:?/, '')) : '', m = [...t.matchAll(SHIP)].find((x) => x[1]);
@@ -580,12 +607,11 @@ function shipWho(l = '') {
 const nearBy = (lines, i, step) => (lines[i + step] !== undefined && !lines[i + step].trim() ? i + 2 * step : i + step);
 /** 번호만 적은 줄들의 바로 위나 아래가 택배사(나 '송장번호') 줄이면(로젠택배 ↵ 123-4567-8901 ↵ 123-4567-8902) 그 말을 번호 줄마다 붙여요. */
 function shipLines(lines) {
-  const no = (l = '') => /^[\d /,·-]{10,200}$/.test(l.trim()) && !/\d/.test(noParcel(l));
   const near = (i, step) => nearBy(lines, i, step), used = [];
   for (let i = 0, end; i < lines.length; i = end + 1) {
     end = i;
-    if (!no(lines[i])) continue;
-    for (let k = near(i, 1); no(lines[k]); k = near(k, 1)) end = k;
+    if (!onlyShips(lines[i])) continue;
+    for (let k = near(i, 1); onlyShips(lines[k]); k = near(k, 1)) end = k;
     const at = [near(i, -1), near(end, 1)].filter((k) => shipWho(lines[k])), word = at.length ? shipWho(lines[at[0]]) : '';
     if (!word) continue;
     for (let k = i; k <= end; k += 1) if (lines[k].trim()) lines[k] = `${word} ${lines[k]}`;
@@ -1438,7 +1464,7 @@ function readAll(text, opt, box) {
     return l;
   }));
   if (who !== null) for (const i of notices) lines[i] = GONE;
-  if (!box) hideAccounts(lines);
+  const either = box ? [] : hideAccounts(lines); // 송장인지 계좌인지 모르는 번호가 있는 줄들
   shipLines(lines);
   const seq = [];
   const bad = [];
@@ -1461,6 +1487,7 @@ function readAll(text, opt, box) {
     if (!bad.some((b) => b.why === why)) bad.push({ line: no, text: why === 'cell' ? '송장번호 칸' : '운송장 번호', why });
   };
   const shipOf = (no, cell) => { if (shipShort(cell)) oddShip(no, 'ship'); return shipCell(cell); };
+  for (const no of either) oddShip(no, 'ship');
   let heard = null; // 다른 모델을 이야기한 줄(S26 512 하나 더 보내 주세요). 그 아래 번호가 위 모델을 물려받으면 물어요
   // 못 읽은 줄은 줄마다 하나예요
   const missed = new Set();
@@ -2314,25 +2341,31 @@ function ownShips(places, ships, labels, whos, shopAt, unread) {
     if (single(open)) give(open, s.n); else lost.push(s);
     return false;
   }).sort(byLine);
-  const marks = labels.filter((l) => l.key !== 'carrier').sort(byLine);
+  const marks = labels.filter((l) => l.key !== 'carrier').sort(byLine), is = (m) => (r) => squeeze(r[m.key]) === squeeze(m.value);
   for (const p of new Set(rest.map(who))) {
     const mine = rows.filter((r) => who(r) === p), said = rest.filter((s) => who(s) === p);
-    if (!mine.length) { for (const s of said) { const shop = squeeze(shopAt(s.line)); if (shop) give(rows.filter((r) => squeeze(r.supplier) === shop), s.n); } continue; }
-    if (single(mine)) { for (const s of said) give(mine, s.n); continue; }
-    // 폰과 송장이 나온 차례. 송장으로 시작해 폰으로 끝나면 바로 아래, 폰으로 시작해 송장으로 끝나면 바로 위의 폰들이 그 송장의 것이에요
-    const runs = [], run = new Map();
+    // 송장 줄에 매장이나 거래처를 적었으면 그 폰들. 그 사람이 보낸 폰에 없으면 다른 사람이 보낸 것에서 찾아요
+    const told = (s) => { const at = marks.filter((m) => m.line === s.line); return at.length > 0 && [mine, rows].map((list) => list.filter((r) => at.every((m) => is(m)(r)))).find((list) => list.length); };
+    if (!mine.length) { for (const s of said) { const shop = squeeze(shopAt(s.line)); give(told(s) || (shop ? rows.filter((r) => squeeze(r.supplier) === shop) : []), s.n); } continue; }
+    if (single(mine)) { for (const s of said) give(told(s) || mine, s.n); continue; }
+    // 폰과 송장이 나온 차례. 송장으로 시작해 폰으로 끝나면 바로 아래, 폰으로 시작해 송장으로 끝나면 바로 위의 폰들이 그 송장의 것이에요. zone: 바로 위 이름표의 차례
+    const runs = [], run = new Map(), zone = new Map();
+    let k = -1;
     for (const x of [...mine, ...said].sort(byLine)) {
       if (!runs.length || own.has(x) !== own.has(runs[runs.length - 1][0])) runs.push([]);
       runs[runs.length - 1].push(x);
       run.set(x, runs.length - 1);
+      while (marks[k + 1] && marks[k + 1].line <= x.line) k += 1;
+      zone.set(x, k);
     }
     const ends = [runs[0], runs[runs.length - 1]].map((x) => own.has(x[0])), step = ends[0] === ends[1] ? 0 : ends[0] ? -1 : 1;
-    let k = -1;
+    const near = (s) => (step ? runs[run.get(s) + step] : mine), used = new Set(said.map((s) => zone.get(s)));
+    const lead = step > 0 && said.every((s) => zone.get(near(s)[0]) > zone.get(s)); // 송장을 이름표 앞마다 적은 글(송장 ↵ 매장 ↵ 폰 ↵ 송장 ↵ 매장 ↵ 폰)
     for (const s of said) {
-      while (marks[k + 1] && marks[k + 1].line <= s.line) k += 1;
-      const top = marks[k], next = marks[k + 1];
-      const block = top ? mine.filter((r) => r.line >= top.line && (!next || r.line < next.line) && squeeze(r[top.key]) === squeeze(top.value)) : [];
-      give(block.length ? block : step ? runs[run.get(s) + step] : mine, s.n);
+      const z = zone.get(s), block = z < 0 || lead ? [] : mine.filter((r) => zone.get(r) === z && is(marks[z])(r));
+      // 송장보다 위에 제 송장이 없는 덩이가 더 있으면 어느 덩이 것인지 몰라요
+      const open = block.length && step < 0 ? near(s).filter((r) => !used.has(zone.get(r))) : [];
+      give(told(s) || (block.length ? [...block, ...open] : near(s)), s.n);
     }
   }
   for (const [r, set] of own) if (set.size) r.tracking = [...set].join(', ');

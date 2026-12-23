@@ -2883,6 +2883,35 @@ test('C38 운송장: 은행 이름이 번호 뒤나 위아래 줄에 있으면 �
   assert.equal(got(`송장번호 ${acc}\n신한 김가상`), '110123456789');
 });
 
+test('C38 운송장: 시트에 입금 칸이 있거나 곁의 말이 돈 이야기뿐이면(입금했습니다 · 토스로 보냈어요) 송장을 계좌로 보고 지우지 않아요', () => {
+  const read = (text) => { const r = P.readStock(text); return [r.rows.map((u) => [u.number, u.tracking]), r.tracking, r.bad.filter((b) => b.why !== 'tracking')]; }, digits = (t) => t.replace(/-/g, '');
+  const ships = [['12345678901', '22345678901'], ['123-4567-8901', '223-4567-8901'], ['123456789012', '223456789012'], ['1234-5678-9012', '2234-5678-9012']];
+  // 시트: 위아래 줄은 다른 폰의 것이라, 그 칸에 무엇이 적혔든 이 송장과는 상관없어요
+  for (const [a, b] of ships) {
+    const both = [[[S1, digits(a)], [S2, digits(b)]], digits(a), []], one = [[[S1, digits(a)], [S2, undefined]], digits(a), []];
+    for (const h of ['입금가', '입금일', '입금액', '입금', '송금', '계좌', '은행', '매입가']) for (const rows of [
+      [['송장번호', '모델', '일련번호', h], [a, N, S1, ''], [b, W, S2, '']], [[h, '모델', '일련번호', '송장번호'], ['', N, S1, a], ['', W, S2, b]], [['모델', '일련번호', h, '송장번호'], [N, S1, '완료', a], [W, S2, '완료', b]],
+    ]) assert.deepEqual(read(T(...rows)), both, JSON.stringify(rows));
+    for (const memo of ['입금완료', '입금 전', '토스', '계좌']) {
+      assert.deepEqual(read(T(['모델', '일련번호', '비고', '송장번호'], [N, S1, '', a], [W, S2, memo, ''])), one, memo);
+      assert.deepEqual(read(T(['송장번호', '모델', '일련번호', '비고'], ['', N, S2, memo], [a, W, S1, ''])), [[[S2, undefined], [S1, digits(a)]], digits(a), []], memo);
+    }
+    assert.deepEqual(read(T('12월 입금 내역', [`로젠 ${a}`, N, S1], [`로젠 ${b}`, W, S2], '입금 부탁드립니다')), both, a);
+    // 칸마다 한 줄씩 붙은 표
+    for (const rows of [['송장번호', '비고', a, '입금완료', b, '입금완료'], ['비고', '송장번호', '입금완료', a, '입금완료', b]]) assert.deepEqual(read(['모델명', '일련번호', ...rows.slice(0, 2), N, S1, ...rows.slice(2, 4), W, S2, ...rows.slice(4)].join('\n')), both, JSON.stringify(rows));
+  }
+  // 카톡 · 메모: 택배사나 송장번호를 곁에 적었어요
+  for (const [a, b] of ships) for (const t of [
+    ...['입금했습니다', '네 입금할게요~', '입금 부탁드립니다', '계좌 보내드릴게요', '계좌번호 알려주세요', '통장 확인 부탁드려요', '이체 완료했어요', '토스로 보냈어요', '카뱅으로 보냈습니다', '신한으로 이체했어요', '국민은행으로 보냈습니다'].flatMap((w) => [`로젠 ${a}\n${w}`, `운송장: 로젠 ${a}\n${w}`, `송장번호\n${a}\n${w}`, `로젠택배\n${a}\n\n${w}`, `${w}\n${a} 로젠`, `${w}\n\n${a}\n로젠택배`, `${N} ${S1} 로젠 ${a}\n${w}`]),
+    ...['토스로 보냈어요', '국민은행으로 보냈습니다', '신한으로 이체했어요'].map((w) => `로젠 ${a} ${w}`), `로젠택배\n${a}\n${b}\n입금 부탁드려요`,
+  ]) assert.equal(P.readStock(t).tracking, digits(a), JSON.stringify(t));
+  // 택배사가 곁에 있어도 그 줄이 계좌라고 하면 계좌예요
+  const acc = '110123456789';
+  for (const t of [`로젠택배로 보냈습니다\n${acc}\n위 계좌로 부탁드립니다`, `로젠택배로 보냈습니다\n${acc}\n예금주 김가상`, `로젠택배로 보냈습니다\n${acc}\n김가상 통장입니다`, `계좌번호\n${acc}\n로젠으로 보냈어요`, `입금 계좌:\n${acc}\n로젠으로 보냈어요`, `아래 계좌로 입금 부탁드려요\n${acc}\n로젠으로 보냈어요`]) assert.deepEqual([P.readStock(t).tracking, P.readStock(t).bad], [null, []], JSON.stringify(t));
+  // 송장인지 계좌인지 모르면 안 읽고 그렇다고 말해요
+  for (const t of [`로젠 ${acc}\n신한 김가상`, `로젠택배로 보냈습니다\n${acc}\n국민은행으로 부탁드려요`, `로젠택배로 보냈습니다\n${acc}\n신한은행 계좌로 입금 부탁드립니다`, `로젠 ${acc} 신한은행 계좌로 부탁드려요`]) assert.deepEqual([P.readStock(t).tracking, P.readStock(t).bad.map((b) => b.why)], [null, ['ship']], JSON.stringify(t));
+});
+
 test("C38 운송장: '현금 대신'의 대신은 택배사가 아니에요", () => {
   const no = '1234-567-890123', digits = no.replace(/-/g, '');
   for (const t of [`현금 대신 ${no}`, `현금 대신 110-123-456789 신한 김가상`, `그거 대신 ${no} 보내 주세요`, `블랙 대신 ${no}`]) assert.equal(P.readStock(t).tracking, null, t);
@@ -3013,6 +3042,31 @@ test('C38 운송장: 어느 폰의 것인지 알면 그 폰의 줄(rows[].tracki
   want(`${N} ${S1} ${shop(1)}\n로젠 ${a}\n${N} ${S2} ${shop(2)}`, [S1, a], [S2, a]);
   want(`로젠 ${a}, ${b}\n${N} ${S1}\n한진 ${c}\n${N} ${S2}`, [S1, a, b, c], [S2, a, b, c]);
   want(`${N} ${S1}\n${N} ${S2}`, [S1], [S2]);
+});
+
+test('C38 운송장: 송장을 매장 이름 앞이나 맨 끝에 적었거나 매장을 같이 적은 글도 제 폰에 적어요. 어느 덩이 것인지 모르면 그 덩이들 모두에요', () => {
+  const [a, b] = ['1111-2222-3331', '1111-2222-3332'], digits = (t) => t.replace(/-/g, ''), shop = (n) => `가상${n}호점`, [kim, park] = ['가상통신 김과장', '시험도매 박대리'].map((w) => (s) => chat(w, '오후 3:12', s));
+  const want = (text, ...list) => assert.deepEqual(P.readStock(text, { suppliers: ['가상통신', '시험도매'], places: [1, 2, 3].map(shop) }).rows.map((u) => [u.number, u.tracking]), list.map(([n, ...ships]) => [n, ships.length ? ships.map(digits).join(', ') : undefined]), JSON.stringify(text));
+  // 송장을 이름표 앞마다 적은 글(송장 ↵ 매장 ↵ 폰)이면 바로 뒤 폰들의 것이에요
+  for (const key of ['매장: ', '']) for (const gap of ['\n', '\n\n']) want(`로젠 ${a}\n${key}${shop(1)}\n${N} ${S1}${gap}로젠 ${b}\n${key}${shop(2)}\n${N} ${S2}`, [S1, a], [S2, b]);
+  want(`로젠 ${a}\n거래처: 가상통신\n${N} ${S1}\n로젠 ${b}\n거래처: 시험도매\n${N} ${S2}`, [S1, a], [S2, b]);
+  want(`거래처: 가상통신\n로젠 ${a}\n매장: ${shop(1)}\n${N} ${S1}\n로젠 ${b}\n매장: ${shop(2)}\n${N} ${S2}`, [S1, a], [S2, b]);
+  want([kim(`로젠 ${a}`), kim(shop(1)), kim(`${N} ${S1}`), kim(shop(2)), kim(`${N} ${S2}`), kim(`로젠 ${b}`), kim(shop(3)), kim(`${N} ${S3}`)].join('\n'), [S1, a], [S2, a], [S3, b]);
+  // 송장이 제 송장 없는 덩이 여럿의 뒤에 있으면 어느 덩이 것인지 몰라서 그 모두의 것이에요
+  for (const key of ['매장: ', '']) {
+    want(`${key}${shop(1)}\n${N} ${S1}\n${key}${shop(2)}\n${N} ${S2}\n로젠 ${a}`, [S1, a], [S2, a]);
+    want(`${key}${shop(1)}\n${N} ${S1}\n\n${key}${shop(2)}\n${N} ${S2}\n\n로젠 ${a}\n로젠 ${b}`, [S1, a, b], [S2, a, b]);
+    want(`${key}${shop(1)}\n${N} ${S1}\n로젠 ${a}\n${key}${shop(2)}\n${N} ${S2}\n${key}${shop(3)}\n${N} ${S3}\n로젠 ${b}`, [S1, a], [S2, b], [S3, b]);
+  }
+  want(`거래처: 가상통신\n${N} ${S1}\n거래처: 시험도매\n${N} ${S2}\n로젠 ${a}`, [S1, a], [S2, a]);
+  want(`매장: ${shop(1)}\n${N} ${S1}\n로젠 ${a}\n${N} ${S3}\n매장: ${shop(2)}\n${N} ${S2}\n로젠 ${b}`, [S1, a], [S3, a], [S2, b]);
+  // 송장 줄에 매장이나 거래처를 적었으면 그 폰의 것이에요. 다른 사람이 보낸 폰이어도요
+  for (const f of [(n, no) => `${shop(n)} 로젠 ${no}`, (n, no) => `로젠 ${no} ${shop(n)}`, (n, no) => `로젠 ${no} (${shop(n)})`, (n, no) => `매장: ${shop(n)} / 로젠 ${no}`]) {
+    want(`${shop(1)}\n${N} ${S1}\n${shop(2)}\n${N} ${S2}\n${f(1, a)}\n${f(2, b)}`, [S1, a], [S2, b]);
+    want(`${N} ${S1} ${shop(1)}\n${N} ${S2} ${shop(2)}\n${f(2, b)}\n${f(1, a)}`, [S1, a], [S2, b]);
+    want([kim(`${N} ${S1} ${shop(1)}`), park(`${N} ${S2} ${shop(2)}`), chat('김직원', '오후 3:12', f(1, a)), chat('김직원', '오후 3:12', f(2, b))].join('\n'), [S1, a], [S2, b]);
+  }
+  want(`거래처: 가상통신\n${N} ${S1}\n거래처: 시험도매\n${N} ${S2}\n가상통신 로젠 ${a}\n시험도매 로젠 ${b}`, [S1, a], [S2, b]);
 });
 
 test('C38 운송장: 번호를 못 읽은 줄의 송장은 다른 폰에 안 붙이고 그 줄의 글에 남겨요. 번호만 고쳐 다시 읽으면 그 폰의 것이에요', () => {
