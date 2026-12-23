@@ -5,11 +5,11 @@
 //
 // 그림은 한 픽셀이 밝기 한 바이트예요: { w, h, px }. 자리는 바로 세운 사진의 픽셀(왼쪽 위가 0, 0)이에요.
 //
-// 보는 차례: 통째로 → 작은 사진이면 2배로, 큰 사진이면 겹치는 조각으로 → 막대가 나란한 줄마다 제 기울기로 세워서 → 덜 읽힌 라벨만 통째로
-// 세워 여러 크기로 → 번호와 상품 바코드 가운데 한쪽만 읽힌 라벨의 둘레를 한 번 더. 처음 한 번 말고는 밝기를 고르게 편 그림을 보고, 키우거나
-// 세운 그림은 막대를 또렷하게 해서 봐요. 막대를 곧게 세우는 것은 폰 앱에서 배운 것이에요: 아이폰 일련번호 바코드는 길고 얇아서 4도만 기울어도
-// 엔진이 못 읽어요. 네모 바코드는 돌아가 있어도 읽히고 찾는 데 오래 걸려서 몇 군데에서만 봐요. 막대 바코드에서 읽힌 값은 마지막에 사진과
-// 견줘서 맞는 것만 내보내요.
+// 보는 차례: 통째로 → 작은 사진이면 2배로, 큰 사진이면 겹치는 조각으로 → 반으로 줄여서 → 막대가 나란한 줄마다 제 기울기로 세워서 → 덜 읽힌
+// 라벨만 통째로 세워 여러 크기로 → 번호와 상품 바코드 가운데 한쪽만 읽힌 라벨의 둘레를 한 번 더. 처음 한 번과 줄인 것 말고는 밝기를 고르게 편
+// 그림을 보고, 키우거나 세운 그림은 막대를 또렷하게 해서 봐요. 막대를 곧게 세우는 것은 폰 앱에서 배운 것이에요: 아이폰 일련번호 바코드는 길고
+// 얇아서 4도만 기울어도 엔진이 못 읽어요. 네모 바코드는 돌아가 있어도 읽히고 찾는 데 오래 걸려서 몇 군데에서만 봐요. 막대 바코드에서 읽힌 값은
+// 마지막에 사진과 견줘서 맞는 것만 내보내요.
 
 const RAD = Math.PI / 180;
 
@@ -1246,7 +1246,10 @@ const inView = ({ cx, cy, w, h, deg }, x, y) => {
 const LABEL_LOOKS = [[0, 1], [0, 2]];
 /** 잰 기울기가 1 ~ 2도쯤 틀릴 수도 있고 많이 흐린 사진은 줄마다 읽히다 말다 해서, 바코드가 있는 라벨은 조금씩 돌리고 옮겨서도 봐요. */
 const MORE_LOOKS = [[2, 3], [-2, 2], [1, 1], [-1, 1], [0, 1, 1], [0, 1, -1]];
-/** 2배로도 보는 라벨과, 조금씩 돌려 가며 더 보는 라벨의 넓이(픽셀)를 저마다 다 더한 한도. 작은 라벨부터 봐서, 천 무늬처럼 아주 큰 자리는 한 번만 봐요. */
+/**
+ * 2배로도 보는 라벨, 조금씩 돌려 가며 더 보는 라벨, 네모를 2배로 찾는 라벨의 넓이(픽셀)를 저마다 다 더한 한도. 작은 라벨부터 봐서, 천 무늬처럼
+ * 아주 큰 자리는 한 번만 봐요.
+ */
 const LABELS_MAX = 4e6;
 /**
  * 덜 읽힌 라벨들을 세워서 볼 자리들: [{ view, first, more }], 작은 것부터. strips는 사진에서 찾은 막대 줄들이고, views는 사진을 k분의 1로 줄인 그림의
@@ -1290,6 +1293,9 @@ export function clipTo(view, { w, h }) {
   return { ...view, cx: view.cx + u * c - v * s, cy: view.cy + u * s + v * c, w: u1 - u0, h: v1 - v0 };
 }
 
+/** 네모를 더 꼼꼼히 찾는 사진의 넓이(픽셀) 한도. 흰 네모를 줄이지 않고도 찾고, 번호가 없는 라벨은 2배로도 봐요. 더 큰 사진은 네모가 넉넉히 커요. */
+const SMALL_AREA = 4e6;
+
 /** 사진 한 장에서 바코드를 모두 읽어요: { codes, unsure }(settle의 답). decode는 엔진(engineOf의 답)이에요. */
 export async function readLuma(img, decode) {
   const [whole, ...parts] = plainViews(img.w, img.h);
@@ -1330,9 +1336,10 @@ export async function readLuma(img, decode) {
     return reads.slice(start);
   };
 
-  await look(img, [whole], ['bars', 'squares']);
+  const small = img.w * img.h <= SMALL_AREA;
+  await look(img, [whole], ['bars', small ? 'inverted' : 'squares']);
   await look(even, parts.length ? parts : [whole], zoomed ? ['bars', 'squares'] : ['bars'], { crisp: zoomed });
-  await look(half, plainViews(half.w, half.h).slice(0, 1), ['inverted'], { k: 2 });
+  await look(half, plainViews(half.w, half.h).slice(0, 1), ['inverted', 'bars'], { k: 2 });
   // 막대는 줄마다, 그리고 라벨마다 곧게 세워서도 봐요. 라벨 하나를 사진 가득 찍으면 막대가 굵어서 원래 크기로는 토막 나 보이고, 많이 흐린 사진은 줄여야
   // 막대가 보여요. 그래서 반으로, 또 반으로 줄인 그림에서도 막대 줄을 찾아요.
   const quarter = evenLight(halfOf(half));
@@ -1360,8 +1367,16 @@ export async function readLuma(img, decode) {
       left -= area;
       if (left >= 0) await look(from, more, ['level'], how);
     }
-    // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 덜 읽힌 라벨이 있을 때만 한 번 더 봐요.
-    if (k === 1 && labels.length) await look(even, [whole], ['squares'], { crisp: true });
+    // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 덜 읽힌 라벨이 있을 때만 한 번 더 보고, 작은 사진에서 번호를 못 읽은 라벨은 2배로도 봐요.
+    if (k === 1 && labels.length) {
+      await look(even, [whole], ['squares'], { crisp: true });
+      const numbers = sure(reads, check).filter(f => !isProduct(f));
+      let room = small && !zoomed ? LABELS_MAX : 0;
+      for (const { view } of labels.filter(({ view }) => !numbers.some(f => inView(view, f.way.x, f.way.y)))) {
+        room -= view.w * view.h;
+        if (room >= 0) await look(even, [{ ...view, scale: 2 }], ['squares'], { crisp: true });
+      }
+    }
   }
 
   // 라벨은 보이는데 번호나 상품 바코드 가운데 한쪽만 읽혔으면, 읽힌 것이 누운 대로 그 둘레만 조금씩 달리 세워 한 번 더 봐요. 네모도 거기서는

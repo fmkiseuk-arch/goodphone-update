@@ -183,13 +183,14 @@ test('네모 바코드의 방향도 그린 그대로이고, 거울처럼 뒤집�
 });
 
 test('막대와 네모를 따로 시켜도 네모 바코드가 안 빠져요: 큰 사진의 작은 네모 · 작은 사진의 더 작은 네모 · 검은 바탕의 흰 네모', async () => {
-  // 셋은 저마다 다른 그림에서만 읽혀요(통째로 · 2배로 · 반으로 줄여 색을 뒤집어서). 하나라도 네모를 안 시키면 빠져요.
+  // 저마다 다른 그림에서만 읽혀요(통째로 · 2배로 · 반으로 줄여서 · 통째로 색을 뒤집어서). 하나라도 네모를 안 시키면 빠져요.
   const square = D.label(40, 40).matrix(MATRIX, D.dataMatrix(MATRIX), 12, 12);
   const read = async (note, img) => assert.deepEqual(values(await readImage(img)), [MATRIX], note);
   for (const deg of [0, 25, -70]) {
     await read(`큰 사진 ${deg}도`, D.blur(photo(square, { unit: 2.5, deg }).img, 0.7));
     await read(`작은 사진 ${deg}도`, photo(square, { unit: 1.4, w: 700, h: 520, deg }).img);
     await read(`검은 바탕 ${deg}도`, photo(square, { unit: 5, deg, ink: 235, ground: 30 }).img);
+    await read(`검은 바탕의 작은 네모 ${deg}도`, photo(square, { unit: 2.5, deg, ink: 235, ground: 30 }).img);
   }
 });
 
@@ -205,8 +206,9 @@ test('라벨 하나를 가까이서 아주 비스듬히 찍어도(먼 쪽이 훨
 
 test('검은 상자의 라벨(어두운 바탕의 흰 칸에 찍힌 검은 막대)도 기울여 찍은 것까지 다 읽어요', async () => {
   const values3 = { line: 'CT5PM1234567Z', matrix: 'AXP1234567A', product: EAN };
-  for (const [quiet, unit, deg] of [[10, 3, 0], [10, 3, 4], [10, 2.2, -7], [10, 3, 12], [10, 2.2, -25], [10, 3, 95], [6, 3, -5], [6, 2.2, 18]]) {
-    const { img } = photo(D.darkLabel(values3, quiet), { unit, deg, w: 1300, h: 1000 });
+  // 흰 칸이 바코드에 바짝 붙었으면(막대 양옆이 다섯 칸) 굵게 찍힌 막대는 반으로 줄여야 읽혀요.
+  for (const [quiet, unit, deg] of [[10, 3, 0], [10, 3, 4], [10, 2.2, -7], [10, 3, 12], [10, 2.2, -25], [10, 3, 95], [6, 3, -5], [6, 2.2, 18], [5, 5, 0], [5, 5, -7]]) {
+    const { img } = photo(D.darkLabel(values3, quiet), { unit, deg, ...(unit > 3 ? { w: 2000, h: 1500 } : { w: 1300, h: 1000 }) });
     const { codes, unsure } = await readAll(D.noise(D.blur(img, 0.6), 5));
     assert.deepEqual([values(codes), unsure], [Object.values(values3).sort(), 0], `흰 칸 ${quiet} 막대 ${unit}픽셀 ${deg}도`);
   }
