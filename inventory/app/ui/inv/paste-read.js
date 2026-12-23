@@ -2752,14 +2752,18 @@ function telIn(t, far) {
 function nameIn(t, sure) {
   const a = t.match(/^\s*(?:\((?!주\)))?\s*/)[0].length, x = t.slice(a), head = x.match(/^[^,/|\t\uE000-\uF8FF]*/)[0].trim();
   if (!head || FILLER.test(head)) return null;
-  const p = personAt(x, sure);
+  // 이름에 바로 붙은 생년 · 전화 · 주민번호(김가상85년생 · 김가상010…)는 떼고 봐요. 빈칸은 이름 뒤에만 들어가서 자리는 그대로예요
+  const y = x.replace(/^(?:주식회사\s?)?[가-힣]{2,10}(?=0\d{1,2}[-. ]?\d{3}|\d{6}|\d{2,4}\s?년\s?(?:생|\d|$|[,/)])|\d{1,3}\s?세(?![가-힣]))/, '$& ');
+  const p = personAt(y, sure);
   if (p && !/주식회사|유한회사|\(주\)|㈜/.test(head)) {
     // '김가상 어머니 명의'는 어머니 얘기예요. '김가상 배우자 연락처 010…'처럼 다른 사람의 칸이 이어진 것이면 이름은 이름이고요
     const kin = head.slice(p.n).match(new RegExp(`^\\s?(?=${KIN.source})`)), next = kin && labelAt(x, p.n + kin[0].length);
     if (kin && !(next && TAKE[next.key](x.slice(next.to, next.to + 40), { ...next, strong: false }))) return null;
     return !sure && p.short && !/^[\s(,/|]*\d{2,}/.test(x.slice(p.n)) ? null : { v: p.v, a, b: a + p.n };
   }
-  const m = sure && x.match(/^(?:\(주\)|㈜)?[^\d,/|\t()\uE000-\uF8FF]{2,40}(?:\(주\))?(?!\d)/);
+  const m = sure && y.match(/^(?:\(주\)|㈜)?[^\d,/|\t()\uE000-\uF8FF]{2,40}(?:\(주\))?/);
+  // 숫자가 바로 붙은 것(김가상2 · 주식회사 가상24)은 어디까지가 이름인지 몰라요. 잘라 넣지 않고 못 넣은 글로 남겨요
+  if (m && /\S$/.test(m[0]) && /^\d/.test(y.slice(m[0].length))) return null;
   return m && !/^(?:.*\s)?(?:어머니|아버지|엄마|아빠|모친|부친|남편|아내|배우자)$/.test(m[0].trim()) ? { v: m[0].trim(), a, b: a + m[0].trimEnd().length } : null;
 }
 

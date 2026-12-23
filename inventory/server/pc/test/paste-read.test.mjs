@@ -539,6 +539,28 @@ test('splitCustomer: 이름표가 붙은 글', () => {
   assert.deepEqual(r.rest, []);
 });
 
+// '김가'도 이름 규칙에 맞아서, 잘린 이름은 접수 · 서식지까지 그대로 가요
+test('splitCustomer: 이름에 생년 · 전화 · 주민번호가 붙어 와도 이름 글자를 잃지 않아요', () => {
+  const RRN = '900101-1234567';
+  for (const label of ['성함: ', '고객명:', '이름 ']) {
+    for (const [tail, more] of [['85년생', {}], ['님85년생', {}], ['35세', {}], ['850101', {}], [RRN, { rrn: RRN }], ['010-1234-5678', { phone: '01012345678' }]]) {
+      assert.deepEqual(cust(`${label}김가상${tail}\n통신사: SKT`).values, { name: '김가상', ...more }, label + tail);
+    }
+  }
+  assert.equal(cust('은행: 국민은행\n계좌번호: 110-123-456789\n예금주: 김가상850101').values.holder, '김가상');
+  assert.equal(cust('대리인: 이부모85년생\n대리인 연락처: 010-2222-3333').values.agent, '이부모');
+});
+
+test('splitCustomer: 어디까지가 이름인지 모르면 잘라 넣지 않고, 그 줄을 못 넣은 글로 말해요', () => {
+  for (const line of ['성함: 김가상2', '상호: 주식회사 가상24', '법인명: (주)가상테크24', '상호: 고가상24시', '상호: 가상24시편의점', '예금주: 김가상1', '성함: 응우옌티가상1']) {
+    const r = cust(`${line}\n연락처: 010-1234-5678`);
+    assert.deepEqual([r.values, r.rest], [{ phone: '01012345678' }, [line]], line);
+  }
+  assert.deepEqual(cust('상호: 가상20년전통').rest, ['상호: 가상20년전통']); // 생년이 아니에요
+  // 전화가 이어지면 붙어 있어도 이름은 거기까지예요
+  for (const gap of [' ', '']) for (const name of ['주식회사 가상', '응우옌티가상', '가상통신']) assert.deepEqual(cust(`상호: ${name}${gap}010-1234-5678`).values, { name, phone: '01012345678' }, name + gap);
+});
+
 test('splitCustomer: 한 줄에 이어 쓴 이름표', () => {
   const r = cust('이름 김가상 전화번호 01012345678 주민등록번호 9001011234567 배송지 경기도 가상시 시험동 12-3');
   assert.deepEqual(r.values, { name: '김가상', phone: '01012345678', rrn: '900101-1234567', addr: '경기도 가상시 시험동 12-3' });
