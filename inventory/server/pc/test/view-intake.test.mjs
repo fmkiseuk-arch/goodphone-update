@@ -5541,7 +5541,7 @@ test('fill: 매장이 고른 통신사가 거래처 글과 다르면 안 바꾸�
     assert.deepEqual(page.rows().map(r => /그 폰의 통신사는 SKT예요\. 글과 다르니 묶음에서 봐 주세요/.test(r.note)), [true, false, false, false]);
     await page.click(fillGo(page));
     assert.deepEqual(fills(page)[0].body.rows.map(r => 'carrier' in r), Array(4).fill(false), '있는 통신사를 바꾸려고 보냈어요');
-    assert.deepEqual([page.numbers(), page.status()], [[], '4대에 넣었어요. 1대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인해 주세요]에 적어 뒀어요']);
+    assert.deepEqual([page.numbers(), page.status()], [[], '4대에 넣었어요. 1대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요']);
     await page.click(page.button('묶음 보기'));
     assert.deepEqual(page.went, ['#batch/b1']);
     // 넣은 줄은 없어졌어도 번호가 남아 있어요. 다른 화면에 다녀와도, 다음 것을 붙여도 그대로예요

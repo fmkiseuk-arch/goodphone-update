@@ -995,7 +995,7 @@ async function fillThere() {
     all.clash && `${all.clash}대는 상자 바코드나 번호가 다른 모델이라 안 넣었어요. 모델을 다시 골라 주세요`,
     all.part && `${all.part}대는 그사이 적힌 칸이 있어서 그 칸은 그대로 뒀어요`,
     L.blankText(blank, true),
-    all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인해 주세요]에 적어 뒀어요`,
+    all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요`,
     why,
   ].filter(Boolean).join('. ');
   sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []));
