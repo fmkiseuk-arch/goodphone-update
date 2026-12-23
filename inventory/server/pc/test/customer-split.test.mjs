@@ -836,6 +836,60 @@ test('side_by_side: 손님과 대리인을 두 쪽에 나란히 적은 양식을
   assert.deepEqual(got('이름: 김새봄 / 연락처: 010-1111-2222\n주소: 서울시 가상구 가상로 12 / 보호자: 이가온\n연락처: 010-3333-4444 / 주민번호: 800101-2234567')[0], { ...pick('phone', 'agent_phone', 'agent_rrn'), addr: '서울시 가상구 가상로 12' });
 });
 
+test('side_labels: 나란한 양식의 이름표를 어떻게 적어도 두 사람의 것이 저마다 제 칸에 들어가요', () => {
+  const [KP, PP, KR, PR] = ['010-1111-2222', '010-3333-4444', '200101-4234567', '800101-2234567'];
+  const ways = [r => r.join('\t'), ([a, b, c, d]) => `${a}: ${b}\t${c}: ${d}`, ([a, b, c, d]) => `${a}: ${b} / ${c}: ${d}`, ([a, b, c, d]) => `${a}: ${b}  ${c}: ${d}`];
+  const both = { kind: '미성년자', name: '김새봄', phone: KP, agent: '이가온', agent_phone: PP };
+  const seen = f => [f.cells, f.lines.some(line => line.includes('못 넣었어요'))];
+  for (const mine of ['이름', '고객명', '고객 성명', '가입자', '가입자명', '명의자', '손님', '신청인', '자녀', '자녀 이름', '아이', '학생', '미성년자']) {
+    for (const his of ['법정대리인', '법정대리인 성명', '법정대리인명', '법정대리인(모)', '법정대리인 (모)', '대리인명', '보호자명', '보호자(모)', '보호자 성함', '엄마', '어머니 성함', '부모님', '부모님 성함', '모', '부', '학부모']) {
+      for (const put of ways) {
+        // 관계를 적은 이름표(법정대리인(모) · 엄마)면 관계 칸도 차요
+        const got = text => { const f = form({ kind: '미성년자' }).paste(text), { agent_rel, ...cells } = f.cells; return [cells, f.lines.some(line => line.includes('못 넣었어요'))]; };
+        const text = rows => [[mine, '김새봄', his, '이가온'], ...rows].map(put).join('\n');
+        assert.deepEqual(got(text([['연락처', KP, '연락처', PP]])), [both, false], text([['연락처', KP, '연락처', PP]]));
+        assert.deepEqual(got(text([['주민번호', KR, '주민번호', PR], ['연락처', KP, '연락처', PP]])), [{ ...both, rrn: KR, agent_rrn: PR }, false], `${mine} ${his} 주민번호`);
+      }
+    }
+  }
+  // 회사와 대표도 같아요
+  for (const firm of ['상호', '상호명', '회사명', '법인명', '업체명', '회사', '법인', '고객명']) {
+    for (const boss of ['대표', '대표자', '대표자명', '대표이사', '대표 성함', '대표자 성함', '대표님', '대리인', '법정대리인']) {
+      for (const put of ways) {
+        const text = [[firm, '가상상사', boss, '이가온'], ['연락처', KP, '연락처', PP]].map(put).join('\n');
+        const { name, phone, agent, agent_phone } = form({ kind: '법인' }).paste(text).cells;
+        assert.deepEqual([name, phone, agent, agent_phone], ['가상상사', KP, '이가온', PP], text);
+      }
+    }
+  }
+  // 대리인이라는 말이 이름 줄이 아니라 관계 줄 · 연락처 줄에만 있어도 알아요
+  const T = rows => rows.map(row => row.join('\t')).join('\n');
+  const { agent_rel, ...near } = form({ kind: '미성년자' }).paste(T([['이름', '김새봄', '이름', '이가온'], ['연락처', KP, '연락처', PP], ['주소', '서울시 가상구 가상로 12', '보호자 관계', '모']])).cells;
+  assert.deepEqual(near, { ...both, addr: '서울시 가상구 가상로 12' });
+  assert.deepEqual(seen(form({ kind: '미성년자' }).paste(T([['이름', '김새봄', '이름', '이가온'], ['연락처', KP, '보호자 연락처', PP]]))), [both, false]);
+  // 누가 누구인지 모르는 두 사람이면 하나도 안 넣고 말해요: 이름 줄이 없거나 못 알아본 것
+  for (const top of ['가입하실분\t김새봄\t같이 오실분\t이가온', '김새봄\t\t이가온\t']) {
+    const f = form({ kind: '미성년자' }).paste(`${top}\n연락처\t${KP}\t연락처\t${PP}\n주민번호\t900101-1234567\t주민번호\t${PR}`);
+    assert.deepEqual([f.cells, f.lines], [{ kind: '미성년자' }, ['두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요']], top);
+  }
+});
+
+test('side_one_man: 한 사람의 것을 두 칸에 적은 양식(휴대폰과 집 전화 · 주민번호와 생년월일)은 거절하지 않아요', () => {
+  const T = (...rows) => rows.map(row => row.join('\t')).join('\n');
+  const [ID, HP, HOME] = ['900101-1234567', '010-1234-5678', '02-333-4444'], guest = { kind: '개인', name: '김가상', phone: HP, rrn: ID };
+  for (const text of [
+    T(['이름', '김가상', '통신사', 'SKT'], ['휴대폰', HP, '전화번호', HOME], ['주민번호', ID, '생년월일', '900101']), T(['휴대폰', HP, '전화번호', HOME], ['주민번호', ID, '생년월일', '900101'], ['이름', '김가상']),
+    T(['이름', '김가상'], ['휴대폰', HP, '전화번호', HOME], ['주민번호', ID, '생년월일', '90.01.01']), T(['성명', '김가상', '주민번호', ID], ['휴대폰', HP, '전화', HOME], ['생년월일', '19900101', '주민번호', ID]),
+  ]) assert.deepEqual(form().paste(text).cells, guest, text);
+  assert.deepEqual(form().paste(T(['고객명', '김가상', '성명', '김가상'], ['휴대폰', HP, '연락처', HP])).cells, { kind: '개인', name: '김가상', phone: HP });
+  assert.equal(form().paste(`고객명: 김가상  상호: 가상상사\n휴대폰: ${HP}  전화: ${HOME}`).cells.phone, HP);
+  // 휴대폰이 서로 다르거나 주민번호가 서로 다르면 두 사람이에요
+  for (const row of [['연락처', HP, '연락처', '010-5555-6666'], ['주민번호', ID, '주민번호', '850505-2234567'], ['생년월일', '900101', '주민번호', '850505-2234567']]) {
+    const f = form().paste(T(['이름', '김가상', '이름', '이가온'], row));
+    assert.deepEqual([f.cells, f.lines], [{ kind: '개인' }, ['두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요']], row[2]);
+  }
+});
+
 test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단추를 누른 것처럼 넣어요. 되돌려도 고른 구분은 그대로예요', () => {
   for (const [text, kind, cells] of [[KID, '미성년자', KID_CELLS], [COMPANY, '법인', COMPANY_CELLS]]) {
     const f = form().paste(text).pick(kind);

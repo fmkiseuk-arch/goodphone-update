@@ -361,23 +361,36 @@ function birthIds(plain, today) {
 }
 
 const SIDE_AGENT = '(?:법정 ?)?대리인|보호자|학부모|친권자|부모님?|엄마|아빠|모친|부친|어머[니님]|아버[지님]|대표(?:이사|자|님)?';
-const SIDE_WORD = '이름|성함|성명|고객명?|상호|법인명|업체명|회사명?|(?:법인|사업자) ?(?:등록)? ?번호|주 ?민 ?(?:등 ?록 ?)?번 ?호|생년월일|생일|연락처|(?:휴대)?전화(?: ?번호)?|(?:휴대|핸드)?폰(?: ?번호)?|HP|주소|관계|직책|이메일';
-/** 나란한 양식의 이름표: [1] 대리인이라는 말, [2] 무엇인지. 줄의 맨 앞이거나 탭 · 빈칸 둘 · 빗금 뒤이고, 쌍점이 있으면 빈칸 하나 뒤도 돼요. */
-const SIDE_LABEL = new RegExp(`(?<=^|\\t[^\\S\\n]{0,3}|[^\\S\\n]{2}|[/|][^\\S\\n]{0,3}|[^\\S\\n](?=[가-힣A-Za-z ]{2,14}:))[^가-힣A-Za-z\\d\\s]{0,3}(?=[가-힣H])(${SIDE_AGENT})?의?[^\\S\\n]?(${SIDE_WORD})?(?: ?정보)?(?=[\\s:]|$)`, 'gi');
-const SIDE_HEAD = new RegExp(`(고객|손님|가입자|신청인|명의자|개통자|본인|미성년자|자녀|학생|법인|회사)|${SIDE_AGENT}`, 'g');
+const SIDE_KID = '고객|손님|가입자|명의자|개통자|신청[자인]|본인|미성년자|자녀|아이|학생';
+const SIDE_WORD = '이름|성함|성명|고객명?|상호명?|(?:법인|업체|회사)명?(?=[\\s:])|(?:법인|사업자) ?(?:등록)? ?번호|주 ?민 ?(?:등 ?록 ?)?번 ?호|생년월일|생일|연락처|(?:휴대)?전화(?: ?번호)?|(?:휴대|핸드)?폰(?: ?번호)?|HP|주소|관계|직책|이메일';
+/** 나란한 양식의 이름표: [1] 대리인이라는 말, [2] 무엇인지(없으면 이름이에요). 줄의 맨 앞이거나 탭 · 빈칸 둘 · 빗금 뒤이고, 쌍점이 있으면 빈칸 하나 뒤도 돼요. */
+const SIDE_LABEL = new RegExp(`(?<=^|\\t[^\\S\\n]{0,3}|[^\\S\\n]{2}|[/|][^\\S\\n]{0,3}|[^\\S\\n](?=[가-힣A-Za-z ]{2,14}:))[^가-힣A-Za-z\\d\\s]{0,3}(?=[가-힣H])(?:(${SIDE_AGENT}|[모부](?=[\\s:(명]))|(?:${SIDE_KID}))?(?:님|명)?(?:[^\\S\\n]?\\([가-힣 ]{1,6}\\))?의?[^\\S\\n]?(${SIDE_WORD})?(?: ?정보)?(?=[\\s:]|$)`, 'gi');
+const SIDE_HEAD = new RegExp(`(${SIDE_KID}|법인|회사)|${SIDE_AGENT}`, 'g');
 
-/** 한 줄에 이름표와 값이 두 벌이면 그 둘({agent: 대리인이라고 적혔는지, field: 무엇인지, value, text: 이름표와 값}), 아니면 null이에요. */
+/** 한 줄에 이름표와 값이 두 벌이면 그 둘({agent: 대리인이라고 적혔는지, field: 무엇인지, firm: 회사 이름인지, value: 값, label: 이름표, rest: 그 뒤}), 아니면 null이에요. */
 function sides(line) {
   const end = m => m.index + m[0].length;
-  const found = [...line.matchAll(SIDE_LABEL)].filter((m, i, all) => (m[1] || m[2])
-    && !(i && m[1] && !m[2] && /관계|직책/.test(all[i - 1][2]) && !line.slice(end(all[i - 1]), m.index).trim())); // '관계 ⇥ 엄마'의 엄마는 값이에요
+  const found = [...line.matchAll(SIDE_LABEL)].filter((m, i, all) => /[가-힣H]/i.test(m[0])
+    && !(i && !m[2] && /관계|직책/.test(all[i - 1][2] || '') && !line.slice(end(all[i - 1]), m.index).trim())); // '관계 ⇥ 엄마'의 엄마는 값이에요
   if (found.length !== 2 || line.slice(0, found[0].index).trim()) return null;
   return found.map((m, i) => {
     const text = line.slice(m.index, i ? line.length : found[1].index).replace(/[/|]?\s{0,9}$/, '').trim();
     const value = text.slice(m[0].length).replace(/^[\s:]{1,9}/, '');
-    const field = !m[2] || /이름|성[함명]|고객|상호|명$/.test(m[2]) ? 'name' : /연락처|전화|폰|HP/i.test(m[2]) ? 'phone' : /주 ?민|생년|생일/.test(m[2]) ? 'rrn' : '';
-    return { agent: Boolean(m[1]), field, value, text: value && text };
+    const firm = /^(?:상호|법인|업체|회사)명?$/.test(m[2] || '');
+    const field = !m[2] || firm || /이름|성[함명]|고객/.test(m[2]) ? 'name' : /연락처|전화|폰|HP/i.test(m[2]) ? 'phone' : /주 ?민|생년|생일/.test(m[2]) ? 'rrn' : '';
+    // 이름표가 '아이 · 학생 · 회사'뿐이면 splitCustomer가 이름인 줄 몰라요
+    const label = m[1] || (m[2] && !/^(?:법인|업체|회사)$/.test(m[2])) ? m[0] : firm ? '상호' : '이름';
+    return { agent: Boolean(m[1]), field, firm, value, label, rest: text.slice(m[0].length) };
   });
+}
+
+/** 한 줄의 두 값이 두 사람의 것인지: 이름이 다르거나, 태어난 날이 다르거나, 휴대폰이 둘일 때예요. 집 전화 · 생년월일 · 상호는 한 사람의 것을 더 적은 것이에요. */
+function twoMen([a, b]) {
+  if (!a.value || !b.value) return false;
+  if (a.field === 'name') return !a.firm && !b.firm && bare(a.value) !== bare(b.value);
+  if (a.field === 'phone') return [a, b].every(({ value }) => /^\D*(?:82\D?)?0?1\d/.test(value)) && bare(a.value) !== bare(b.value);
+  const [x, y] = [a, b].map(({ value }) => value.replace(/(?<!\d)\d(?!\d)/g, '0$&').replace(/\D/g, '').replace(/^(?:19|20)(?=\d{6}$)/, '').slice(0, 6));
+  return x !== y;
 }
 
 /**
@@ -390,15 +403,23 @@ function sideBySide(plain, today) {
   const same = hit.filter(([a, b]) => a.field && a.field === b.field);
   if (same.length < 2 || same.every(([a]) => a.field === 'name') || [0, 1].every(i => hit.some(row => row[i].agent))) return plain;
   const [first, last] = [rows.findIndex(Boolean), rows.length - 1 - [...rows].reverse().findIndex(Boolean)];
-  // 바로 윗줄의 머리글(가입자 정보 ⇥ 법정대리인 정보)
-  const heads = first ? [...lines[first - 1].matchAll(SIDE_HEAD)].map(m => !m[1]) : [];
-  const headed = heads.length === 2 && heads[0] !== heads[1];
+  // 바로 윗줄의 머리글(가입자 정보 ⇥ 법정대리인 정보). 다른 말이 남으면 머리글이 아니라 두 사람의 이름이에요
+  let up = first - 1;
+  while (up >= 0 && !lines[up].trim()) up -= 1;
+  const above = lines[up] || '', heads = [...above.matchAll(SIDE_HEAD)].map(m => !m[1]);
+  const headed = heads.length === 2 && heads[0] !== heads[1] && !/[가-힣A-Za-z\d]/.test(above.replace(SIDE_HEAD, ' ').replace(/정보|인적 ?사항|사항|구분|님|\d[.)]/g, ' '));
   const old = same.filter(([a]) => a.field === 'rrn').map(row => row.map(({ value }) => (young(value, today) ? 'kid' : grown(value, today) ? 'big' : '')).join(' '));
-  const agent = [0, 1].find(i => same.some(row => row[i].agent) || (headed && heads[i]) || old.includes(i ? 'kid big' : 'big kid'));
-  if (agent === undefined) return hit.some(row => row.some(cell => cell.agent)) ? plain : null;
-  const mine = lines.slice(first, last + 1).map((line, i) => (rows[first + i] ? rows[first + i][1 - agent].text : line));
-  const his = hit.map(row => row[agent]).filter(cell => cell.text).sort((a, b) => b.agent - a.agent).map(cell => cell.text);
-  return [...lines.slice(0, headed ? first - 1 : first), ...mine.filter(Boolean), ...his, ...lines.slice(last + 1)].join('\n');
+  const agent = [0, 1].find(i => hit.some(row => row[i].agent) || (headed && heads[i]) || old.includes(i ? 'kid big' : 'big kid'));
+  if (agent === undefined && (!same.some(twoMen) || same.some(([a, b]) => a.field === 'name' && a.value && a.value === b.value))) return plain;
+  // 이름 줄을 못 알아봤으면(가입하실분 ⇥ 김새봄 ⇥ …) 누가 누구인지 몰라요
+  const lost = !headed && above.split(/\t|\s{2,}|[/|]/).filter(cell => cell.trim()).length > 1 && !same.some(([a]) => a.field === 'name');
+  if (agent === undefined || lost) return null;
+  const put = ({ value, label, rest }) => value && label + rest;
+  const mine = lines.slice(first, last + 1).map((line, i) => (rows[first + i] ? put(rows[first + i][1 - agent]) : line));
+  // 대리인의 이름을 '이름'이라고만 적었으면 손님의 이름으로 읽혀요
+  const role = headed ? above.match(SIDE_HEAD)[agent] : '법정대리인';
+  const his = hit.map(row => row[agent]).sort((a, b) => (b.field === 'name') - (a.field === 'name') || b.agent - a.agent).map(cell => put(cell.field === 'name' && !cell.agent ? { ...cell, label: role } : cell)).filter(Boolean);
+  return [...lines.slice(0, headed ? up : first), ...mine.filter(Boolean), ...his, ...lines.slice(last + 1)].join('\n');
 }
 
 /** 믿을 만한 두 글자 이름인지(이준). 상기 · 하단 · 동반처럼 다른 말일 때가 많으면 아니에요. */
