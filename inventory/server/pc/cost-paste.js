@@ -12,6 +12,7 @@ const NO_NUMBER = '번호가 없어요';
 const NO_WON = '입고가가 없어요';
 const NO_UNIT = '입고가 단위를 알 수 없어요. 원으로 고쳐 붙여 주세요';
 const MANY_WON = '금액이 여러 개라 넣지 않았어요. 입고가 하나만 남기고 붙여 주세요';
+const LESS_WON = "'부가세 별도' 같은 말이 있어서 입고가인지 알 수 없어요. 입고가가 맞으면 그 말을 빼고 붙여 주세요";
 const tooSmall = (won, how) => `입고가로 보기에는 너무 작아요(${fmtWon(won)}). ${how}`;
 const aDate = cell => `날짜로 보여서 넣지 않았어요(${cell}). ${WITH_HEAD}`;
 const notRead = cell => `금액을 못 읽었어요(${cell}). 1250000처럼 숫자로 고쳐 붙여 주세요`;
@@ -73,6 +74,16 @@ const MONEY_HEADS = ['cost', 'money', 'tax'];
 const headName = cell => cell.replace(/[([<][^)\]>]*[)\]>]?/g, '').replace(/[\s.:·/_*-]/g, '').toUpperCase().replace(/(가격?|단가|금액|원가)[만천]?원$/, '$1');
 const headKey = cell => (HEADS.find(([, r]) => r.test(headName(cell))) || [null])[0];
 
+/**
+ * 입고가 칸의 괄호 속 말 가운데 단위와 '부가세 포함'이 아닌 것. 남는 말이 있으면 무슨 돈인지 몰라요(VAT별도 · 출고가 · 12월). 빈칸으로 나눈
+ * 머리줄에서는 '입고가 (VAT별도)'의 괄호가 다음 칸이에요.
+ */
+function asideOf(cells, i, tab) {
+  const name = tab ? cells[i] : cells.slice(i).join(' ').replace(/ (?![([<]).*/, '');
+  return (name.match(/[([<][^)\]>]*[)\]>]?/g) || []).join('').replace(/\s/g, '')
+    .replace(/[()[\]<>,·/]|단위[:=]?|[만천]?원|[만천]|[₩￦\\]|KRW|(?:VAT|부가(?:가치)?세)(?:10%)?포함가?/gi, '');
+}
+
 /** 번호로 보이는 칸. 규칙 밖의 옛 번호(T101)도요. */
 const isNo = cell => isSerial(cell) || /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9-]{4,40}$/.test(cell);
 
@@ -119,7 +130,10 @@ function headOf({ tab, cells }) {
   } else if (!exact.length && keys.includes('tax')) {
     why = `부가세 칸이 따로 있어서 ${cells[cost]}가 입고가인지 알 수 없어요. 맞으면 ${fix}`;
   }
-  return { tab, keys, cells, cost, unit: cost === undefined ? null : unitSaid(cells[cost]), why };
+  const unit = cost === undefined ? null : unitSaid(cells[cost]);
+  // 모르는 단위면 단위부터 말해요
+  if (!why && !Number.isNaN(unit) && asideOf(cells, cost, tab)) why = `괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 ${fix}`;
+  return { tab, keys, cells, cost, unit, why };
 }
 
 /** 표의 단위만 적은 줄('(단위: 천원)')이면 그 단위, 아니면 null. */
@@ -175,13 +189,17 @@ const OTHER = new RegExp(`(?:[가-힣]*(?:출고|판매|소비자|공시|지원|
 /** 금액 바로 뒤에 붙여 적어도 되는 말. */
 const ENDS = /^(?:입니다|이에요|이예요|예요|이요|이고요?|이며|임|에|으로|로|이|은|는|정|씩|짜리)?(?=[\s,./|;:()]|$)/;
 const CHANGE = /에서|부터|까지|[→⇒➡▶↑↓~]|[-=]>|인하|할인|인상|하락|상승|변경|정정|차감|추가|이상|이하|미만|초과|예정|협의|아니|아님|아닌/;
+/** 금액에 안 든 돈이 있다는 말. 금액 바로 곁에서만 봐요(유심 별도). */
+const LESS = /별도|제외|미포함|불포함/;
+/** '포함'이 아닌 부가세 이야기와 세전. 줄 어디에 적어도 그 금액 이야기예요. */
+const TAX = /(?:부가(?:가치)?세|(?<![A-Z])VAT(?![A-Z]))(?![은는이가도]? ?(?:10% ?)?포함)|(?<![가-힣])세전/i;
 
 /** 줄 안에 '입고가 125만'처럼 적은 금액 → 답. 입고가라는 말이 없는 줄이면 null이에요. */
 function bySaying(line, unit) {
   const said = [...line.matchAll(COST)].map(m => {
     const rest = line.slice(m.index + m[0].length);
     const won = ((new RegExp(`^${WON}`).exec(rest) || [''])[0]).replace(/[.,]+$/, '');
-    return { word: m[1], all: m[0] + won, won: won.trim(), tail: rest.slice(won.length).split('\t')[0], unit: unitSaid(m[2] || '') ?? unit };
+    return { word: m[1], aside: m[2] || '', all: m[0] + won, won: won.trim(), tail: rest.slice(won.length).split('\t')[0], unit: unitSaid(m[2] || '') ?? unit };
   });
   if (!said.length) return null;
   const more = said.reduce((s, x) => s.replace(x.all, ' | '), line);
@@ -202,6 +220,7 @@ function bySaying(line, unit) {
     const glued = `${x.won}${/^\S*/.exec(x.tail)[0]}`;
     const change = CHANGE.exec(near);
     if (change) return { why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
+    if (LESS.test(x.aside + near) || TAX.test(line)) return { why: LESS_WON };
     x.v = wonIn(x.won, x.unit);
     if (x.v === null || !ENDS.test(x.tail)) return { why: notRead(glued) };
     wons.add(x.v);
@@ -305,7 +324,9 @@ export function costPlan(text) {
     if (!r.cells.some(Boolean)) continue;
     const head = headOf(r);
     const unit = head ? null : unitLine(r);
-    if (head) parts.push({ head, unit: now.unit, rows: [] });
+    // 표 위나 아래에 따로 적은 '(단위: 원, VAT별도)'는 그 표의 모든 금액 이야기예요
+    if (!head && TAX.test(r.said) && !r.cells.some(isNo)) now.less = LESS_WON;
+    if (head) parts.push({ head, unit: now.unit, less: now.less, rows: [] });
     else if (unit !== null) now.unit = unit;
     else now.rows.push(r);
   }
@@ -315,9 +336,9 @@ export function costPlan(text) {
     if (g.why) bad.push({ line: rows[i].line, why: g.why });
     else sent[rows[i].line - 1] = g.sent;
   });
-  for (const { head, unit: above, rows } of parts) {
+  for (const { head, unit: above, less, rows } of parts) {
     const unit = head?.unit ?? above ?? 1;
-    const why = (head && head.why) || (Number.isNaN(unit) ? NO_UNIT : null);
+    const why = (head && head.why) || less || (Number.isNaN(unit) ? NO_UNIT : null);
     if (why) {
       done(rows, rows.map(() => ({ why })));
       continue;

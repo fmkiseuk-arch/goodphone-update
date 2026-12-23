@@ -560,6 +560,21 @@ async function main() {
       await zeroAsk.getByRole('button', { name: '아니요', exact: true }).click();
       await zeroAsk.waitFor({ state: 'detached' });
       check((await page.locator(`#u${two}-cost`).inputValue()) === '', '[아니요] 뒤에도 0원이 들어갔어요');
+      // 폰 한 대의 칸도 물어요(셋째 점검 PASTEOFFICE-3: 95만을 95로 친 값이 말없이 들어갔어요). [아니요]면 앞의 값으로 돌아간 그 칸이에요.
+      const costs = [];
+      const onCost = r => { if (r.method() === 'PATCH') costs.push(r.postDataJSON()); };
+      page.on('request', onCost);
+      await page.locator(`#u${one}-cost`).click();
+      await page.keyboard.press('Control+A');
+      await page.keyboard.type('95');
+      await page.keyboard.press('Enter');
+      await zeroAsk.getByText('1대에 입고가 95원을 넣을까요? (출고가 319,000원)', { exact: true }).waitFor();
+      await zeroAsk.getByRole('button', { name: '아니요', exact: true }).click();
+      await zeroAsk.waitFor({ state: 'detached' });
+      const back = await page.evaluate(() => [document.activeElement.id, document.activeElement.value]);
+      check(JSON.stringify(back) === JSON.stringify([`u${one}-cost`, '290000']), `[아니요] 뒤 입고가 칸이 앞의 값으로 돌아가지 않았어요(${back})`);
+      check(costs.length === 0, `[아니요]인데 입고가를 보냈어요(${JSON.stringify(costs)})`);
+      page.off('request', onCost);
       // 적고 아직 [넣기]를 안 한 값이 있으면 [확인]이 먼저 물어요(안 물으면 이 거래처는 출고가가 조용히 들어가요, 최종 점검 PCSTOCK-2).
       await page.locator('#mc-0').fill('300000');
       const posts = [];
@@ -688,7 +703,9 @@ async function main() {
       const batchPath = `/pc/api/batches/${encodeURIComponent(batchId)}`;
       const patches = [];
       const onRequest = r => {
-        if (r.method() === 'PATCH') patches.push([new URL(r.url()).pathname, r.postDataJSON()]);
+        if (r.method() !== 'PATCH') return;
+        const { was, ...body } = r.postDataJSON(); // 입고가와 같이 보내는 '치기 전에 보이던 값'은 빼고 견줘요(⑩에서 봐요).
+        patches.push([new URL(r.url()).pathname, body]);
       };
       page.on('request', onRequest);
       const sentTo = p => patches.filter(([at]) => at === p).map(([, body]) => body);
@@ -726,6 +743,14 @@ async function main() {
         await page.keyboard.type(rest);
         await page.keyboard.press('Tab');
         check((await saved).status() === 200, `${why}: 저장하지 못했어요`);
+      };
+      /** 출고가와 너무 다른 입고가를 물으면 '예'예요. 대답하기 전에는 보내지 않아요(셋째 점검 PASTEOFFICE-3). */
+      const sayYes = async (cost, pathname) => {
+        const box = page.locator('dialog[open]');
+        await box.getByText(`1대에 입고가 ${cost}원을 넣을까요? (출고가 319,000원)`, { exact: true }).waitFor();
+        check(sentTo(pathname).length === 0, '대답하기 전에 입고가를 보냈어요');
+        await box.getByRole('button', { name: '예', exact: true }).click();
+        await box.waitFor({ state: 'detached' });
       };
       const batchNow = () => page.evaluate(async p => (await fetch(p, { cache: 'no-store' })).json(), batchPath);
       const costNow = async id => (await batchNow()).units.find(u => String(u.unit_id) === id).cost;
@@ -765,11 +790,13 @@ async function main() {
         check((await batchNow())[key] === text + rest, '빈칸 뒤에 이어 친 글이 서버에 다 들어가지 않았어요');
       }
 
-      // ③ 1번 줄에 너무 큰 값을 넣고 Enter, 2번 줄을 치는 사이 거절 답이 와요. 1번 줄은 저장된 값으로 돌아가요.
+      // ③ 1번 줄에 너무 큰 값을 넣고 Enter, 2번 줄을 치는 사이 거절 답이 와요. 1번 줄은 저장된 값으로 돌아가요. 물음에 '예'라고 하면 커서는
+      // Enter로 가려던 2번 줄에 있어요.
       patches.length = 0;
       go = await hold('PATCH', unitPath(id1));
       await typeInto(`u${id1}-cost`, '3100000000');
       await page.keyboard.press('Enter');
+      await sayYes('3,100,000,000', unitPath(id1));
       await page.keyboard.type('320');
       await go();
       await finish(`u${id2}-cost`, '000', unitPath(id2), '윗줄이 거절된 뒤 입고가');
@@ -779,9 +806,11 @@ async function main() {
         `거절된 1번 줄이 저장된 값으로 돌아가지 않았어요(${await page.locator(`#u${id1}-cost`).inputValue()})`);
 
       // ④ 맨 아랫줄에서 Enter로 보낸 값이 거절되면 커서가 그 칸에 있어도 저장된 값으로 돌아가요.
+      patches.length = 0;
       go = await hold('PATCH', unitPath(id2));
       await typeInto(`u${id2}-cost`, '3200000000');
       await page.keyboard.press('Enter');
+      await sayYes('3,200,000,000', unitPath(id2));
       await go();
       check((await page.locator(`#u${id2}-cost`).inputValue()) === '320000',
         `거절된 맨 아랫줄이 저장된 값으로 돌아가지 않았어요(${await page.locator(`#u${id2}-cost`).inputValue()})`);
@@ -820,6 +849,12 @@ async function main() {
         return swap(route, { response, json });
       };
       await page.route(`**${batchPath}`, onBatch);
+      // 화면에만 빈칸이라 보이던 값(was)이 진짜 폰과 달라요. 서버가 '그사이 바뀌었다'고 하지 않게 빼고 보내요.
+      const noWas = route => {
+        const { was, ...body } = route.request().postDataJSON();
+        return route.continue({ postData: JSON.stringify(body) });
+      };
+      await page.route(`**${unitPath(id2)}`, noWas);
       const applyPath = '/pc/api/cost-wait/apply';
       patches.length = 0;
       await page.reload();
@@ -832,6 +867,7 @@ async function main() {
       await finish(`u${id2}-cost`, '000', unitPath(id2), '[넣기]의 답이 온 뒤 입고가');
       check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: 340000 }]),
         `[넣기]의 답이 온 뒤 입고가를 한 번에 다 친 값으로 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+      await page.unroute(`**${unitPath(id2)}`, noWas);
       // 답이 오기 전에 같은 칸을 고쳐 치면 나머지 글자도 그 칸에 들어가요. 고쳐 치지 않았으면 다음 모델 칸으로 가요(PCSTOCK-2).
       await page.reload();
       await page.locator('#mc-1').waitFor();
@@ -978,6 +1014,30 @@ async function main() {
       check(JSON.stringify(sentTo(unitPath(id1))) === JSON.stringify([{ cost: 300000 }, { cost: 300000 }]),
         `저장이 안 된 값을 다시 쳤는데 한 번 더 보내지 않았어요(${JSON.stringify(sentTo(unitPath(id1)))})`);
       check((await costNow(id1)) === 300000, '저장이 안 된 뒤 다시 친 입고가가 서버에 들어가지 않았어요');
+
+      // ⑩ 묶음을 열어 둔 사이 옆 사람이 넣은 입고가는 말없이 덮지 않아요. 그 값을 보여 주고 물어요. 마우스로 대답해도 이어서 친 글은 Enter로 간
+      // 다음 칸에 들어가요(셋째 점검 PASTEOFFICE-9).
+      const clash = page.locator('dialog[open]');
+      for (const [say, theirs, mine, left, next] of [['아니요', '320000', '330000', '320000', '270'], ['예', '340000', '350000', '350000', '280']]) {
+        check((await page.evaluate(([p, cost]) => fetch(p, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cost: Number(cost) }),
+        }).then(r => r.status), [unitPath(id1), theirs])) === 200, '옆 사람의 입고가를 넣지 못했어요');
+        patches.length = 0;
+        await typeInto(`u${id1}-cost`, mine);
+        await page.keyboard.press('Enter');
+        const won = n => `${n.slice(0, 3)},${n.slice(3)}원`;
+        await clash.getByText(`0000001의 입고가가 그사이 ${won(theirs)}으로 바뀌었어요. ${won(mine)}으로 바꿀까요?`, { exact: true }).waitFor();
+        check((await costNow(id1)) === Number(theirs), '묻기 전에 옆 사람이 넣은 입고가를 덮었어요');
+        check((await page.locator(`#u${id1}-cost`).inputValue()) === theirs, '묻는 동안 그 칸에 옆 사람이 넣은 입고가가 안 보여요');
+        await clash.getByRole('button', { name: say, exact: true }).click();
+        await clash.waitFor({ state: 'detached' });
+        await page.keyboard.type(next);
+        await finish(`u${id2}-cost`, '000', unitPath(id2), `[${say}] 뒤 다음 줄 입고가`);
+        check(JSON.stringify(sentTo(unitPath(id2))) === JSON.stringify([{ cost: Number(`${next}000`) }]),
+          `[${say}] 뒤 이어서 친 입고가가 다음 줄에 다 들어가지 않았어요(${JSON.stringify(sentTo(unitPath(id2)))})`);
+        await page.waitForFunction(([id, value]) => document.getElementById(id).value === value, [`u${id1}-cost`, left]);
+        check((await costNow(id1)) === Number(left), `[${say}] 뒤 서버의 입고가가 ${left}이 아니에요`);
+      }
 
       // 뒤 단계가 쓰는 값으로 되돌려요.
       page.off('request', onRequest);
@@ -1194,6 +1254,20 @@ async function main() {
       const dlg = page.locator('dialog.naming');
       await dlg.getByLabel('모델명').fill('SM-T999N');
       await dlg.getByLabel('색상').fill('블루');
+      // 만 단위로 친 출고가(50만을 50으로)는 만들기 전에 물어요(셋째 점검 PASTEOFFICE-4: [확인]이 폰마다 입고가 50원을 넣어요). [아니요]면 창이
+      // 그대로고 커서는 출고가 칸이에요.
+      const made = [];
+      const onMake = r => { if (r.method() !== 'GET') made.push(new URL(r.url()).pathname); };
+      page.on('request', onMake);
+      await dlg.getByLabel('출고가').fill('50');
+      await page.keyboard.press('Enter');
+      const askPrice = page.locator('dialog.ask');
+      await askPrice.getByText('출고가 50원이 맞나요? 원 단위로 적어 주세요', { exact: true }).waitFor();
+      await askPrice.getByRole('button', { name: '아니요', exact: true }).click();
+      await askPrice.waitFor({ state: 'detached' });
+      check(made.length === 0, `출고가를 묻기 전에 만들었어요(${made.join(', ')})`);
+      check((await page.evaluate(() => document.activeElement.id)) === 'naming-new-price', "'아니요' 뒤 커서가 출고가 칸에 없어요");
+      page.off('request', onMake);
       await dlg.getByLabel('출고가').fill('500000');
       await dlg.getByRole('button', { name: '만들고 붙이기', exact: true }).click();
       await page.getByText('출고가 500,000원을 넣었어요', { exact: true }).waitFor();
@@ -1325,6 +1399,15 @@ async function main() {
       await out.getByText('맞음 1 · 이미 있음 0 · 못 찾음 0 · 못 읽음 0', { exact: true }).waitFor();
       check((await out.locator('tbody tr').allInnerTexts()).join() === `${left}\t870,000원\t맞음`, `시트에서 붙인 입고가가 달라요(${(await out.locator('tbody tr').allInnerTexts()).join()})`);
       await paste.fill('');
+      // cost_sheet_without_vat(셋째 점검 PASTEOFFICE-2): 부가세가 빠진 금액 · 출고가라고 적힌 칸은 까닭을 말하고 [넣기]가 안 나와요.
+      for (const column of ['매입가(VAT별도)', '단가(출고가)']) {
+        await page.evaluate(t => navigator.clipboard.writeText(t), `일련번호\t${column}\n${left}\t1000000`);
+        await paste.press('Control+V');
+        await out.getByText("2번째 줄: 괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요", { exact: true }).waitFor();
+        check((await out.getByRole('button', { name: '넣기', exact: true }).count()) === 0, `${column}의 금액을 입고가로 넣을 수 있어요`);
+        await paste.fill('');
+        await out.locator('ul.blocked').waitFor({ state: 'detached' });
+      }
       // money_box_scan(붙여넣기 PX-1): 입고가 칸에 커서를 두고 찍으면 번호가 금액으로 남지 않고 까닭을 말해요.
       await typedBox.fill('87');
       await scanKeys(page, '0000002');
@@ -1396,6 +1479,17 @@ async function main() {
       await page.getByRole('button', { name: '새 모델명', exact: true }).click();
       const t998 = page.locator('table.models tbody tr', { hasText: 'SM-T998N' });
       await t998.waitFor();
+      // 만 단위로 친 출고가는 저장하기 전에 물어요(PASTEOFFICE-4). [아니요]면 저장하지 않고 친 값이 남아요. 뒤 단계가 이 줄을 출고가 없는 줄로 써요.
+      const price998 = t998.locator('input[data-field="release_price"]');
+      await price998.fill('99');
+      await t998.getByRole('button', { name: '저장', exact: true }).click();
+      const askWon = page.locator('dialog[open]');
+      await askWon.getByText('출고가 99원이 맞나요? 원 단위로 적어 주세요', { exact: true }).waitFor();
+      await askWon.getByRole('button', { name: '아니요', exact: true }).click();
+      await askWon.waitFor({ state: 'detached' });
+      check(await price998.evaluate(e => e === document.activeElement && e.value === '99' && e.closest('tr').dataset.priced === '0'),
+        "'아니요'인데 출고가를 저장했거나 커서가 그 칸에 없어요");
+      await price998.fill('');
       const t999 = page.locator('table.models tbody tr', { hasText: 'SM-T999N' });
       const pet999 = t999.locator('input[data-field="pet_name"]');
       await pet999.fill('고친펫');

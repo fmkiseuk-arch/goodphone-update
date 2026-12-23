@@ -84,6 +84,13 @@ function showNotPut({ stop, lines }) {
   dlg.showModal();
 }
 
+/** 글 칸에서 물어요. 그 칸에서 누른 Enter가 두 번 눌려도 대답한 것이 아니에요([이름 붙이기]의 물음과 같아요). 커서는 [아니요]에 있어요. */
+function askSlow(question) {
+  const answer = askYes(question);
+  landOn([...document.body.querySelectorAll('dialog.ask button')].at(-2));
+  return answer;
+}
+
 /**
  * 글을 클립보드에 넣고 `done(n)`을 알려요(n = 줄 수). 안 되면 area에 고를 수 있는 글 칸을 보여요.
  * what은 '번호'·'표' 같은 글이에요. 번호 찾기도 써요.
@@ -143,11 +150,18 @@ export async function renderBatch(root, ctx) {
 
   // 사람이 글을 친 칸들. 커서만 두고 아직 안 친 칸은 다시 그릴 때 서버 값으로 맞춰도 돼요(draw).
   const typed = new WeakSet();
-  root.addEventListener('input', ev => typed.add(ev.target));
+  let typing = null; // 글을 치고 아직 다 적었다고 안 한(change가 없는) 칸
+  root.addEventListener('input', ev => {
+    typed.add(ev.target);
+    typing = ev.target;
+  });
   // 저장이 안 된 글 칸들. 그 칸에 같은 글을 다시 치면 브라우저는 바뀐 것이 없다고 봐서 알리지 않아요(change가 없어요). 그러면 칸을 떠날 때
   // 대신 알려서 다시 보내요(설치 전 점검 SEAMPC-1).
   const unsaved = new WeakSet();
-  root.addEventListener('change', ev => unsaved.delete(ev.target));
+  root.addEventListener('change', ev => {
+    unsaved.delete(ev.target);
+    typing = null;
+  });
   root.addEventListener('focusout', ev => {
     if (unsaved.delete(ev.target)) ev.target.dispatchEvent(new Event('change', { bubbles: true }));
   });
@@ -157,6 +171,9 @@ export async function renderBatch(root, ctx) {
     const el = document.activeElement;
     return el && el.tagName === 'INPUT' && el.type === 'text' && root.contains(el) ? el : null;
   }
+
+  /** 그 칸이 있던 자리의 지금 칸. 창이 떠 있는 사이 표를 다시 그렸으면 새것이고 서버의 값이 적혀 있어요. */
+  const onScreen = el => el && root.querySelector(`#${el.id}`);
 
   /**
    * 요청을 보낼 때의 글 칸과 그 글, 없으면 null. draw의 sent예요. 커서가 있는 칸이고(맨 아랫줄에서 Enter로 보내면 남아요), 칸을 떠나며
@@ -321,6 +338,7 @@ export async function renderBatch(root, ctx) {
         r.kept += 1;
       } else {
         try {
+          laneOf(p.u.unit_id).mine.push(p.cost);
           putUnit(await api('PATCH', `/units/${p.u.unit_id}`, { cost: p.cost, was: { cost: p.was, state: p.state } }));
           r.done.push(p);
         } catch (e) {
@@ -449,23 +467,74 @@ export async function renderBatch(root, ctx) {
     } else landNext();
   }
 
-  // 폰마다 {last: 마지막으로 보낸 것의 답(앞의 답이 와야 다음 것이 가요), waits: 아직 답이 안 온 것들}.
+  // 폰마다 {last: 마지막으로 보낸 것의 답(앞의 답이 와야 다음 것이 가요), waits: 아직 답이 안 온 것들, mine: 이 화면이 넣은 입고가들(sendCost)}.
   const lanes = new Map();
+  const laneOf = id => lanes.get(id) ?? lanes.set(id, { last: Promise.resolve(), waits: [], mine: [] }).get(id);
   /** 이 폰의 그 칸에 마지막으로 보낸 값, 답을 기다리는 것이 없으면 화면이 아는 값. 저장하는 사이 처음 값으로 되돌린 것도 보내려고 이것과 견줘요. */
   const lastOf = (u, key) => {
     const { waits = [] } = lanes.get(u.unit_id) || {};
     return (waits.filter(body => key in body).pop() || view.units.find(x => x.unit_id === u.unit_id) || u)[key];
   };
 
-  /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
-  function patchUnit(u, body, from) {
-    const lane = lanes.get(u.unit_id) || { last: Promise.resolve(), waits: [] };
-    lanes.set(u.unit_id, lane);
+  /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. 입고가면 seen(치기 전에 그 칸에 보이던 값)도 줘요. */
+  function patchUnit(u, body, from, seen) {
+    const lane = laneOf(u.unit_id);
     lane.waits.push(body);
-    const answer = lane.last.then(() => api('PATCH', `/units/${u.unit_id}`, body));
+    const sent = sentBox(from);
+    const answer = lane.last.then(() => ('cost' in body ? sendCost(u, body.cost, seen, lane, sent) : api('PATCH', `/units/${u.unit_id}`, body)));
     const done = () => lane.waits.splice(lane.waits.indexOf(body), 1);
     lane.last = answer.then(done, done);
-    track(unitSaved(u, answer, from, sentBox(from)));
+    track(unitSaved(u, answer, from, sent));
+  }
+
+  /** 지금 물음 창을 띄워도 되는지: 치는 도중이면 커서를 뺏긴 칸의 치다 만 글이 저장되고, 창 위에 또 띄우면 앞의 창을 누르던 것이 대답이 돼요. */
+  const mayAsk = () => !(typed.has(typing) && typing === document.activeElement)
+    && ![...document.body.querySelectorAll('dialog')].some(dlg => dlg.open);
+
+  /**
+   * 입고가 하나를 보내요 → 고친 폰, 표를 다시 그려야 하면 null. 화면에 보이던 값과 상태(was)를 같이 보내서, 그사이 옆 사람이 넣은 입고가를
+   * 말없이 덮지 않아요(셋째 점검 PASTEOFFICE-9): 서버의 값이 다르면 다시 읽고, 사람이 못 본 값이면 그 값을 보여 주고 물어요. 본 값(seen)이나
+   * 이 화면이 앞서 보낸 값(mine)이면 묻지 않아요. was는 줄을 설 때가 아니라 떠날 때의 값이에요: 같은 칸을 이어서 두 번 고쳐도 부딪치지 않아요.
+   */
+  async function sendCost(u, cost, seen, lane, sent) {
+    lane.mine.push(cost);
+    const known = n => n === seen || lane.mine.includes(n);
+    const now = () => view.units.find(x => x.unit_id === u.unit_id) || u;
+    const won = n => (n === null ? '빈칸' : fmtWon(n));
+    let was = now();
+    if (!known(was.cost)) was = { ...was, cost: seen }; // 치는 사이 표를 다시 그려서 화면만 아는 값이에요.
+    for (let tries = 0; ; tries += 1) {
+      try {
+        const r = await api('PATCH', `/units/${u.unit_id}`, { cost, was: { cost: was.cost, state: was.state } });
+        lane.mine = [cost]; // 앞에 보낸 값이 또 보이면 옆 사람이 되돌려 놓은 거예요.
+        return tries ? null : r;
+      } catch (e) {
+        if (e.code !== 'changed') throw e;
+        const lost = { ...e, message: `${u.number}의 입고가를 넣지 못했어요: ${e.message}` };
+        if (tries === 3) throw lost;
+        draw(await api('GET', path), sent);
+        for (was = now(); !known(was.cost); was = now()) {
+          if (root.isConnected === false) throw lost; // 다른 화면으로 갔으면 묻지 않고 두어요.
+          if (lastOf(u, 'cost') !== cost) return was; // 그사이 또 고쳤어요. 그 값을 보낼 때 물어요.
+          if (!mayAsk()) {
+            await new Promise(done => setTimeout(done, 300));
+            continue;
+          }
+          const at = focusBox();
+          const caret = [at?.selectionStart, at?.selectionEnd];
+          const yes = await askSlow(`${u.number}의 입고가가 그사이 ${won(was.cost)}으로 바뀌었어요. ${won(cost)}으로 바꿀까요?`);
+          // 마우스로 대답하면 브라우저가 초점만 돌려줘서, 글 넣을 자리도 돌려놔야 이어서 친 글이 들어가요.
+          const box = onScreen(at);
+          box?.focus();
+          box?.setSelectionRange(...caret);
+          if (!yes) {
+            failedSaves += 1; // 대답을 기다리던 [확인]도 멈춰요.
+            return null;
+          }
+          seen = was.cost;
+        }
+      }
+    }
   }
 
   async function unitSaved(u, answer, from, sent) {
@@ -630,6 +699,41 @@ export async function renderBatch(root, ctx) {
     );
   }
 
+  /** 입고가 칸에 친 값 n(친 글은 said)을 넣기 전에 물을 글, 아니면 ''. 시트 · 모델별 입고가와 같은 말이고, 이미 적힌 값을 고치는 것은 안 물어요. */
+  function oddText(u, n, said) {
+    if (n === null) return '';
+    if (/^\d{7}$/.test(said) && n % 10) return costAsks([{ u: { ...u, cost: null }, cost: n, said }])[0]; // 번호 칸을 복사한 것
+    return costAskText(1, n, (u.model || {}).release_price);
+  }
+
+  let goingTo = null; // Enter·↓·↑로 가는 입고가 칸. 떠나는 칸을 고쳤으면 가는 도중에 change가 나요.
+  /**
+   * 잘못 친 것 같은 입고가(95만을 95로)는 넣기 전에 물어요(셋째 점검 PASTEOFFICE-3). 창이 커서를 가져가서, '예'면 가려던 칸으로 보내 주고
+   * (이 칸에 남으면 다음 폰의 입고가를 여기에 적어요) '아니요'면 앞의 값으로 되돌린 이 칸에 둬요. need는 이 칸의 '채울 칸' 표시, seen은 치기 전에
+   * 보이던 값이에요.
+   */
+  async function askCost(u, n, question, cost, need, seen) {
+    const next = goingTo;
+    unsaved.delete(cost); // 창이 커서를 가져갈 때 같은 칸을 또 묻지 않게.
+    const yes = await askSlow(question);
+    const box = onScreen(cost);
+    if (yes) {
+      if (box) box.value = String(n);
+      patchUnit(u, { cost: n }, box ?? cost, seen);
+    } else {
+      failedSaves += 1; // 대답을 기다리던 [확인]도 멈춰요.
+      if (box === cost) {
+        const was = lastOf(u, 'cost');
+        cost.value = was === null ? '' : String(was);
+        typed.delete(cost);
+        need();
+      }
+    }
+    const to = yes ? onScreen(next) : box;
+    to?.focus();
+    to?.select();
+  }
+
   /** 입고가 칸 키보드: Enter·↓는 다음 줄, ↑는 윗줄 칸으로 가요(끝에서는 그대로). */
   function moveCost(ev) {
     const step = ev.key === 'Enter' || ev.key === 'ArrowDown' ? 1 : ev.key === 'ArrowUp' ? -1 : 0;
@@ -638,7 +742,9 @@ export async function renderBatch(root, ctx) {
     const next = all[all.indexOf(ev.currentTarget) + step];
     if (!next) return;
     ev.preventDefault();
+    goingTo = next;
     next.focus();
+    goingTo = null;
     next.select();
   }
 
@@ -696,6 +802,8 @@ export async function renderBatch(root, ctx) {
       // 안내 없는 빈 칸은 '채울 칸' 표시예요(안내는 draw가 칸을 둔 채 바꾸기도 해서 칸에 있는 것을 봐요).
       const need = () => cost.classList.toggle('need', cost.value.trim() === '' && !cost.placeholder);
       need();
+      let seen = u.cost; // 치기 전에 이 칸에 보이던 입고가
+      cost.addEventListener('beforeinput', () => { if (!typed.has(cost)) seen = parseMoney(cost.value); });
       cost.addEventListener('input', need);
       cost.addEventListener('keydown', moveCost);
       cost.addEventListener('change', () => {
@@ -706,7 +814,10 @@ export async function renderBatch(root, ctx) {
           cost.value = now.cost === null ? '' : String(now.cost);
           return;
         }
-        if (n !== lastOf(u, 'cost')) patchUnit(u, { cost: n }, cost);
+        if (n === lastOf(u, 'cost')) return;
+        const odd = oddText(now, n, cost.value.trim());
+        if (odd) track(askCost(u, n, odd, cost, need, seen));
+        else patchUnit(u, { cost: n }, cost, seen);
       });
       // 시트의 여러 줄은 폰마다 나눠 넣어요. 값 하나는 브라우저가 지금처럼 이 칸에 넣어요.
       cost.addEventListener('paste', ev => {
@@ -956,6 +1067,7 @@ export async function renderBatch(root, ctx) {
             const sent = { el: input, text: input.value };
             await track((async () => {
               try {
+                for (const id of g.empty) laneOf(id).mine.push(cost);
                 const r = await api('POST', '/cost-wait/apply', { unit_ids: g.empty, cost, model_id: key });
                 if (typedCosts.get(key) === sent.text) typedCosts.delete(key); // 답을 기다리는 사이 새로 친 값은 둬요.
                 toast(costDoneText(r, '바뀐 모델 줄에서 넣어 주세요'));

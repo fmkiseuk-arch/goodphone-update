@@ -107,6 +107,14 @@ export function pasteAskText(matched) {
   return says.length ? `${says.join('. ')}. 그래도 넣을까요?` : '';
 }
 
+/**
+ * 모델의 출고가를 저장하기 전에 물을 글, 아니면 ''(셋째 점검 PASTEOFFICE-4). 만 단위로 친 값(125만을 125로)이 그대로 들어가면 [확인]이 그 모델의
+ * 폰마다 입고가로 넣어요. 만 원보다 싼 물건도 '예'면 넣어요.
+ */
+export function priceAskText(price) {
+  return price !== null && (price < COST_LOW || price > COST_HIGH) ? `출고가 ${fmtWon(price)}이 맞나요? 원 단위로 적어 주세요` : '';
+}
+
 const KST_MS = 9 * 3600 * 1000;
 const pad2 = n => String(n).padStart(2, '0');
 

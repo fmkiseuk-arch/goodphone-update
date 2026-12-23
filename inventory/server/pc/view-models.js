@@ -4,7 +4,7 @@
 // 보여 주고, 표를 다시 읽기 전에 먼저 물어요. 출고가를 넣은 답에 채울 수 있는 원가 대기가 있으면 채울지 물어요.
 import { api } from './api.js';
 import { h, clear, askText, askYes, askPick, toast, rowDirty, dirtyNote, once } from './dom.js';
-import { parseMoney, importText } from './logic.js';
+import { parseMoney, importText, priceAskText } from './logic.js';
 
 const DEFAULT_KIND = '휴대폰';
 /** 한 번에 붙여 넣을 수 있는 줄 수(빈 줄 빼고, 서버 `UNITS_MAX`와 같아요). */
@@ -212,6 +212,11 @@ export async function renderModels(root, ctx) {
         toast('바뀐 것이 없어요');
         return;
       }
+      const odd = 'release_price' in body && priceAskText(p);
+      if (odd && !(await askYes(odd))) {
+        price.focus();
+        return;
+      }
       const sent = checks.map(([input]) => input.value);
       let row;
       try {
@@ -349,6 +354,11 @@ export async function renderModels(root, ctx) {
     const price = parseMoney(fresh.release_price.value);
     if (Number.isNaN(price)) {
       toast('출고가는 숫자로 넣어 주세요');
+      return;
+    }
+    const odd = priceAskText(price);
+    if (odd && !(await askYes(odd))) {
+      fresh.release_price.focus();
       return;
     }
     const body = {

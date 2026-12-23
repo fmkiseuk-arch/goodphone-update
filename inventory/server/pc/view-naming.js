@@ -3,7 +3,7 @@
 // 모델에 붙어 있거나(409 key_bound) 옆 사람이 먼저 붙였거나 확인했으면(409 changed) 서버의 물음을 그대로 묻고 '예'면 다시 보내요.
 import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
-import { modelText, parseMoney } from './logic.js';
+import { modelText, parseMoney, priceAskText } from './logic.js';
 import { namingText, newModelOf } from './intake-extra.js';
 import { keyMeter, modelLine } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
@@ -237,7 +237,7 @@ export function openNaming(unit, onDone, opts = {}) {
     }
     filled = next;
   }
-  const create = () => {
+  const create = async () => {
     const name = nameIn.value.trim();
     const colour = colourIn.value.trim();
     if (!name || !colour) {
@@ -250,7 +250,7 @@ export function openNaming(unit, onDone, opts = {}) {
       stop('출고가는 숫자로 넣어 주세요', [priceIn]);
       return;
     }
-    bind({
+    const made = {
       new: {
         model_name: name,
         pet_name: petIn.value.trim() || null,
@@ -258,7 +258,14 @@ export function openNaming(unit, onDone, opts = {}) {
         kind: NEW_KIND,
         colour,
       },
-    }, price);
+    };
+    const odd = priceAskText(price);
+    if (odd && !busy && !(await ask(odd))) {
+      moved = performance.now(); // [아니요]를 누른 Enter가 두 번 눌려도 또 묻지 않게.
+      priceIn.focus();
+      return;
+    }
+    bind(made, price);
   };
 
   // 비슷한 모델과 새 이름은 [입고하기]와 같은 셈으로 서버가 찾아 줘요. 못 받아도 창은 그대로 쓸 수 있어요.

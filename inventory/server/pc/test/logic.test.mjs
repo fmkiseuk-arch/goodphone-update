@@ -15,7 +15,7 @@ import {
   officeToSend, officeMerge, officeSavedText, rosterRefreshText, rosterFailText, rosterBarText, officeChecked, minVersionCheck, appVersionsText, shareQuestion, placeOffQuestion,
   runText, runSummary, changeKindOf, changeText, changeCount, GRID_COLS, gridRows, gridValue, sameJson, hideItems, hideValue, importAdmin,
   ADMIN_KEYS, ADMIN_KEY_NAMES, exportAdmin, adminFileName, importQuestion, importBackupNote,
-  costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText,
+  costText, placeFixChoices, pickStart, unitErrText, costAskText, pasteAskText, priceAskText,
 } from '../logic.js';
 import { ledgerErrText, ledgerKeyText, ledgerFailText, ledgerStatusRows, agencyCar, nameChoices, agencyRows, officeLedgerText, slipsMoreText } from '../logic.js';
 import { leaveAsk, supplierBody, usualCarrierText } from '../logic.js';
@@ -94,6 +94,14 @@ test('costAskText: 0원이거나 출고가와 너무 다른 입고가는 넣기 
     assert.equal(costAskText(5, 10_000_001, price), '5대에 입고가 10,000,001원을 넣을까요?');
     for (const cost of [10_000, 10_000_000]) assert.equal(costAskText(5, cost, price), '');
   }
+});
+
+test('priceAskText: 만 원보다 작거나 천만 원보다 큰 출고가는 저장하기 전에 물어요(셋째 점검 PASTEOFFICE-4)', () => {
+  assert.equal(priceAskText(125), '출고가 125원이 맞나요? 원 단위로 적어 주세요');
+  assert.equal(priceAskText(0), '출고가 0원이 맞나요? 원 단위로 적어 주세요');
+  assert.equal(priceAskText(9_999), '출고가 9,999원이 맞나요? 원 단위로 적어 주세요');
+  assert.equal(priceAskText(10_000_001), '출고가 10,000,001원이 맞나요? 원 단위로 적어 주세요');
+  for (const price of [null, 10_000, 319_000, 1_250_000, 10_000_000]) assert.equal(priceAskText(price), '');
 });
 
 test('pasteAskText: 붙여넣기 [넣기] 전에 0원이거나 출고가와 너무 다른 줄을 물어요(번호는 3개까지, 점검 SRVREST-4)', () => {

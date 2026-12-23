@@ -147,6 +147,7 @@ class FakeNode {
     this.dispatchEvent({ type: 'blur' });
   }
   select() { this.picked = this.value; }
+  setSelectionRange(from, to) { this.caret = [from, to]; }
   click() { if (!this.disabled) this.dispatchEvent({ type: 'click', currentTarget: this, preventDefault() {}, bubbles: true }); }
   showModal() { this.open = true; }
   close() { this.open = false; }
@@ -204,8 +205,9 @@ async function withPage(route, work) {
         const ev = { type: 'click', currentTarget: el, target: el, preventDefault() {} };
         return Promise.all((el.handlers.click || []).map(fn => fn(ev)));
       },
-      /** 칸에 글을 적어요(input 이벤트까지). */
+      /** 칸에 글을 적어요(beforeinput · input 이벤트까지). */
       type: (el, text) => {
+        el.dispatchEvent({ type: 'beforeinput', bubbles: true });
         el.value = text;
         el.dispatchEvent({ type: 'input', bubbles: true });
       },
@@ -1212,13 +1214,13 @@ test('batch_redraw_refused_value_goes_back_but_new_typing_stays', async () => {
     await renderBatch(page.root, BATCH_CTX);
     const box = page.root.querySelector('#u1-cost');
     box.focus();
-    page.type(box, '9000000000');
+    page.type(box, '910000');
     box.dispatchEvent({ type: 'change' });
     await page.settle();
     assert.ok(page.root.contains(box));
     assert.equal(box.value, '900000', '거절된 값이 그대로 보여요');
     assert.equal(box.picked, '900000', '이어서 치면 저장된 값 뒤에 붙어요');
-    page.type(box, '8000000000');
+    page.type(box, '920000');
     box.dispatchEvent({ type: 'change' });
     page.type(box, '80');
     await page.settle();
@@ -1294,7 +1296,7 @@ test('batch_cut_save_goes_back_to_the_saved_value_and_sends_again', async () => 
       await page.settle();
     };
     for (const [id, value, path, body] of [
-      ['u1-cost', '250000', '/units/1', { cost: 250000 }],
+      ['u1-cost', '250000', '/units/1', { cost: 250000, was: { cost: null, state: 'pending' } }],
       ['u1-carrier', 'KT', '/units/1', { carrier: 'KT' }],
       ['u1-defect', true, '/units/1', { defect: true }],
       ['u1-note', '모서리 눌림', '/units/1', { note: '모서리 눌림' }],
@@ -1380,13 +1382,15 @@ function leave(box, next) {
 async function withTextBoxes(work) {
   const { renderBatch } = await import('../view-batch.js');
   for (const [id, value, path, body] of [
-    ['u1-cost', '250000', '/units/1', { cost: 250000 }], ['u1-note', '모서리 눌림', '/units/1', { note: '모서리 눌림' }],
+    ['u1-cost', '250000', '/units/1', { cost: 250000, was: { cost: null, state: 'pending' } }],
+    ['u1-note', '모서리 눌림', '/units/1', { note: '모서리 눌림' }],
     ['b-tracking', 'T-7', '/batches/b-1', { tracking_no: 'T-7' }], ['b-note', '상자 두 개', '/batches/b-1', { note: '상자 두 개' }],
   ]) {
     let unit = {};
     let head = {};
     const net = { patch: null, read: null };
-    const now = () => pendingBatch([pendingUnit(1, MODEL_A, unit), pendingUnit(2, MODEL_B, { cost: 400000 })], head);
+    // 출고가는 칠 값들(250,000 · 2,500,000)을 묻지 않을 만큼이에요.
+    const now = () => pendingBatch([pendingUnit(1, { ...MODEL_A, release_price: 2000000 }, unit), pendingUnit(2, MODEL_B, { cost: 400000 })], head);
     const live = liveBatch(now, (method, at, sent) => {
       if (at === '/units/1') unit = { ...unit, ...sent };
       else head = { ...head, ...sent };
@@ -1468,7 +1472,7 @@ test('batch_unsaved_value_typed_again_is_sent', async () => {
       await page.settle();
       const [path, body] = hit;
       const [key] = Object.keys(body);
-      const want = { [key]: key === 'cost' ? Number(last(value)) : last(value) };
+      const want = { ...body, [key]: key === 'cost' ? Number(last(value)) : last(value) };
       assert.deepEqual(sends(), [hit, [path, want]], `${id}: ${when} 다시 그린 뒤 다시 친 값을 한 번 보내지 않았어요`);
       assert.equal(box().value, last(value));
     });
@@ -1747,13 +1751,14 @@ const BLANK = { model_id: null, state: 'pending' };
 
 /**
  * 폰 1번의 [이름 붙이기] 창(unit에 모델이 있으면 [이름 바꾸기])에서 work를 해요. unit은 폰에 더할 칸, hints는 `GET /units/1/model`의 답(함수면 불러요),
- * found는 모델 표에서 찾은 것, bind(보낸 것)는 이름 붙이기의 답, later는 다시 읽을 때 폰에 더할 칸이에요.
+ * found는 모델 표에서 찾은 것, bind(보낸 것)는 이름 붙이기의 답, patch(보낸 것)는 모델명 고치기의 답, later는 다시 읽을 때 폰에 더할 칸이에요.
  */
-async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_name: null, warn: null }, found = [], bind, later = () => ({}) }, work) {
+async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_name: null, warn: null }, found = [], bind, patch, later = () => ({}) }, work) {
   const { renderBatch } = await import('../view-batch.js');
   const pasted = pendingUnit(1, null, { model_source: 'app_guess', read: 'manual', via: 'paste', ...unit });
   const base = liveBatch(() => pendingBatch([{ ...pasted, ...later() }]), (method, path, sent) => {
     if (method === 'POST' && path === '/units/1/model') return bind ? bind(sent) : { status: 200, data: { model_id: 7, applied_unit_ids: [1, 2], same_text_unit_ids: [] } };
+    if (method === 'PATCH' && path.startsWith('/model-names/') && patch) return patch(sent);
     throw new Error(`모르는 요청이에요: ${method} ${path}`);
   });
   const route = (method, path, sent) => {
@@ -1883,6 +1888,55 @@ test('naming_marks_the_cell_that_stops_it', async () => {
     pressEnter(at.cell('pet'));
     assert.equal(at.error(), '모델명을 넣어 주세요');
   });
+});
+
+test('naming_asks_about_a_price_that_looks_wrong', async () => {
+  // 셋째 점검 PASTEOFFICE-4: 출고가를 만 단위로 치면(125만을 125로) 125원이 그 모델의 출고가가 되고, [확인]이 폰마다 입고가 125원을 넣었어요.
+  const question = '출고가 125원이 맞나요? 원 단위로 적어 주세요';
+  for (const [typed, asked, price] of [['125', question, 125], ['1,250,000', null, 1250000], ['', null, null]]) {
+    let model = null;
+    const late = heldAnswer();
+    const bind = async () => {
+      await late.wait;
+      model = { ...MODEL_A, release_price: null };
+      return { status: 200, data: { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [] } };
+    };
+    const patch = sent => {
+      model = { ...model, ...sent };
+      return { status: 200, data: model };
+    };
+    const sent = page => page.sends().map(c => [c.method, c.path, c.body.new?.model_name ?? c.body.release_price]);
+    await withClock(pass => withNaming({ unit: CODE_UNIT, hints: CODE_HINTS, bind, patch, later: () => ({ model }) }, async (page, dlg, at) => {
+      await page.settle();
+      const cell = at.cell('price');
+      page.type(cell, typed);
+      pressEnter(cell);
+      if (asked) {
+        await page.settle();
+        assert.deepEqual([page.sends(), page.body.children.includes(dlg)], [[], true], '묻기 전에 만들었어요');
+        // 칸에서 누른 Enter가 두 번 눌려도 대답한 것이 아니에요.
+        assert.deepEqual([globalThis.document.activeElement.textContent, pressEnter(globalThis.document.activeElement)], ['아니요', true]);
+        pass(600);
+        assert.equal(await at.say('아니요'), asked);
+        assert.deepEqual([page.sends(), page.dialog() === dlg, globalThis.document.activeElement, cell.value], [[], true, cell, typed]);
+        // [아니요]를 누른 Enter가 두 번 눌려도 또 묻지 않아요.
+        pressEnter(cell);
+        await page.settle();
+        assert.equal(await at.say('아니요'), null);
+        pass(600);
+        await at.press('만들고 붙이기');
+        assert.equal(await at.say('예'), asked, '정말 싼 물건은 [예]로 넣어요');
+        pass(600);
+        pressEnter(cell);
+      }
+      await page.settle();
+      assert.equal(await at.say('아니요'), null, '붙이는 답을 기다리는 사이 또 물었어요');
+      late.give();
+      await page.settle();
+      assert.deepEqual(sent(page), [['POST', '/units/1/model', 'UIP18PR-256'], ...(price === null ? [] : [['PATCH', '/model-names/3', price]])]);
+      assert.equal(page.dialog(), null);
+    }));
+  }
 });
 
 test('naming_does_not_take_a_scanned_code_as_a_name_or_price', async () => {
@@ -3230,12 +3284,657 @@ test('value_put_back_before_the_answer_is_sent_too', async () => {
     await page.settle();
     first.give();
     await page.settle();
-    assert.deepEqual(page.sends().map(c => c.body), [{ cost: 300000 }, { carrier: 'KT' }, { cost: 250000 }, { carrier: 'SKT' }]);
+    const was = n => ({ cost: n, state: 'pending' });
+    assert.deepEqual(page.sends().map(c => c.body), [{ cost: 300000, was: was(250000) }, { carrier: 'KT' }, { cost: 250000, was: was(300000) }, { carrier: 'SKT' }]);
     assert.deepEqual([cost, carrier], [250000, 'SKT'], '친 차례대로 보내서 마지막 값이 남아요');
     putCost(page, 1, '250000');
     await page.settle();
     assert.equal(page.sends().length, 4, '바뀐 것이 없으면 안 보내요');
   });
+});
+
+// ── 입고가 칸 하나에 잘못 친 값 (셋째 점검 PASTEOFFICE-3) ─────────────────────
+
+/** 떠 있는 물음의 글. */
+const asks = page => page.dialog()?.children[0].textContent ?? null;
+
+/** 떠 있는 물음에 대답해요. */
+async function reply(page, text) {
+  await page.click(page.button(text, page.dialog()));
+  await page.settle();
+}
+
+/** 폰 두 대(둘 다 model, 1번의 입고가는 cost)의 묶음. 고친 것은 남아요. */
+async function withTwoCosts(model, cost, work) {
+  const { renderBatch } = await import('../view-batch.js');
+  const costs = [cost, null];
+  const row = i => pendingUnit(i + 1, model, { cost: costs[i] });
+  const route = liveBatch(() => pendingBatch([row(0), row(1)]), (method, path, sent) => {
+    if (path === '/batches/b-1/confirm') return { status: 200, data: { state: 'confirmed', stock_count: 2, sold_count: 0, cost_wait_count: 0 } };
+    if (path === '/batches/b-1') return { status: 200, data: pendingBatch([row(0), row(1)], sent) };
+    const i = Number(path.split('/').pop()) - 1;
+    costs[i] = sent.cost;
+    return { status: 200, data: row(i) };
+  });
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    await work(page, id => page.root.querySelector(`#u${id}-cost`));
+  });
+}
+
+const sentCosts = page => page.sends().map(c => [c.path, c.body.cost]);
+
+test('cost_cell_asks_before_a_value_that_looks_wrong', async () => {
+  // 95만원을 95로 치거나 번호 칸을 복사해 붙인 한 칸이 말없이 들어가서, 확인한 재고의 원가가 95원 · 7,720,003원이 됐어요. 모델별 입고가 ·
+  // 붙인 시트 · [원가 대기]와 같은 말로 먼저 물어요.
+  const noPrice = { ...MODEL_A, release_price: null };
+  for (const [model, was, typed, question, cost] of [
+    [MODEL_A, null, '95', '1대에 입고가 95원을 넣을까요? (출고가 1,000,000원)', 95],
+    [MODEL_A, 900000, '0', '1대에 입고가 0원을 넣을까요? (출고가 1,000,000원)', 0],
+    [MODEL_A, 900000, '9,500,000', '1대에 입고가 9,500,000원을 넣을까요? (출고가 1,000,000원)', 9500000],
+    [MODEL_A, null, '1234567', '폰 번호처럼 생긴 금액이 1개 있어요(1234567). 그래도 넣을까요?', 1234567],
+    [MODEL_A, 900000, '0000002', '폰 번호처럼 생긴 금액이 1개 있어요(0000002). 그래도 넣을까요?', 2],
+    [noPrice, null, '95', '1대에 입고가 95원을 넣을까요?', 95],
+    [null, null, '7720003', '폰 번호처럼 생긴 금액이 1개 있어요(7720003). 그래도 넣을까요?', 7720003],
+  ]) {
+    await withTwoCosts(model, was, async (page, box) => {
+      const old = was === null ? '' : String(was);
+      putCost(page, 1, typed);
+      await page.settle();
+      assert.deepEqual([asks(page), sentCosts(page)], [question, []], `${typed}: 묻기 전에 보냈거나 안 물었어요`);
+      const no = globalThis.document.activeElement;
+      assert.equal(no.textContent, '아니요');
+      assert.equal(pressEnter(no), true, '칸에서 누른 Enter가 두 번 눌려서 대답이 됐어요');
+      await reply(page, '아니요');
+      assert.deepEqual([page.dialog(), sentCosts(page)], [null, []], `${typed}: '아니요'인데 보냈어요`);
+      const at = globalThis.document.activeElement;
+      assert.deepEqual([at, at.value, at.picked], [box(1), old, old], `${typed}: 앞의 값으로 돌아간 그 칸에 커서가 있어야 해요`);
+      assert.equal(at.classList.contains('need'), !old && !at.placeholder);
+      putCost(page, 1, typed);
+      await reply(page, '예');
+      assert.deepEqual([sentCosts(page), box(1).value, page.toasts()], [[['/units/1', cost]], String(cost), []], `${typed}: '예'면 한 번 보내요`);
+      assert.deepEqual(page.sends()[0].body.was, { cost: was, state: 'pending' });
+    });
+  }
+});
+
+test('cost_cell_does_not_ask_about_an_ordinary_value', async () => {
+  // 하루에 수십 번 치는 칸이에요. 제대로 친 값 · 이미 적힌 값을 고친 것 · 지운 것은 묻지 않아요.
+  for (const [model, was, typed, cost] of [
+    [MODEL_A, null, '950000', 950000], [MODEL_A, 900000, '950000', 950000], [MODEL_A, 900000, '', null], [MODEL_A, null, '1,155,000', 1155000], [MODEL_A, null, '1234560', 1234560],
+    [{ ...MODEL_A, release_price: null }, null, '7720000', 7720000], [null, 900000, '95000', 95000],
+  ]) {
+    await withTwoCosts(model, was, async page => {
+      putCost(page, 1, typed);
+      assert.equal(page.dialog(), null, `${typed}: 물었어요`);
+      await page.settle();
+      assert.deepEqual(sentCosts(page), [['/units/1', cost]], typed);
+      putCost(page, 1, typed);
+      await page.settle();
+      assert.equal(page.sends().length, 1, `${typed}: 바뀐 것이 없으면 안 보내요`);
+    });
+  }
+});
+
+/** 그 칸에서 Enter를 눌러요. 브라우저처럼 다음 칸으로 가기 전에 change가 나고, 그때 창이 뜨면 커서는 창에 있어요. */
+function enterOn(page, box, next) {
+  next.focus = () => {
+    delete next.focus;
+    globalThis.document.activeElement = globalThis.document.body;
+    box.dispatchEvent({ type: 'change', bubbles: true });
+    box.dispatchEvent({ type: 'focusout', bubbles: true });
+    if (!page.dialog()) next.focus();
+  };
+  pressEnter(box, { currentTarget: box });
+}
+
+test('cost_cell_yes_goes_on_to_the_next_phone', async () => {
+  // Enter로 다음 폰에 가려던 것이에요. 커서가 그 칸에 남으면 다음 폰의 입고가를 이 폰에 적어요. 칸이 아닌 데를 누르던 것이면 커서를 두지 않아요.
+  await withTwoCosts(MODEL_A, null, async (page, box) => {
+    box(1).focus();
+    page.type(box(1), '95');
+    enterOn(page, box(1), box(2));
+    assert.equal(asks(page), '1대에 입고가 95원을 넣을까요? (출고가 1,000,000원)');
+    await reply(page, '아니요');
+    assert.equal(globalThis.document.activeElement, box(1), "'아니요'면 고쳐 칠 그 칸이에요");
+    page.type(box(1), '96');
+    enterOn(page, box(1), box(2));
+    await reply(page, '예');
+    assert.deepEqual([globalThis.document.activeElement.id, sentCosts(page)], ['u2-cost', [['/units/1', 96]]]);
+    box(1).focus();
+    page.type(box(1), '950000');
+    enterOn(page, box(1), box(2));
+    await page.settle();
+    assert.deepEqual([page.dialog(), globalThis.document.activeElement.id, sentCosts(page)],
+      [null, 'u2-cost', [['/units/1', 96], ['/units/1', 950000]]], '제대로 친 값이면 묻지 않고 가요');
+  });
+  await withTwoCosts(MODEL_A, null, async (page, box) => {
+    box(1).focus();
+    pressEnter(box(1), { currentTarget: box(1) });
+    const at = globalThis.document.activeElement;
+    assert.equal(at, box(2));
+    page.type(at, '95');
+    globalThis.document.activeElement = globalThis.document.body; // 다른 칸을 눌렀어요
+    at.dispatchEvent({ type: 'change', bubbles: true });
+    await reply(page, '예');
+    assert.equal(page.root.contains(globalThis.document.activeElement), false, '누르던 칸이 아닌 이 폰의 칸에 커서가 있으면 그 금액을 여기에 적어요');
+    assert.deepEqual(sentCosts(page), [['/units/2', 95]]);
+  });
+});
+
+test('confirm_waits_for_the_answer_about_a_typed_cost', async () => {
+  // [확인]을 눌러 두고 다른 칸에 95를 쳤어요. 대답 전에 확인하면 그 폰에 출고가가 들어가요. '아니요'면 [확인]도 멈춰요.
+  const { renderBatch } = await import('../view-batch.js');
+  for (const [answer, sent, toasts] of [
+    ['예', ['/units/2', '/units/1', '/batches/b-1/confirm'], ['확인했어요. 재고 2대, 원가 대기 0대']],
+    ['아니요', ['/units/2'], ['방금 고친 것이 저장되지 않아서 확인하지 않았어요. 고친 칸을 보고 다시 눌러 주세요']],
+  ]) {
+    const late = heldAnswer();
+    const units = [pendingUnit(1, MODEL_A), pendingUnit(2, MODEL_A)];
+    const route = liveBatch(() => pendingBatch(units), async (method, path, body) => {
+      if (path === '/batches/b-1/confirm') return { status: 200, data: { state: 'confirmed', stock_count: 2, sold_count: 0, cost_wait_count: 0 } };
+      if (path === '/units/2') await late.wait;
+      const i = Number(path.split('/').pop()) - 1;
+      units[i] = { ...units[i], cost: body.cost };
+      return { status: 200, data: units[i] };
+    });
+    await withPage(route, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      putCost(page, 2, '950000');
+      const press = page.click(page.button('확인', page.root.querySelector('.batch-bar')));
+      await page.settle();
+      putCost(page, 1, '95');
+      late.give();
+      await page.settle();
+      assert.deepEqual(page.sends().map(c => c.path), ['/units/2'], '대답하기 전에 [확인]을 보냈어요');
+      await reply(page, answer);
+      await press;
+      assert.deepEqual([page.sends().map(c => c.path), page.toasts()], [sent, toasts], answer);
+    });
+  }
+});
+
+test('cost_cell_question_survives_a_redraw_and_a_failed_save', async () => {
+  const { renderBatch } = await import('../view-batch.js');
+  // 묻는 사이 송장의 답으로 표를 다시 그려도(커서가 창에 있어서 칸이 모두 새것이에요) 대답은 지금 칸에 해요.
+  for (const answer of ['아니요', '예']) {
+    const [late, slow] = [heldAnswer(), heldAnswer()];
+    let cost = 900000;
+    const now = () => pendingBatch([pendingUnit(1, MODEL_A, { cost })], { tracking_no: 'T-1' });
+    await withPage(liveBatch(now, async (method, path, body) => {
+      if (path === '/batches/b-1') {
+        await late.wait;
+        return { status: 200, data: now() };
+      }
+      await slow.wait;
+      cost = body.cost;
+      return { status: 200, data: now().units[0] };
+    }), async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      editTracking(page);
+      const old = putCost(page, 1, '95');
+      late.give();
+      await page.settle();
+      const box = () => page.root.querySelector('#u1-cost');
+      assert.notEqual(box(), old);
+      assert.equal(box().value, '900000', '대답하기 전에는 저장된 값이에요');
+      await reply(page, answer);
+      assert.equal(box().value, answer === '예' ? '95' : '900000', '저장하는 동안에도 넣기로 한 값이 보여야 해요');
+      if (answer === '아니요') assert.equal(globalThis.document.activeElement, box(), '없어진 칸에 커서를 두었어요');
+      slow.give();
+      await page.settle();
+      assert.deepEqual([box().value, cost], answer === '예' ? ['95', 95] : ['900000', 900000]);
+    });
+  }
+  // '아니요'로 되돌린 칸은 사람이 친 글이 아니에요. 커서가 있어도 다시 그릴 때 그사이 옆 사람이 넣은 값을 보여요.
+  let theirs = 900000;
+  const seen = () => pendingBatch([pendingUnit(1, MODEL_A, { cost: theirs })]);
+  const late = heldAnswer();
+  await withPage(liveBatch(seen, () => late.wait), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    editTracking(page);
+    putCost(page, 1, '95');
+    await reply(page, '아니요');
+    theirs = 700000;
+    late.give({ status: 200, data: seen() });
+    await page.settle();
+    const at = globalThis.document.activeElement;
+    assert.deepEqual([at.id, at.value], ['u1-cost', '700000']);
+  });
+  // 저장이 안 된 칸(다시 치면 꼭 보내는 칸)이어도 창이 커서를 가져갈 때 또 묻지 않아요.
+  let cut = true;
+  const live = liveBatch(() => pendingBatch([pendingUnit(1, MODEL_A)]), (method, path, body) => ({ status: 200, data: pendingUnit(1, MODEL_A, { cost: body.cost }) }));
+  await withPage((method, path, body) => {
+    if (cut && method === 'PATCH') throw new TypeError('끊김');
+    return live(method, path, body);
+  }, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const box = page.root.querySelector('#u1-cost');
+    const proto = Object.getPrototypeOf(box);
+    const { showModal } = proto;
+    proto.showModal = function show() {
+      showModal.call(this);
+      globalThis.document.activeElement.dispatchEvent({ type: 'focusout', bubbles: true }); // 창이 커서를 가져가요
+    };
+    try {
+      box.focus();
+      page.type(box, '950000');
+      box.dispatchEvent({ type: 'change', bubbles: true });
+      page.type(box, '95'); // 답이 오기 전에 이어서 고쳐 쳐서, 그 칸에 치던 글이 남아요
+      await page.settle();
+      assert.equal(page.root.querySelector('#u1-cost'), box);
+      cut = false;
+      box.dispatchEvent({ type: 'change', bubbles: true });
+      assert.equal(page.body.children.filter(el => el.tag === 'dialog').length, 1, '창이 뜨며 같은 칸을 또 물었어요');
+      await reply(page, '예');
+      assert.deepEqual([page.dialog(), sentCosts(page)], [null, [['/units/1', 950000], ['/units/1', 95]]]);
+    } finally {
+      proto.showModal = showModal;
+    }
+  });
+});
+
+// ── 입고가 칸 하나: 그사이 옆 사람이 넣은 값 (셋째 점검 PASTEOFFICE-9) ───────────────
+
+/** 그 폰의 입고가 칸에 쳐요(엔터를 치기 전). */
+function typeCost(page, id, text) {
+  const box = page.root.querySelector(`#u${id}-cost`);
+  if (globalThis.document.activeElement !== box) box.focus();
+  edit(page, box, text);
+}
+
+/** 그 폰의 입고가를 다 치고 다른 폰의 칸으로 가요. */
+function costDone(page, id, text, next) {
+  typeCost(page, id, text);
+  leave(page.root.querySelector(`#u${id}-cost`), page.root.querySelector(`#u${next}-cost`));
+}
+
+/** 잠깐 뒤에 다시 보는 타이머를 모아 둬요(4초 알림은 빼고). 부르면 그만큼 지난 것이에요. */
+function holdTimers(page) {
+  let timers = [];
+  globalThis.setTimeout = (fn, ms) => {
+    if (ms < 1000) timers.push(fn);
+    return 0;
+  };
+  return async () => {
+    const due = timers;
+    timers = [];
+    for (const fn of due) fn();
+    await page.settle();
+  };
+}
+
+test('cost_cell_asks_before_covering_what_a_colleague_saved', async () => {
+  // 묶음을 연 뒤 옆 사람이 넣은 입고가는 이 화면에 없어요. 그 칸에 치면 말없이 덮었어요. 시트를 붙일 때처럼 지금 값을 보여 주고 물어요.
+  for (const [was, theirs, text, mine, question] of [
+    [null, 1110000, '1050000', 1050000, '1234569의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?'],
+    [900000, null, '1050000', 1050000, '1234569의 입고가가 그사이 빈칸으로 바뀌었어요. 1,050,000원으로 바꿀까요?'],
+    [900000, 1110000, '', null, '1234569의 입고가가 그사이 1,110,000원으로 바뀌었어요. 빈칸으로 바꿀까요?'],
+  ]) {
+    const cell = n => (n === null ? '' : String(n));
+    for (const answer of ['아니요', '예']) {
+      await withCosts([null, null, was, null], async (page, server, { shown }) => {
+        server.costs[2] = theirs;
+        costDone(page, 3, text, 4);
+        await page.settle();
+        assert.deepEqual([asks(page), server.costs[2], shown()[2]], [question, theirs, cell(theirs)], '옆 사람이 넣은 값을 말없이 덮었어요');
+        const no = globalThis.document.activeElement;
+        assert.deepEqual([no.textContent, pressEnter(no)], ['아니요', true], '칸에서 누른 Enter가 두 번 눌려서 대답이 됐어요');
+        await reply(page, answer);
+        const left = answer === '예' ? mine : theirs;
+        const first = { cost: mine, was: { cost: was, state: 'pending' } };
+        const bodies = answer === '예' ? [first, { cost: mine, was: { cost: theirs, state: 'pending' } }] : [first];
+        assert.deepEqual([page.sends().map(c => c.body), server.costs[2], shown()[2]], [bodies, left, cell(left)], answer);
+        // 저장 안 된 칸(다시 치면 꼭 보내는 칸)으로 남지 않아요: 그 칸에 들렀다 떠나도 또 보내거나 묻지 않아요.
+        page.root.querySelector('#u3-cost').focus();
+        leave(page.root.querySelector('#u3-cost'), page.root.querySelector('#u4-cost'));
+        await page.settle();
+        assert.deepEqual([page.sends().length, page.dialog(), page.toasts()], [bodies.length, null, []], answer);
+      });
+    }
+  }
+});
+
+test('cost_cell_does_not_ask_about_what_this_screen_saved', async () => {
+  // 느린 서버: 첫 답이 오기 전에 같은 칸을 또 고쳐요. 줄을 설 때의 값을 보내면 제가 앞서 넣은 값과 부딪쳐서, 떠날 때의 값을 보내요.
+  await withCosts([null, null, null, null], async (page, server, { shown }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    typeCost(page, 1, '30'); // 한 글자씩 쳐요. 치기 전에 보이던 값은 '30'이 아니라 빈칸이에요.
+    costDone(page, 1, '300000', 2);
+    costDone(page, 1, '310000', 2);
+    await page.settle();
+    assert.equal(page.sends().length, 1, '앞의 답이 오기 전에 보냈어요');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [
+      { cost: 300000, was: { cost: null, state: 'pending' } }, { cost: 310000, was: { cost: 300000, state: 'pending' } },
+    ]);
+    assert.deepEqual([page.dialog(), server.costs[0], shown()[0]], [null, 310000, '310000']);
+  });
+  // 끊긴 줄: 저장은 됐는데 답도 다시 읽기도 끊겨서 화면은 옛 값이에요. 다시 친 값이 제가 넣은 값과 부딪쳐도 묻지 않고 넣어요.
+  for (const again of ['300000', '310000']) {
+    await withCosts([null, null, null, null], async (page, server, { shown }) => {
+      Object.assign(server, { lost: 1, cut: true });
+      costDone(page, 1, '300000', 2);
+      await page.settle();
+      assert.deepEqual([server.costs[0], shown()[0]], [300000, '']);
+      Object.assign(server, { lost: null, cut: false, off: false });
+      costDone(page, 1, again, 2);
+      await page.settle();
+      assert.deepEqual([page.dialog(), server.costs[0], shown()[0]], [null, Number(again), again], again);
+      assert.equal(page.toasts().length, 2, '끊겼을 때의 알림뿐이에요(저장 · 다시 읽기)');
+    });
+  }
+  // 옆 사람이 그사이 [확인]했어요. 입고가는 그대로라 묻지 않고, 전처럼 고쳐요. [확인]이 채운 입고가면 물어요.
+  await withCosts([null, null, null, null], async (page, server, { shown }) => {
+    server.done = true;
+    costDone(page, 1, '300000', 2);
+    await page.settle();
+    assert.deepEqual([page.dialog(), server.costs[0], shown()[0], page.toasts()], [null, 300000, '300000', []]);
+    assert.deepEqual(page.sends().map(c => c.body.was), [{ cost: null, state: 'pending' }, { cost: null, state: 'stock' }]);
+    server.costs[1] = 1254000;
+    costDone(page, 2, '310000', 3);
+    await page.settle();
+    assert.equal(asks(page), '1234568의 입고가가 그사이 1,254,000원으로 바뀌었어요. 310,000원으로 바꿀까요?');
+  });
+});
+
+test('cost_cell_does_not_ask_about_what_this_screen_put_in_at_once', async () => {
+  // [넣기]나 붙인 시트의 답을 기다리는 사이 그 폰의 칸을 치면, 그사이 바뀐 값은 제가 넣은 값이에요. 묻지 않고 마지막에 친 값을 넣어요.
+  const { renderBatch } = await import('../view-batch.js');
+  const costs = [null, null];
+  const late = heldAnswer();
+  const now = () => pendingBatch([1, 2].map(id => pendingUnit(id, MODEL_A, { cost: costs[id - 1] })));
+  await withPage(liveBatch(now, async (method, path, sent) => {
+    if (path === '/cost-wait/apply') {
+      for (const id of sent.unit_ids) costs[id - 1] = sent.cost;
+      await late.wait;
+      return { status: 200, data: { updated: 2, skipped: [] } };
+    }
+    const id = Number(path.split('/').pop());
+    if (sent.was.cost !== costs[id - 1]) return CHANGED;
+    costs[id - 1] = sent.cost;
+    return { status: 200, data: now().units[id - 1] };
+  }), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    edit(page, page.root.querySelector('#mc-0'), '900000');
+    const put = page.click(page.button('넣기'));
+    typeCost(page, 2, '95');
+    late.give();
+    await put;
+    await page.settle();
+    costDone(page, 2, '950000', 1);
+    await page.settle();
+    assert.deepEqual([page.dialog(), costs], [null, [900000, 950000]], '[넣기]로 넣은 제 값을 물었어요');
+  });
+  await withCosts([null, null, null, null], async (page, server, { paste, shown }) => {
+    const wait = heldAnswer();
+    server.wait = wait.wait;
+    await paste(1, '1234567\t900000\n1234568\t910000\n');
+    assert.equal(page.sends().length, 1);
+    typeCost(page, 1, '95');
+    server.wait = null;
+    wait.give();
+    await page.settle();
+    costDone(page, 1, '950000', 3);
+    await page.settle();
+    assert.deepEqual([page.dialog(), server.costs, shown()], [null, [950000, 910000, null, null], ['950000', '910000', '', '']], '붙인 시트로 넣은 제 값을 물었어요');
+  });
+});
+
+test('cost_clash_with_a_cut_line_says_so_and_asks_next_time', async () => {
+  // 옆 사람이 넣은 값과 부딪친 뒤 줄이 끊겨서 그 값을 못 읽었어요. 덮지도 묻지도 않고 알린 뒤, 다시 치면 그때 물어요.
+  await withCosts([null, null, null, null], async (page, server, { shown }) => {
+    server.costs[0] = 1110000;
+    server.hold = { then: (_, cut) => cut(new TypeError('끊김')) };
+    costDone(page, 1, '1050000', 2);
+    await page.settle();
+    assert.deepEqual([page.dialog(), server.costs[0], shown()[0], page.toasts().length], [null, 1110000, '', 2]);
+    server.hold = null;
+    costDone(page, 1, '1050000', 2);
+    await page.settle();
+    // '예'인데 저장이 안 되면 알리고, 옆 사람이 넣은 값이 보여요.
+    server.fail = 1;
+    await reply(page, '예');
+    assert.deepEqual([page.dialog(), server.costs[0], shown()[0], page.toasts().pop()], [null, 1110000, '1110000', '잠깐 뒤 다시 해 주세요']);
+    server.fail = null;
+    // 이제 본 값이라 고치면 그대로 들어가요.
+    costDone(page, 1, '1050000', 2);
+    await page.settle();
+    assert.deepEqual([page.dialog(), server.costs[0], shown()[0]], [null, 1050000, '1050000']);
+  });
+});
+
+test('cost_clash_question_waits_until_the_typing_is_done', async () => {
+  // 느린 서버: 다음 폰의 입고가를 치는 도중에 창이 뜨면, 커서를 뺏긴 칸의 치다 만 '98'이 저장돼요. 다 치고 나서 물어요.
+  await withCosts([null, null, null, null], async (page, server, { shown }) => {
+    const later = holdTimers(page);
+    const late = heldAnswer();
+    server.wait = late.wait;
+    server.costs[0] = 1110000;
+    server.costs[1] = 1120000;
+    costDone(page, 1, '1050000', 2);
+    typeCost(page, 2, '98');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    await later();
+    const box = page.root.querySelector('#u2-cost');
+    assert.deepEqual([page.dialog(), globalThis.document.activeElement, shown()], [null, box, ['1110000', '98', '', '']], '치는 도중에 물었어요');
+    costDone(page, 2, '980000', 3);
+    await page.settle();
+    // 둘째 폰도 부딪쳤어요. 물음은 하나씩만 떠요: 창이 겹치면 앞의 창을 누르던 것이 뒤의 대답이 돼요.
+    await later();
+    const open = () => page.body.children.filter(el => el.tag === 'dialog').length;
+    const said = [];
+    for (let i = 0; i < 2; i += 1) {
+      assert.equal(open(), 1);
+      said.push(asks(page));
+      await reply(page, '예');
+      await later();
+    }
+    assert.deepEqual(said.sort(), [
+      '1234567의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?',
+      '1234568의 입고가가 그사이 1,120,000원으로 바뀌었어요. 980,000원으로 바꿀까요?',
+    ]);
+    assert.deepEqual([open(), server.costs, shown()], [0, [1050000, 980000, null, null], ['1050000', '980000', '', '']]);
+  });
+  // 물음이 뜨기 전에 그 칸을 또 고쳤으면 마지막에 친 값만 물어요.
+  await withCosts([null, null, null, null], async (page, server) => {
+    const later = holdTimers(page);
+    const late = heldAnswer();
+    server.wait = late.wait;
+    server.costs[3] = 1110000;
+    const box = page.root.querySelector('#u4-cost');
+    typeCost(page, 4, '1050000');
+    delete box.before;
+    box.dispatchEvent({ type: 'change', bubbles: true }); // 맨 아랫줄에서 Enter
+    typeCost(page, 4, '1060');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual([page.dialog(), box.value], [null, '1060']);
+    costDone(page, 4, '1060000', 1);
+    await page.settle();
+    await later();
+    assert.equal(asks(page), 'QW3RT5YU8P의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,060,000원으로 바꿀까요?');
+    await reply(page, '예');
+    await later();
+    assert.deepEqual([page.dialog(), server.costs[3]], [null, 1060000]);
+  });
+});
+
+test('cost_clash_question_does_not_wait_when_nobody_is_typing', async () => {
+  // 맨 아랫줄에서 Enter를 치면 커서는 그 칸에 남아 있어도 다 친 거예요. 그 칸을 떠나기를 기다리지 않고 물어요.
+  const enter = box => {
+    delete box.before;
+    box.dispatchEvent({ type: 'change', bubbles: true });
+  };
+  for (const [clash, again, question] of [
+    [0, [], '1234567의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?'], // 윗줄 폰의 물음
+    [3, ['90000', '900000'], 'QW3RT5YU8P의 입고가가 그사이 1,110,000원으로 바뀌었어요. 900,000원으로 바꿀까요?'], // 하나 지웠다가 같은 값을 다시 쳤어요
+  ]) {
+    await withCosts([null, null, null, null], async (page, server) => {
+      const late = heldAnswer();
+      server.wait = late.wait;
+      server.costs[clash] = 1110000;
+      costDone(page, 1, '1050000', 4);
+      const box = page.root.querySelector('#u4-cost');
+      typeCost(page, 4, '900000');
+      enter(box);
+      for (const text of again) typeCost(page, 4, text);
+      server.wait = null;
+      late.give();
+      await page.settle();
+      assert.deepEqual([asks(page), globalThis.document.activeElement.textContent], [question, '아니요']);
+    });
+  }
+});
+
+test('cost_clash_seen_only_after_the_typing_began_asks_too', async () => {
+  // 치는 사이 다른 칸의 답으로 표를 다시 그리면 화면은 옆 사람이 넣은 값을 알지만, 치던 칸은 그대로라 사람은 못 봤어요.
+  for (const [before, question] of [['1', '1234569의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?'], ['', null]]) {
+    await withCosts([null, null, null, null], async (page, server) => {
+      const late = heldAnswer();
+      server.wait = late.wait;
+      server.fail = 1;
+      costDone(page, 1, '900000', 3);
+      if (before) typeCost(page, 3, before);
+      server.costs[2] = 1110000;
+      server.wait = null;
+      late.give();
+      await page.settle();
+      const box = page.root.querySelector('#u3-cost');
+      assert.equal(box.value, before || '1110000', '커서만 둔 칸이면 그 값이 보여요');
+      costDone(page, 3, '1050000', 4);
+      await page.settle();
+      assert.deepEqual([asks(page), server.costs[2]], [question, question ? 1110000 : 1050000], before);
+    });
+  }
+});
+
+test('cost_clash_in_the_last_row_shows_what_was_saved', async () => {
+  // 맨 아랫줄에서 Enter를 치면 커서가 그 칸에 남고, 물음이 닫히면 그 칸으로 돌아와요. 그 칸에도 저장된 값이 보여야 해요.
+  for (const [answer, left] of [['아니요', 1110000], ['예', 1050000]]) {
+    await withCosts([null, null, null, null], async (page, server) => {
+      const box = page.root.querySelector('#u4-cost');
+      const proto = Object.getPrototypeOf(box);
+      const { showModal, close } = proto;
+      proto.showModal = function show() {
+        this.back = globalThis.document.activeElement;
+        showModal.call(this);
+      };
+      proto.close = function shut() {
+        close.call(this);
+        this.back.focus();
+      };
+      try {
+        server.costs[3] = 1110000;
+        typeCost(page, 4, '1050000');
+        box.dispatchEvent({ type: 'change', bubbles: true });
+        await page.settle();
+        assert.deepEqual([asks(page), box.value], ['QW3RT5YU8P의 입고가가 그사이 1,110,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?', '1110000']);
+        await reply(page, answer);
+        assert.deepEqual([page.root.querySelector('#u4-cost'), globalThis.document.activeElement], [box, box]);
+        assert.deepEqual([server.costs[3], box.value], [left, String(left)], answer);
+      } finally {
+        Object.assign(proto, { showModal, close });
+      }
+    });
+  }
+});
+
+test('cost_clash_question_gives_the_cursor_back', async () => {
+  // Enter로 다음 칸에 와 있어요. 마우스로 대답하면 브라우저는 그 칸에 초점만 돌려주고 글 넣을 자리는 안 돌려줘서, 이어서 친 입고가가 안 들어가요.
+  // 묻는 사이 다른 폰의 답으로 표를 다시 그렸으면 그 칸은 새것이에요.
+  for (const redrawn of [false, true]) {
+    await withCosts([null, null, null, null], async (page, server) => {
+      const late = heldAnswer();
+      if (redrawn) {
+        Object.assign(server, { wait: late.wait, fail: 4 });
+        costDone(page, 4, '900000', 1);
+        await page.settle();
+        server.wait = null;
+      }
+      server.costs[0] = 1110000;
+      costDone(page, 1, '1050000', 2);
+      const cell = globalThis.document.activeElement;
+      Object.assign(cell, { selectionStart: 2, selectionEnd: 3 });
+      await page.settle();
+      assert.ok(asks(page));
+      late.give();
+      await page.settle();
+      assert.equal(page.root.querySelector('#u2-cost') === cell, !redrawn);
+      await reply(page, '아니요');
+      const at = globalThis.document.activeElement;
+      assert.deepEqual([at.id, at.caret, page.root.contains(at)], ['u2-cost', [2, 3], true], `다시 그림: ${redrawn}`);
+    });
+  }
+});
+
+test('cost_clash_asks_again_when_it_changed_again_and_tells_after_leaving', async () => {
+  // 묻는 사이 옆 사람이 또 고쳤으면 그 값으로 다시 물어요.
+  await withCosts([null, null, null, null], async (page, server) => {
+    server.costs[0] = 1110000;
+    costDone(page, 1, '1050000', 2);
+    await page.settle();
+    server.costs[0] = 1120000;
+    await reply(page, '예');
+    assert.deepEqual([asks(page), server.costs[0]], ['1234567의 입고가가 그사이 1,120,000원으로 바뀌었어요. 1,050,000원으로 바꿀까요?', 1120000]);
+    // 묻는 사이 [확인]만 했으면 이미 '예'라고 한 값이라 또 묻지 않아요.
+    server.done = true;
+    await reply(page, '예');
+    assert.deepEqual([page.dialog(), server.costs[0]], [null, 1050000]);
+  });
+  // 다 저장한 뒤에 다시 보이는 앞의 값은 제가 넣은 값이 아니라 옆 사람이 되돌려 놓은 값이에요.
+  await withCosts([null, null, null, null], async (page, server) => {
+    for (const text of ['300000', '310000']) {
+      costDone(page, 1, text, 2);
+      await page.settle();
+    }
+    server.costs[0] = 300000;
+    costDone(page, 1, '320000', 2);
+    await page.settle();
+    assert.deepEqual([asks(page), server.costs[0]], ['1234567의 입고가가 그사이 300,000원으로 바뀌었어요. 320,000원으로 바꿀까요?', 300000]);
+  });
+  // 서버가 까닭 없이 자꾸 바뀌었다고 하면 몇 번만 해 보고 알려요(끝없이 보내지 않아요).
+  const { renderBatch } = await import('../view-batch.js');
+  await withPage(liveBatch(() => pendingBatch([pendingUnit(1, null)]), () => CHANGED), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    putCost(page, 1, '900000');
+    await page.settle();
+    assert.deepEqual([page.sends().length, page.dialog(), page.toasts()],
+      [4, null, ['T000001의 입고가를 넣지 못했어요: 그사이 다른 사람이 바꿨어요. 다시 열어서 봐 주세요']]);
+  });
+  // 다른 화면으로 갔으면 그 화면 위에 묻지 않아요. 덮지 않고, 어느 폰인지 알려요.
+  await withCosts([null, null, null, null], async (page, server) => {
+    server.costs[0] = 1110000;
+    costDone(page, 1, '1050000', 2);
+    page.root.isConnected = false;
+    await page.settle();
+    assert.deepEqual([page.dialog(), server.costs[0], page.sends().length, page.toasts()],
+      [null, 1110000, 1, ['1234567의 입고가를 넣지 못했어요: 그사이 다른 사람이 바꿨어요. 다시 열어서 봐 주세요']]);
+  });
+});
+
+test('confirm_waits_for_the_answer_about_a_cost_clash', async () => {
+  // 입고가를 치자마자 [확인]을 눌렀는데 옆 사람이 넣은 값과 부딪쳤어요. 대답 전에는 확인하지 않고, '아니요'면 멈춰요.
+  for (const [answer, left, confirmed] of [['예', 1050000, true], ['아니요', 1110000, false]]) {
+    await withCosts([null, 900000, 900000, 900000], async (page, server, { confirm }) => {
+      server.costs[0] = 1110000;
+      costDone(page, 1, '1050000', 2);
+      const press = page.click(confirm());
+      await page.settle();
+      assert.deepEqual([page.dialog() !== null, server.done], [true, false], '대답하기 전에 [확인]을 보냈어요');
+      await reply(page, answer);
+      await press;
+      await page.settle();
+      assert.deepEqual([server.costs[0], server.done], [left, confirmed], answer);
+      if (!confirmed) assert.deepEqual(page.toasts(), ['방금 고친 것이 저장되지 않아서 확인하지 않았어요. 고친 칸을 보고 다시 눌러 주세요']);
+    });
+  }
 });
 
 test('confirm_next_button_waits_for_typing', async () => {
@@ -4360,6 +5059,57 @@ test('model_blank_new_name_says_and_sends_nothing', async () => {
     assert.deepEqual(page.sends().map(c => c.body), [
       { model_name: 'SM-T003N', pet_name: null, capacity: null, kind: '태블릿', release_price: 900000 },
     ]);
+  });
+});
+
+test('model_price_that_looks_wrong_asks_before_saving', async () => {
+  // 셋째 점검 PASTEOFFICE-4: [모델 표]의 출고가도 만 단위로 치면(125만을 125로) 저장하기 전에 물어요. 앞으로 들어올 폰의 입고가가 되는 값이에요.
+  const { renderModels } = await import('../view-models.js');
+  const question = '출고가 125원이 맞나요? 원 단위로 적어 주세요';
+  await withPage(modelsRoute(), async page => {
+    await renderModels(page.root, CTX);
+    const cell = field => page.root.querySelector(`input[data-field="${field}"]`);
+    page.type(cell('release_price'), '125');
+    const no = page.click(page.button('저장'));
+    await page.settle();
+    assert.deepEqual([asks(page), page.sends()], [question, []], '묻기 전에 저장했어요');
+    await reply(page, '아니요');
+    await no;
+    assert.deepEqual([page.sends(), page.dialog(), globalThis.document.activeElement, cell('release_price').value], [[], null, cell('release_price'), '125']);
+    const yes = page.click(page.button('저장'));
+    await page.settle();
+    await reply(page, '예');
+    await yes;
+    assert.deepEqual([page.sends(), page.toasts()], [[{ method: 'PATCH', path: '/model-names/3', body: { release_price: 125 } }], ['저장했어요']]);
+    // 이제 정말 싼 물건이에요. 출고가를 안 고쳤으면 다른 칸을 고칠 때 묻지 않아요. 제대로 친 값 · 지운 것도 묻지 않아요.
+    page.type(cell('pet_name'), '가상 부속');
+    await page.click(page.button('저장'));
+    for (const price of ['1250000', '']) {
+      page.type(cell('release_price'), price);
+      await page.click(page.button('저장'));
+    }
+    assert.equal(page.dialog(), null);
+    assert.deepEqual(page.sends().slice(1).map(c => c.body), [{ pet_name: '가상 부속' }, { release_price: 1250000 }, { release_price: null }]);
+
+    // [새 모델명]도 같아요.
+    page.type(page.root.querySelector('#new-model-name'), 'SM-T003N');
+    const price = page.root.querySelector('#new-model-price');
+    page.type(price, '125');
+    const before = page.sends().length;
+    const stop = page.click(page.button('새 모델명'));
+    await page.settle();
+    assert.equal(asks(page), question);
+    await reply(page, '아니요');
+    await stop;
+    assert.deepEqual([page.sends().length, globalThis.document.activeElement, price.value, page.root.querySelector('#new-model-name').value], [before, price, '125', 'SM-T003N']);
+    const make = page.click(page.button('새 모델명'));
+    await page.settle();
+    await reply(page, '예');
+    await make;
+    page.type(page.root.querySelector('#new-model-name'), 'SM-T004N');
+    page.type(price, '1,250,000');
+    await page.click(page.button('새 모델명'));
+    assert.deepEqual([page.dialog(), page.sends().slice(before).map(c => [c.body.model_name, c.body.release_price])], [null, [['SM-T003N', 125], ['SM-T004N', 1250000]]]);
   });
 });
 
