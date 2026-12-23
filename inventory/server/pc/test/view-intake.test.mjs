@@ -5798,6 +5798,22 @@ test('fill: 답을 기다리는 사이 다음 거래처의 글을 붙여도, 앞
   }
 });
 
+test('fill: 자릿수가 달라 못 읽은 줄을 넣은 뒤에 고쳐도, 앞에서 고른 통신사 · 매장으로 들어가요. 위 칸은 다음 것을 받게 비어 있어요', async () => {
+  await withPage(waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }).route, async page => {
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}\nUIP17PR-256 실버 GPTEST091`);
+    await page.choose(page.$('#intake-carrier'), 'KT');
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(fillGo(page));
+    assert.deepEqual([page.numbers(), page.$('#intake-place').value], [[], '1']);
+    await page.click(page.button('고치기'));
+    page.typeIn('2');
+    await page.settle();
+    assert.deepEqual([page.numbers(), page.rows()[0].carrier], [['GPTEST0912'], 'KT']);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(({ body }) => [body.supplier_id, body.place_id, body.units.map(u => [u.number, u.carrier])]), [[2, 2, [['GPTEST0912', 'KT']]]]);
+  });
+});
+
 test('fill: 넣는 동안 고친 글을 붙이면 새 값은 안 들어갔다고 말하고, 어느 폰의 무엇인지 아래에 남아요. [입고 완료]도 같아요', async () => {
   for (const what of ['fill', 'go']) {
     const late = hold();

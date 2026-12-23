@@ -31,7 +31,7 @@ const uniq = list => [...new Set(list)];
 
 export function newList() {
   return {
-    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], trackingWas: '', fresh: [], was: null,
+    v: 1, seq: 0, rows: [], bad: [], mends: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], trackingWas: '', fresh: [], was: null,
     head: { supplier: null, supplierSure: false, supplierHand: false, carrier: '', carrierAt: 0, method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
   };
 }
@@ -288,6 +288,7 @@ export function setHead(list, field, value, env) {
   // 빈 줄만 채우려고 고른 것은 다음 대화의 것까지 고른 것이 아니에요
   if (field === 'supplier') list.head.supplierHand = !filled;
   for (const row of filled ? guess : rows) row[field] = field === 'carrier' ? '' : null;
+  for (const b of filled ? [] : badLines(list)) if (!b.kept) b[field] = null;
   const later = carriersOf(list, env);
   const after = rows.map(r => later(r).carrier);
   return { had, filled, guessed, carriers: field === 'carrier' ? [] : uniq(after.filter((c, i) => before[i] && before[i] !== c)) };
@@ -323,7 +324,10 @@ function found(list, field, value, told) {
   // 사람이 고른 거래처가 글에도 적혀 있으면 그대로 사람이 고른 것이에요
   if (field === 'supplier' && !(head[sure] && same(head[field], value))) head.supplierHand = false;
   if (!same(head[field], value)) {
-    if (decided(head[field])) for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = stays(list, field);
+    if (decided(head[field])) {
+      for (const row of loose(list)) if (row[field] === null && (head[sure] || !told.has(keyOf(row)))) row[field] = stays(list, field);
+      for (const b of badLines(list)) if (!b.kept) b[field] ??= stays(list, field);
+    }
     head[field] = value;
   }
   head[sure] = true;
@@ -1190,6 +1194,7 @@ export function addUnits(list, units, via, env) {
     else if (list.rows.length >= LIST_MAX) out.over += 1;
     else {
       const row = rowOf(list, u, via, env);
+      if (via === 'typed' || (via === 'paste' && units.length <= list.mends.length)) mended(list, row, env);
       list.rows.push(row);
       out.added.push(row.id);
       if (u.hand && !same(row.supplier, u.hand)) {
@@ -1288,7 +1293,13 @@ export function addRead(list, read, via, env) {
     repair(list);
   }
   const bad = read.bad.filter(b => b.why !== 'tracking');
-  for (const b of bad) tell(list, 'bad', { text: b.text, why: b.why });
+  // 글에 거래처 · 매장이 하나면 못 읽은 줄도 그것이에요. 고치다 또 틀린 줄은 앞의 줄의 것이에요
+  const [supplier1, place1] = [names.length === 1 && !spread ? supplierIn(env, names[0]) : null, env.role !== 'staff' && places.length === 1 ? placeIn(env, places[0]) : null];
+  for (const b of bad) {
+    const { supplier: s = supplier1, carrier = null, place: at = place1, kept = false } = list.mends.find(m => apart(m.text, b.text) <= MEND_MAX) || {};
+    tell(list, 'bad', { text: b.text, why: b.why, supplier: s, carrier, place: at, kept });
+  }
+  if (via === 'typed') list.mends = [];
   const cut = read.cut || 0;
   if (read.said && read.said !== read.rows.length + cut) {
     tell(list, 'tips', { text: `글에는 ${read.said}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요` });
@@ -1307,6 +1318,29 @@ export function addRead(list, read, via, env) {
 
 export function dropBad(list, id) {
   for (const k of ['bad', 'tips']) list[k] = list[k].filter(x => x.id !== id);
+}
+
+// 못 읽은 줄도 줄처럼 제 거래처 · 통신사 · 매장이 있어요(없으면 위 칸의 것). 그 줄이 있던 묶음을 넣어서 위 칸을 비운 뒤에(kept) 고친 번호가 다음 것이나 본점으로
+// 가지 않게요. [고치기]를 누르면 mends로 옮겨 두고, 고쳐 친 번호가 그것을 따라요.
+
+/** 고친 글이 앞의 줄과 이만큼까지 다를 수 있어요. */
+const MEND_MAX = 3;
+const badLines = list => [...list.bad, ...list.mends];
+/** [고치기]: 못 읽은 줄을 목록에서 빼고 고치는 줄로 적어 둬요. */
+export function fixBad(list, id) {
+  list.mends.push(...list.bad.filter(b => b.id === id));
+  dropBad(list, id);
+}
+/** 고치는 줄의 번호로 온 줄(row)이면 그 줄의 것을 따라요. 번호가 비슷해야 해요: 칸을 비우고 다른 번호를 쳤을 수 있어요. */
+function mended(list, row, env) {
+  const near = m => m.text.toUpperCase().split(/[^\dA-Z]+/).some(w => w.length > 4 && apart(w, row.number) < MEND_MAX);
+  const from = list.mends.find(near);
+  if (!from) return;
+  const { supplier = null, carrier = null, place = null } = from;
+  if (blank(row.supplier)) row.supplier = supplier;
+  if (blank(row.carrier)) row.carrier = carrier || '';
+  if (env.role !== 'staff') row.place ??= place;
+  list.mends = list.mends.filter(m => m !== from);
 }
 
 // ───────── 찍개 ─────────
@@ -1633,6 +1667,7 @@ export function scanUnit(list, hit, via, env) {
   const ean = list.scans.length && list.scans[0].kind === 'ean' && list.scans.at(-1).gtin;
   scanned(list, hit);
   const r = addUnits(list, [hit], via, env);
+  if (via === 'typed') list.mends = [];
   const id = r.added[0] ?? r.filled[0] ?? r.same[0] ?? null;
   const moved = repair(list).filter(x => x !== id);
   const { gtin = null } = byId(list, id) || {};
@@ -2464,6 +2499,12 @@ function rest(list, was = null) {
   for (const key of ['carrier', 'note', 'reason']) if (mine(key)) head[key] = '';
   if (!was) Object.assign(list, { scans: [], way: null, papers: [] });
   else if (was.scans === JSON.stringify(list.scans)) list.scans = carry(list);
+  // 못 읽은 채 남은 줄은 이번 것이에요: 고치면 이번 거래처 · 통신사 · 매장으로 가게 적어 둬요
+  for (const b of was ? badLines(list).filter(x => x.id <= was.seq && !x.kept) : []) {
+    b.supplier ??= was.supplierSure || !was.supplier ? was.supplier : { ...was.supplier, guess: true };
+    b.place ??= was.place;
+    Object.assign(b, { carrier: b.carrier || was.carrier, kept: true });
+  }
   Object.assign(list, { picks: {}, rebind: [], tips: was ? list.tips.filter(t => t.stay || t.batch || t.id > was.seq) : [], was: null });
 }
 
@@ -2764,9 +2805,9 @@ export function removeRow(list, id) {
 /** 보낸 줄(locked: 화면이 아는 보내는 중인 줄도)만 남기고 비워요. 직원의 매장은 위 줄 하나뿐이라, 보낸 줄이 있으면 그대로 둬요(안 들어가서 돌아오면 그 매장이어야 해요). */
 export function clearAll(list, env, locked = r => Boolean(r.send)) {
   const { place, placeSure, reason } = list.head;
-  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, papers: list.papers, trackingWas: list.trackingWas, head: { ...list.head } };
+  const keep = { bad: list.bad, mends: list.mends, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, papers: list.papers, trackingWas: list.trackingWas, head: { ...list.head } };
   const rows = lift(list, r => !locked(r));
-  Object.assign(list, { bad: [] });
+  Object.assign(list, { bad: [], mends: [] });
   rest(list);
   if (list.rows.length && env.role === 'staff') Object.assign(list.head, { place, placeSure, reason });
   defaults(list, env);
@@ -2857,7 +2898,7 @@ export function keepable(text, staff) {
 /** waiting: 기다리는 글들 [글, how, 적어 둘 것]. 파일 이름에는 손님 이름이 들어 있을 수 있어서 안 적어요. */
 export const pack = (list, who, waiting = []) => JSON.stringify({
   v: 1, who, waits: waiting.filter(w => w[2]).map(([, how, safe]) => [safe, how]),
-  list: { ...list, bad: openBad(list.bad), tips: list.tips.map(t => (t.file ? { ...t, file: '파일' } : t)) },
+  list: { ...list, bad: openBad(list.bad), mends: openBad(list.mends), tips: list.tips.map(t => (t.file ? { ...t, file: '파일' } : t)) },
 });
 
 const okRow = r => Boolean(r) && ['apple', 'samsung'].includes(r.brand) && typeof r.number === 'string' && Array.isArray(r.doubt);
@@ -2912,5 +2953,6 @@ export function unpack(text, who) {
   list.way = ['unit', 'ean'].includes(list.way) ? list.way : null;
   list.papers = Array.isArray(list.papers) && list.papers.every(p => p && typeof p.text === 'string') ? list.papers : [];
   list.fresh = Array.isArray(list.fresh) ? list.fresh : [];
+  list.mends = Array.isArray(list.mends) ? list.mends : [];
   return list;
 }

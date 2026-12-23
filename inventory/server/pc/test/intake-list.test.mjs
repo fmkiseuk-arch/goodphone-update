@@ -5233,6 +5233,84 @@ test('done: 카톡을 보낸 사람이 손으로 고른 거래처와 달라도 �
   assert.equal(L.carrierOfRow(wrong, row(wrong, 'GPTEST0093'), ENV), 'KT');
 });
 
+test('done: 자릿수가 달라 못 읽은 줄은 넣은 뒤에 [고치기]로 고쳐도, 그 줄이 있던 묶음의 거래처 · 통신사 · 매장으로 들어가요', () => {
+  const BAD = 'UIP17PR-256 실버 GPTEST091';
+  const type = (list, text) => { L.addRead(list, L.readLong(text, OPT), 'typed', ENV); look(list); };
+  const where = (list, number) => { const r = row(list, number); return [L.supplierOf(list, r), L.carrierOfRow(list, r, ENV), L.placeOf(list, r, ENV)]; };
+  const fix = (list, text = BAD) => { const b = list.bad.find(x => x.text === text); L.fixBad(list, b.id); return b; };
+  const start = fill => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.addRead(list, L.readLong(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}\n${BAD}`, OPT), 'paste', ENV);
+    look(list, () => ({ ...NAMED, ...(fill ? waits(11, ALL) : {}) }));
+    L.setHead(list, 'carrier', 'KT', ENV);
+    L.setHead(list, 'place', 2, ENV);
+    return list;
+  };
+  const finish = (list, fill) => {
+    if (fill) { L.putFilled(list, L.startFill(list, ENV)[0].puts, { filled: [{ unit_id: 11, model: true, carrier: true }], batches: ['b1'] }, ENV); L.ended(list, ENV); }
+    else L.doneSend(list, L.startSends(list, ENV, uuid)[0].batch_id, ENV);
+    L.defaults(list, ENV);
+    assert.deepEqual([nums(list), list.head.carrier, list.head.place, list.head.supplierSure, list.bad.length], [[], '', 1, false, 1]);
+  };
+  for (const fill of [true, false]) {
+    let list = start(fill);
+    finish(list, fill);
+    list = L.unpack(L.pack(list, 'a'), 'a');
+    fix(list);
+    // 또 틀리게 적었어도 그 줄의 것이에요
+    type(list, `${BAD}12`);
+    assert.deepEqual(list.bad.map(b => b.text), [`${BAD}12`]);
+    fix(list, `${BAD}12`);
+    type(list, `${BAD}2`);
+    assert.deepEqual([where(list, 'GPTEST0912'), L.guessRows(list)], [[{ id: 1 }, 'KT', 2], []], String(fill));
+    // 다음에 치는 번호는 다음 것이에요. 위 칸도 그대로 비어 있어요
+    type(list, 'UIP17PR-256 실버 GPTEST0913');
+    assert.deepEqual([where(list, 'GPTEST0913').slice(1), list.head.carrier, list.head.place], [['SKT', 1], '', 1], String(fill));
+    // 칸을 비우고 다른 번호를 쳤으면 그 줄이 아니에요
+    const other = start(fill);
+    finish(other, fill);
+    fix(other);
+    type(other, `UIP17PR-256 실버 ${APPLE3}`);
+    type(other, `${BAD}2`);
+    assert.deepEqual([where(other, APPLE3).slice(1), where(other, 'GPTEST0912').slice(1)], [['SKT', 1], ['SKT', 1]], String(fill));
+  }
+  // 번호만 있는 줄도요. 그 번호를 고쳐 친 뒤에는, 비슷한 번호를 쳐도 다음 것이에요
+  const bare = start(false);
+  L.addRead(bare, L.readLong('GPTEST092', OPT), 'paste', ENV);
+  L.doneSend(bare, L.startSends(bare, ENV, uuid)[0].batch_id, ENV);
+  L.defaults(bare, ENV);
+  fix(bare, 'GPTEST092');
+  for (const number of ['GPTEST0921', 'GPTEST0922']) { L.scanUnit(bare, { kind: 'unit', brand: 'apple', number }, 'typed', ENV); look(bare); }
+  assert.deepEqual([where(bare, 'GPTEST0921').slice(1), where(bare, 'GPTEST0922').slice(1)], [['KT', 2], ['SKT', 1]]);
+  fix(bare);
+  L.scanUnit(bare, { kind: 'unit', brand: 'apple', number: APPLE3 }, 'typed', ENV);
+  assert.deepEqual(bare.mends, [], '딴 번호를 쳤으면 고치던 줄은 잊어요');
+  // [비우기]는 고치던 줄도 잊고, 되돌리면 돌아와요. 손님 값이 든 줄은 적어 두지 않아요
+  const gone = start(false);
+  L.addRead(gone, { ...L.readLong('', OPT), bad: [{ line: 1, text: 'GPTEST093 010-1234-5678', why: 'length' }] }, 'paste', ENV);
+  gone.bad.forEach(b => L.fixBad(gone, b.id));
+  assert.deepEqual([gone.mends.length, L.unpack(L.pack(gone, 'a'), 'a').mends.map(m => m.text)], [2, [BAD]]);
+  const token = L.clearAll(gone, ENV);
+  assert.equal(gone.mends.length, 0);
+  L.undo(gone, token);
+  assert.equal(gone.mends.length, 2);
+  // 아직 안 넣었으면 위 칸을 따라요. 뒤에 다른 거래처의 글을 붙였으면 거래처는 그 줄이 있던 글의 것이에요
+  const two = start(false);
+  L.addRead(two, L.readLong('거래처: 시험 도매\nUIP17PR-256 실버 GPTEST0008', OPT), 'paste', ENV);
+  look(two);
+  fix(two);
+  type(two, `${BAD}2`);
+  assert.deepEqual(where(two, 'GPTEST0912'), [{ id: 1 }, 'KT', 2]);
+  // 그 뒤에 위 칸에서 고른 것은 그 줄에도예요
+  const later = start(false);
+  L.setHead(later, 'supplier', { id: 2 }, ENV);
+  fix(later);
+  L.setHead(later, 'place', 1, ENV);
+  type(later, `${BAD}2`);
+  assert.deepEqual(where(later, 'GPTEST0912'), [{ id: 2 }, 'KT', 1]);
+});
+
 test('done: 넣는 사이에 붙인 고친 글은 그 폰에 안 들어가요. 다르게 적힌 값을 그 묶음의 알림으로 남기고, 안 들어가서 돌아오면 다르다고 물어요', () => {
   const start = env => {
     const list = L.newList();

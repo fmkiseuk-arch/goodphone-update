@@ -1252,7 +1252,7 @@ function drawBad() {
           t.batch && [h('a', { class: 'link', href: batchHref([t.batch]), 'data-act': `tip${i}` }, '묶음 보기'), ' '], drop(t.id, i, '알림'))),
         bad.map((b, i) => h('li', {}, h('span', { class: 'it-line' }, b.text), h('b', {}, BAD_TEXT[b.why] || BAD_TEXT.none), ' ',
           !NO_FIX.includes(b.why) && button('고치기', { class: 'link', 'data-act': `fix${i}` }, () => {
-            L.dropBad(S.list, b.id);
+            L.fixBad(S.list, b.id);
             cur.box.value = cur.box.value.trim() ? `${cur.box.value}\n${b.text}` : b.text;
             changed();
             cur.box.focus();
