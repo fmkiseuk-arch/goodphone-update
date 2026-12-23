@@ -2921,6 +2921,13 @@ fn found(h: &Http, unit: &Value) -> (Option<i64>, String) {
     (v["model"]["model_id"].as_i64(), how)
 }
 
+/// 저절로 정하지 않은 폰의 맨 앞 후보. 앞의 폰을 아직 아무도 [확인]하지 않았으면 그 모델을 고르기 쉽게 맨 앞에 둬요.
+fn offered(h: &Http, unit: &Value) -> Option<i64> {
+    let v = ask(h, unit);
+    assert_eq!(v["model"], Value::Null, "{v}");
+    v["candidates"][0]["model_id"].as_i64()
+}
+
 /// 기억하고 있는 것 모두(`gtin:…` · `text:…` → 모델).
 fn memory(ts: &TestServer) -> Vec<(String, i64)> {
     ts.read(|c| {
@@ -3999,7 +4006,7 @@ fn phones_that_followed_a_pick_sent_back_are_told() {
     told(&first, &[]);
 }
 
-/// 앞 묶음을 반려한 뒤에 온 묶음도 같아요: [입고하기]가 그 묶음을 따라간 폰을 보고 같은 모델을 또 저절로 채워요. 그 묶음만 아무 말이 없으면
+/// 앞 묶음을 반려한 뒤에 온 묶음도 같아요: [입고하기]가 그 묶음을 따라간 폰을 보고 같은 모델을 또 맨 앞에 보여요. 그 묶음만 아무 말이 없으면
 /// 먼저 [확인]해서 틀린 모델이 바코드에 기억되고, 앞에서 알리던 폰의 표시까지 없어져요.
 #[test]
 fn phones_that_follow_a_follower_are_told() {
@@ -4019,11 +4026,10 @@ fn phones_that_follow_a_follower_are_told() {
         later();
         b
     };
-    // 최근에 온 폰을 보고 울트라가 저절로 붙은 묶음
+    // 최근에 온 폰을 보고 맨 앞에 나온 울트라를 고른 묶음
     let follow = |number: &str, gtin: &str| {
         let unit = boxed(number, gtin);
-        let how = found(&staff, &unit);
-        assert_eq!(how, (Some(ultra), "recent".to_string()), "{number}");
+        assert_eq!(offered(&staff, &unit), Some(ultra), "{number}");
         let b = parcel(&ts, vec![chosen(unit, ultra)]);
         ok(&put(&staff, &b));
         later();
@@ -4089,7 +4095,10 @@ fn phones_whose_text_says_the_model_followed_nobody() {
     let office = ts.pc_office("박시험");
     let told = |b: &Value, numbers: &[&str]| told_by_barcode(&ts, &office, b, numbers);
     let black_by = |unit: Value, how: &str| {
-        assert_eq!(found(&staff, &unit), (Some(black), how.to_string()));
+        match how {
+            "recent" => assert_eq!(offered(&staff, &unit), Some(black)),
+            _ => assert_eq!(found(&staff, &unit), (Some(black), how.to_string())),
+        }
         chosen(unit, black)
     };
     let put_now = |units: Vec<Value>| {
