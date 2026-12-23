@@ -187,6 +187,10 @@ function byHead(rows, head, unit) {
   const table = near.filter(({ cells }) => no < 0 || likeNo(cells[no] || '')
     || !cells.some((c, i) => !MONEY_HEADS.includes(keys[i]) && isSerial(c)));
   const twins = keys.flatMap((k, i) => (k === 'serial' ? [i] : []));
+  // 'VAT포함가' 칸의 금액이 더 크면 입고가 칸은 부가세를 뺀 금액이에요
+  const wonAt = (r, i) => wonIn(r.cells[i] || '', unit);
+  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => c.match(VAT) && /포함/.test(c) && !c.match(NAMED)
+    && table.some(r => wonAt(r, cost) !== null && wonAt(r, i) > wonAt(r, cost)));
   return {
     table,
     got: table.map(({ cells }) => {
@@ -196,6 +200,7 @@ function byHead(rows, head, unit) {
       }
       if (!/\d/.test(cells[no] || '')) return { why: NO_NUMBER };
       if (!cells[cost]) return { why: NO_WON };
+      if (full) return { why: `입고가 칸이 여러 개라(${head.cells[cost]} · ${full}) 넣지 않았어요. 하나만 남기고 붙여 주세요` };
       // 비고 칸의 'VAT별도'와 부가세 칸의 '별도'는 그 폰의 입고가 이야기예요
       const less = cells.some((c, i) => taxOut(c) || (LESS.test(c) && (head.cells[i] || '').match(VAT)));
       return less ? { why: LESS_WON } : put(cells[no], cells[cost], unit);
@@ -205,7 +210,8 @@ function byHead(rows, head, unit) {
 
 /** 입고가라고 적은 말과, 그 말이 아닌 금액의 이름(출고가 155만). '총 입고가'처럼 다른 뜻이 붙은 말은 빼요. */
 const COST = /(?<![가-힣]|(?:총|합계|기존|이전|종전|예상) ?)((?:입고|매입|사입) ?(?:단가|금액|원가|가격?)|원가)(?:은|는|이|가)?(?![가-힣])(?: ?(\([^()\t]*\)))? ?(?:[:=]|-(?= ))? ?\t?/g;
-const OTHER = new RegExp(`(?:[가-힣]*(?:출고|판매|소비자|공시|지원|추지|할부|정산|리베|기기|요금|시세|보조|위약|차액|마진|합계)[가-힣]*|[가-힣]+(?:가격?|단가|[금가]액|원금|원가|대금|값))(?:은|는)? ?[:=]? ?\\t?${WON}`, 'g');
+const NAMED = '출고|판매|소비자|공시|지원|추지|할부|정산|리베|기기|요금|시세|보조|위약|차액|마진';
+const OTHER = new RegExp(`(?:[가-힣]*(?:${NAMED}|합계)[가-힣]*|[가-힣]+(?:가격?|단가|[금가]액|원금|원가|대금|값))(?:은|는)? ?[:=]? ?\\t?${WON}`, 'g');
 /** 금액 바로 뒤에 붙여 적어도 되는 말. */
 const ENDS = /^(?:입니다|이에요|이예요|예요|이요|이고요?|이며|임|에|으로|로|이|은|는|정|씩|짜리)?(?=[\s,./|;:()]|$)/;
 const SAID_END = `(?=${ENDS.source.slice(1)})`;
@@ -232,7 +238,11 @@ const VAT_IN = /^(?:[은는이가도를]|까지)?[^가-힣A-Z\d]*(?:10 ?(?:%|프
  */
 const NOT_IN = [
   /^(?:[^,./|()<>[\]\t!~;·]{0,20}?|\s?[(/·:]\s?)(?:(?<!(?:[가-힣]폰|리퍼|중고|개통|개봉|사용|반품|교환|환불|유심|박스|불량|파손)[은는이가을를도]? ?)(?:안 ?[되된될됨됩됐돼한하했함해합할들시넣]|못|아[니닌님닙녜녀녔냐뇨])|않|\?)/,
-  /^\s?[(/·:]?\s?(?:(?:[X×✕❌]|NO?)(?![A-Z0-9])|(?:[되하]기 ?)?이?전(?![체부액화산달송국표용문]|시(?!세)|자(?!급))|시(?!세(?!금)|[켰킨켜킴트])|[가-힣]{1,3}야 ?[되돼됩하해합]|[할될](?![인부당])|[했됐]을|[되하]시?면|[된한]다면|일 ?(?:때|경우)|여부|유무|인[지가]|없|별도|제외|미포함|불포함)/i,
+  /^\s?[(/·:]?\s?(?:(?:[X×✕❌]|NO?)(?![A-Z0-9])|(?:[되하]기 ?)?이?전(?![체부액화산달송국표용문]|시(?!세)|자(?!급))|시(?!세(?!금)|작가|리즈|[켰킨켜킴트])|[가-힣]{1,3}야 ?[되돼됩하해합]|[할될](?![인부당])|[했됐]을|[되하이]시?면|[되하][실려]|(?:[된한]다|이라)면|일 ?(?:때|경우)|인 ?경우|여부|유무|인[지가]|없|별도|제외|미포함|불포함)/i,
+  // 포함하려는 사람에게 하는 말(포함은 · 포함 원하시면)이거나 아직 안 정한 말(포함 미정 · 포함 확인 필요)
+  /^은(?![색행])|^(?:[을를]|으로)? ?(?:원하|원할|희망|필요|요청|미정|예정|불가|가능|협의|확인(?! ?(?:했|됐|완료)))|^(?:으로|해서|하여) ?[가-힣]{1,3}면/,
+  // 포함한 금액을 따로 적었거나(포함 308,000원) 10%를 더하라는 말. 제 이름이 있는 금액(출고가 155만 · 배송비 4천원)은 아니에요
+  new RegExp(`^(?:(?!${NAMED}|유심|[가-힣]비)[^,|()<>[\\]\\t]){0,30}?(?<![A-Za-z\\d-])(?:\\d[\\d,.]* ?(?:만|천?원(?![가금])|천(?![가-힣]))|\\d{1,3}(?:,\\d{3})+|[1-9]\\d{2,5}00(?![\\d-])|10 ?(?:%|프로)[을를이가은는]? ?(?:추가|더|별도))`),
 ];
 /** 부가세가 들었다고 하지 않은 부가세 이야기나 세전이 있는지. 줄 어디에 적어도 그 금액 이야기예요. */
 export const taxOut = text => /(?<![가-힣])세전/.test(text) || [...text.matchAll(VAT)].some(m => {
@@ -269,7 +279,8 @@ function bySaying(line, unit) {
     const glued = `${x.won}${/^\S*/.exec(x.tail)[0]}`;
     const change = CHANGE.exec(near);
     if (change) return { why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
-    if (LESS.test(x.aside + near) || taxOut(line)) return { why: LESS_WON };
+    // 입고가의 금액은 빼고 봐요: '부가세 포함 입고가 28만'은 부가세가 든 금액이에요
+    if (LESS.test(x.aside + near) || taxOut(more) || said.some(y => taxOut(y.aside))) return { why: LESS_WON };
     x.v = wonIn(x.won, x.unit);
     if (x.v === null || !ENDS.test(x.tail)) return { why: notRead(glued) };
     if (restOf(x)) return { why: notRead(x.won + restOf(x)) };
