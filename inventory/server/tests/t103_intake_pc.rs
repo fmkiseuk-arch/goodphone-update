@@ -5057,6 +5057,30 @@ fn names_follow_the_supplier_corrected_before_confirm() {
     assert_eq!(names(&mine), [Some(uip), Some(aip)]);
 }
 
+/// 상자 바코드는 어느 폰의 어느 색인지만 말해요. 그 바코드를 가르친 거래처와 폰클 이름만 다른 폰은 '바코드와 다른 모델'이
+/// 아니에요. 색이나 용량까지 다르면 그대로 알려요.
+#[test]
+fn the_same_phone_by_another_name_does_not_fight_its_barcode() {
+    let ts = TestServer::start();
+    let uip = pro(&ts).0;
+    let (silver, blue) = aip(&ts);
+    seed::model_key(&ts, "gtin", GTIN, uip);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let boxed = |number: &str, model: i64| {
+        let unit = with(coded(line(number, ""), GTIN), "via", json!("scan"));
+        chosen(with(unit, "name", Value::Null), model)
+    };
+    let units = vec![boxed("GPTEST0001", silver), boxed("GPTEST0002", blue), boxed("GPTEST0003", uip)];
+    let b = parcel(&ts, units);
+    ok(&put(&staff, &b));
+    let id = b["batch_id"].as_str().unwrap();
+    let view = office.get(&format!("/pc/api/batches/{id}")).json();
+    assert_eq!(view["key_differs"], json!([unit_id(&ts, "GPTEST0002")]));
+    assert_eq!(marks(&office, &b["batch_id"])["key_differs"], 1);
+}
+
 /// 표에 없는 말로 온 폰도, 앞에 같은 글로 온 폰의 모델이 [이름 붙이기] 창에 보여요. 그 모델이 글의 색과 같든 다르든요.
 #[test]
 fn the_window_shows_what_the_same_text_came_as() {

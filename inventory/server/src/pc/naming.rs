@@ -527,7 +527,11 @@ pub(crate) fn text_differs(
 /// 그 묶음에서 바코드와 다른 모델이 붙은 폰들(확인하기 전인 폰만): 그 바코드가 지금은 다른 모델이거나, 이 모델이라고 기억했던 것을 이
 /// 묶음이 온 뒤에 잊었어요. 다른 묶음에서 바코드를 고쳐도 먼저 들어온 폰의 모델은 그대로예요. 바코드와 다른 모델을 [이번만] 고른 폰은
 /// 그렇다는 기록이 없어서 같이 말해요.
-pub(crate) fn key_differs(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<i64>> {
+pub(crate) fn key_differs(
+    conn: &Connection,
+    finder: &mut Finder,
+    batch_id: &str,
+) -> rusqlite::Result<Vec<i64>> {
     let units = held(
         conn,
         "batch_id = ?1 AND deleted = 0 AND model_id IS NOT NULL
@@ -551,7 +555,10 @@ pub(crate) fn key_differs(conn: &Connection, batch_id: &str) -> rusqlite::Result
         let differs = match done.get(&same) {
             Some(differs) => *differs,
             None => match models::find_by_keys(conn, &u.barcodes())? {
-                Some(hit) => hit.model_id != model_id,
+                // 바코드는 어느 폰의 어느 색인지만 말해요. 그 거래처의 다른 폰클 이름은 틀린 모델이 아니에요
+                Some(hit) => {
+                    hit.model_id != model_id && !finder.only_named_apart(conn, hit.model_id, model_id)?
+                }
                 None => {
                     let mut lost = false;
                     for (kind, key) in &same.0 {

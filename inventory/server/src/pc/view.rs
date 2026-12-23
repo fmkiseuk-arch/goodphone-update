@@ -339,7 +339,7 @@ fn count_texts(
             _ => 0,
         };
         let by_key = match row["state"].as_str() {
-            Some("pending") => naming::key_differs(conn, &id)?.len(),
+            Some("pending") => naming::key_differs(conn, finder, &id)?.len(),
             _ => 0,
         };
         row["marks"]["name_kinds"] = json!(kinds);
@@ -488,7 +488,7 @@ pub fn batch_view(
     );
     map.insert(
         "key_differs".to_string(),
-        json!(naming::key_differs(conn, batch_id)?),
+        json!(naming::key_differs(conn, &mut finder, batch_id)?),
     );
     map.insert(
         "events".to_string(),

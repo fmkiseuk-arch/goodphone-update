@@ -3043,6 +3043,19 @@ impl Finder {
         self
     }
 
+    /// 두 모델이 폰클 이름만 다른 같은 폰 · 같은 색인지. 폰클 이름은 거래처마다 달라요.
+    pub fn only_named_apart(&mut self, conn: &Connection, a: i64, b: i64) -> rusqlite::Result<bool> {
+        let table = self.table(conn)?;
+        let at = |id: i64| {
+            let (row, shade) = *table.place.get(&id)?;
+            Some((&table.rows[row], &table.rows[row].shades[shade]))
+        };
+        Ok(match (at(a), at(b)) {
+            (Some((row, shade)), Some((other, hue))) => row.same_phone(other) && shade.same_colour(hue),
+            _ => false,
+        })
+    }
+
     fn table(&mut self, conn: &Connection) -> rusqlite::Result<Rc<Table>> {
         if self.table.is_none() {
             self.table = Some(Rc::new(Table::load(conn)?));
