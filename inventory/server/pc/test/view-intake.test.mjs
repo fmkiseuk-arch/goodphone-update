@@ -731,6 +731,20 @@ test('tracking: 거래처마다 제 운송장이 있는데 하나를 더 넣으�
   }
 });
 
+test('tracking: 묶음마다 제 운송장이 있을 때 칸에서 하나를 고치면 그 묶음의 것만 바뀌어요. 칸에 다 안 보이던 것도 그대로 들어가고 묶음 줄에 보여요', async () => {
+  const [a, b, c, d] = [1, 2, 3, 4].map(n => `11112222333${n}`), fixed = '111122223339';
+  await withPage(server({ see: byName }), async page => {
+    const at = [['가상거래처', 1, a], ['가상거래처', 2, b], ['시험도매', 1, c], ['시험도매', 2, d]];
+    await page.paste(['모델명\t일련번호\t통신사\t거래처\t매장\t송장번호', ...at.map(([who, n, t], i) => `UIP17PR-256 실버\t${[APPLE1, APPLE2, APPLE3, 'QW3RT5YU8Q'][i]}\tSKT\t${who}\t가상${n}호점\t${t}`)].join('\n'));
+    assert.equal(page.$('#intake-tracking').value, [a, b, c].join(', '));
+    await page.write(page.$('#intake-tracking'), [a, fixed, c].join(', '));
+    assert.deepEqual([page.$('#intake-tracking').value, page.$('#intake-bad').hidden], [[a, fixed, c].join(', '), true]);
+    assert.equal(page.text('.it-parts'), `묶음 4개로 들어가요: ${at.map(([who, n, t]) => `${who} · 가상${n}호점 1대(운송장 ${t === b ? fixed : t})`).join(' / ')}`);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(x => [x.body.supplier_id, x.body.place_id, x.body.tracking_no]), [[1, 1, a], [1, 2, fixed], [2, 1, c], [2, 2, d]]);
+  });
+});
+
 test('tracking: 송장을 찍고 다른 거래처의 글을 붙이면 어느 쪽의 송장인지 [확인해 주세요]에서 물어요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(`${TWO}\n운송장 1112223334`);

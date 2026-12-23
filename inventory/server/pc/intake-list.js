@@ -29,7 +29,7 @@ const uniq = list => [...new Set(list)];
 
 export function newList() {
   return {
-    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], fresh: [], was: null,
+    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], trackingWas: '', fresh: [], was: null,
     head: { supplier: null, supplierSure: false, supplierHand: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
   };
 }
@@ -436,26 +436,62 @@ function handTrackings(list) {
   return text.length > TRACKING_MAX ? words(text) : text ? [text] : [];
 }
 
-// 운송장은 셋이에요: 글에 있던 것은 그 글의 번호(row.tracking)에, 손으로 적은 것은 위 칸(head)에 있고 적을 때 있던 번호 모두의 것이에요. 글 없이 붙이거나
-// 찍은 것(papers {id, text, sure})은 다음 번호가 들어갈 거래처 · 매장의 번호에 붙이고, 그런 번호가 아직 없으면 뒤에 오는 번호에 붙여요.
+// 운송장은 셋이에요: 글에 있던 것은 그 글의 번호(row.tracking)에, 손으로 적은 것은 위 칸(head)에 있고 적을 때 있던 번호 모두의 것이에요(글에 있던 것을 고쳤으면
+// 그 번호만의 것이에요). 글 없이 붙이거나 찍은 것(papers {id, text, sure})은 다음 번호가 들어갈 거래처 · 매장의 번호에 붙이고, 그런 번호가 아직 없으면 뒤에 오는 번호에 붙여요.
 
 /** 위 칸에 보일, 손으로 적지 않은 운송장들. */
 const foundTrackings = list => fit(uniq([...rowTrackings(live(list)), ...list.papers.map(p => p.text)]))[0];
 /** 위 줄의 운송장: 손으로 적은 것, 없으면 넣을 번호들의 것과 따로 온 것. */
 export const trackingShown = list => (list.head.trackingHand ? list.head.tracking : foundTrackings(list));
 export function setTracking(list, text) {
-  Object.assign(list.head, { tracking: text, trackingHand: text !== foundTrackings(list) });
+  const found = foundTrackings(list);
+  // 손대기 전에 칸에 보이던 글을 적어 둬요: 무엇을 고치고 지웠는지는 이것과 견줘야 알아요
+  if (!list.head.trackingHand) list.trackingWas = found;
+  Object.assign(list.head, { tracking: text, trackingHand: text !== found });
 }
+/** 고친 칸의 운송장(now)마다 고치기 전(old)의 어느 것이었는지: 그대로 둔 것(known) 사이에서 하나를 하나로 고쳤거나, 그것 하나와만 비슷한 것이에요. */
+function cameFrom(old, now, known) {
+  const from = new Map(now.filter(t => known.has(t)).map(t => [t, t])), kept = old.filter(t => from.has(t));
+  const near = (a, b) => apart(a, b) <= Math.max(a.length, b.length) / 3;
+  const gapOf = (parts, t) => parts.slice(0, parts.indexOf(t)).filter(x => kept.includes(x)).length;
+  for (let gap = 0; gap <= kept.length; gap += 1) {
+    const [gone, fresh] = [old, now].map(parts => parts.filter(t => !from.has(t) && gapOf(parts, t) === gap));
+    const inPlace = gone.length === fresh.length && gone.every((t, i) => kept.length || near(t, fresh[i]));
+    fresh.forEach((t, i) => {
+      const like = inPlace ? [gone[i]] : gone.filter(g => near(g, t) && ![...from.values()].includes(g));
+      if (like.length === 1) from.set(t, like[0]);
+    });
+  }
+  return from;
+}
+/**
+ * 지금 넣으면 적힐 운송장: of(rows)는 그 번호들의 것, more(rows)는 그 가운데 칸에 안 보이는 것, free는 다음 번호를 기다리는 것이에요. 칸을 고쳤으면 고친 것은 제
+ * 번호에만 두고, 누구 것인지 모르는 새 번호만 모두(added는 빼고)에 적어요.
+ */
+function tracksNow(list, added = []) {
+  const { tracking, trackingHand } = list.head;
+  if (!trackingHand) return { of: rowTrackings, more: () => [], free: waiting(list) };
+  const all = loose(list), rows = all.filter(r => !added.includes(r));
+  const old = (list.trackingWas || '').split(', ').filter(Boolean), now = old.length ? uniq(words(clean(tracking, TEXT_MAX))) : handTrackings(list);
+  const from = cameFrom(old, now, new Set([...old, ...rowTrackings(all)]));
+  const held = list.papers.filter(p => !rows.some(r => r.id > p.id || tracksOf(r).includes(p.text))).map(p => p.text);
+  const free = now.filter(t => !rows.length || held.includes(from.get(t)));
+  const at = new Map(now.map(t => {
+    const own = all.filter(r => tracksOf(r).includes(from.get(t)));
+    return [t, new Set(own.length ? own : free.includes(t) ? [] : rows)];
+  }));
+  return { of: some => now.filter(t => some.some(r => at.get(t).has(r))), more: some => rowTrackings(some).filter(t => !old.includes(t) && !now.includes(t)), free };
+}
+/** 번호 하나의 운송장 글 · 다음 번호를 기다리는 운송장들: 손으로 고친 칸을 비우기 전에 옮겨 적을 것이에요. */
+const ownText = ({ of, more }, row) => uniq([...of([row]), ...more([row])].flatMap(words)).join(', ');
+const papersOf = (list, { free }) => uniq(free.flatMap(words)).map(text => list.papers.find(p => p.text === text) || { id: list.seq += 1, text });
 /** 손으로 적은 운송장을 지금 있는 번호들(added는 빼고)의 것으로 옮겨 적어요. 번호가 없으면 다음 번호에 붙게 둬요. */
 function settleTracking(list, added = []) {
-  const { head } = list;
-  if (!head.trackingHand) return;
-  const own = words(clean(head.tracking, TEXT_MAX));
-  const late = new Set(added);
-  const rows = loose(list).filter(r => !late.has(r));
-  for (const r of rows) r.tracking = own.join(', ');
-  list.papers = rows.length ? [] : own.map(text => ({ id: list.seq += 1, text }));
-  Object.assign(head, { tracking: '', trackingHand: false });
+  if (!list.head.trackingHand) return;
+  const now = tracksNow(list, added);
+  for (const r of loose(list)) r.tracking = ownText(now, r);
+  list.papers = papersOf(list, now);
+  Object.assign(list.head, { tracking: '', trackingHand: false });
 }
 /**
  * 새로 넣은 번호(added)에 따로 온 운송장을 붙여요: 아직 아무 번호에도 안 붙은 것과, 같은 거래처 · 매장의 번호에 붙은 것이에요. 손으로 적은 운송장은 다른
@@ -509,7 +545,7 @@ export function moveTracking(list, text, key, env) {
 /** 그 운송장(여럿일 수 있어요)이 든 묶음에 이것만 남겨요. */
 export function onlyTracking(list, ...texts) {
   const text = texts.join(', ');
-  if (list.head.trackingHand) { setTracking(list, text); return; }
+  settleTracking(list);
   const rows = loose(list).filter(r => tracksOf(r).some(t => texts.includes(t)));
   const gone = rows.length ? rowTrackings(rows) : waiting(list);
   for (const r of rows) r.tracking = text;
@@ -536,9 +572,8 @@ const dropPapers = (list, rows) => {
 };
 /** 칸에 다 못 담아서 빠지는 운송장들. 비고에 적힌 것은 빠지는 것이 아니에요. */
 export function trackingLost(list, env) {
-  const { trackingHand, note } = list.head;
-  const all = trackingHand ? [handTrackings(list)] : [...batchesOf(list, env).map(b => rowTrackings(b.rows)), waiting(list)];
-  return uniq(all.flatMap(parts => fit(parts)[1])).filter(t => !note.includes(t));
+  const { note } = list.head;
+  return uniq([...batchesOf(list, env).flatMap(b => b.lost), ...fit(tracksNow(list).free)[1]]).filter(t => !note.includes(t));
 }
 export function trackingToNote(list, env) {
   const { head } = list;
@@ -1830,10 +1865,15 @@ export function tally(list) {
 
 // ───────── 넣기(3-7) ─────────
 
-/** 넣을 번호를 거래처와 매장마다, 많으면 MAX_UNITS대씩 나눠요(처음 나온 차례). 이미 보낸 줄 · 막힌 번호는 빼요. */
+/** 넣을 번호를 거래처와 매장마다, 많으면 MAX_UNITS대씩 나눠요(처음 나온 차례). 이미 보낸 줄 · 막힌 번호는 빼요. lost: 칸에 못 담아서 빠지는 운송장들. */
 export function batchesOf(list, env) {
   const cut = b => Array.from({ length: Math.ceil(b.rows.length / MAX_UNITS) }, (_, i) => ({ ...b, rows: b.rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS) }));
-  return groupsOf(list, env).flatMap(cut).map(b => ({ ...b, count: b.rows.length, tracking: fit(list.head.trackingHand ? handTrackings(list) : rowTrackings(b.rows))[0] }));
+  const groups = groupsOf(list, env), { of, more } = tracksNow(list);
+  return groups.flatMap(cut).map(b => {
+    // 묶음이 하나면 칸에 적힌 그대로 보내요. 칸에 안 보이는 것은 묶음마다 보여 줄 때만 넣고, 아니면 빠진다고 말해요
+    const [own, rest] = [of(b.rows), more(b.rows)], [tracking, lost] = fit(groups.length > 1 ? [...own, ...rest] : own);
+    return { ...b, count: b.rows.length, tracking, lost: groups.length > 1 ? lost : [...lost, ...rest] };
+  });
 }
 
 /** [입고 완료] 전에 비어 있는 칸 {at, text}. 다 찼으면 null. */
@@ -1876,7 +1916,7 @@ function unitBody(list, row, env, { carrier, by }) {
 export function startSends(list, env, uuid) {
   const staff = env.role === 'staff';
   const { trackingHand, note } = list.head;
-  const { scans } = list;
+  const { scans } = list, hand = tracksNow(list);
   // 줄을 잠그기 전에 모두 봐 둬요: 잠긴 줄은 다른 줄의 통신사를 짐작할 때 안 봐요
   const took = new Map(live(list).map((of => r => [r, of(r)])(carriersOf(list, env))));
   const made = batchesOf(list, env).map(b => {
@@ -1895,12 +1935,13 @@ export function startSends(list, env, uuid) {
       const { carrier, by } = took.get(r);
       Object.assign(r, { send: batch_id, sent: modelOf(list, r), supplier: b.supplier, carrier, auto: !['row', 'head'].includes(by) });
       if (!staff) r.place = b.place;
-      if (trackingHand) r.tracking = b.tracking;
+      if (trackingHand) r.tracking = ownText(hand, r);
     }
     return send;
   });
   list.sends.push(...made);
   if (!made.length) return made;
+  if (trackingHand) list.papers = papersOf(list, hand);
   Object.assign(list.head, { tracking: '', trackingHand: false, note: '' });
   dropPapers(list, list.rows.filter(r => r.send));
   list.scans = carry(list);
@@ -2040,6 +2081,8 @@ const lift = (list, gone) => {
 export function removeRow(list, id) {
   const row = byId(list, id);
   if (!row || row.send) return null;
+  // 칸을 손으로 고쳤어도 이 번호의 운송장은 같이 떠나요. 넣을 번호가 이것뿐이면 다시 찍을 번호의 것이라 칸에 둬요
+  if (live(list).some(r => r !== row)) settleTracking(list);
   const rows = lift(list, r => r === row);
   repair(list);
   return { rows };
@@ -2048,7 +2091,7 @@ export function removeRow(list, id) {
 /** 보낸 줄만 남기고 비워요. 직원의 매장은 위 줄 하나뿐이라, 보낸 줄이 있으면 그대로 둬요(안 들어가서 돌아오면 그 매장이어야 해요). */
 export function clearAll(list, env) {
   const { place, placeSure, reason } = list.head;
-  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, papers: list.papers, head: { ...list.head } };
+  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, papers: list.papers, trackingWas: list.trackingWas, head: { ...list.head } };
   const rows = lift(list, r => !r.send);
   Object.assign(list, { bad: [] });
   rest(list);

@@ -1485,6 +1485,60 @@ test('tracking: 매장마다 · 거래처마다 운송장이 다른 글이면 �
   assert.deepEqual(sent([HEAD, phone(1, `가상1호점\t${ship(1)}`), phone(2, '가상2호점\t')].join('\n')), [[[1, no(1)], [2, '']], []]);
 });
 
+test('tracking: 묶음마다 다른 운송장을 칸에서 고치면 그 묶음의 것만 바뀌어요. 모르는 새 번호만 모두에 적고, 칸에 안 보이던 것은 말없이 사라지지 않아요', () => {
+  const env = { ...ENV, places: [1, 2, 3, 4].map(n => ({ place_id: n, name: `가상${n}호점` })) }, [a, b, c, d] = [1, 2, 3, 4].map(n => `11112222333${n}`), [b9, x] = ['111122223339', '888877776666'];
+  /** 네 대에 운송장이 하나씩인 시트. stores: 매장도 하나씩이에요(아니면 모두 한 묶음). */
+  const start = (stores = true, n = 4) => {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 1 }, env);
+    const text = ['모델\t일련번호\t매장\t송장번호', ...[a, b, c, d].slice(0, n).map((t, i) => `S26 256 블랙\t123456${i + 1}\t가상${stores ? i + 1 : 1}호점\t${t}`)].join('\n');
+    L.addRead(list, readStock(text, { suppliers: OPT.suppliers, places: env.places.map(p => p.name) }), 'paste', env);
+    assert.equal(L.trackingShown(list), [a, b, c].slice(0, n).join(', '));
+    return list;
+  };
+  const at = list => L.batchesOf(list, env).map(q => q.tracking);
+  for (const [typed, want] of [
+    [`${a}, ${b9}, ${c}`, [a, b9, c, d]], [`${a}, 1111, ${c}`, [a, '1111', c, d]], [`${a}, ${x}, ${c}`, [a, x, c, d]], [`${a.slice(0, 9)}999, ${b9}, ${c}`, [`${a.slice(0, 9)}999`, b9, c, d]],
+    [`${a}, ${b}, ${c}, `, [a, b, c, d]], [`${a}, ${c}`, [a, '', c, d]], [`${a}, ${b}, ${d}`, [a, b, '', d]], [`${a}, ${b}, ${c}, ${x}`, [...[a, b, c].map(t => `${t}, ${x}`), `${x}, ${d}`]],
+    [`${a}, ${b9}, ${c}, ${x}`, [...[a, b9, c].map(t => `${t}, ${x}`), `${x}, ${d}`]], [x, [x, x, x, `${x}, ${d}`]], ['', ['', '', '', d]],
+  ]) {
+    const list = start();
+    L.setTracking(list, typed);
+    assert.deepEqual([L.trackingShown(list), at(list), L.trackingLost(list, env)], [typed, want, []], typed);
+    // 새로 고쳐도, 안 들어가서 돌아와도, 다른 운송장을 더 넣어도 그대로예요
+    assert.deepEqual(at(L.unpack(L.pack(list, 'office:7'), 'office:7')), want, typed);
+    const more = L.unpack(L.pack(list, 'office:7'), 'office:7');
+    L.addTracking(more, '5555666677', env);
+    assert.deepEqual(at(more), want.map((t, i) => [t, i === 3 ? '5555666677' : ''].filter(Boolean).join(', ')), typed);
+    const sent = L.startSends(list, env, uuid);
+    assert.deepEqual(sent.map(q => q.body.tracking_no || ''), want, typed);
+    for (const q of sent) L.refuseSend(list, q.batch_id, { status: 400, code: 'bad_request' });
+    assert.deepEqual(at(list), want, typed);
+  }
+  // 묶음이 하나면 칸에 적힌 그대로 보내고, 칸을 넘쳤던 것은 고친 뒤에도 빠진다고 말해요
+  for (const [typed, want, lost] of [[`${a}, ${b9}, ${c}`, `${a}, ${b9}, ${c}`, [d]], [x, x, [d]], [`${a}, ${b}, ${d}`, `${a}, ${b}, ${d}`, []]]) {
+    const list = start(false);
+    L.setTracking(list, typed);
+    assert.deepEqual([at(list), L.trackingLost(list, env)], [[want], lost], typed);
+  }
+  for (const [typed, want] of [[`${a}, ${b9}, ${x}`, [`${a}, ${x}`, `${b9}, ${x}`]], [b9, [b9, b9]], [`${b9}, ${b}`, [b9, b]], [`${b}, ${a}`, [a, b]]]) {
+    const list = start(true, 2);
+    L.setTracking(list, typed);
+    assert.deepEqual(at(list), want, typed);
+  }
+  // 고친 뒤에 재고에 있다고 나온 번호나 뺀 번호의 운송장은 다른 매장에 안 가요
+  const late = start(true, 3);
+  L.setTracking(late, `${a}, ${b9}, ${c}`);
+  look(late, r => (r.number === '1234563' ? { verdict: 'blocked', message: 'm' } : {}), env);
+  assert.deepEqual(at(late), [a, b9]);
+  const less = start();
+  L.setTracking(less, `${a}, ${b9}, ${c}`);
+  L.undo(less, L.removeRow(less, row(less, '1234561').id));
+  assert.deepEqual(at(less), [a, b9, c, d]);
+  L.removeRow(less, row(less, '1234561').id);
+  assert.deepEqual([at(less), L.trackingShown(less)], [[b9, c, d], [b9, c, d].join(', ')]);
+});
+
 test('tracking: 500대가 넘어 나눠 읽는 글도 폰마다 제 운송장만이에요', () => {
   const ship = i => `1111-2222-${String(i).padStart(4, '0')}`, no = i => ship(i).replace(/-/g, ''), numbers = serials(620);
   const place = i => `가상${1 + (Math.floor(i / 5) % 2)}호점`;
@@ -1639,6 +1693,35 @@ test('tracking: 다음 것의 거래처를 고르고 찍은 송장은, 앞의 �
   assert.deepEqual([list.papers, L.trackingShown(list)], [[], '']);
   L.undo(list, gone);
   assert.equal(L.trackingShown(list), T3);
+});
+
+test('tracking: 다음 거래처의 것을 기다리는 운송장은 칸에서 고쳐도 앞의 번호에 안 붙어요. 혼자 있던 번호를 빼고 다시 찍으면 고친 것이 남아요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, from('가상거래처', APPLE1, T1));
+  L.putBack(list, 'supplier', L.setHead(list, 'supplier', { id: 2 }, ENV).had);
+  L.addTracking(list, T2, ENV);
+  L.setTracking(list, `${T1}, 2112223339`);
+  assert.deepEqual(parcels(list), [['가상거래처', T1]]);
+  // 다음 것을 찍은 뒤에 넣든, 앞의 것을 먼저 넣든요
+  const next = L.unpack(L.pack(list, 'office:7'), 'office:7');
+  shoot(next, APPLE2);
+  assert.deepEqual(parcels(next), [['가상거래처', T1], ['시험 도매', '2112223339']]);
+  assert.deepEqual([L.startSends(list, ENV, uuid).map(s => s.body.tracking_no), L.trackingShown(list)], [[T1], '2112223339']);
+  shoot(list, APPLE2);
+  assert.deepEqual(parcels(list), [['시험 도매', '2112223339']]);
+  const one = L.newList();
+  paste(one, from('가상거래처', APPLE1, T1));
+  L.setTracking(one, '1112223339');
+  L.removeRow(one, row(one, APPLE1).id);
+  shoot(one, APPLE2);
+  assert.equal(L.batchesOf(one, ENV)[0].tracking, '1112223339');
+  // 남은 것이 재고에 있는 번호뿐이어도요
+  shoot(one, APPLE3);
+  look(one, r => (r.number === APPLE3 ? { verdict: 'blocked', message: 'm' } : {}));
+  L.setTracking(one, T3);
+  L.removeRow(one, row(one, APPLE2).id);
+  assert.equal(L.trackingShown(one), T3);
 });
 
 test('tracking: 송장을 찍은 뒤에 앞의 번호를 빼거나 그 번호가 재고에 있던 것이어도, 같은 택배의 나머지에는 운송장이 남아요', () => {
