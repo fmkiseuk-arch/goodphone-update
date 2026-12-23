@@ -89,11 +89,12 @@ class FrameReaderTest {
         }
     }
 
-    // 키워야 읽히는 갤럭시 라벨도 줄 바코드만 나온 채로 넘기지 않아요. 쉬는 시간이어도 그 영상의 네모 코드를 봐요.
+    // 키워야 읽히는 갤럭시 라벨도 줄 바코드만 나온 채로 넘기지 않아요. 키워 읽은 영상이면 그 영상의 네모 코드까지 봐요.
     @Test fun a_galaxy_number_found_by_enlarging_brings_its_square_code() {
         val parts = WorldParts(emptyList())
         val reader = crewed(parts)
         reader.frame() // 아무것도 없어서 네모 코드까지 보고, 쉬기 시작해요
+        time += 10_000
         parts.world = galaxy(needs = 2)
         val got = reader.frame()
         assertEquals(galaxy().map { it.read.raw }.toSet(), got.raws())
@@ -103,6 +104,20 @@ class FrameReaderTest {
         parts.world = iphone(needs = 2) + galaxy(needs = 2)[1]
         reader.frame()
         assertTrue(FakeLabel.DM in reader.frame().raws())
+    }
+
+    // 네모 코드로만 읽히는 갤럭시(멀어서 줄이 가늘어요)가 처음 보인 영상: 키워 읽기는 오래 걸려서, 하는 중이었어도 네모 코드에서 번호가 나오면 거기서 그만둬요.
+    @Test(timeout = 30_000) fun a_number_from_a_square_code_does_not_wait_for_the_enlarging() {
+        fun idle() = crewThreads().let { all -> all.size == ScanCrew.SIZE && all.all { it.state == Thread.State.TIMED_WAITING } }
+        for (step in listOf("조각 막대 1배", "조각 막대 2배")) {
+            val begun = CountDownLatch(1)
+            val parts = WorldParts(listOf(galaxy(needs = 3)[0], galaxy()[1])) {
+                if (it == "네모") begun.await() else if (it == step) { begun.countDown(); while (!idle()) Thread.sleep(1) }
+            }
+            assertEquals(setOf(FakeLabel.DM), crewed(parts).frame().raws())
+            assertEquals("${parts.asked}", step, parts.asked.last { it.startsWith("조각") })
+            noThreadsLeft()
+        }
     }
 
     // 번호가 네모 코드에서 나오는 라벨은(멀리 있는 갤럭시) 예전처럼 키워 읽지 않아요. 그 줄 바코드는 [LineRescue]가 제자리만 다시 읽어요.
@@ -118,27 +133,24 @@ class FrameReaderTest {
         assertTrue(FakeLabel.IPHONE_A in reader.frame().raws())
     }
 
+    // 키워 읽기는 오래 걸려서, 번호가 없으면 걸린 만큼 쉬어요. 쉬는 동안의 영상은 영상 전체만 봐서 빨리 지나가요(옮겨 간 박스가 금방 읽혀요).
     @Test fun the_heavy_part_rests_only_as_long_as_it_took() {
-        val parts = WorldParts(emptyList()) { if (it.startsWith("조각 네모")) time += 200 }
+        val parts = WorldParts(emptyList()) { if (it.startsWith("조각 네모")) time += 150 else if (it.startsWith("조각 막대")) time += 25 }
         fun asked(reader: FrameReader): List<String> {
             parts.asked.clear()
             reader.frame()
             return parts.asked.filter { it.startsWith("조각") && "뒤집힌" !in it }
         }
-        val shared = crewed(parts)
-        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배", "조각 네모 2배"), asked(shared))
-        time += 150 // 200ms 걸렸으니 200ms 쉬어요. 그동안에도 막대는 네모 코드를 기다리는 시간에 읽어요
-        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배"), asked(shared))
-        time += 50
-        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배", "조각 네모 2배"), asked(shared))
-        time += 1000
-        // 혼자 읽는 폰은 키워 읽기를 통째로 쉬어요
-        val alone = alone(parts)
-        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배", "조각 네모 둘 다 2배"), asked(alone))
-        time += 150
-        assertEquals(emptyList<String>(), asked(alone))
-        time += 50
-        assertEquals(4, asked(alone).size)
+        for ((make, squares) in listOf(::crewed to "조각 네모 2배", ::alone to "조각 네모 둘 다 2배")) {
+            val all = listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배", squares)
+            val reader = make(parts)
+            assertEquals(all, asked(reader))
+            time += 150 // 200ms 걸렸으니 200ms 쉬어요
+            assertEquals(emptyList<String>(), asked(reader))
+            time += 50
+            assertEquals(all, asked(reader))
+            time += 1000
+        }
         // 금방 끝났어도 잠깐은 쉬어요
         val quick = WorldParts(emptyList())
         val reader = crewed(quick)
@@ -150,6 +162,17 @@ class FrameReaderTest {
         time += 1
         reader.frame()
         assertTrue(quick.asked.any { it.startsWith("조각 네모") })
+        // 네모 코드를 기다리는 동안에 한 몫은 공짜라 빼고 쉬어요. 다 안 쉬어도 돼서 키워야 읽히는 라벨이 더 자주 읽혀요
+        val slow = WorldParts(emptyList()) { if (it == "네모") Thread.sleep(300) else if (it == "조각 막대 1배") time += 1400 }
+        val waiting = crewed(slow)
+        waiting.frame()
+        slow.asked.clear()
+        time += 500
+        waiting.frame()
+        assertFalse("${slow.asked}", slow.asked.any { it.startsWith("조각") })
+        time += 600 // 1400ms 가운데 300ms는 네모 코드를 기다리던 시간이라 1100ms만 쉬어요
+        waiting.frame()
+        assertTrue("${slow.asked}", slow.asked.any { it.startsWith("조각") })
     }
 
     // 번진 막대(조금 흐린 영상, 아주 가는 막대): 키워도 안 읽히면 또렷하게 해서 한 번 더. 막대를 가로지르는 쪽으로만 또렷하게 해야 해서 누워서 온 영상은 위아래를 봐요.

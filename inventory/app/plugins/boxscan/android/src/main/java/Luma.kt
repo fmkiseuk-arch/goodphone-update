@@ -10,6 +10,22 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** 밝기의 차이로 나올 수 있는 값의 수(-255 ~ 255). */
+private const val WAYS = 511
+
+/** 밝기가 변하는 쪽마다의 각도 칸 + 1(아직 재지 않았으면 0). 한 번 잰 것은 다음 그림에서도 써요. */
+private val wayBins = ShortArray(WAYS * WAYS)
+
+/** 밝기가 [i]번째 쪽(옆으로 [i] % [WAYS] - 255, 아래로 [i] / [WAYS] - 255)으로 변할 때의 각도가 드는 0.25도 칸. 여러 스레드가 같이 재도 같은 값을 적어요. */
+private fun wayBin(i: Int): Int {
+    if (wayBins[i].toInt() == 0) {
+        var a = Math.toDegrees(atan2((i / WAYS - 255).toDouble(), (i % WAYS - 255).toDouble())) + 45.0
+        a -= floor(a / 90.0) * 90.0 // 0..90 (원래 -45..45)
+        wayBins[i] = ((a * 4.0).toInt().coerceIn(0, 359) + 1).toShort()
+    }
+    return wayBins[i] - 1
+}
+
 /**
  * 밝기(0~255)만 있는 그림. 사진이나 카메라 영상을 **키우거나 잘라서 다시 읽을 때** 써요.
  * 가는 바코드(아이폰 일련번호)는 줄 하나가 2픽셀이 안 되면 그대로는 못 읽는데, 2배로 키워서 읽으면 읽혀요.
@@ -141,16 +157,18 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
         val dx0 = 0.5 / k - 0.5 - cxOut
         val stepX = c / k
         val stepY = s / k
+        val lastX = (w - 1).toDouble()
+        val lastY = (h - 1).toDouble()
         for (yo in 0 until oh) {
             val dy = (yo + 0.5) / k - 0.5 - cyOut
             var xi = c * dx0 - s * dy + cxIn
             var yi = s * dx0 + c * dy + cyIn
             val row = yo * ow
             for (xo in 0 until ow) {
-                val x0 = floor(xi).toInt()
-                val y0 = floor(yi).toInt()
-                if (x0 >= 0 && y0 >= 0 && x0 < w - 1 && y0 < h - 1) {
-                    // 그림 안쪽(대부분): 네 점을 바로 읽어요
+                if (xi >= 0.0 && yi >= 0.0 && xi < lastX && yi < lastY) {
+                    // 그림 안쪽(대부분): 네 점을 바로 읽어요. 내림(floor)은 느려서, 음수가 아니면 소수점 아래만 버려요
+                    val x0 = xi.toInt()
+                    val y0 = yi.toInt()
                     val i = y0 * w + x0
                     val fx = xi - x0
                     val fy = yi - y0
@@ -161,9 +179,11 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
                     val top = v00 + (v10 - v00) * fx
                     val bottom = v01 + (v11 - v01) * fx
                     out[row + xo] = (top + (bottom - top) * fy + 0.5).toInt().toByte()
-                } else if (x0 < -1 || y0 < -1 || x0 >= w || y0 >= h) {
+                } else if (xi < -1.0 || yi < -1.0 || xi >= w || yi >= h) {
                     out[row + xo] = fill.toByte()
                 } else {
+                    val x0 = floor(xi).toInt()
+                    val y0 = floor(yi).toInt()
                     val fx = xi - x0
                     val fy = yi - y0
                     val v00 = at(x0, y0, fill)
@@ -195,10 +215,8 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
         if (w < 3 || h < 3) return 0f
         // 표본이 40만 개쯤 되게 건너뛰어요(큰 사진에서도 빠르게)
         val step = max(1, sqrt((w.toDouble() * h) / 400_000.0).toInt())
-        val cap = ((w - 2) / step + 1) * ((h - 2) / step + 1)
-        val mags = IntArray(cap)
-        val bins = ShortArray(cap)
-        var n = 0
+        // 밝기가 옆으로 gx, 아래로 gy만큼 변하는 점이 몇인지부터 세요. 그 둘이 같으면 각도도 세기도 같아서, 느린 각도 재기를 점마다 하지 않아도 돼요
+        val counts = IntArray(WAYS * WAYS)
         var y = 1
         while (y < h - 1) {
             val row = y * w
@@ -206,22 +224,22 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
             while (x < w - 1) {
                 val gx = (px[row + x + 1].toInt() and 0xFF) - (px[row + x - 1].toInt() and 0xFF)
                 val gy = (px[row + w + x].toInt() and 0xFF) - (px[row - w + x].toInt() and 0xFF)
-                if (gx != 0 && gy != 0) {
-                    var a = Math.toDegrees(atan2(gy.toDouble(), gx.toDouble())) + 45.0
-                    a -= floor(a / 90.0) * 90.0 // 0..90 (원래 -45..45)
-                    mags[n] = gx * gx + gy * gy
-                    bins[n] = (a * 4.0).toInt().coerceIn(0, 359).toShort()
-                    n++
-                }
+                counts[(gy + 255) * WAYS + gx + 255]++
                 x += step
             }
             y += step
         }
+        for (k in 0 until WAYS) { // 한쪽 변화가 0인 점들
+            counts[255 * WAYS + k] = 0
+            counts[k * WAYS + 255] = 0
+        }
+        fun strength(i: Int): Int = (i % WAYS - 255).let { it * it } + (i / WAYS - 255).let { it * it }
+        val n = counts.sum()
         if (n < 50) return 0f
         // 세기 위 20% 문턱(세기 분포를 4096칸으로)
         val scale = 4096.0 / 130051.0
         val dist = IntArray(4096)
-        for (i in 0 until n) dist[(mags[i] * scale).toInt()]++
+        for (i in counts.indices) if (counts[i] > 0) dist[(strength(i) * scale).toInt()] += counts[i]
         var need = n / 5
         var cut = 4095
         while (cut > 0 && need > dist[cut]) {
@@ -229,7 +247,7 @@ class Luma(val w: Int, val h: Int, val px: ByteArray) {
             cut--
         }
         val hist = DoubleArray(360)
-        for (i in 0 until n) if ((mags[i] * scale).toInt() >= cut) hist[bins[i].toInt()] += mags[i].toDouble()
+        for (i in counts.indices) if (counts[i] > 0 && (strength(i) * scale).toInt() >= cut) hist[wayBin(i)] += strength(i).toDouble() * counts[i]
         // 둥글게 이어서 부드럽게(1 2 3 4 3 2 1)
         val kernel = intArrayOf(1, 2, 3, 4, 3, 2, 1)
         val smooth = DoubleArray(360)

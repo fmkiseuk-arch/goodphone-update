@@ -55,6 +55,9 @@ class Errand(val name: String, private val job: () -> List<RawRead>) : Runnable 
         }
     }
 
+    /** 끝난 답. 아직이면(시작도 안 했거나 읽는 중) null. */
+    fun ready(): List<RawRead>? = if (done.count == 0L) answer.getOrDefault(emptyList()) else null
+
     /** 끝날 때까지 기다려 답을 받아요. 아직 아무도 시작하지 않았으면 이 스레드가 바로 해요. */
     fun finish(): Result<List<RawRead>> {
         run()
@@ -90,6 +93,12 @@ class RestRead(private val errands: List<Errand>, crew: ScanCrew? = null) {
     init {
         if (crew != null) errands.forEach(crew::give)
     }
+
+    /** 지금까지 끝난 답들(기다리지 않아요). */
+    fun soFar(): List<RawRead> = errands.flatMap { it.ready() ?: emptyList() }
+
+    /** 가장 오래 걸린 읽기의 시간(끝난 뒤에). 같이 읽는 폰에서는 이만큼이 기다리는 시간이에요. */
+    val ms: Long get() = errands.maxOfOrNull { it.ms } ?: 0
 
     /** 모두 끝날 때까지 기다린 답들(실패한 것은 실패로). */
     fun parts(): List<Result<List<RawRead>>> = errands.map { it.finish() }

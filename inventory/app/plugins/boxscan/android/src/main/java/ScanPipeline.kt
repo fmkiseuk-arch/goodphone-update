@@ -36,13 +36,23 @@ const val BOTH_DEG = 4f
  * [decode]는 엔진(그림 → 읽은 바코드, 그 그림의 좌표). 읽은 자리는 원래 그림 좌표로 되돌려요.
  * 같은 값이 같은 자리에서 또 읽히면 한 번만 넣어요(자리가 다르면 따로: 같은 모델 박스들의 상품 바코드).
  * [shown]에는 보여 준 그림들을 담아요: 막대만 먼저 읽고 같은 그림에서 네모 코드를 이어서 읽을 때 다시 만들지 않게요.
+ * [again]은 2배로 키운 그림 가운데 가장 잘 선 것(돌렸으면 돌린 것)을 한 번 더 볼 때: 사진은 한 장이 20MB까지 가서, 들고 있지 않고 그 그림이 있을 때 불러요.
+ * [stop]이 참이 되면 다음 일을 시작하지 않고 그만둬요(기울기를 재고 그림을 돌리는 일이 읽기보다 오래 걸려요).
  */
-fun readLabel(src: Luma, maxUp: Int, all: Boolean, shown: MutableList<LabelPicture>? = null, decode: (Luma) -> List<RawRead>): LabelRead {
+fun readLabel(
+    src: Luma,
+    maxUp: Int,
+    all: Boolean,
+    shown: MutableList<LabelPicture>? = null,
+    again: ((LabelPicture) -> Unit)? = null,
+    stop: () -> Boolean = { false },
+    decode: (Luma) -> List<RawRead>,
+): LabelRead {
     val merged = mutableListOf<RawRead>()
     val passes = mutableListOf<String>()
 
     /** 그림을 읽어서 보태고(자리와 읽는 방향은 원래 그림으로), 이제 멈춰도 되는지 돌려줘요. */
-    fun add(name: String, picture: LabelPicture): Boolean {
+    fun add(name: String, picture: LabelPicture, best: Boolean = false): Boolean {
         val found = decode(picture.luma)
         shown?.add(picture)
         passes += name
@@ -50,23 +60,26 @@ fun readLabel(src: Luma, maxUp: Int, all: Boolean, shown: MutableList<LabelPictu
             val mapped = r.moved(picture.back)
             if (merged.none { it.raw == r.raw && sameSpot(it.box, mapped.box) }) merged += mapped
         }
-        return !all && hasPhoneNumber(merged)
+        if (best) again?.invoke(picture)
+        return (!all && hasPhoneNumber(merged)) || stop()
     }
 
     if (add("그대로", labelPicture(src, 0f, 1))) return LabelRead(merged, 0f, passes)
     val first = src.skewDegrees()
+    if (stop()) return LabelRead(merged, 0f, passes, first)
     val straight = abs(first) < STRAIGHT_DEG
     val enlarge = maxUp >= 2
     // 세울 각도. 찍는 화면에서 곧은 그림은 세우지 않으니 다시 재지 않아요(시간을 아껴요).
     val angle = if (straight && !(all && enlarge)) 0f else src.refineSkew(first)
+    if (stop()) return LabelRead(merged, 0f, passes, first)
     val canTurn = abs(angle) >= 0.3f
     var used = 0f
 
-    fun plain(): Boolean = add("2배", labelPicture(src, 0f, 2))
+    fun plain(): Boolean = add("2배", labelPicture(src, 0f, 2), best = !canTurn)
 
     fun turned(): Boolean {
         used = angle
-        return if (enlarge) add("곧게 2배", labelPicture(src, angle, 2)) else add("곧게", labelPicture(src, angle, 1))
+        return if (enlarge) add("곧게 2배", labelPicture(src, angle, 2), best = true) else add("곧게", labelPicture(src, angle, 1))
     }
 
     if (!straight && canTurn) {

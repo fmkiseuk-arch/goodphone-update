@@ -114,6 +114,29 @@ class ScanPipelineTest {
         assertEquals(listOf("그대로", "2배"), readLabel(pic(), maxUp = 2, all = true) { emptyList() }.passes)
     }
 
+    // 사진은 가장 잘 선 그림(돌렸으면 돌린 것, 아니면 2배)을 또렷하게 해서 한 번 더 봐요. 그 그림이 있는 그때 불러서, 다시 만들지도 들고 있지도 않아요.
+    @Test fun the_best_enlarged_picture_can_be_looked_at_once_more_while_it_is_there() {
+        for ((src, turn) in listOf(stripes(1.0) to 3, stripes(3.0) to 2, stripes(12.0) to 2, pic() to 2)) {
+            val seen = ArrayList<Luma>()
+            val again = ArrayList<Pair<Int, LabelPicture>>()
+            val r = readLabel(src, maxUp = 2, all = true, again = { again += Pair(seen.size, it) }) { seen += it; emptyList() }
+            assertEquals("${r.passes}", turn, again.single().first)
+            assertEquals(if (r.skew == 0f) "2배" else "곧게 2배", r.passes[turn - 1])
+            assertEquals(seen[turn - 1], again.single().second.luma)
+        }
+        readLabel(stripes(12.0), maxUp = 1, all = true, again = { throw AssertionError("키우지 않은 그림은 다시 보지 않아요") }) { emptyList() }
+    }
+
+    // 하던 읽기가 필요 없어지면(다른 스레드가 번호를 찾음) 다음 일을 시작하기 전에 그만둬요. 읽던 것은 그대로 돌려줘요.
+    @Test fun reading_stops_before_the_next_step_when_told() {
+        for ((stopAt, passes) in listOf(1 to listOf("그대로"), 4 to listOf("그대로", "곧게 2배"))) {
+            var asked = 0
+            val r = readLabel(stripes(12.0), maxUp = 2, all = false, stop = { ++asked >= stopAt }) { listOf(RawRead("X", "CODE_128", Box(1f, 1f, 9f, 9f))) }
+            assertEquals(passes, r.passes)
+            assertEquals("읽은 것은 그대로", passes.size, r.reads.size)
+        }
+    }
+
     @Test fun big_photos_are_only_straightened_not_enlarged() {
         // 큰 사진(maxUp = 1): 픽셀이 충분해서 키우지 않아요. 기울었으면 세워서 한 번 더.
         assertEquals(listOf("그대로", "곧게"), readLabel(stripes(12.0), maxUp = 1, all = true) { emptyList() }.passes)

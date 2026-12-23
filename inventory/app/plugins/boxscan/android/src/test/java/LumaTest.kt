@@ -2,7 +2,9 @@ package kr.goodphone.boxscan
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 /** 밝기 그림(Luma): 사진·영상을 키우거나 잘라서 다시 읽을 때 써요. */
 class LumaTest {
@@ -46,6 +48,106 @@ class LumaTest {
         // 더 먼 양옆을 볼 수도 있고, 그림 끝에서는 끝 픽셀을 봐요. 밝기는 0~255를 넘지 않아요
         assertEquals(listOf(255, 0, 135, 145), ints(luma(4, 1, 200, 0, 100, 130).sharpened(1, upDown = false)))
         assertEquals(listOf(110, 90, 50, 130), ints(luma(4, 1, 100, 100, 80, 120).sharpened(2, upDown = false)))
+    }
+
+    // 빠르게 고친 셈이 예전 식(그대로 옮겨 적은 것)과 한 점도 다르지 않은지: 다르면 읽히는 라벨이 달라져요.
+    @Test fun the_fast_formulas_give_exactly_the_old_answers() {
+        val random = java.util.Random(3)
+        var tilted = 0
+        repeat(40) { round ->
+            val w = 3 + random.nextInt(if (round % 8 == 0) 900 else 160)
+            val h = 3 + random.nextInt(if (round % 8 == 0) 700 else 120)
+            val lean = random.nextDouble() * 90 - 45
+            val (c, s) = Pair(Math.cos(Math.toRadians(lean)), Math.sin(Math.toRadians(lean)))
+            val wide = 2 + random.nextInt(6)
+            val noise = 1 + random.nextInt(if (round % 5 == 4) 255 else 40)
+            val l = Luma(w, h, ByteArray(w * h) { i -> // 기운 줄무늬(막대)에 잡음을 얹은 그림
+                val bar = Math.floorMod(Math.floor(((i % w) * c + (i / w) * s) / wide).toInt(), 2) * 200
+                (bar + random.nextInt(noise)).coerceAtMost(255).toByte()
+            })
+            val want = oldSkew(l)
+            if (abs(want) > 2f) tilted++
+            assertEquals("$round ${w}×$h", want, l.skewDegrees(), 0f)
+            for (deg in listOf(want, 0.04f, -7.3f, 90f, 133f)) for (n in 1..3) {
+                assertArrayEquals("$round ${deg}도 ${n}배", oldRotated(l, deg, n), l.rotated(deg, n).px)
+            }
+            for (reach in listOf(1, 3)) for (upDown in listOf(true, false)) {
+                val got = l.sharpened(reach, upDown).px
+                for (i in got.indices) {
+                    val (x, y) = Pair(i % w, i / w)
+                    fun at(dx: Int, dy: Int) = l.px[(y + dy).coerceIn(0, h - 1) * w + (x + dx).coerceIn(0, w - 1)].toInt() and 0xFF
+                    val sides = if (upDown) at(0, -reach) + at(0, reach) else at(-reach, 0) + at(reach, 0)
+                    if (((4 * at(0, 0) - sides) shr 1).coerceIn(0, 255).toByte() != got[i]) org.junit.Assert.fail("또렷하게 $round $x,$y")
+                }
+            }
+        }
+        assertTrue("기운 그림이 넉넉히 있어야 해요 $tilted", tilted >= 20)
+    }
+
+    /** 점마다 각도를 재던 예전 식. */
+    private fun oldSkew(l: Luma): Float {
+        val (w, h, px) = Triple(l.w, l.h, l.px)
+        val step = maxOf(1, Math.sqrt((w.toDouble() * h) / 400_000.0).toInt())
+        val found = ArrayList<Pair<Int, Int>>() // 세기, 각도 칸
+        for (y in 1 until h - 1 step step) for (x in 1 until w - 1 step step) {
+            val gx = (px[y * w + x + 1].toInt() and 0xFF) - (px[y * w + x - 1].toInt() and 0xFF)
+            val gy = (px[(y + 1) * w + x].toInt() and 0xFF) - (px[(y - 1) * w + x].toInt() and 0xFF)
+            if (gx == 0 || gy == 0) continue
+            var a = Math.toDegrees(kotlin.math.atan2(gy.toDouble(), gx.toDouble())) + 45.0
+            a -= Math.floor(a / 90.0) * 90.0
+            found += Pair(gx * gx + gy * gy, (a * 4.0).toInt().coerceIn(0, 359))
+        }
+        if (found.size < 50) return 0f
+        val scale = 4096.0 / 130051.0
+        val dist = IntArray(4096)
+        for ((mag, _) in found) dist[(mag * scale).toInt()]++
+        var need = found.size / 5
+        var cut = 4095
+        while (cut > 0 && need > dist[cut]) {
+            need -= dist[cut]
+            cut--
+        }
+        val hist = DoubleArray(360)
+        for ((mag, bin) in found) if ((mag * scale).toInt() >= cut) hist[bin] += mag.toDouble()
+        val kernel = intArrayOf(1, 2, 3, 4, 3, 2, 1)
+        val smooth = DoubleArray(360) { i -> kernel.indices.sumOf { k -> hist[(i + k - 3 + 360) % 360] * kernel[k] } }
+        val best = smooth.indices.maxByOrNull { smooth[it] }!!
+        if (smooth[best] <= 0.0) return 0f
+        var sum = 0.0
+        var moment = 0.0
+        for (d in -6..6) {
+            sum += smooth[(best + d + 360) % 360]
+            moment += smooth[(best + d + 360) % 360] * (best + d)
+        }
+        return ((moment / sum + 0.5) * 0.25 - 45.0).toFloat()
+    }
+
+    /** 점마다 내림([Math.floor])을 부르던 예전 식. */
+    private fun oldRotated(l: Luma, deg: Float, k: Int): ByteArray {
+        if (abs(deg) < 0.05f) return l.upscaled(k).px
+        val (w, h) = Pair(l.w, l.h)
+        val rad = Math.toRadians(deg.toDouble())
+        val (c, s) = Pair(Math.cos(rad), Math.sin(rad))
+        val rw = Math.ceil(Math.abs(w * c) + Math.abs(h * s) - 1e-4).toInt().coerceAtLeast(1)
+        val rh = Math.ceil(Math.abs(w * s) + Math.abs(h * c) - 1e-4).toInt().coerceAtLeast(1)
+        val fill = l.median()
+        fun at(x: Int, y: Int): Int = if (x < 0 || y < 0 || x >= w || y >= h) fill else l.px[y * w + x].toInt() and 0xFF
+        val out = ByteArray(rw * k * rh * k)
+        for (yo in 0 until rh * k) {
+            val dy = (yo + 0.5) / k - 0.5 - (rh - 1) / 2.0
+            var xi = c * (0.5 / k - 0.5 - (rw - 1) / 2.0) - s * dy + (w - 1) / 2.0
+            var yi = s * (0.5 / k - 0.5 - (rw - 1) / 2.0) + c * dy + (h - 1) / 2.0
+            for (xo in 0 until rw * k) {
+                val x0 = Math.floor(xi).toInt()
+                val y0 = Math.floor(yi).toInt()
+                val top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * (xi - x0)
+                val bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * (xi - x0)
+                out[yo * rw * k + xo] = (top + (bottom - top) * (yi - y0) + 0.5).toInt().coerceIn(0, 255).toByte()
+                xi += c / k
+                yi += s / k
+            }
+        }
+        return out
     }
 
     @Test fun inverting_swaps_dark_and_light() = assertEquals(listOf(255, 0, 155), ints(luma(3, 1, 0, 255, 100).inverted()))

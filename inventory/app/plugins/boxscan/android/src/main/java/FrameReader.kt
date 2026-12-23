@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 
 /** 가이드 네모가 카메라가 준 영상(센서 방향)에서 차지하는 자리. */
 internal class GuideSpot(val l: Int, val t: Int, val w: Int, val h: Int)
@@ -36,7 +37,8 @@ internal fun retouched(luma: Luma, upDown: Boolean): Sequence<Pair<String, Luma>
  * 카메라 영상 한 장에서 바코드를 읽는 차례(작업 스레드만 써요).
  * ① 영상 전체: 막대부터 읽고, 네모 코드와 뒤집힌 색은 돕는 스레드가 읽어요([ScanEngine.rest]).
  * ② 번호가 없으면 가이드 네모 안을 2배로 키워서(기울었으면 곧게 세우면서): 막대부터(안 읽히면 손본 그림에서도, [retouched]), 그다음 네모 코드.
- *    돕는 스레드가 있으면 ①의 네모 코드를 읽는 동안 ②의 막대를 읽어요. 어차피 기다릴 시간이라 쉬지 않고 영상마다 해 봐요.
+ *    돕는 스레드가 있으면 ①의 네모 코드를 읽는 동안 ②를 시작하고, 네모 코드에서 번호가 나오면 거기서 그만둬요(그 번호를 늦추지 않게).
+ *    ②는 그림을 재고 돌리느라 오래 걸려서, 네모 코드를 기다린 시간보다 더 걸린 만큼 쉬어요. 쉬는 동안의 영상은 빨리 지나가서 옮겨 간 박스가 금방 읽혀요.
  * 번호와 상품 바코드를 잇는 규칙([ModelLink])은 한 영상에서 보이는 것을 다 받아야 틀린 짝을 가려요. 그래서 네모 코드를 안 보고 넘기는 것은
  * [barsAreEnough]일 때뿐이고, 나머지 영상은 한꺼번에 읽던 때와 똑같이 다 읽은 뒤에 넘겨요.
  */
@@ -45,7 +47,7 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
     private val told = HashSet<String>() // 이미 넘긴 번호
     private val seenOnce = HashSet<String>() // 손본 그림에서 나온, 번호가 아닌 값들
     private var squareNumber = false // 앞 영상의 번호가 네모 코드에서만 나왔어요: 이번에도 그럴 테니 미리 키워 읽지 않아요
-    private var restUntil = 0L // ②의 오래 걸리는 읽기는 이때까지 쉬어요
+    private var restUntil = 0L // ②는 이때까지 쉬어요
     private var brokenUntil = 0L // ②가 실패하면 이때까지 해 보지 않아요
     private var hardNote = ""
 
@@ -64,9 +66,9 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         val barMs = clock() - t0
         if (barsAreEnough(bars)) return tell(bars, "읽기 ${barMs}ms(막대 $barMs)")
         rest = engine.rest(proxy, now)
-        val guide = if (spot == null || hasPhoneNumber(bars) || t0 < brokenUntil) null else GuideRead(proxy, spot, now)
+        val guide = if (spot == null || hasPhoneNumber(bars) || t0 < restUntil || t0 < brokenUntil) null else GuideRead(proxy, spot, now)
         if (guide != null && rest.shared && !squareNumber) {
-            attempt(guide) { guide.bars() }
+            attempt(guide) { guide.bars { hasPhoneNumber(rest.soFar()) } }
             val sum = guide.addedTo(bars)
             if (barsAreEnough(sum)) return tell(sum, "읽기 ${clock() - t0}ms(막대 $barMs)")
         }
@@ -74,14 +76,15 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         val fast = "읽기 ${clock() - t0}ms(막대 $barMs${rest.note})"
         squareNumber = !hasPhoneNumber(bars) && hasPhoneNumber(whole)
         if (guide == null || hasPhoneNumber(whole)) return tell(whole, fast)
-        val turn = t0 >= restUntil
-        if (turn && !guide.tried) {
+        if (guide.tried) {
+            guide.free = min(guide.ms, rest.ms)
+        } else {
             attempt(guide) { guide.bars() }
             val sum = guide.addedTo(whole)
             if (barsAreEnough(sum)) return tell(sum, fast)
         }
-        // 키운 막대에서 번호가 나왔으면 같은 그림의 네모 코드까지 봐야 그 영상에 보이는 것이 다예요. 번호가 없을 때는 오래 걸려서 쉬어 가며 해요
-        if (turn || hasPhoneNumber(guide.reads)) attempt(guide) { guide.squares() }
+        // 키운 막대에서 번호가 나왔어도 같은 그림의 네모 코드까지 봐야 그 영상에 보이는 것이 다예요
+        attempt(guide) { guide.squares() }
         return tell(guide.addedTo(whole), fast)
     }
 
@@ -136,6 +139,7 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         var reads: List<RawRead> = emptyList()
             private set
         var ms = 0L
+        var free = 0L // 그 가운데 어차피 네모 코드를 기다리던 시간
         var tried = false
             private set
         private val pictures = ArrayList<LabelPicture>()
@@ -143,18 +147,20 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         private val extraPasses = ArrayList<String>()
         private var squareNote = ""
 
-        fun bars() {
+        /** [stop]이 참이 되면 다음 일을 시작하지 않고 그만둬요. */
+        fun bars(stop: () -> Boolean = { false }) {
             tried = true
             val plane = proxy.planes[0]
             val luma = packRegion(plane.buffer, plane.rowStride, spot.l, spot.t, spot.w, spot.h)
             if (luma.contrast() < MIN_CONTRAST) return
-            val read = readLabel(luma, maxUp = 2, all = false, shown = pictures) { engine.bars(it) }
+            val read = readLabel(luma, maxUp = 2, all = false, shown = pictures, stop = stop) { if (stop()) emptyList() else engine.bars(it) }
             label = read
             reads = inFrame(read.reads)
-            if (hasPhoneNumber(reads)) return
+            if (hasPhoneNumber(reads) || stop()) return
             // 그래도 번호가 없으면 가장 키운 그림을 손봐서 막대만 한 번씩 더
             val last = pictures.last()
             for ((name, picture) in retouched(last.luma, upDown = proxy.imageInfo.rotationDegrees % 180 != 0)) {
+                if (stop()) return
                 extraPasses += name
                 add(trusted(engine.bars(picture, sure = true)).map { it.moved(last.back) })
                 if (hasPhoneNumber(reads)) return
@@ -172,7 +178,7 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
             val found = joinReads(engine.rest(picture.luma).parts()).map { it.moved(picture.back) }
             squareNote = "·네모 ${clock() - t}"
             add(found)
-            restUntil = clock() + max(MIN_REST_MS, ms + clock() - t)
+            restUntil = clock() + max(MIN_REST_MS, ms - free + clock() - t)
         }
 
         /** [base]에 없는 값만 보태요. */
@@ -199,7 +205,7 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         private const val GALAXY_PRODUCT = "880"
         private const val BROKEN_MS = 1000L
 
-        /** ②의 네모 코드를 한 번 한 뒤 쉬는 가장 짧은 시간. 넘으면 걸린 시간만큼 쉬어요. */
+        /** ②를 끝까지 한 뒤 쉬는 가장 짧은 시간. 넘으면 걸린 시간만큼 쉬어요. */
         const val MIN_REST_MS = 60L
     }
 }
