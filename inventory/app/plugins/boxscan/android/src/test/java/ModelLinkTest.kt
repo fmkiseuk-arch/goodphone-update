@@ -11,6 +11,7 @@ import kotlin.math.sin
  * 같은 라벨 칸: 폰 번호 바코드의 읽는 방향을 기준으로, 같은 라벨의 상품 바코드(EAN-13)가 있는 자리를 정해요.
  * 자리(u 가로·v 세로, 번호 바코드 길이 L 단위)는 사장님 박스 사진(아이폰 2, 갤럭시 2)에서 잰 값이에요:
  * 아이폰 u 1.89·v −0.21·길이비 0.91, 갤럭시 A17 u 0.65·v −0.27·0.53, S947 u 0.49·v −0.30·0.53.
+ * 자리의 끝과 옆 박스가 끼어드는 장면은 서버와 같이 읽는 자리 표로 [ModelLinkCasesTest]가 봐요.
  * 번호·상품 바코드 값은 모두 가짜예요(공개 저장소). 8806097679431·0195951419190은 모델 단위 값이라 이미 시험에 있어요.
  */
 class ModelLinkTest {
@@ -84,9 +85,9 @@ class ModelLinkTest {
     }
 
     @Test fun product_in_two_windows_links_to_neither() {
-        // 아이폰 라벨 둘이 절반 길이만 떨어져 있으면, 한 상품 바코드가 두 칸에 다 들어가요
+        // 아이폰 라벨 둘이 번호 바코드 길이의 4분의 1만 떨어져 있으면, 한 상품 바코드가 두 칸에 다 들어가요
         val upper = labelBar(iphoneA, "CODE_128", 500f, 600f)
-        val lower = labelBar(iphoneB, "CODE_128", 500f, 600f + 0.5f * 300f)
+        val lower = labelBar(iphoneB, "CODE_128", 500f, 600f + 0.25f * 300f)
         val links = ModelLink.link(listOf(upper, lower, iphoneProduct(upper)))
         assertTrue(links.gtins.isEmpty())
         assertEquals(setOf("QW3RT5YU8P", "ZX9CV2BN4M"), links.doubts)
@@ -94,7 +95,7 @@ class ModelLinkTest {
 
     @Test fun two_different_products_in_one_window_is_a_doubt() {
         val number = labelBar(iphoneA, "CODE_128", 500f, 600f)
-        val links = ModelLink.link(listOf(number, iphoneProduct(number, upcA), iphoneProduct(number, upcB, u = 2.6f, v = 0.5f)))
+        val links = ModelLink.link(listOf(number, iphoneProduct(number, upcA), iphoneProduct(number, upcB, u = 2.6f, v = 0.2f)))
         assertNull(links.gtins["QW3RT5YU8P"])
         assertEquals(setOf("QW3RT5YU8P"), links.doubts)
     }
@@ -115,11 +116,10 @@ class ModelLinkTest {
     }
 
     @Test fun a_number_seen_without_a_direction_blocks_its_brands_products() {
-        // 쌓인 갤럭시를 위아래로 비스듬히(45° 넘게) 비추면 위 박스의 상품 바코드가 아래 박스의 칸에 들어와요(v가 줄어요).
-        // 위 박스는 데이터매트릭스만 읽혔고(줄 바코드는 안 읽힘) 아래 박스 자신의 상품 바코드는 스티커에 가려졌어요.
+        // 위 박스는 데이터매트릭스만 읽혔고(줄 바코드는 안 읽힘) 아래 박스 자신의 상품 바코드는 스티커에 가려졌어요. 칸에 보이는 것은 위 박스의 것일 수 있어요.
         val lower = labelBar(a17b, "CODE_128", 500f, 785f)
         val upperDm = labelBar(dm, "DATA_MATRIX", 900f, 640f, len = 80f)
-        val upperEan = galaxyProduct(lower, eanA, v = -0.55f)
+        val upperEan = galaxyProduct(lower, eanA)
         val tilted = ModelLink.link(listOf(lower, upperDm, upperEan))
         assertTrue(tilted.gtins.isEmpty())
         assertEquals(setOf("7778889", "1112223"), tilted.brands.keys)
@@ -136,11 +136,11 @@ class ModelLinkTest {
     }
 
     @Test fun product_tilted_more_than_20_degrees_is_not_linked() {
-        val number = labelBar(iphoneA, "CODE_128", 500f, 600f)
-        assertTrue(ModelLink.link(listOf(number, iphoneProduct(number, deg = 25f))).gtins.isEmpty())
-        assertEquals("0$upcA", ModelLink.link(listOf(number, iphoneProduct(number, deg = 15f))).gtins["QW3RT5YU8P"])
-        assertEquals("0$upcA", ModelLink.link(listOf(number, iphoneProduct(number, deg = -15f))).gtins["QW3RT5YU8P"])
-        assertTrue(ModelLink.link(listOf(number, iphoneProduct(number, deg = -25f))).gtins.isEmpty())
+        val number = labelBar(a17, "CODE_128", 500f, 600f)
+        assertTrue(ModelLink.link(listOf(number, galaxyProduct(number, deg = 25f))).gtins.isEmpty())
+        assertEquals(eanA, ModelLink.link(listOf(number, galaxyProduct(number, deg = 15f))).gtins["1112223"])
+        assertEquals(eanA, ModelLink.link(listOf(number, galaxyProduct(number, deg = -15f))).gtins["1112223"])
+        assertTrue(ModelLink.link(listOf(number, galaxyProduct(number, deg = -25f))).gtins.isEmpty())
     }
 
     // 거꾸로 놓인 라벨(178도)에서 상품 바코드가 조금(5도) 더 기울면 방향각이 180도를 넘어가요(−177도). 그래도 차이는 5도예요.
@@ -159,39 +159,6 @@ class ModelLinkTest {
             val galaxy = labelBar(a17, "CODE_128", 1500f, 1500f, len = len)
             assertEquals("길이 $len", eanA, ModelLink.link(listOf(galaxy, galaxyProduct(galaxy))).gtins["1112223"])
         }
-    }
-
-    @Test fun window_edges() {
-        val g = labelBar(a17, "CODE_128", 500f, 600f)
-        fun galaxyLinked(u: Float = 0.65f, v: Float = -0.27f, ratio: Float = 0.53f) =
-            ModelLink.link(listOf(g, galaxyProduct(g, u = u, v = v, ratio = ratio))).gtins["1112223"] != null
-        assertEquals(true, galaxyLinked(v = -0.03f))
-        assertEquals(false, galaxyLinked(v = -0.01f))
-        assertEquals(true, galaxyLinked(v = -0.61f))
-        assertEquals(false, galaxyLinked(v = -0.63f))
-        assertEquals(true, galaxyLinked(u = 1.19f))
-        assertEquals(false, galaxyLinked(u = 1.21f))
-        assertEquals(true, galaxyLinked(u = 0.11f))
-        assertEquals(false, galaxyLinked(u = 0.09f))
-        assertEquals(false, galaxyLinked(ratio = 0.29f))
-        assertEquals(true, galaxyLinked(ratio = 0.31f))
-        assertEquals(true, galaxyLinked(ratio = 0.84f))
-        assertEquals(false, galaxyLinked(ratio = 0.86f))
-
-        val i = labelBar(iphoneA, "CODE_128", 500f, 600f)
-        fun iphoneLinked(u: Float = 1.89f, v: Float = -0.21f, ratio: Float = 0.91f) =
-            ModelLink.link(listOf(i, iphoneProduct(i, u = u, v = v, ratio = ratio))).gtins["QW3RT5YU8P"] != null
-        assertEquals(false, iphoneLinked(u = 0.89f))
-        assertEquals(true, iphoneLinked(u = 0.91f))
-        assertEquals(true, iphoneLinked(u = 2.99f))
-        assertEquals(false, iphoneLinked(u = 3.01f))
-        assertEquals(true, iphoneLinked(v = 0.79f))
-        assertEquals(false, iphoneLinked(v = 0.81f))
-        assertEquals(true, iphoneLinked(v = -1.19f))
-        assertEquals(false, iphoneLinked(v = -1.21f))
-        assertEquals(false, iphoneLinked(ratio = 0.49f))
-        assertEquals(true, iphoneLinked(ratio = 1.59f))
-        assertEquals(false, iphoneLinked(ratio = 1.61f))
     }
 
     @Test fun links_do_not_change_when_the_frame_is_rotated() {

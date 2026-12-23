@@ -1,7 +1,7 @@
 //! 같은 라벨의 상품 바코드(label_gtins): 상자를 쌓거나 나란히 놓고 어떻게 기울여 찍어도, 사진 끝이 어디서 잘려도 옆 상자의 것을 안 붙여요.
 //! 자리는 2026-12-02 사장님이 보낸 실제 라벨에서 잰 것이고(numbers.rs의 배치), 번호는 같은 형식의 가짜 값이에요(공개 저장소).
-//! 규칙은 앱의 `ModelLink`와 같고 자리의 위아래가 더 좁아요(까닭은 label.rs의 GALAXY_CELL). 아이폰은 상품 바코드 쪽에서도 재고, 갤럭시는 비스듬히 봐서
-//! 눌린 만큼 되돌려서 재요. 앱의 시험은 boxscan의 ModelLinkTest예요.
+//! 규칙은 앱의 `ModelLink`와 같아요(두 쪽이 같이 읽는 자리 표는 same_label_cases.rs). 아이폰은 상품 바코드 쪽에서도 재고, 갤럭시는 비스듬히 봐서
+//! 눌린 만큼 되돌려서 재요.
 use goodphone_core::*;
 
 /// 사진 속 바코드 하나: 값, 형식, 반듯하게 놓였을 때의 네모.
@@ -292,8 +292,7 @@ fn linked(brand: Brand, u: f32, v: f32, long: f32, deg: f32) -> bool {
 }
 
 #[test] fn the_place_on_the_label_has_these_edges() {
-    // 앱의 ModelLinkTest.window_edges와 같은 값이고 위아래만 더 좁아요. 앱을 고치면 여기도 고쳐요. 갤럭시의 위쪽 끝은 번호 바코드 길이의 0.40배와 상품
-    // 바코드 길이의 0.72배 가운데 가까운 쪽이에요.
+    // 갤럭시의 위쪽 끝은 번호 바코드 길이의 0.40배와 상품 바코드 길이의 0.72배 가운데 가까운 쪽이에요.
     let galaxy = |u, v, long, deg| linked(Brand::Samsung, u, v, long, deg);
     for (u, v, long, deg, want) in [
         (0.65, -0.27, 0.53, 0., true), (0.49, -0.30, 0.53, 0., true),

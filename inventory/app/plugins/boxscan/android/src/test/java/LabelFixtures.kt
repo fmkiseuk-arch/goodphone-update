@@ -1,5 +1,6 @@
 package kr.goodphone.boxscan
 
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -32,7 +33,7 @@ object FakeLabel {
     val EAN_B = ean("880609700001")
 }
 
-/** 가운데 ([cx], [cy])에서 [deg]도 방향으로 길이 [len]인 바코드(상자는 방향 ± 10픽셀). */
+/** 가운데 ([cx], [cy])에서 [deg]도 방향으로 길이 [len]인 바코드(상자는 방향 ± 10픽셀, 네모 코드는 정사각형을 감싸요). */
 fun labelBar(raw: String, format: String, cx: Float, cy: Float, len: Float = 300f, deg: Float = 0f): RawRead {
     val rad = Math.toRadians(deg.toDouble())
     val dx = (cos(rad) * len / 2).toFloat()
@@ -41,7 +42,10 @@ fun labelBar(raw: String, format: String, cx: Float, cy: Float, len: Float = 300
 }
 
 fun labelBarWithAxis(raw: String, format: String, axis: Axis): RawRead {
-    val box = Box(minOf(axis.x0, axis.x1) - 10f, minOf(axis.y0, axis.y1) - 10f, maxOf(axis.x0, axis.x1) + 10f, maxOf(axis.y0, axis.y1) + 10f)
+    // 네모 코드가 납작하면 그만큼 비스듬히 비춘 라벨로 봐요
+    val half = (abs(axis.x1 - axis.x0) + abs(axis.y1 - axis.y0)) / 2f
+    val box = if (format == "DATA_MATRIX") Box(axis.cx - half, axis.cy - half, axis.cx + half, axis.cy + half)
+    else Box(minOf(axis.x0, axis.x1) - 10f, minOf(axis.y0, axis.y1) - 10f, maxOf(axis.x0, axis.x1) + 10f, maxOf(axis.y0, axis.y1) + 10f)
     return RawRead(raw, format, box, axis = axis)
 }
 

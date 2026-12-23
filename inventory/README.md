@@ -71,7 +71,7 @@ cd inventory/app/src-tauri/gen/android && ./gradlew :tauri-plugin-boxscan:testDe
   임시 목록조차 못 적는 폰(못 적은 목록·파일로 못 쓴 [완료] 결과를 들고 있다가 건네기, 찍는 화면의 경고), 읽지 못한 파일을 숨기지 않고 알리기.
   찍는 화면이 건네는 결과의 모양을 러스트 모델이 읽는지는 `core/tests/boxscan_models.rs`에서 봐요(플러그인 모델 파일을 그대로 가져와 시험해요).
   카메라와 바코드 엔진은 폰에서만 돌아서 가짜(`ScanEngine`)를 끼워요.
-- 모델·색상·용량(0.0.13): 같은 라벨 칸(`ModelLinkTest`, 실제 라벨 사진의 읽기 기록으로 `ModelLinkToolTest`), 표 모으기(`ModelKeysTest`),
+- 모델·색상·용량(0.0.13): 같은 라벨 칸(`ModelLinkTest`, PC와 같이 읽는 자리 표 `ModelLinkCasesTest`, 박스 하나를 들고 비출 때 안 늦어지는지 `HoldSimTest`, 실제 라벨 사진의 읽기 기록으로 `ModelLinkToolTest`), 표 모으기(`ModelKeysTest`),
   이름표 파일(`ModelBookTest`: 깨진 줄은 `models.txt.bad`로·못 읽으면 잠그기·쓰기 실패·넣기와 바꾸기), 찍는 화면·사진에서 읽기의 모델 줄과 결과의 열쇠.
 - 라벨 글씨(0.0.14): 글씨 풀기(`LabelParseTest`), 앱 안 표(`LabelTablesTest`), 한글 자모로 풀기·앞부분 편집 거리(`HangulTest`, 0.0.15: 한 글자 다르게 읽힌 색 이름 알아보기),
   표 모으기와 정확도 규칙(`LabelTrackerTest`), 이름 찾는 순서(`LabelNamesTest`),

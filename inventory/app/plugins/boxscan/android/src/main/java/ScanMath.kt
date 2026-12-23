@@ -1,5 +1,6 @@
 package kr.goodphone.boxscan
 
+import kotlin.math.abs
 
 /** 사진 안의 사각형(왼쪽, 위, 오른쪽, 아래, 픽셀). */
 data class Box(val l: Float, val t: Float, val r: Float, val b: Float) {
@@ -33,17 +34,30 @@ fun axisOf(tlx: Float, tly: Float, trx: Float, try_: Float, brx: Float, bry: Flo
 /**
  * 카메라가 읽은 바코드 하나(사진 좌표). 훑기에서는 확정한 때([tMs], 시작부터 ms)도 남겨요.
  * [axis]는 읽는 방향(엔진이 귀퉁이를 알려 줄 때만. 모르면 null).
+ * [flat]은 옮기기([moved]) 전에 재 둔 [flatness]예요(네모 코드를 옮긴 적이 있을 때만).
  */
-data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null, val axis: Axis? = null)
+data class RawRead(val raw: String, val format: String, val box: Box, val tMs: Long? = null, val axis: Axis? = null, val flat: Float? = null)
+
+/**
+ * 갤럭시 네모 코드(데이터매트릭스)의 위아래가 눌려 보이는 만큼(정면이면 1). 정사각형이라 라벨을 비스듬히 비춘 만큼 납작해 보여요.
+ * 네모 코드가 아니거나 방향을 모르면 null.
+ */
+fun RawRead.flatness(): Float? {
+    if (flat != null || format != "DATA_MATRIX") return flat
+    val a = axis?.takeIf { it.length > 1f } ?: return null
+    // 감싼 사각형의 가로 + 세로 = (길이 + 높이) × (방향의 가로 몫 + 세로 몫)
+    return ((box.r - box.l + box.b - box.t) / (abs(a.x1 - a.x0) + abs(a.y1 - a.y0)) - 1f).coerceIn(0.3f, 1f)
+}
 
 /**
  * 점 하나를 옮기는 [f](그림을 돌리기·키우기·바로 세우기)로 자리와 방향을 함께 옮겨요.
  * 자리는 네 귀퉁이를 옮겨 감싸는 사각형이에요. 자리만 옮기고 방향을 그대로 두면 같은 라벨의 상품 바코드를 엉뚱한 쪽에서 찾아요.
+ * 비스듬히 돌리면 감싸는 사각형이 바코드보다 커져서, 네모 코드가 납작해 보이는 만큼은 처음 상자로 재 둬요.
  */
 fun RawRead.moved(f: (Float, Float) -> Pair<Float, Float>): RawRead {
     val corners = listOf(f(box.l, box.t), f(box.r, box.t), f(box.r, box.b), f(box.l, box.b))
     val moved = Box(corners.minOf { it.first }, corners.minOf { it.second }, corners.maxOf { it.first }, corners.maxOf { it.second })
-    return copy(box = moved, axis = axis?.map(f))
+    return copy(box = moved, axis = axis?.map(f), flat = flatness())
 }
 
 private fun centerInside(p: Box, q: Box): Boolean {

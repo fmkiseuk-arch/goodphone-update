@@ -4,6 +4,8 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.cos
+import kotlin.math.sin
 
 class ScanMathTest {
     @Test fun dedup_keeps_largest_box() {
@@ -182,6 +184,25 @@ class ScanMathTest {
         assertEquals(Box(100f, 3600f, 300f, 3900f), r.moved(uprightPoint(270, 4000, 3000)).box)
         assertEquals(r.box, r.moved(uprightPoint(0, 4000, 3000)).box)
         assertEquals(null, r.moved(uprightPoint(90, 4000, 3000)).axis) // 방향을 모르면 모르는 채로
+    }
+
+    // 찍는 화면의 '곧게 2배' 읽기는 자리를 비스듬히 되돌려요. 그러면 감싸는 사각형이 네모 코드보다 커져서, 거기서 재면 비스듬한 라벨이 정면으로 보이고
+    // 옆 박스의 상품 바코드가 제자리에 있는 것처럼 가까워져요.
+    @Test fun flatness_of_a_square_code_survives_turning_and_scaling() {
+        // 위아래가 0.8배로 눌리고 10도 돌아간 네모 코드(100 × 80픽셀)
+        val (c, s) = Math.toRadians(10.0).let { Pair(cos(it).toFloat(), sin(it).toFloat()) }
+        val (w, h) = Pair(100 * c + 80 * s, 100 * s + 80 * c)
+        val square = RawRead(
+            FakeLabel.DM, "DATA_MATRIX", Box(500 - w / 2, 500 - h / 2, 500 + w / 2, 500 + h / 2), axis = Axis(500 - 50 * c, 500 - 50 * s, 500 + 50 * c, 500 + 50 * s),
+        )
+        assertEquals(0.8f, square.flatness()!!, 0.001f)
+        val back = unrotatePoint(30f, 2000, 1500)
+        val moved = square.moved { x, y -> back(x / 2, y / 2) }
+        assertEquals(0.8f, moved.flatness()!!, 0.001f)
+        assertEquals(0.8f, moved.moved(uprightPoint(90, 2000, 1500)).flatness()!!, 0.001f)
+        // 줄 바코드와, 방향을 모르는 네모 코드로는 몰라요
+        assertEquals(null, RawRead("A", "CODE_128", Box(100f, 100f, 400f, 140f), axis = Axis(100f, 120f, 400f, 120f)).moved(back).flatness())
+        assertEquals(null, square.copy(axis = null).moved(back).flatness())
     }
 
     @Test fun axis_of_corners_runs_from_start_to_end() {

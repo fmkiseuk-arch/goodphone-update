@@ -26,6 +26,8 @@ android {
             // 그림을 그리는 코드(라벨 사진 저장)를 폰 없이 실제 안드로이드 그래픽 엔진으로 시험해요(Robolectric).
             isIncludeAndroidResources = true
             all {
+                // PC와 같이 읽는 표라, 표만 바뀌어도 이 시험을 다시 돌려요(ModelLinkCasesTest)
+                it.inputs.file("../../../../core/tests/data/same_label_cases.txt")
                 // Robolectric은 안드로이드 런타임을 Maven Central에서 받아요. 막힌 환경에서는 ROBOLECTRIC_REPO로 다른 저장소를 알려 줘요.
                 System.getenv("ROBOLECTRIC_REPO")?.let { repo -> it.systemProperty("robolectric.dependency.repo.url", repo) }
                 // 시험 도구: 만든 라벨 사진을 눈으로 보려고 내보낼 폴더(없으면 내보내지 않아요)

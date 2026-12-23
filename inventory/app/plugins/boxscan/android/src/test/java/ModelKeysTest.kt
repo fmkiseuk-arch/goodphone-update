@@ -14,10 +14,10 @@ class ModelKeysTest {
     private val iphone = iphoneLabel() // QW3RT5YU8P ↔ 0195951419190
     private val other = iphoneLabel(upc = FakeLabel.UPC_B) // 같은 번호인데 칸에 다른 상품 바코드
 
-    /** 아이폰 라벨 둘이 절반 길이만 떨어져, 한 상품 바코드가 두 번호의 칸에 걸친 영상(둘 다 의심). */
+    /** 아이폰 라벨 둘이 번호 바코드 길이의 4분의 1만 떨어져, 한 상품 바코드가 두 번호의 칸에 걸친 영상(둘 다 의심). */
     private fun doubtFrame(): List<RawRead> {
         val upper = labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 600f)
-        val lower = labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f, 750f)
+        val lower = labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f, 675f)
         return listOf(upper, lower, labelPlaced(FakeLabel.UPC_A, "UPC_A", upper, 1.89f, -0.21f, 0.91f))
     }
 

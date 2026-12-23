@@ -1,7 +1,7 @@
 package kr.goodphone.boxscan
 
-import kotlin.math.abs
-import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 
 /**
  * 한 영상(또는 사진 한 장)에서 번호마다 같은 라벨에 붙은 것. 키는 모두 폰 번호예요.
@@ -22,8 +22,10 @@ data class FrameLinks(
 /**
  * 같은 라벨 칸: 폰 번호 줄 바코드의 읽는 방향([RawRead.axis])을 기준으로, 같은 라벨의 상품 바코드가 있는 자리를 정해요.
  * 자리는 번호 바코드 길이 L 단위의 u(바코드 방향)·v(그 오른쪽 직각 방향, 그림에서 아래쪽)와 길이비·각도예요.
- * 사장님 박스 사진(아이폰 2, 갤럭시 2)에서 잰 자리(아이폰 u 1.89·v −0.21·0.91배, 갤럭시 u 0.49~0.65·v −0.27~−0.30·0.53배)를
- * 넉넉히 감싸되, 위아래로 쌓은 박스(라벨 사이 0.62 L)나 나란히 놓은 박스(3.5 L)의 상품 바코드는 들어오지 않게 정했어요.
+ * 사장님 박스 사진에서 잰 자리(아이폰 u 1.89·v −0.21·0.91배, 갤럭시 u 0.49~0.65·v −0.38~−0.20·0.53배)를 감싸되, 옆 박스의 상품 바코드는
+ * 쌓거나 나란히 놓았을 때도, 앞뒤로 어긋난 채 비스듬히 비추거나 조금 돌아가 있어도 들어오지 않게 정했어요.
+ * 규칙과 값은 서버 · PC의 것(core `label.rs`의 `label_gtins`)과 똑같아요. 한쪽만 바꾸면 둘이 같이 읽는 자리 표
+ * (core/tests/data/same_label_cases.txt)의 시험이 떨어져요. 앱에만 있는 것은 헷갈린 번호([FrameLinks.doubts])를 따로 알려 주는 것이에요.
  * 라벨이 어떻게 돌아가 있든 같은 답이 나와요(방향을 기준으로 재니까요).
  */
 object ModelLink {
@@ -32,8 +34,14 @@ object ModelLink {
 
     private class Window(val u: ClosedFloatingPointRange<Float>, val v: ClosedFloatingPointRange<Float>, val ratio: ClosedFloatingPointRange<Float>)
 
-    private val GALAXY = Window(0.10f..1.20f, -0.62f..-0.02f, 0.30f..0.85f)
-    private val IPHONE = Window(0.90f..3.00f, -1.20f..0.80f, 0.50f..1.60f)
+    private val GALAXY = Window(0.10f..1.20f, -0.40f..-0.10f, 0.30f..0.85f)
+    private val IPHONE = Window(0.90f..3.00f, -0.50f..0.30f, 0.50f..1.60f)
+
+    /** 갤럭시의 상품 바코드는 번호보다 제 길이의 이만큼까지만 위에 있어요. 앞뒤로 어긋난 박스의 것은 그보다 더 위에 보여요. */
+    private const val GALAXY_UP_MAX = 0.72f
+
+    /** 네모 코드가 하나도 안 읽힌 영상은 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요. */
+    private const val FLAT_UNKNOWN = 0.85f
 
     /** 상품 바코드 값(13자리 EAN-13). UPC-A(12자리)는 앞에 0을 붙여요. 검사 숫자가 틀리거나 다른 형식이면 null. */
     fun gtinOf(raw: String, format: String): String? {
@@ -68,31 +76,39 @@ object ModelLink {
         return raw.uppercase().substring(0, 3)
     }
 
-    private class Anchor(val number: String, val window: Window, val galaxy: Boolean, val axis: Axis)
+    /** 방향을 아는 번호 바코드. [flat]은 라벨의 위아래가 눌려 보이는 만큼이에요(정면이면 1). */
+    private class Anchor(val number: String, val galaxy: Boolean, val axis: Axis, val flat: Float)
     private class Product(val gtin: String, val axis: Axis)
+
+    private val Axis.ux: Float get() = (x1 - x0) / length
+    private val Axis.uy: Float get() = (y1 - y0) / length
+
+    /** 두 바코드가 나란한지(한 라벨의 바코드는 모두 나란해요). */
+    private fun sameWay(a: Axis, b: Axis): Boolean = a.ux * b.ux + a.uy * b.uy >= cos(Math.toRadians(MAX_DEG.toDouble()))
+
+    /** [way]의 방향으로 재서 [to]가 [from]보다 얼마나 아래에 있는지(픽셀). */
+    private fun below(from: Axis, to: Axis, way: Axis): Float = (to.cy - from.cy) * way.ux - (to.cx - from.cx) * way.uy
 
     /** 상품 바코드가 이 번호 바코드의 칸에 드는지. */
     private fun inWindow(a: Anchor, p: Product): Boolean {
         // 상품 바코드 첫 세 자리 880은 한국에서 만든 물건이에요: 갤럭시 라벨의 상품 바코드는 880, 아이폰은 아니에요.
         if (a.galaxy != p.gtin.startsWith("880")) return false
+        val w = if (a.galaxy) GALAXY else IPHONE
         val l = a.axis.length
-        val ux = (a.axis.x1 - a.axis.x0) / l
-        val uy = (a.axis.y1 - a.axis.y0) / l
-        val dx = p.axis.cx - a.axis.cx
-        val dy = p.axis.cy - a.axis.cy
-        val du = (dx * ux + dy * uy) / l
-        val dv = (-dx * uy + dy * ux) / l
-        val ratio = p.axis.length / l
-        var ang = Math.toDegrees(atan2((p.axis.y1 - p.axis.y0).toDouble(), (p.axis.x1 - p.axis.x0).toDouble()) - atan2(uy.toDouble(), ux.toDouble()))
-        ang = ((ang + 180.0) % 360.0 + 360.0) % 360.0 - 180.0
-        return du in a.window.u && dv in a.window.v && ratio in a.window.ratio && abs(ang) <= MAX_DEG
+        val u = ((p.axis.cx - a.axis.cx) * a.axis.ux + (p.axis.cy - a.axis.cy) * a.axis.uy) / l
+        val down = below(a.axis, p.axis, a.axis)
+        if (u !in w.u || down / (l * a.flat) !in w.v || p.axis.length / l !in w.ratio || !sameWay(a.axis, p.axis)) return false
+        if (a.galaxy) return -down <= GALAXY_UP_MAX * p.axis.length * a.flat
+        // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요
+        return below(a.axis, p.axis, p.axis) / l in w.v
     }
 
     fun link(reads: List<RawRead>): FrameLinks {
         val brands = LinkedHashMap<String, String>()
         val codes = LinkedHashMap<String, String>()
         val matrices = LinkedHashMap<String, String>()
-        val anchors = ArrayList<Anchor>()
+        val lines = ArrayList<Anchor>()
+        val squares = ArrayList<Anchor>()
         val products = ArrayList<Product>()
         for (r in reads) {
             val found = phoneNumberOf(r.raw, r.format)
@@ -102,14 +118,25 @@ object ModelLink {
                 samsungCode(r.raw, r.format)?.let { codes.putIfAbsent(number, it) }
                 matrixOf(r.raw, r.format)?.let { matrices.putIfAbsent(number, it) }
                 val axis = r.axis
-                // 데이터매트릭스는 네모라 방향이 라벨과 상관없어서 기준으로 쓰지 않아요
-                if (r.format != "DATA_MATRIX" && axis != null && axis.length > 1f) {
-                    anchors += Anchor(number, if (brand == "갤럭시") GALAXY else IPHONE, brand == "갤럭시", axis)
+                if (axis != null && axis.length > 1f) {
+                    val flat = r.flatness()
+                    if (flat != null) squares += Anchor(number, true, axis, flat) else lines += Anchor(number, brand == "갤럭시", axis, 1f)
                 }
             }
             val gtin = gtinOf(r.raw, r.format)
             val axis = r.axis
             if (gtin != null && axis != null && axis.length > 1f) products += Product(gtin, axis)
+        }
+        // 거울처럼 뒤집힌 사진(앞 카메라)이면 안 붙여요: 쌓은 박스가 뒤집히면 아래 박스의 상품 바코드가 제자리에 있는 것처럼 보여요. 네모 코드는 엔진이
+        // ㄴ자 모서리로 방향을 알아서, 뒤집힌 사진에서만 같은 번호의 줄 바코드와 나란하지 않아요.
+        if (squares.any { s -> lines.any { it.number == s.number && !sameWay(it.axis, s.axis) } }) {
+            return FrameLinks(brands, codes, emptyMap(), emptySet(), matrices)
+        }
+        // 데이터매트릭스는 작아서 자리의 기준으로 쓰지 않고, 갤럭시 라벨이 얼마나 눌려 보이는지만 재요(제 것, 안 읽혔으면 가장 가까운 것).
+        val anchors = lines.map { a ->
+            if (!a.galaxy) return@map a
+            val near = squares.minByOrNull { if (it.number == a.number) -1f else hypot(it.axis.cx - a.axis.cx, it.axis.cy - a.axis.cy) }
+            Anchor(a.number, true, a.axis, near?.flat ?: FLAT_UNKNOWN)
         }
         // 방향을 모르는 번호(데이터매트릭스만 읽힘 등)가 있으면 그 라벨의 칸을 몰라요. 쌓인 박스를 비스듬히 비추면
         // 그 라벨의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 장면에서는 같은 브랜드의 상품 바코드를 붙이지 않아요.
