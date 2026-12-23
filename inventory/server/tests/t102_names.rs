@@ -3146,6 +3146,11 @@ fn a_suggested_name_says_the_same_model() {
         // 램 · 수량 · 등급은 이름이 아니에요
         ("samsung", "S27 울트라 12/256 블랙", "S27 울트라 256G"),
         ("samsung", "S27 울트라 256 블랙 1", "S27 울트라 256G"),
+        // 세대와 용량을 붙여 적은 글
+        ("samsung", "S27256 블랙", "S27 256G"),
+        ("samsung", "폴드9256G 블랙", "폴드 9 256G"),
+        ("samsung", "엑스커버7128 블랙", "엑스커버 7 128G"),
+        ("apple", "18256기가 블랙", "18 256G"),
         ("samsung", "S27 울트라 2대 256 블랙", "S27 울트라 256G"),
         ("samsung", "S27 울트라 A급 256 블랙", "S27 울트라 256G"),
         ("samsung", "S27 A급 256 블랙", "S27 256G"),
@@ -3187,6 +3192,9 @@ fn a_suggested_name_says_the_same_model() {
     for (brand, text) in [
         ("samsung", "A17 128 그레이 A18 128 블랙"),
         ("apple", "S27 아이폰 18 256 블랙"),
+        ("samsung", "S26 플립7 256 네이비"),
+        ("samsung", "S27울 플8 256 블랙"),
+        ("samsung", "폴드9 플립9 256 네이비"),
         ("apple", "18 블랙 P 256"),
     ] {
         assert_eq!(name(brand, text), None, "{text:?}");
@@ -3527,6 +3535,26 @@ fn a_suggested_name_keeps_the_number_of_an_unknown_name() {
         suggest(&c, "", "김가상 1 아이폰 18 프로 256 실버").as_deref(),
         Some("아이폰 18 프로 256G / 실버")
     );
+    // 이름과 떨어진 번호는 대수나 차례예요. 그 번호의 모델로 저절로 고르지도, 기억하지도 않아요
+    make(&c, "키즈폰 2 64G", "블루");
+    make(&c, "레드미 14 128G", "블랙");
+    for (text, one) in [
+        ("키즈폰 64 블루 2", "키즈폰 2 64G 블루"),
+        ("2. 키즈폰 64 블루", "키즈폰 2 64G 블루"),
+        ("레드미 128 블랙 14", "레드미 14 128G 블랙"),
+    ] {
+        let f = find(&c, "", text);
+        assert_eq!(what(&f), (None, None), "{text:?}");
+        assert_eq!(cands(&f).first().map(String::as_str), Some(one), "{text:?}");
+        assert!(!learns(&c, "", text, one), "{text:?}");
+    }
+    // 용량이나 색을 먼저 적어도 이름에 붙은 번호는 세대예요
+    for text in ["키즈폰2 64 블루 3", "64 키즈폰2 블루", "블루 키즈폰 2 64"] {
+        let f = find(&c, "", text);
+        let one = picked(&f).or(cands(&f).first().cloned());
+        assert_eq!(one.as_deref(), Some("키즈폰 2 64G 블루"), "{text:?}");
+        assert!(learns(&c, "", text, "키즈폰 2 64G 블루"), "{text:?}");
+    }
 }
 
 /// 사람이 줄여 지은 이름들.

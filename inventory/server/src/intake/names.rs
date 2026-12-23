@@ -674,6 +674,15 @@ fn gen_and_capacity(num: &str) -> Option<(&str, u32)> {
     (gen.len() <= 2).then_some((gen, cap))
 }
 
+/// 세대와 용량을 붙여 적은 토막에서 용량을 뗀 것: `S27256G` → S27.
+fn without_capacity(part: &str) -> Option<&str> {
+    let digit = |c: char| c.is_ascii_digit();
+    let front = &part[..=part.rfind(digit)?];
+    let from = front.trim_end_matches(digit).len();
+    let (gen, _) = gen_and_capacity(&front[from..])?;
+    Some(&front[..from + gen.len()])
+}
+
 /// 아이폰 코드(`UIP17PR` · `IP17PM`)의 앞 글자와 뒤쪽. 플립(`FLIP7`)은 아니에요.
 fn apple_code(p: &str) -> Option<(&str, &str)> {
     let at = p.find("IP").filter(|at| *at <= 2)?;
@@ -1008,7 +1017,7 @@ struct Gist<'a> {
     rest: Vec<&'a Word>,
     /// 이름 바로 뒤의 모르는 말(`S26 울트러`). 갈래를 잘못 적은 것일 수 있어요.
     odd: Option<&'a Word>,
-    /// 모르는 이름과 바로 뒤의 번호(`엑스커버7` · `레드미 14`). 용량 뒤의 것은 대수예요.
+    /// 모르는 이름과 바로 뒤의 번호(`엑스커버7` · `레드미 14`).
     numbers: Vec<(&'a str, &'a str)>,
 }
 
@@ -1017,9 +1026,6 @@ impl<'a> Gist<'a> {
         let mut g = Gist::default();
         let mut named = false;
         for two in words.windows(2) {
-            if let [Word::Cap(_), _] = two {
-                break;
-            }
             if let [Word::Other(name), Word::Name(n) | Word::Other(n)] = two {
                 if is_misspelt(name) && n.bytes().all(|b| b.is_ascii_digit()) {
                     g.numbers.push((name, n));
@@ -1423,13 +1429,15 @@ fn grip(text: &str, model: &ModelHit) -> Option<bool> {
     take(&mut rest, &row.tail);
     let gen_free = !row.names.is_empty() && !row.names.iter().any(|n| is_gen(n));
     let gen_said = g.four.is_some() || g.names.keys().any(|n| is_gen(n));
+    let numbered = row.numbered(&g);
     // 이름이 모르는 말뿐인 모델(`키즈폰 무너`)은 그 말을 다 적었으면 돼요
-    let odd_name = spelt && row.names.is_empty();
+    let odd_name = spelt && numbered && row.names.is_empty();
     if !(coded || gen_free || gen_said || odd_name) {
         return None;
     }
     let same_name = same_four
         && !g.uneven()
+        && (coded || numbered)
         && match (g.named(), row.names.is_empty()) {
             (false, _) => coded || odd_name,
             // 이름을 모르는 새 코드예요
@@ -1821,6 +1829,12 @@ impl Row {
         }
     }
 
+    /// 이름의 번호를 글도 그 이름 바로 뒤에 적었는지. 떨어진 번호(`키즈폰 64 블루 2`)는 대수나 차례예요.
+    fn numbered(&self, said: &Gist) -> bool {
+        let mut mine = self.numbers.iter();
+        mine.all(|(name, n)| said.numbers.contains(&(name, n)))
+    }
+
     /// 글이 줄임말로 지은 이름을 적힌 그대로 적었는지(`S26울` · `17P`).
     fn wrote(&self, said: &Gist) -> bool {
         let same = |(names, shorts): &(BTreeSet<String>, Vec<_>)| {
@@ -1899,7 +1913,7 @@ impl Row {
 
         let mut rest = said.rest.clone();
         let before = rest.len();
-        if !take(&mut rest, &self.extras) {
+        if !take(&mut rest, &self.extras) || !self.numbered(said) {
             raise(PART);
         }
         let mut met = rest.len() < before;
@@ -2529,12 +2543,17 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
     let (Some(cap), None) = (caps.next(), caps.next()) else {
         return None;
     };
-    // 모델을 둘 적은 글(`A17 … A18 …` · `S27 아이폰 18 …` · `17. 키즈폰2 …`)은 이름을 몰라요
+    // 모델을 둘 적은 글(`A17 … A18 …` · `S27 아이폰 18 …` · `S26 플립7 …` · `폴드7 플립7 …` · `17. 키즈폰2 …`)은 이름을 몰라요
     let gens = g.names.keys().filter(|n| is_gen(n)).count();
     let numbers = numbers_told(&said.words).into_iter();
     let gens = gens + numbers.filter(|(_, n)| !g.names.contains_key(n)).count();
-    let late = |w: &[Word]| matches!(w, [Word::Maker(_), Word::Other(s)] if has_digit(s));
-    let unsure = g.odd.is_some() || gens > 1 || said.clipped().is_some();
+    let folds = g.names.keys().filter(|n| NUMBERED.contains(n)).count();
+    let late = |w: &[Word]| match w {
+        [Word::Maker(_), Word::Other(s)] => has_digit(s),
+        [Word::Name(n), Word::Other(s)] => NUMBERED.contains(&n.as_str()) && has_digit(s),
+        _ => false,
+    };
+    let unsure = g.odd.is_some() || gens > 1 || folds > 1 || said.clipped().is_some();
     if unsure || said.words.windows(2).any(late) || !rememberable(text) {
         return None;
     }
@@ -2579,8 +2598,10 @@ fn new_model(text: &str, said: &Said) -> Option<Suggest> {
             name.clear();
         }
         if named || strange && !capped {
-            name.push(part);
-            sized |= has_cap;
+            // 세대와 용량을 붙여 적었으면(`S27256`) 용량은 떼고, 밑에서 바르게 붙여요
+            let bare = without_capacity(part);
+            name.push(bare.unwrap_or(part));
+            sized |= has_cap && bare.is_none();
             dated |= words
                 .iter()
                 .any(|w| matches!(w, Word::Other(s) if !is_idle(s) && has_digit(s)));
@@ -2650,10 +2671,12 @@ fn spoken(name: &str) -> &str {
     known.map_or(name, |(words, _)| words[0])
 }
 
-/// 모르는 이름과 그 번호(`엑스커버7`). 만든 곳 앞의 것(`김가상 1 아이폰 …`)은 이름이 아니에요.
+/// 모르는 이름과 그 번호(`엑스커버7`). 만든 곳 앞의 것(`김가상 1 아이폰 …`)과 용량 뒤의 것(`… 창동 2`)은 이름이 아니에요.
 fn numbers_told(words: &[Word]) -> Vec<(&str, &str)> {
     let maker = words.iter().position(|w| matches!(w, Word::Maker(_)));
-    Gist::of(&words[maker.unwrap_or(0)..]).numbers
+    let words = &words[maker.unwrap_or(0)..];
+    let cap = words.iter().position(|w| matches!(w, Word::Cap(_)));
+    Gist::of(&words[..cap.unwrap_or(words.len())]).numbers
 }
 
 /// 글이 말하는 이름: 이름 조각, 줄임말, 모르는 이름의 번호.

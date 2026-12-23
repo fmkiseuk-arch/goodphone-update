@@ -257,7 +257,7 @@ pub fn bind_keys(
         // (`forget_taught`). 글은 바뀜 번호만 올려요: 뒤에 생긴 똑같은 이름의 모델보다 이 말이 더 새 말이에요
         if bound_to(tx, kind, key)?.is_some_and(|(id, _, _)| id == model_id) {
             if kind == TEXT {
-                tx.execute("UPDATE model_texts SET deleted = 0 WHERE key = ?1", [key])?;
+                tx.execute("UPDATE model_texts SET at = at WHERE key = ?1", [key])?;
             }
             continue;
         }
