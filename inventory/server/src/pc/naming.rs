@@ -923,8 +923,7 @@ pub(super) fn follow_supplier(
     now: i64,
 ) -> Result<Followed, ApiError> {
     let units = |which: &str| {
-        let pasted = "deleted = 0 AND (via IS NOT NULL OR name_text IS NOT NULL)";
-        held(tx, &format!("batch_id = ?1 AND {which} AND {pasted}"), [batch_id])
+        held(tx, &format!("batch_id = ?1 AND {which} AND deleted = 0"), [batch_id])
     };
     let waiting = units("state = 'pending'")?.into_iter().map(|u| (u, true));
     // [이름 바꾸기]가 되는 폰만 세요(`name_in`)
@@ -933,6 +932,11 @@ pub(super) fn follow_supplier(
     let mut finder = Finder::new(now).apart_from(batch_id);
     let mut count = Followed::default();
     for (u, waiting) in waiting.chain(settled) {
+        // 앱 카메라로 찍은 폰은 넣을 때처럼 기억한 바코드로만 찾아요
+        let shot = !u.pasted && u.name_text.is_none();
+        if shot && models::find_by_keys(tx, &u.barcodes())?.is_none() {
+            continue;
+        }
         let ask = Ask {
             brand: &u.brand,
             keys: u.barcodes(),

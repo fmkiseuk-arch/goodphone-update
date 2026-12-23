@@ -4,7 +4,7 @@
 
 use super::body::{self, BatchIn, UnitIn};
 use super::judge::{self, Judged, Verdict};
-use super::names::{self, Finder};
+use super::names::{self, Ask, Finder};
 use super::place;
 use super::receipt::{self, ReceiptFields};
 use crate::auth::key::{self, Key, Scope};
@@ -15,7 +15,7 @@ use crate::events::{self, Actor, NewEvent, Role};
 use crate::http::gate::Gate;
 use crate::http::scope::{drain, ApiJson, ApiResult, Out};
 use crate::limits::DRAIN_MAX;
-use crate::models::ModelHit;
+use crate::models::{Keys, ModelHit};
 use crate::work;
 use crate::St;
 use axum::body::Body;
@@ -220,9 +220,28 @@ fn judge_all(conn: &Connection, n: &NewBatch) -> rusqlite::Result<Vec<Judged>> {
             .collect();
     }
     let mut finder = Finder::new(n.received_at);
+    let supplier = n.b.supplier_id;
     n.b.units
         .iter()
-        .map(|u| judge::judge(conn, &mut finder, u, n.b.supplier_id, n.test, !n.trusted))
+        .map(|u| {
+            let mut judged = judge::judge(conn, &mut finder, u, supplier, n.test, !n.trusted)?;
+            // 앱 카메라로 찍은 폰의 이름은 거래처를 아는 여기서 정해요. 막힌 번호는 넣지 않아서 그대로 둬요
+            let shot = !u.pasted() && judged.have.is_none();
+            if let Some(hit) = judged.model.take_if(|_| shot) {
+                let ask = Ask {
+                    brand: &u.brand,
+                    keys: Keys {
+                        gtin_doubt: judged.gtin_doubt,
+                        ..u.keys()
+                    },
+                    name: None,
+                    supplier,
+                    carrier: None,
+                };
+                judged.model = finder.name_for_supplier(conn, &ask, hit)?;
+            }
+            Ok(judged)
+        })
         .collect()
 }
 

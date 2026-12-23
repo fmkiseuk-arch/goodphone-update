@@ -135,7 +135,7 @@ pub fn blocked_message(live: &LiveUnit) -> String {
 
 /// 앱에서 온 폰의 판정. `check_rules`가 거짓이면 번호 규칙은 건너뛰어요(서명이 맞는 영수증만, Task 14). 모델은 붙은
 /// 열쇠로만 찾고, 붙여 넣은 폰이면 모델 글과 최근에 들어온 폰, 묶음의 거래처(`supplier`)가 늘 넣던 이름도 봐요(붙여넣기 입고
-/// 설계 3-9).
+/// 설계 3-9). 카메라로 읽은 폰의 폰클 이름은 넣을 때 거래처로 정해요(`Finder::name_for_supplier`).
 pub fn judge(
     conn: &Connection,
     finder: &mut Finder,
@@ -162,6 +162,13 @@ pub fn judge(
         next = found.next;
         Ok(found.model)
     })?;
+    // 거래처마다 폰클 이름만 다른 같은 폰이 이미 있는 번호는 '다른 모델'이 아니에요
+    let have = judged.have.as_ref().and_then(|live| live.model_id);
+    if let (Verdict::BlockedOtherModel, Some(have), Some(now)) = (judged.verdict, have, &judged.model) {
+        if finder.same_but_name(conn, have, now.model_id)? {
+            judged.verdict = Verdict::Blocked;
+        }
+    }
     if next.is_some() {
         judged.gtin_doubt = true;
         if judged.model.is_none() {

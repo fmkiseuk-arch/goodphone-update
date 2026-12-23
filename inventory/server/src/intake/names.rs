@@ -3734,6 +3734,18 @@ impl Finder {
         })
     }
 
+    /// 앱 카메라가 바코드로 찾은 모델(`hit`)에 그 묶음의 거래처가 쓰는 폰클 이름을 붙여요. 바코드에 먼저 붙은 이름은 다른 거래처의 것일 수
+    /// 있어서, 이름이 여럿인 폰인데 거래처로 모르면 비워서 물어요.
+    pub fn name_for_supplier(
+        &mut self,
+        conn: &Connection,
+        ask: &Ask,
+        hit: ModelHit,
+    ) -> rusqlite::Result<Option<ModelHit>> {
+        let found = self.by_barcode(conn, ask, hit, &Said::of(""), &Reading::default())?;
+        Ok(found.model)
+    }
+
     /// 90일 안에 같은 바코드 · 코드 · 글로 들어온 폰의 모델. 그 폰들의 모델이 서로 다르면 후보로만 줘요. 바코드 · 코드가 같은 폰은
     /// [확인]한 것이 하나라도 있어야 믿어요: 직원이 고른 것은 그 폰의 모델만 정해요(설계 3-7). 그 폰의 이름이 여럿이면 `names`에 그
     /// 이름들을 더해요.

@@ -6974,6 +6974,164 @@ fn a_box_only_phone_follows_the_corrected_supplier() {
     }
 }
 
+/// 앱 카메라로 찍은 아이폰 상자(`via`가 없어요).
+fn shot_box(number: &str, gtin: &str) -> Value {
+    coded(body::unit_manual(number), gtin)
+}
+
+/// 그 거래처의 묶음을 앱으로 등록하고, 폰마다 붙은 모델.
+fn app_came(ts: &TestServer, app: &Http, supplier: i64, units: Vec<Value>) -> (Value, Vec<Option<i64>>) {
+    let numbers: Vec<String> = units.iter().map(|u| u["number"].as_str().unwrap().to_string()).collect();
+    let b = body::batch(&ids::new_uuid_v4(), supplier, units);
+    ok(&app.post("/api/v1/batches", &b));
+    (b, numbers.iter().map(|number| model_of(ts, number)).collect())
+}
+
+/// 앱 카메라로 찍은 상자도 바코드는 어느 폰의 어느 색인지만 말하고, 이름은 거래처의 것이에요. 바코드에 먼저 붙은 다른 거래처의 이름이 말없이
+/// 붙으면, 고쳐도 바코드는 그대로라 다음 폰도 계속 틀려요. 거래처로 모르면 비워서 물어요.
+#[test]
+fn a_phone_of_the_app_camera_follows_its_supplier() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    let app = kim(&ts);
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = from(parcel(&ts, vec![coded(line("GPTEST0001", CALLED), GTIN)]), two);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    let known = [kept(&format!("gtin:{GTIN}"), uip)];
+    assert_eq!(memory(&ts), known);
+    let mut number = 1;
+    let mut came = |supplier: i64, n: usize| {
+        let units = (0..n).map(|_| {
+            number += 1;
+            shot_box(&format!("GPTEST{number:04}"), GTIN)
+        });
+        app_came(&ts, &app, supplier, units.collect())
+    };
+    assert_eq!(came(old, 2).1, [Some(aip); 2], "늘 이 이름으로 넣던 거래처예요");
+    assert_eq!(came(two, 1).1, [Some(uip)]);
+    let (first, blank) = came(new, 2);
+    assert_eq!(blank, [None; 2], "처음 온 거래처는 물어요");
+    // 하나에 붙이면 같은 상자의 폰도 같이 붙고, [확인]한 뒤로는 저절로예요. 바코드를 옮길지는 묻지 않아요
+    let v = ok(&name_unit(&ts, &office, "GPTEST0005", aip, false));
+    assert_eq!(v["applied_unit_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(memory(&ts), known);
+    assert_eq!(confirm(&office, &first).status, 200);
+    assert_eq!(came(new, 3).1, [Some(aip); 3]);
+    assert_eq!(came(two, 1).1, [Some(uip)], "다른 거래처의 이름은 그대로예요");
+    // 목록에 없는 거래처(이름만 적은 것)
+    let units = vec![shot_box("GPTEST0101", GTIN)];
+    let typed = with(body::batch(&ids::new_uuid_v4(), old, units), "supplier_name", json!("가상거래처4"));
+    ok(&app.post("/api/v1/batches", &from(typed, Value::Null)));
+    assert_eq!(model_of(&ts, "GPTEST0101"), None);
+}
+
+/// 거래처가 하나뿐인 가게에서 첫 폰을 틀린 이름으로 붙였다가 고쳤어요. 바코드는 그 이름에 붙은 채여도, 다음에 찍은 폰은 고친 이름이에요.
+/// 이름이 하나뿐인 폰은 지금처럼 바코드의 모델이에요.
+#[test]
+fn a_corrected_name_reaches_the_next_phones_of_the_app_camera() {
+    let ts = TestServer::start();
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    let app = kim(&ts);
+    let office = ts.pc_office("박시험");
+    let (first, blank) = app_came(&ts, &app, supplier, vec![shot_box("GPTEST0001", GTIN)]);
+    assert_eq!(blank, [None], "처음 보는 바코드예요");
+    ok(&name_unit(&ts, &office, "GPTEST0001", uip, false));
+    ok(&name_unit(&ts, &office, "GPTEST0001", aip, true));
+    // 아직 [확인]하지 않은 폰은 거래처의 이름을 말하지 않아요
+    assert_eq!(app_came(&ts, &app, supplier, vec![shot_box("GPTEST0002", GTIN)]).1, [None]);
+    assert_eq!(confirm(&office, &first).status, 200);
+    let next = (3..6).map(|n| shot_box(&format!("GPTEST000{n}"), GTIN)).collect();
+    assert_eq!(app_came(&ts, &app, supplier, next).1, [Some(aip); 3]);
+
+    let (black, _) = s26(&ts);
+    seed::model_key(&ts, "label_key", "가상 라벨", black);
+    let labelled = || with(body::unit_auto("1234567"), "label_key", json!("가상 라벨"));
+    let first_time = seed::supplier(&ts, "가상거래처5", None);
+    assert_eq!(app_came(&ts, &app, first_time, vec![labelled()]).1, [Some(black)]);
+}
+
+/// 등록 전의 미리 검사는 거래처를 몰라서 이름을 정하지 않지만, 상자가 말하는 폰은 지금처럼 보여요. 새 모델이라고 세지 않고, 그 모델이 늘 쓰던
+/// 통신사도 말해요. 이름만 다른 같은 폰이 이미 있는 번호를 '다른 모델'이라고 하지도 않아요.
+#[test]
+fn the_check_still_shows_the_phone_of_a_box() {
+    let ts = TestServer::start();
+    let [old, _, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    seed::set_unit(&ts, "GPTEST9001", "carrier = 'KT'");
+    seed::set_unit(&ts, "GPTEST9002", "carrier = 'KT'");
+    seed::model_key(&ts, "gtin", GTIN, uip);
+    let app = kim(&ts);
+    let check = |number: &str| {
+        let v = ok(&app_check(&app, vec![shot_box(number, GTIN)]));
+        assert_eq!(v["counts"]["new_model"], 0, "{v}");
+        let u = v["units"][0].clone();
+        assert_eq!((&u["model"]["pet_name"], &u["model"]["colour"]), (&json!("아이폰 17 프로"), &json!("실버")));
+        u
+    };
+    let u = check("GPTEST0001");
+    assert_eq!((&u["verdict"], &u["usual_carrier"]), (&json!("new"), &json!("KT")), "{u}");
+    assert_eq!(app_came(&ts, &app, old, vec![shot_box("GPTEST0001", GTIN)]).1, [Some(aip)]);
+    assert_eq!(check("GPTEST0001")["verdict"], "blocked");
+    // 정말 다른 폰이면 지금처럼 말하고, 넣으려고 해도 적어 둬요
+    let blue = pro(&ts).1;
+    seed::set_unit(&ts, "GPTEST0001", &format!("model_id = {blue}"));
+    assert_eq!(check("GPTEST0001")["verdict"], "blocked_other_model");
+    let odd = || count(&ts, "SELECT COUNT(*) FROM events WHERE kind = 'obs_same_number_other_model'");
+    assert_eq!(odd(), 1);
+    let b = body::batch(&ids::new_uuid_v4(), new, vec![shot_box("GPTEST0001", GTIN)]);
+    assert_eq!(app.post("/api/v1/batches", &b).status, 409);
+    assert_eq!(odd(), 2);
+}
+
+/// 거래처를 바로잡으면 앱 카메라로 찍은 폰의 이름도 따라가고, 몇 대가 바뀌었는지 · 비웠는지 · 다를 수 있는지 말해요. 바코드가 표의 어느 폰인지
+/// 모르는 폰과 이름이 하나뿐인 폰은 그대로예요.
+#[test]
+fn phones_of_the_app_camera_follow_the_corrected_supplier() {
+    let ts = TestServer::start();
+    let [old, two, new] = three_suppliers(&ts);
+    let (uip, aip) = (pro(&ts).0, aip(&ts).0);
+    let (black, _) = s26(&ts);
+    seed::model_key(&ts, "gtin", GTIN, uip);
+    seed::model_key(&ts, "label_key", "가상 라벨", black);
+    let app = kim(&ts);
+    let office = ts.pc_office("박시험");
+    // 90일 안에 이 바코드로 들어온 폰이 있어도, 카메라로 찍은 폰은 기억한 바코드로만 찾아요
+    let b = desk(&ts, vec![with(line("GPTEST9003", ""), "gtin", json!(GTIN2))]);
+    ok(&put(&office, &from(b, two)));
+    seed::set_unit(&ts, "GPTEST9003", &format!("model_id = {uip}, state = 'stock', confirmed_at = 1"));
+    let labelled = with(body::unit_auto("1234567"), "label_key", json!("가상 라벨"));
+    let units = vec![shot_box("GPTEST0001", GTIN), shot_box("GPTEST0002", GTIN2), labelled];
+    let (b, came) = app_came(&ts, &app, old, units);
+    assert_eq!(came, [Some(aip), None, Some(black)]);
+    let turn = |supplier: i64| {
+        let path = format!("/pc/api/batches/{}", b["batch_id"].as_str().unwrap());
+        let r = office.patch(&path, &json!({"supplier_id": supplier}));
+        assert_eq!(r.status, 200);
+        turned(&r.json())
+    };
+    let names = || ["GPTEST0001", "GPTEST0002", "1234567"].map(|number| model_of(&ts, number));
+    for (supplier, count, model) in [
+        (two, [1, 0, 0], Some(uip)),
+        (new, [0, 1, 0], None),
+        (old, [1, 0, 0], Some(aip)),
+    ] {
+        assert_eq!(turn(supplier), count);
+        assert_eq!(names(), [model, None, Some(black)]);
+    }
+    // 사람이 붙인 이름과 [확인]한 폰의 이름은 그대로 두고, 다를 수 있다고 말해요
+    ok(&name_unit(&ts, &office, "GPTEST0001", uip, false));
+    assert_eq!(turn(new), [0, 0, 1]);
+    assert_eq!(names(), [Some(uip), None, Some(black)]);
+    ok(&name_unit(&ts, &office, "GPTEST0002", aip, false));
+    assert_eq!(confirm(&office, &b).status, 200);
+    assert_eq!([turn(old), turn(new), turn(two)], [[0, 0, 1], [0, 0, 2], [0, 0, 1]]);
+    assert_eq!(names(), [Some(uip), Some(aip), Some(black)]);
+}
+
 /// 개통실이 [확인] 전에 묶음의 거래처를 바로잡으면 거래처로 정한 이름도 새 거래처의 것이 돼요. 새 거래처로 모르면 비워서 물어요. 사람이
 /// 고르거나 붙인 이름과 글에 코드를 적은 폰은 그대로예요.
 #[test]
