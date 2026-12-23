@@ -1580,6 +1580,12 @@ function readAll(text, opt, box) {
     return rest.replace(/^[\s/,]+|[\s/,]+$/g, '');
   }
 
+  /** `no`째 줄 바로 아래(빈 줄은 건너뛰고)가 번호로 시작하는 줄인지. */
+  function numberNext(no) {
+    while (no < lines.length && !lines[no].trim()) no += 1;
+    return /^\s*(?:\d{7}|[A-Z0-9]{10})(?![\p{L}\d])/iu.test(lines[no] || '');
+  }
+
   /** 번호가 없는 줄: 모델 줄 · 색 줄 · 상품 바코드 줄 · 이름표 줄 · 취소 같은 말. */
   function textLine(no, line, words, g) {
     const at = { line: no, turn: turns[no - 1] };
@@ -1603,7 +1609,7 @@ function readAll(text, opt, box) {
     const sized = g.name.some(hasCap) || /\d{3}/.test(g.text), aside = ASKING.test(line) || words.some((w) => w.k === 'link');
     let talk = aside || odd > (sized && g.name.some((x) => x.c === 'C') ? 3 : 1), weak = g.wrong, novel = g.novel && sized;
     // 그래도 모델을 적은 줄이면 아래 번호가 위의 다른 모델을 말없이 물려받지 않아요
-    const alone = (!!g.maker || g.part) && /^\s*(?:\d{7}|[A-Z0-9]{10})(?![\p{L}\d])/iu.test(lines[no] || ''); // 상표나 색과 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
+    const alone = (!!g.maker || g.part) && numberNext(no); // 상표나 색과 모르는 말뿐인 줄(갤럭시 ZEM 에디션)은 바로 아래가 번호일 때만이에요
     if (talk && !aside && (g.model || g.alien || alone || novel) && !AWAY.test(line) && (sized || (!g.defect && !g.some && (g.alien || alone || grown(g.name) || g.name.some((x) => SERIES.test(x.text)))))) {
       const strange = words.filter((w) => isName(w) && (w.c === 'O' || w.c === 'W')), state = strange.findIndex((w) => STATE.test(w.text)), first = words.find((w) => isName(w) && !STATE.test(w.text));
       const ends = (w) => /[요다죠까]$/.test(w.text) && !/(?:입니다|이에요|예요|이요)$/.test(w.text), noted = state === 0 && !strange.some(ends); // noted: 상태만 적은 줄(플립7 블랙 박스 없음)
