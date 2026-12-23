@@ -594,6 +594,15 @@ const pasteSheet = (title) => until(`붙여넣기 창(${title})`, () => web.page
   && document.querySelector('#paste-title').textContent === t, title), 30_000)
   .catch(async (e) => { throw new Error(`${e.message} · 창의 글: ${await textOf('#paste-title')} · 화면 ${await showing()}`); });
 
+/** 일련번호만 복사하는 단추: 폰의 클립보드에 진짜로 번호만 들어갔는지 앱의 읽기로 봐요(웹뷰가 막는 판이 있는지). */
+async function copiesSerials(sel, said, want) {
+  await tapWeb(sel, '[일련번호 복사]');
+  await until('일련번호를 복사했다는 글', async () => (await textOf(said)).startsWith(`일련번호 ${want.length}개를 복사했어요`), 10_000)
+    .catch(async (e) => { throw new Error(`${e.message}: ${await textOf(said)}`); });
+  const { text } = await invoke('plugin:boxscan|read_clipboard');
+  check(text === want.join('\n'), `복사한 글이 달라요: ${JSON.stringify(text)}`);
+}
+
 /** 창을 닫는 단추를 눌러요. */
 async function closeSheet(sel, name) {
   await tapWeb(sel, name);
@@ -831,6 +840,7 @@ async function debugStage() {
     await attach();
     await pasteSheet('2대를 읽었어요');
     await phone.shot('카톡에서 공유한 글');
+    await copiesSerials('#btn-paste-copy', '#paste-copied', ['GPTEST0021', 'GPTEST0022']);
     check((await inDraft()) === '', `[넣기]를 누르기 전인데 들어갔어요: ${await inDraft()}`);
     await closeSheet('#btn-paste-ok', '[넣기]');
     await until('만들던 입고에 두 대', async () => (await inDraft()) === 'GPTEST0021 GPTEST0022' && (await showing()) === 'inv-intake1', 20_000);
@@ -873,6 +883,7 @@ async function debugStage() {
       .catch(async (e) => { throw new Error(`${e.message} · 화면 글: ${await textOf('#register-msg')} ${await textOf('#register-done-line')}`); });
     const got = (await pc.batch(id)).units.map((u) => u.number).sort().join(' ');
     check(got === '7654321 GPTEST0021 GPTEST0022 GPTEST0023 GPTEST0024', `서버에 들어간 번호가 달라요: ${got}`);
+    await copiesSerials('#btn-serials', '#kakao-msg', ['GPTEST0021', 'GPTEST0022', 'GPTEST0023', 'GPTEST0024', '7654321']);
     await go('#btn-done-home', '[첫 화면으로]', 'inv-home');
   });
 
