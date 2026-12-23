@@ -311,6 +311,12 @@ function sizeText(bytes) {
 // 백업이 쌓일수록 목록을 받는 데 오래 걸려요(서버는 2분까지 기다려요, 검토 GASREAL-2). [되살리기 시작]도 목록부터 다시 받아요.
 const LIST_WAIT = "백업 목록을 받는 중이에요. 2분까지 걸릴 수 있어요.";
 
+/** 판 번호 한 묶음의 글(목록과 [빈 백업일 수 있어요]가 같은 글을 써요). */
+function groupText(group) {
+  const full = newestFull(group);
+  return `${String(group.epoch).slice(0, 8)}… ${full ? kst(full.created_at) + sizeText(full.total_size) : "전체 백업 없음"}`;
+}
+
 async function restoreList() {
   say("restore-result", LIST_WAIT);
   const r = await api("POST", "/setup/api/restore/list", { admin_pin: workPin() });
@@ -326,10 +332,8 @@ async function restoreList() {
   for (const group of epochs) {
     const option = document.createElement("option");
     option.value = String(group.epoch);
-    const full = newestFull(group);
-    const newest = full ? kst(full.created_at) + sizeText(full.total_size) : "전체 백업 없음";
     const current = group.epoch === r.data.current_epoch ? " (지금)" : "";
-    option.textContent = `${String(group.epoch).slice(0, 8)}… ${newest}${current}`;
+    option.textContent = groupText(group) + current;
     option.selected = group.epoch === r.data.current_epoch;
     select.append(option);
   }
@@ -342,6 +346,7 @@ async function restoreList() {
       list.append(item);
     }
   }
+  say("restore-tiny", tinyText(select.value), true);
   show("restore-pick", epochs.length > 0);
   say("restore-result", epochs.length > 0 ? "" : "드라이브에 백업이 없어요.", epochs.length === 0);
 }
@@ -372,12 +377,31 @@ function deltaUsable(group, full) {
   return above(delta.chg_max, full.chg_max) && !(base && above(base.chg_max, full.chg_max));
 }
 
+/** 고른 판 번호의 묶음. 안 골랐으면 지금 판 번호(없으면 맨 앞). */
+function pickedGroup(epoch) {
+  return epoch === ""
+    ? restoreGroups.find((g) => g.epoch === restoreCurrent) || restoreGroups[0]
+    : restoreGroups.find((g) => String(g.epoch) === epoch);
+}
+
+/** 고른 백업보다 세 배 넘게 큰 백업이 따로 있으면 하는 말. [새로 시작]을 잘못 누른 PC의 빈 백업이 먼저 골라져 있을 수 있어요
+ *  (설치 전 점검 OPSSAFE-3). 크기를 모르면 말하지 않아요. */
+function tinyText(epoch) {
+  const size = (group) => {
+    const full = newestFull(group);
+    return full && typeof full.total_size === "number" ? full.total_size : 0;
+  };
+  const mine = pickedGroup(epoch);
+  const big = restoreGroups.reduce((a, b) => (size(b) > size(a) ? b : a), mine);
+  if (!size(mine) || size(big) <= size(mine) * 3) return "";
+  const kb = sizeText(size(mine)).replace(" · ", "");
+  return `고른 백업은 아주 작아요(${kb}). 빈 서버의 백업일 수 있어요. 고장 나기 전의 자료로 돌아가려면 '판 번호' 칸에서 이것을 골라요: ${groupText(big)}.`;
+}
+
 /** 고른 판 번호로 되살리면 어느 때의 백업이 되는지(ms). 서버가 고르는 법과 같아요: 그 판 번호의 가장 새 전체,
  *  그 위에 더할 바뀐 줄이 있으면 그것. 판 번호를 안 골랐으면 지금 판 번호(없으면 맨 앞). 모르면 null. */
 function restorePointAt(epoch) {
-  const group = epoch === ""
-    ? restoreGroups.find((g) => g.epoch === restoreCurrent) || restoreGroups[0]
-    : restoreGroups.find((g) => String(g.epoch) === epoch);
+  const group = pickedGroup(epoch);
   const full = newestFull(group);
   if (!full) return null;
   const at = deltaUsable(group, full) ? group.delta.created_at : full.created_at;
@@ -391,8 +415,9 @@ async function restoreStart() {
   if (lastState && (lastState.setup_done || !lastState.claim_button)) {
     const at = restorePointAt(epoch);
     const point = at === null ? "고른" : kstWords(at);
+    const tiny = tinyText(epoch);
     const sure = window.confirm(
-      `이 PC의 지금 자료를 ${point} 백업으로 바꿔요. 그 뒤 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요?`,
+      `${tiny && `${tiny} `}이 PC의 지금 자료를 ${point} 백업으로 바꿔요. 그 뒤 PC에서 한 확인·값 넣기는 사라지고 모두 다시 로그인해요. 바꿀까요?`,
     );
     if (!sure) return;
   }
@@ -842,4 +867,5 @@ for (const [id, work] of Object.entries(clicks)) {
   button.addEventListener("click", () => busyWhile(button, work));
 }
 $("login-form").addEventListener("submit", login);
+$("restore-epoch").addEventListener("change", () => say("restore-tiny", tinyText($("restore-epoch").value), true));
 refresh();

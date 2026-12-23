@@ -410,6 +410,42 @@ test('restore_list_shows_sizes', async () => {
   assert.ok(!lines[2].includes('B'), lines[2]);
 });
 
+test('restore_says_when_the_picked_backup_is_tiny', async () => {
+  // [새로 시작]을 잘못 누르고 [끝내기]까지 한 PC는 빈 백업을 만들어 그것이 먼저 골라져 있어요. 그대로 되살리면 빈 채로 '되살렸어요'라고
+  // 나와요. 훨씬 큰 백업이 따로 있으면 어느 것을 고를지 말해요.
+  const full = (epoch, size) => ({
+    epoch, fulls: [{ backup_id: `db-20261205-040000-${epoch}`, created_at: FULL_AT, total_size: size }], delta: null,
+  });
+  const listed = async (epochs, over = {}) => {
+    const page = await boot((method, path) => {
+      if (path === '/setup/api/restore/list') return ok({ current_epoch: 'e2', epochs, photos: [] });
+      return ok(state(over));
+    }, { confirm: false });
+    await page.click('restore-list-button');
+    return page;
+  };
+  const page = await listed([full('e2', 21_504), full('e1', 7_654_321), full('e0', null)], { setup_done: true });
+  const tiny = page.$('restore-tiny');
+  assert.equal(tiny.hidden, false);
+  assert.ok(tiny.textContent.startsWith('고른 백업은 아주 작아요(21KB). 빈 서버의 백업일 수 있어요.'), tiny.textContent);
+  const big = page.$('restore-epoch').children[1].textContent;
+  assert.ok(big.startsWith('e1… ') && big.endsWith(' · 7.3MB') && tiny.textContent.endsWith(`이것을 골라요: ${big}.`), tiny.textContent);
+  // 그래도 [되살리기 시작]을 누르면 묻는 창에서도 말해요.
+  page.$('restore-epoch').value = 'e2';
+  await page.click('restore-start-button');
+  assert.ok(page.confirms[0].startsWith(tiny.textContent), page.confirms[0]);
+  // 큰 것을 고르면 말이 없어지고 묻는 창에도 없어요.
+  page.$('restore-epoch').value = 'e1';
+  page.$('restore-epoch').handlers.change();
+  assert.equal(tiny.hidden, true);
+  await page.click('restore-start-button');
+  assert.ok(!page.confirms[1].includes('아주 작아요'), page.confirms[1]);
+  // 크기가 비슷하거나 모르거나 하나뿐이면 말하지 않아요.
+  for (const epochs of [[full('e2', 3_000_000), full('e1', 7_654_321)], [full('e2', null), full('e1', 7_654_321)], [full('e2', 21_504)], [full('e2', 21_504), full('e1', null)]]) {
+    assert.equal((await listed(epochs)).$('restore-tiny').textContent, '');
+  }
+});
+
 test('claim_message_is_outside_the_box_that_hides', async () => {
   // [새로 시작]이 되면 ② 칸은 숨어요. 안내서 5절 ②가 나온다고 한 "이 PC가 재고 서버가 됐어요."는 그 칸 밖에 있어야
   // 보여요(되살리기 칸은 이제 남아 있어서, 글이 없으면 안 된 줄 알아요. 설치 전 점검 OPSSAFE-3).

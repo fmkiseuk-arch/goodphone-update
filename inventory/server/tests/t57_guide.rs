@@ -1853,6 +1853,7 @@ fn install_guide_follows_the_second_final_fixes() {
     // restore_after_finish_by_picking_the_old_backup 이 봐요.
     assert!(code_has("setup/setup.js", "option.selected = group.epoch === r.data.current_epoch;"));
     assert!(code_has("setup/page.html", "<label for=\"restore-epoch\">판 번호</label>"));
+    assert!(code_has("setup/setup.js", "고른 백업은 아주 작아요("));
     assert!(code_has("setup/setup.js", "show(\"finish-box\", inside && !setupDone);"));
     m.want(
         "OPSSAFE-3 빈 백업",
@@ -1860,6 +1861,7 @@ fn install_guide_follows_the_second_final_fixes() {
         &[
             "'판 번호' 칸",
             "크기가 눈에 띄게 작은 백업이면",
+            "'고른 백업은 아주 작아요…'",
             "고장 나기 전에 만든 큰 백업을 골라요",
             "⑤ **[끝내기]**까지 눌렀어도",
             "로그인 칸이 보이면",
