@@ -400,7 +400,8 @@ fn merge_unit(have: &mut UnitGuess, more: UnitGuess) {
 }
 
 /// 같은 라벨 칸: 번호 줄 바코드에서 보아 그 폰의 상품 바코드가 있어야 할 자리. `u`는 번호 바코드를 읽는 쪽, `v`는 거기서 시계 방향으로
-/// 90도(라벨의 아래쪽), `long`은 상품 바코드의 길이예요. 모두 번호 바코드 길이의 배수라 가까이 찍든 멀리 찍든 같아요.
+/// 90도(라벨의 아래쪽), `long`은 상품 바코드의 길이예요. 모두 번호 바코드 길이의 배수라 가까이 찍든 멀리 찍든 같아요. 비스듬히 찍으면 위아래만 눌려
+/// 보여서 갤럭시의 `v`는 눌린 만큼 되돌려서 재요(`Line::flat`).
 struct Cell {
     u: [f32; 2],
     v: [f32; 2],
@@ -409,30 +410,61 @@ struct Cell {
 
 /// 사장님 박스 사진에서 잰 자리(갤럭시 u 0.49~0.65 · v −0.38~−0.20 · 길이 0.53, 아이폰 u 1.89 · v −0.21 · 길이 0.91)를 넉넉히 감싸되, 쌓은
 /// 박스(간격 0.44부터)나 나란한 박스(3.5)의 것은 안 들어와요. `v`만 앱의 `ModelLink`(갤럭시 −0.62~−0.02, 아이폰 −1.20~0.80)보다 좁아요: 라벨의
-/// 맨 윗줄 글씨가 갤럭시 −0.45 · 아이폰 −0.47이라 제 것은 그 위에 없는데, 얇은 박스를 쌓아 비스듬히 찍거나 아이폰을 계단처럼 겹쳐 쌓으면 옆 박스의
-/// 것이 앱의 칸에 들어와요. 앱은 영상 여러 장과 라벨 글씨로 한 번 더 가려내지만 여기는 사진 한 장이에요. 이 칸에는 40도로 비스듬히 봐도 안 들어와요.
-const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.47, -0.10], long: [0.30, 0.85] };
+/// 맨 윗줄 글씨가 갤럭시 −0.45 · 아이폰 −0.47이라 제 것은 그 위에 없는데, 박스가 앞뒤로 어긋나 있거나 아이폰을 계단처럼 겹쳐 쌓으면 옆 박스의 것이 바로
+/// 그 위에 보여요. 앱은 영상 여러 장과 라벨 글씨로 한 번 더 가려내지만 여기는 사진 한 장이에요. `u`와 `long`은 잰 자리까지 좁히지 않아요: 번호가 긴
+/// 라벨(S26 · 폴드)은 u 0.31 · 길이 0.43쯤으로 어림되고, 제 것이 칸 밖이면 옆 박스의 것이 들어와도 둘인 줄 몰라요.
+const GALAXY_CELL: Cell = Cell { u: [0.10, 1.20], v: [-0.40, -0.10], long: [0.30, 0.85] };
 const IPHONE_CELL: Cell = Cell { u: [0.90, 3.00], v: [-0.50, 0.30], long: [0.50, 1.60] };
+/// 갤럭시의 상품 바코드는 번호보다 제 길이의 이만큼까지만 위에 있어요. 제 것은 0.55~0.58(두 줄인 번호의 아랫줄에서 재면 0.72)이고, 박스가 앞뒤로 어긋나
+/// 바로 위에 보이는 뒤 박스의 것은 0.81부터예요. 번호 바코드의 길이는 글자 수를 따라가서, 번호가 긴 라벨에서는 위의 칸만으로는 그것이 들어와요. 거꾸로
+/// 뒤 박스의 상품 바코드가 더 길면(S947N 뒤의 A17) 0.66부터라 위의 칸이 막아요.
+const GALAXY_UP_MAX: f32 = 0.72;
 /// 두 바코드의 방향이 이보다(도) 더 다르면 같은 라벨이 아니에요.
 const LABEL_TURN_MAX: f32 = 20.0;
 
-/// 네모 코드의 자리(`same_model_gtins`). 네모 코드는 작아서 거꾸로 상품 바코드에서 재요(상품 바코드 길이의 배수, 매장 라벨에서 잰 자리로는 u 0.37~0.67 · v 0.43~0.87).
-/// 쌓은 박스의 것은 위 박스가 v 0.30까지, 아래 박스가 1.2부터예요(40도로 비스듬히 봐도 0.92).
-const SQUARE_CELL: Cell = Cell { u: [0.15, 0.95], v: [0.42, 0.88], long: [0.10, 0.35] };
+/// 네모 코드의 자리(`same_model_gtins`). 네모 코드는 작아서 거꾸로 상품 바코드에서 재요. `u` · `long`은 상품 바코드 길이의 배수(잰 자리는 u 0.37~0.68)이고,
+/// `v`는 **네모 코드의 보이는 높이**의 배수예요: 둘이 같이 눌려서 비스듬해도 같아요. 제 것은 2.6~2.7이고, 쌓은 박스의 것은 위가 0 · 아래가 6.9부터, 앞뒤로
+/// 어긋나 바로 위아래에 보이는 박스의 것은 3.7부터예요.
+const SQUARE_CELL: Cell = Cell { u: [0.15, 0.95], v: [1.50, 3.20], long: [0.10, 0.35] };
 
-/// 바코드를 읽는 방향(길이 1), 가운데, 길이.
+/// 네모 코드가 하나도 안 읽힌 사진은 얼마나 비스듬한지 몰라요. 정면이라고 믿지 않고 30도쯤이라고 봐요.
+const FLAT_UNKNOWN: f32 = 0.85;
+
+/// 바코드를 읽는 방향(길이 1), 가운데, 길이, 라벨의 위아래가 눌려 보이는 만큼(정면이면 1).
 struct Line {
     x: f32,
     y: f32,
     ux: f32,
     uy: f32,
     long: f32,
+    flat: f32,
 }
 
 fn line_of(read: &Read) -> Option<Line> {
     let [x0, y0, x1, y1] = read.axis?;
     let long = (x1 - x0).hypot(y1 - y0);
-    (long > 1.0).then(|| Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux: (x1 - x0) / long, uy: (y1 - y0) / long, long })
+    let (ux, uy) = ((x1 - x0) / long, (y1 - y0) / long);
+    // 네모 코드는 정사각형이라 눌린 만큼 납작해요. 감싼 네모의 가로 + 세로가 (길이 + 높이) × (|ux| + |uy|)예요
+    let [left, top, right, bottom] = read.bbox;
+    let both = (right - left + bottom - top) / (ux.abs() + uy.abs());
+    let flat = if read.format == "DATA_MATRIX" { (both / long - 1.0).clamp(0.3, 1.0) } else { 1.0 };
+    (long > 1.0).then_some(Line { x: (x0 + x1) / 2.0, y: (y0 + y1) / 2.0, ux, uy, long, flat })
+}
+
+/// 번호 바코드마다 회사, 번호, 네모 코드인지, 방향. 갤럭시의 줄 바코드가 얼마나 눌려 보이는지는 제 네모 코드로, 안 읽혔으면 가장 가까운 것으로 재요.
+fn numbers_of(reads: &[Read]) -> Vec<(Brand, String, bool, Option<Line>)> {
+    let square = |r: &Read| r.format == "DATA_MATRIX";
+    let squares: Vec<(String, Line)> = reads.iter().filter(|r| square(r)).filter_map(|r| Some((number_of(r)?.1, line_of(r)?))).collect();
+    let one = |r: &Read| {
+        let (brand, number) = number_of(r)?;
+        let mut line = line_of(r);
+        if let (Some(line), Brand::Samsung, false) = (&mut line, &brand, square(r)) {
+            let far = |(n, s): &(String, Line)| if *n == number { -1.0 } else { (s.x - line.x).hypot(s.y - line.y) };
+            line.flat = squares.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(FLAT_UNKNOWN, |(_, s)| s.flat);
+        }
+        Some((brand, number, square(r), line))
+    };
+    reads.iter().filter_map(one).collect()
 }
 
 /// 두 바코드가 나란한지(한 라벨의 바코드는 모두 나란해요).
@@ -457,21 +489,22 @@ fn gtin_of(read: &Read) -> Option<String> {
 
 fn in_cell(brand: &Brand, number: &Line, gtin: &str, product: &Line) -> bool {
     // 880은 한국에서 만든 물건이에요: 갤럭시 박스의 상품 바코드는 880으로 시작하고 아이폰은 아니에요
-    let cell = match (brand, gtin.starts_with("880")) {
-        (Brand::Samsung, true) => &GALAXY_CELL,
-        (Brand::Apple, false) => &IPHONE_CELL,
-        _ => return false,
-    };
-    // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서(u 1.89) 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요. 상품
-    // 바코드의 방향으로 재도 그 높이여야 해요
-    fits(cell, number, product) && (*brand != Brand::Apple || within(below(number, product, product), number, cell.v))
+    match (brand, gtin.starts_with("880")) {
+        (Brand::Samsung, true) => {
+            fits(&GALAXY_CELL, number, product, number.long * number.flat) && below(product, number, number) <= GALAXY_UP_MAX * product.long * number.flat
+        }
+        // 손으로 겹쳐 쌓은 아이폰은 서로 조금 돌아가 있어요. 상품 바코드가 멀어서(u 1.89) 번호의 방향으로만 재면 옆 박스의 것이 제자리로 보여요. 상품
+        // 바코드의 방향으로 재도 그 높이여야 해요
+        (Brand::Apple, false) => fits(&IPHONE_CELL, number, product, number.long) && within(below(number, product, product), number.long, IPHONE_CELL.v),
+        _ => false,
+    }
 }
 
-/// `from`에서 보아 `to`가 그 칸에 있는지(자리 · 길이 · 방향).
-fn fits(cell: &Cell, from: &Line, to: &Line) -> bool {
-    within((to.x - from.x) * from.ux + (to.y - from.y) * from.uy, from, cell.u)
-        && within(below(from, to, from), from, cell.v)
-        && within(to.long, from, cell.long)
+/// `from`에서 보아 `to`가 그 칸에 있는지(자리 · 길이 · 방향). `tall`은 `v`를 재는 단위예요.
+fn fits(cell: &Cell, from: &Line, to: &Line, tall: f32) -> bool {
+    within((to.x - from.x) * from.ux + (to.y - from.y) * from.uy, from.long, cell.u)
+        && within(below(from, to, from), tall, cell.v)
+        && within(to.long, from.long, cell.long)
         && same_way(from, to)
 }
 
@@ -480,8 +513,8 @@ fn below(from: &Line, to: &Line, way: &Line) -> f32 {
     (to.y - from.y) * way.ux - (to.x - from.x) * way.uy
 }
 
-fn within(v: f32, unit: &Line, [least, most]: [f32; 2]) -> bool {
-    (least..=most).contains(&(v / unit.long))
+fn within(v: f32, unit: f32, [least, most]: [f32; 2]) -> bool {
+    (least..=most).contains(&(v / unit))
 }
 
 /// 사진 한 장에서 번호마다 같은 라벨의 상품 바코드(번호 → 13자리). **확실한 것만** 있어요: 여기 없는 번호 옆에 있는 상품 바코드는 옆 박스
@@ -493,25 +526,20 @@ pub fn label_gtins(reads: &[Read]) -> BTreeMap<String, String> {
     if mirrored(reads) {
         return BTreeMap::new();
     }
-    let numbers: Vec<(Brand, String, Option<Line>)> = reads
-        .iter()
-        .filter_map(|r| {
-            let (brand, number) = number_of(r)?;
-            // 데이터매트릭스는 작고 방향이 90도씩 헷갈려서 기준으로 안 써요
-            Some((brand, number, if r.format == "DATA_MATRIX" { None } else { line_of(r) }))
-        })
-        .collect();
+    let mut numbers = numbers_of(reads);
+    // 데이터매트릭스는 작고 방향이 90도씩 헷갈려서 기준으로 안 써요
+    numbers.iter_mut().filter(|n| n.2).for_each(|n| n.3 = None);
     // 방향을 모르는 번호가 있으면 그 라벨의 칸을 몰라요. 그 박스의 상품 바코드가 옆 번호의 칸에 들어와도 가려낼 수 없으니, 그 사진에서는
     // 같은 회사 것을 아무에게도 안 붙여요
-    let placed = |number: &str| numbers.iter().any(|(_, n, line)| n == number && line.is_some());
-    let blind: Vec<&Brand> = numbers.iter().filter(|(_, n, _)| !placed(n)).map(|(brand, _, _)| brand).collect();
+    let placed = |number: &str| numbers.iter().any(|(_, n, _, line)| n == number && line.is_some());
+    let blind: Vec<&Brand> = numbers.iter().filter(|(_, n, ..)| !placed(n)).map(|(brand, ..)| brand).collect();
     let mut found: BTreeMap<String, Option<String>> = BTreeMap::new(); // None: 어느 것인지 몰라요
     for r in reads {
         let (Some(gtin), Some(product)) = (gtin_of(r), line_of(r)) else { continue };
         let owners: BTreeSet<&String> = numbers
             .iter()
-            .filter(|(brand, _, line)| line.as_ref().is_some_and(|line| in_cell(brand, line, &gtin, &product)) && !blind.contains(&brand))
-            .map(|(_, number, _)| number)
+            .filter(|(brand, _, _, line)| line.as_ref().is_some_and(|line| in_cell(brand, line, &gtin, &product)) && !blind.contains(&brand))
+            .map(|(_, number, ..)| number)
             .collect();
         for number in &owners {
             let sure = owners.len() == 1 && found.get(*number).is_none_or(|have| have.as_ref() == Some(&gtin));
@@ -539,24 +567,20 @@ pub fn same_model_gtins(reads: &[Read]) -> BTreeMap<String, String> {
         if products.iter().any(|(other, _)| other != gtin) {
             continue;
         }
-        // 번호, 네모 코드인지, 방향
-        let numbers: Vec<(String, bool, Option<Line>)> = reads
-            .iter()
-            .filter_map(|r| Some((number_of(r).filter(|(b, _)| *b == brand)?.1, r.format == "DATA_MATRIX", line_of(r))))
-            .collect();
+        let numbers: Vec<_> = numbers_of(reads).into_iter().filter(|(b, ..)| *b == brand).collect();
         let mut own: BTreeSet<&String> = BTreeSet::new();
         for product in products.iter().filter_map(|(_, line)| line.as_ref()) {
-            let at_home = |square: bool, line: &Line| if square { fits(&SQUARE_CELL, product, line) } else { in_cell(&brand, line, gtin, product) };
+            let at_home = |square: bool, line: &Line| if square { fits(&SQUARE_CELL, product, line, line.long * line.flat) } else { in_cell(&brand, line, gtin, product) };
             let mut owners: BTreeSet<&String> =
-                numbers.iter().filter(|(_, square, line)| line.as_ref().is_some_and(|line| at_home(*square, line))).map(|(number, ..)| number).collect();
+                numbers.iter().filter(|(_, _, square, line)| line.as_ref().is_some_and(|line| at_home(*square, line))).map(|(_, number, ..)| number).collect();
             if owners.len() == 1 {
                 own.append(&mut owners);
             }
         }
         // 방향을 아는 줄 바코드가 없는 번호는 제 것이 보여야 해요. 안 보이면 그것이 옆 번호의 칸에 들었는지 몰라서 `label_gtins`처럼 아무에게도
         // 안 붙여요
-        let placed = |number: &String| numbers.iter().any(|(n, square, line)| n == number && !square && line.is_some());
-        if numbers.iter().all(|(number, ..)| own.contains(number) || placed(number)) {
+        let placed = |number: &String| numbers.iter().any(|(_, n, square, line)| n == number && !square && line.is_some());
+        if numbers.iter().all(|(_, number, ..)| own.contains(number) || placed(number)) {
             sure.extend(own.into_iter().map(|number| (number.clone(), gtin.clone())));
         }
     }
