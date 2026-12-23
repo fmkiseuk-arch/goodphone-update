@@ -946,6 +946,78 @@ test('carrier: 합친 통신사 칸의 SKT/KT · 알뜰은 그 아래 줄들의 
   assert.deepEqual([read('SKT/KT', 'KT', '').at(), read('SKT', 'SKT/KT', '').at(), read('SKT/KT', '-', '').at()], [['', 'KT', 'KT'], ['SKT', '', ''], ['', 'LG U+', 'LG U+']]);
 });
 
+/** 거래처가 셋인 글: 가온시험은 평소 LG U+, 나래시험은 사람이 정한 기본이 SKT, 다솜시험은 평소 KT. */
+const THREE = [['가온시험', 'LG U+', true], ['나래시험', 'SKT', false], ['다솜시험', 'KT', true]].map(([name, c, auto], i) => ({ supplier_id: 11 + i, name, default_carrier: c, ...(auto ? { default_auto: true, usual_how: 'all' } : {}), usual_carrier: c }));
+const threeIn = (text, env = { ...ENV, suppliers: THREE }) => {
+  const list = L.newList();
+  L.defaults(list, env);
+  L.addRead(list, L.readLong(text, { suppliers: THREE.map(s => s.name), places: [] }), 'paste', env);
+  look(list, () => ({ model: SILVER, how: 'name' }));
+  const at = () => list.rows.map(r => L.carrierOfRow(list, r, env));
+  // 노란 글의 통신사 말: 비워 두고 물으면 '골라', 채운 채 물으면 '맞나요'
+  const said = () => list.rows.map(r => (/글에 .+ 적혀 있어요\. 통신사(?:를 골라|가 맞나요)/.exec(texts(list, r.number, env)) || [''])[0].replace(/통신사[를가] /, ''));
+  return { list, env, at, said };
+};
+
+test('carrier: 거래처마다 나눠 적은 글에서 번호 없는 줄의 통신사 말은 그 거래처의 폰만 물어요. 다른 거래처의 폰은 비우지 않아요', () => {
+  const [a, b, c] = [APPLE1, APPLE2, APPLE3].map(n => `UIP17PR-256 실버 ${n}`);
+  const KT = '글에 KT가 적혀 있어요. 골라';
+  const cases = [
+    [`가온시험\n${a}\n${b}\n\n나래시험\n이번 건은 KT로 넣어 주세요\n${c}`, ['LG U+', 'LG U+', ''], ['', '', KT]],
+    [`거래처: 가온시험\n${a}\n${b}\n거래처: 나래시험\n이번 건은 KT로 넣어 주세요\n${c}`, ['LG U+', 'LG U+', ''], ['', '', KT]],
+    [`가온시험\n이번 건은 KT로 넣어 주세요\n${a}\n${b}\n\n나래시험\n${c}`, ['', '', 'SKT'], [KT, KT, '']],
+    [`가온시험\n${a}\n${b}\n\n나래시험\n${c}\n이건 KT예요 확인 부탁드려요`, ['LG U+', 'LG U+', ''], ['', '', KT]],
+    // 모두의 이야기면 모두에게 물어요. 어느 거래처의 구역인지 모르는 말도요
+    [`가온시험\n${a}\n${b}\n\n나래시험\n${c}\n전부 KT로 넣어 주세요`, ['', '', ''], [KT, KT, KT]],
+    [`거래처\t모델\t일련번호\n가온시험\tUIP17PR-256 실버\t${APPLE1}\n다솜시험\tUIP17PR-256 실버\t${APPLE2}\n나래시험\tUIP17PR-256 실버\t${APPLE3}\n이번 건은 KT로 넣어 주세요`, ['', 'KT', ''], [KT, '', KT]],
+    [`거래처\t모델\t일련번호\n가온시험\tUIP17PR-256 실버\t${APPLE1}\n가온시험\tUIP17PR-256 실버\t${APPLE2}\n나래시험\tUIP17PR-256 실버\t${APPLE3}\n나래시험만 KT 확인 부탁드립니다`, ['LG U+', 'LG U+', ''], ['', '', KT]],
+  ];
+  for (const [text, want, said] of cases) {
+    const t = threeIn(text);
+    assert.deepEqual([t.at(), t.said()], [want, said], text);
+  }
+  // 화면이 시키는 대로 위에서 골라도 맞던 폰은 그대로예요
+  const { list, env, at } = threeIn(cases[0][0]);
+  const { filled } = L.setHead(list, 'carrier', 'KT', env);
+  assert.deepEqual([at(), filled], [['LG U+', 'LG U+', 'KT'], 1]);
+});
+
+test('carrier: 거래처가 여럿인 시트의 제목 줄 · 합계 줄에 통신사가 여럿 적혔으면, 그 안에 있는 평소 통신사는 채운 채로 맞는지만 물어요', () => {
+  const NUMBERS = [APPLE1, APPLE2, APPLE3, 'GPTEST0003', 'GPTEST0004', 'GPTEST0005'];
+  const rows = THREE.map(({ name }, k) => [0, 1].map(i => `${name}\tUIP17PR-256 실버\t${NUMBERS[k * 2 + i]}`));
+  const sheet = (top, a, b, c, end = '') => [top, '거래처\t모델\t일련번호', ...rows[0], a, ...rows[1], b, ...rows[2], c, end].filter(Boolean).join('\n');
+  const usual = ['LG U+', 'LG U+', 'SKT', 'SKT', 'KT', 'KT'];
+  const all = Array(6).fill('글에 SKT · KT · LG U+가 적혀 있어요. 맞나요');
+  assert.deepEqual([threeIn(sheet('', '', '', 'SKT 2대 KT 2대 LG 2대')).at(), threeIn(sheet('', '', '', 'SKT 2대 KT 2대 LG 2대')).said()], [usual, all]);
+  assert.deepEqual([threeIn(sheet('12월 3일 입고 (SKT/KT/LG)', '', '', '')).at(), threeIn(sheet('12월 3일 입고 (SKT/KT/LG)', '', '', '')).said()], [usual, all]);
+  const sums = threeIn(sheet('', '소계\tLG 2대\t', '소계\tSKT 2대\t', '소계\tKT 2대\t'));
+  assert.deepEqual([sums.at(), sums.said()], [usual, Array(6).fill('글에 LG U+ · SKT · KT가 적혀 있어요. 맞나요')]);
+  // 거래처 이름까지 적힌 소계는 그 거래처의 말이라 물을 것이 없어요
+  const named = threeIn(sheet('', '가온시험 소계\tLG 2대\t', '나래시험 소계\tSKT 2대\t', '다솜시험 소계\tKT 2대\t'));
+  assert.deepEqual([named.at(), named.said()], [usual, Array(6).fill('')]);
+  const odd = threeIn(sheet('', '가온시험 소계\tKT 2대\t', '나래시험 소계\tSKT 2대\t', '다솜시험 소계\tKT 2대\t', '합계\tSKT 2대 KT 4대\t'));
+  assert.deepEqual([odd.at(), odd.said()], [['', '', 'SKT', 'SKT', 'KT', 'KT'], ['글에 KT가 적혀 있어요. 골라', '글에 KT가 적혀 있어요. 골라', '', '', '', '']]);
+  // 소계와 글 전체의 말이 어긋나면 말없이 넘기지 않아요
+  const clash = threeIn(sheet('', '가온시험 소계\tLG 2대\t', '', '', '모두 KT로 넣어 주세요'));
+  assert.deepEqual([clash.at(), clash.said()[0]], [['', '', '', '', 'KT', 'KT'], '글에 LG U+ · KT가 적혀 있어요. 골라']);
+  // 적힌 통신사들 가운데 채울 것이 없거나 무슨 통신사인지 모르는 말이면 지금처럼 비우고 물어요
+  assert.deepEqual(threeIn(sheet('', '', '', 'SKT 4대 KT 2대')).at(), ['', '', 'SKT', 'SKT', 'KT', 'KT']);
+  assert.deepEqual(threeIn(sheet('3사 공용 재고', '', '', '')).at(), Array(6).fill(''));
+  // 새로 고쳐도, 같은 글을 다시 붙여도, 붙인 것을 되돌려도 그대로예요. 하나를 고르면 그것이 답이에요
+  const { list, env, at, said } = threeIn(sheet('', '', '', 'SKT 2대 KT 2대 LG 2대'));
+  const again = L.unpack(L.pack(list, '나'), '나');
+  assert.deepEqual(again.rows.map(r => L.carrierOfRow(again, r, env)), usual);
+  const read = L.readLong(sheet('', '', '', 'SKT 2대 KT 2대 LG 2대'), { suppliers: THREE.map(s => s.name), places: [] });
+  assert.deepEqual(L.addRead(list, read, 'paste', env).filled, []);
+  const kt = L.readLong(`가온시험\nUIP17PR-256 실버 ${APPLE1}\nSKT 1대 KT 1대`, { suppliers: THREE.map(s => s.name), places: [] });
+  const { token } = L.track(list, () => L.addRead(list, kt, 'paste', env));
+  assert.deepEqual([at()[0], said()[0]], ['', '글에 SKT · KT가 적혀 있어요. 골라'], '한 거래처뿐인 글의 말은 그 폰의 말이에요');
+  L.undo(list, token);
+  assert.deepEqual([at(), said()], [usual, all]);
+  L.setRow(list, list.rows[0].id, 'carrier', 'LG U+');
+  assert.deepEqual([at()[0], said()[0]], ['LG U+', '']);
+});
+
 test('carrier: 줄에 못 붙인 통신사 말도 손님 값은 안 남기고, 한도를 넘는 긴 글에서도 그 폰에만 붙어요', () => {
   const env = { ...ENV, suppliers: [{ supplier_id: 3, name: '가온시험', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+' }] };
   const kept = JSON.stringify(L.keepable(`거래처: 가온시험\n통신사: 010-1234-5678 900101-1234567 가나다라마바사아자차카타파하\nUIP17PR-256 실버 ${APPLE1}`, false));

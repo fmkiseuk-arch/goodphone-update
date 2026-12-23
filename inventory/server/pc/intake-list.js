@@ -91,6 +91,7 @@ const modelUsual = (list, row, env) => {
  * 없으면 carrier가 ''예요. 지난번에 넣은 것은 사람이 보고 넣은 것이라 서버가 센 평소보다 먼저예요: 고쳐 넣은 다음 묶음이 고치기 전으로 돌아가지 않아요.
  * 한 거래처의 폰은 통신사가 하나라서, 모델로는 그 거래처 폰들의 모델이 모두 한 통신사를 가리킬 때만 짐작해요. 갈리면 비워 두고 물어요.
  * 글에 통신사 말이 있는데 어느 폰의 것인지 몰랐으면(row.heard) 저절로 채우지 않고 물어요. 그 말이 채울 것과 같으면(said) 물을 것이 없어요.
+ * 거래처가 여럿인 글 전체의 말(row.among: 합계 줄의 SKT 2대 KT 2대)은 그 가운데 하나라는 뜻이라, 채울 것이 그 안에 있으면 채우고 맞는지만 물어요.
  * 줄마다 새로 만들면 느려요: 여러 줄을 볼 때는 한 번 만들어 넘겨요. 목록을 바꾼 뒤에는 새로 만들어요.
  */
 export function carriersOf(list, env) {
@@ -122,9 +123,11 @@ export function carriersOf(list, env) {
       return all.size ? by(all.size === 1 ? modelUsual(list, row, env).usual : '', 'model') : by(last, 'guess');
     };
     const found = auto();
-    const [said, ...more] = row.heard || [];
-    if (!said) return found;
-    return !more.length && found.carrier && carrierIn(env, said) === found.carrier ? { ...found, by: 'said' } : by('', '');
+    const heard = row.heard || [];
+    if (!heard.length) return found;
+    const hit = found.carrier && heard.some(w => carrierIn(env, w) === found.carrier);
+    if (hit && heard.length < 2) return { ...found, by: 'said' };
+    return hit && row.among ? found : by('', '');
   };
 }
 export const carrierOfRow = (list, row, env, of = carriersOf(list, env)) => of(row).carrier;
@@ -141,8 +144,8 @@ function oddCarrier(list, row, env, of) {
   const { carrier, by, own } = of(row);
   const heard = row.heard || [];
   if (heard.length && !carrier) return `${heardText(heard)}. ${PICK_CARRIER}`;
-  // 모르는 말('알뜰')은 사람이 고른 것이 답이에요
-  if (heard.length && by !== 'said' && !heard.some(w => w.startsWith("'") || carrierIn(env, w) === carrier)) return `${heardText(heard)}. 통신사가 맞나요?`;
+  // 모르는 말('알뜰')은 사람이 고른 것이 답이에요. 사람이 안 정한 것(among)은 그 말 안에 있어도 물어요
+  if (heard.length && by !== 'said' && (!['row', 'head'].includes(by) || !heard.some(w => w.startsWith("'") || carrierIn(env, w) === carrier))) return `${heardText(heard)}. 통신사가 맞나요?`;
   // 거래처를 아직 안 골랐으면 고른 뒤에 달라져요
   if (by === 'model' || by === 'guess') return !own.key ? '' : by === 'model' ? GUESS_CARRIER : LAST_CARRIER;
   if (!['row', 'head', 'last', 'said'].includes(by)) return '';
@@ -558,6 +561,8 @@ const CARRIER_HEAD = /^(?:이동|개통|입고)?통신(?:사|망)?명?$|^이통�
 const CARRIER_LABEL = /(?:통신사|이통사)\s?[:：]\s?([^\t,/|]+?)(?=\s*(?:[\t,/|]|\s[^\s:：]{1,8}\s?[:：]|$))/;
 const CARRIER_UNSURE = /통신사(?:는|은|가|이)?\s?[^\t,/|:：]{0,12}?(?:미정|모름|모르|몰라|미확인)/;
 const HEARD_MAX = 12;
+/** 한 거래처의 구역에 적혔어도 글 전체의 이야기예요. */
+const EVERY = /모두|전부|전체|모든|(?<![가-힣])다(?![가-힣])|총\s?\d/;
 const saidIn = text => uniq((text.match(CARRIER_SAID) || []).map(w => carrierOf(w) || `'${w}'`));
 /** 못 읽은 통신사 글 → 따옴표로 싼 말 하나. 빈 글 · 없다고 적은 글이면 없어요. */
 function unread(text) {
@@ -567,7 +572,8 @@ function unread(text) {
 
 /**
  * 글에 통신사 말이 있는데 읽개가 어느 폰에도 안 붙인 것을, 통신사가 없는 폰들의 heard에 적어요: ['KT', "'알뜰'"](따옴표는 모르는 말). 번호가 있는
- * 줄의 말은 그 줄의 폰 것이고, 번호가 없는 줄의 말은 누구 것인지 몰라서 모두에게 적어요. 곁의 폰에 이미 붙은 말 · 상호 속의 이름(SK 가상유통)은 빼요.
+ * 줄의 말은 그 줄의 폰 것이고, 번호가 없는 줄의 말은 누구 것인지 몰라서 모두에게 적어요. 거래처가 여럿이면 그 줄이나 그 위의 제목에 적힌 거래처의
+ * 폰에만 적고, 어느 거래처의 것인지도 모르면(시트의 합계 줄) among과 함께 모두에게 적어요. 곁의 폰에 이미 붙은 말 · 상호 속의 이름(SK 가상유통)은 빼요.
  */
 function hear(read, text, opt) {
   if (read.rows.every(r => r.carrier)) return read;
@@ -599,9 +605,16 @@ function hear(read, text, opt) {
     on[at >= 0 ? at : Math.min(r.line, lines.length) - 1].push(r);
   }
   const heard = new Map(read.rows.filter(r => !r.carrier).map(r => [r, []]));
-  const add = (rows, words) => rows.forEach(r => heard.has(r) && heard.get(r).push(...words));
+  const among = new Map(read.rows.map(r => [r, []]));
+  const add = (rows, words, to = heard) => rows.forEach(r => heard.has(r) && to.get(r).push(...words));
   const lost = new Set(read.bad.filter(b => b.why !== 'none' && b.why !== 'tracking').map(b => b.line - 1));
+  const owner = new Map(read.rows.map(r => [r, squeeze(r.supplier)]));
+  const owners = uniq([...owner.values()]);
+  /** 지금 구역의 거래처(제목 줄에 적힌 이름). 소계 줄처럼 그 아래에 그 거래처의 폰이 안 이어지면 제목이 아니에요. */
+  let part = [];
   said.forEach(({ words, cell }, i) => {
+    const named = owners.length > 1 ? owners.filter(n => n && keys[i].includes(n)) : [];
+    if (named.length) part = !on[i].length && named.includes(owner.get((on.slice(i).find(x => x.length) || [])[0])) ? named : [];
     if (on[i].length) {
       add(on[i], words.filter(w => !on[i].some(r => r.carrier === w)));
       // 하나로 못 정한 칸의 글(알뜰 · SKT/KT)은 읽개가 비고로 옮겨요(합친 칸이면 그 아래 줄에도). '미정'은 빈칸으로 봐요
@@ -610,10 +623,18 @@ function hear(read, text, opt) {
     } else if (words.length && !lost.has(i)) {
       // 바로 위나 아래 폰이 이 줄의 통신사를 받았으면 그 폰의 말이에요
       const near = [on.slice(0, i).filter(x => x.length).at(-1), on.slice(i).find(x => x.length)].flatMap(x => x || []);
-      add(read.rows, words.filter(w => !near.some(r => r.carrier === w && !said[on.findIndex(x => x.includes(r))].words.includes(w))));
+      const left = words.filter(w => !near.some(r => r.carrier === w && !said[on.findIndex(x => x.includes(r))].words.includes(w)));
+      const whose = named.length ? named : EVERY.test(lines[i]) ? [] : part;
+      add(read.rows.filter(r => !whose.length || whose.includes(owner.get(r))), left, owners.length > 1 && whose.length !== 1 ? among : heard);
     }
   });
-  return { ...read, rows: read.rows.map(r => (heard.has(r) && heard.get(r).length ? { ...r, heard: uniq(heard.get(r)) } : r)) };
+  const told = r => {
+    const [own, all] = [heard.get(r) || [], among.get(r)].map(uniq);
+    if (!own.length) return all.length ? { heard: all, among: true } : null;
+    // 제 거래처의 말과 글 전체의 말이 어긋나면 둘 다 물어요
+    return { heard: own.some(w => all.includes(w)) ? own : uniq([...own, ...all]) };
+  };
+  return { ...read, rows: read.rows.map(r => ({ ...r, ...told(r) })) };
 }
 
 /** 글의 줄들. 시트의 칸 안 줄바꿈은 읽개처럼 한 줄로 세요. */
@@ -738,7 +759,7 @@ function rowOf(list, u, via, env) {
   return {
     id: list.seq += 1, brand: u.brand, number: u.number, via, raw: u.raw || null, format: u.format || null,
     gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
-    carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
+    carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], among: Boolean(u.among), ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
     supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
     doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), cancel: Boolean(u.cancel), queried: false, next: null,
     look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
@@ -807,7 +828,7 @@ function fill(list, row, u, via, env) {
   if (more.cancel && !(row.cancel && row.doubt.includes('ask'))) Object.assign(row, { doubt: uniq([...row.doubt, 'ask']), cancel: true, queried: false });
   // 이 번호의 통신사를 적은 글이 답이에요. 못 붙인 말은 새 글의 것을 봐요
   if (more.carrier) row.heard = [];
-  else if (more.heard.length && !same(row.heard, more.heard)) { row.heard = more.heard; any = true; }
+  else if (more.heard.length && !same([row.heard, Boolean(row.among)], [more.heard, more.among])) { Object.assign(row, { heard: more.heard, among: more.among }); any = true; }
   if (more.tracking && !tracksOf(row).includes(more.tracking)) { addTo(row, more.tracking); any = true; }
   const next = { ...row.next };
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]))) {
@@ -1874,7 +1895,7 @@ export function clearAll(list, env) {
 
 /** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 고른 모델 · 보낸 것은 안 되돌려요. */
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
-const CELLS = [...READ_CELLS, 'via', 'doubt', 'paired', 'slipped', 'share', 'carrier', 'heard', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
 const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));
