@@ -417,10 +417,10 @@ function say(text, ...acts) {
 
 /** 저절로 온 말(more: 그 말의 단추). 그사이 뜬 말에 단추([되돌리기] 등)가 있으면 그 말과 단추를 뒤에 그대로 둬요. */
 function sayFirst(text, ...more) {
-  const { text: was, acts, yellow, asked } = S.say;
+  const { text: was, acts, yellow, asked, askedFill } = S.say;
   const both = acts.length > 0 && !acts.includes(STOP_SHOTS);
   say([text, both ? was : ''].filter(Boolean).join(' · '), ...more, ...acts.filter(a => a !== STOP_SHOTS));
-  if (both) Object.assign(S.say, { yellow, asked });
+  if (both) Object.assign(S.say, { yellow, asked, askedFill });
 }
 
 /** 되돌릴 수 있는 일을 한 뒤의 말. back은 되돌리는 일이나 L.track이 준 것이고, 바뀐 것이 없었으면(null) 단추도 없어요. */
@@ -973,7 +973,7 @@ function drawFill() {
   cur.fill.hidden = !n && !asks;
   patch(cur.fill, [n, text, blank, more, href, going], el => {
     if (cur.fill.hidden) return;
-    const go = button(going ? `넣는 중이에요… (${going}대)` : `확인 대기 ${n}대에 넣기`, { id: 'intake-fill-go', class: 'primary', 'data-act': 'fill', disabled: going > 0 }, fillThere);
+    const go = button(going ? `넣는 중이에요… (${going}대)` : `확인 대기 ${n}대에 넣기`, { id: 'intake-fill-go', class: 'primary', 'data-act': 'fill', disabled: going > 0 }, ev => { if (ev.detail < 2) fillThere(); });
     el.append(...[
       h('p', {}, text), blank && h('p', { class: 'muted' }, h('span', { class: 'it-note warn' }, blank)), more && h('p', { class: 'muted' }, more),
       h('div', { class: 'row' }, n || going ? go : null, h('a', { href, 'data-act': 'fill-batch' }, '묶음 보기')),
@@ -989,14 +989,31 @@ function fillWhy(e, body) {
   return `안 넣었어요. ${e.message}${Object.hasOwn(CELLS, cell || '') && body.rows[i] ? `: ${body.rows[i].number}의 ${CELLS[cell]}` : ''}`;
 }
 
+/** 물은 폰들을 목록에서 빼고 나머지만 넣어요. 뺀 폰은 확인 대기에 그대로 있어서, 빼기만 되돌릴 수 있어요. */
+function fillRest(ids) {
+  const { n, back } = takeOut(ids);
+  if (L.fillsOf(S.list, env()).puts.length) { fillThere(() => sayBack(`${n}대는 뺐어요`, '빼기', back)); return; }
+  sayBack(`${n}대를 뺐어요. 이제 넣을 폰이 없어요`, '빼기', back);
+  changed();
+}
+
 /**
  * [확인 대기 n대에 넣기]. 넣은 줄은 목록에서 빠지고 앞의 것은 더 못 되돌려요: 되돌리기가 넣은 줄을 되살리면 안 들어간 줄 알아요. 답을 못 받으면 줄은
- * 그대로예요. 서버가 빈 칸만 채워서 다시 눌러도 괜찮아요.
+ * 그대로예요. 서버가 빈 칸만 채워서 다시 눌러도 괜찮아요. tell: 넣은 말 뒤에 덧붙일 것을 말해요.
  */
-async function fillThere() {
+async function fillThere(tell = () => {}) {
   if (S.filling) return;
+  // 물음이 그대로 떠 있을 때 또 누른 것은 같이 넣으라는 답이에요. [입고 완료]가 묻는 폰들(asked)과는 따로예요
+  if (S.say.askedFill) L.answered(S.list, S.say.askedFill);
+  const going = L.fillsOf(S.list, env()).puts.map(([row]) => row);
   // 찍은 상품 바코드의 짝이 하나씩 밀렸으면 모델도 옆 상자의 것이에요
-  if (L.fillsOf(S.list, env()).puts.some(([row]) => row.paired) && askPairs()) return;
+  if (going.some(row => row.paired) && askPairs()) return;
+  const doubted = L.takeDoubted(S.list, going);
+  if (doubted.ids.length) {
+    askDoubted(doubted, () => fillRest(doubted.ids), () => { L.answered(S.list, doubted.ids); cur.box.focus(); fillThere(); });
+    S.say.askedFill = doubted.ids;
+    return;
+  }
   const jobs = L.startFill(S.list, env());
   if (!jobs.length) return;
   const g = gen;
@@ -1010,7 +1027,7 @@ async function fillThere() {
   draw();
   for (const { puts, body } of jobs) {
     try {
-      const got = L.putFilled(S.list, puts, await api('POST', '/intake/fill', body, { timeoutMs: SEND_MS }).then(r => (g === gen ? r : Promise.reject(r))));
+      const got = L.putFilled(S.list, puts, await api('POST', '/intake/fill', body, { timeoutMs: SEND_MS }).then(r => (g === gen ? r : Promise.reject(r))), env());
       for (const k of Object.keys(all)) all[k] += got[k];
       for (const k of Object.keys(blank)) blank[k] += got.blank[k];
       got.batches.forEach(id => batches.add(id));
@@ -1024,6 +1041,7 @@ async function fillThere() {
     }
   }
   S.filling = null;
+  if (all.done && !why && S.list.rows.length) L.ended(S.list);
   if (S.lists) L.defaults(S.list, env());
   if (all.done) ctx.refreshTitle();
   const text = [
@@ -1035,6 +1053,7 @@ async function fillThere() {
     all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요`,
     why,
   ].filter(Boolean).join('. ');
+  tell();
   sayFirst(text, ...(batches.size ? [['묶음 보기', () => cur.ctx.go(batchHref([...batches]))]] : []));
   if (!onScreen()) toast(text);
   changed();
@@ -1487,7 +1506,7 @@ function sayOut(out) {
   // 상자가 넣을지 묻는 확인 대기의 폰은 못 넣는 것이 아니에요. 다 찬 폰은 묶음에서 할 일만 남았어요
   const of = L.carriersOf(S.list, env());
   const there = out.filter(r => L.fillOf(S.list, r, of));
-  const full = out.filter(L.isFull);
+  const full = out.filter(r => L.isFull(S.list, r, env()));
   const no = out.filter(r => !there.includes(r) && !full.includes(r));
   const who = rows => (rows.length > 1 ? `${rows.length}대는` : `${rows[0].number}은(는)`);
   const whyNot = r => { const [red, note] = L.notesOf(S.list, r, env()); return ((L.thereOf(r) && note) || red).text; };
@@ -1496,11 +1515,11 @@ function sayOut(out) {
     full.length && `${who(full)} 모델 · 통신사 · 입고가가 이미 다 들어 있어요. [묶음 보기]에서 [확인]해 주세요`,
     no.length && `${who(no)} 못 넣어요${no.length > 1 ? '. 까닭은 목록에 있어요' : `: ${whyNot(no[0])}`}`,
   ].filter(Boolean).join(' · ');
-  const { text, of: last, acts, yellow, asked } = S.say;
+  const { text, of: last, acts, yellow, asked, askedFill } = S.say;
   const wrong = !text || out.some(r => r.number === last);
   const batches = [...new Set(full.map(r => L.thereOf(r).batch_id))];
   say(wrong ? why : `${text} · ${why}`, ...(full.length ? [['묶음 보기', () => cur.ctx.go(batchHref(batches))]] : []), ...acts);
-  if (!wrong) Object.assign(S.say, { of: last, yellow, asked });
+  if (!wrong) Object.assign(S.say, { of: last, yellow, asked, askedFill });
 }
 
 /** 새 줄을 서버에 물어요(3-4). 한 번에 하나만 묻고, 그사이 온 줄은 답을 받은 뒤 한꺼번에 물어요. */
@@ -2025,6 +2044,24 @@ function wire() {
 
 // ───────── 넣기 ─────────
 
+/** 원래 글을 봐야 하는 폰들이 있어서 넣기 전에 멈춰서 물어요. out · all: [빼고 넣기] · [같이 넣기]가 할 일이에요. */
+function askDoubted({ ids, cancel }, out, all) {
+  S.wish = null;
+  cur.box.focus();
+  draw();
+  say(`아직 안 넣었어요. ${cancel ? '취소 · 반품 같은 말이 있는' : '원래 글을 한 번 더 봐야 할'} 폰이 ${ids.length}대 있어요. 같이 넣을까요?`, ['빼고 넣기', out], ['같이 넣기', all]);
+  showShot(ids[0]);
+  flash(ids[0]);
+}
+
+/** 물은 폰들을 목록에서 빼요 {gone: 뺀 줄들, n, back: 되돌리는 일}. 되돌린 것은 넣겠다는 답이라 다시 안 물어요. */
+function takeOut(ids) {
+  L.answered(S.list, ids);
+  const gone = ids.map(id => [rowOf(id), L.removeRow(S.list, id)]).filter(([, token]) => token);
+  cur.box.focus();
+  return { gone: gone.map(([row]) => row), n: gone.length, back: () => gone.reverse().forEach(([, token]) => L.undo(S.list, token)) };
+}
+
 /** 찍은 상품 바코드가 하나 남았으면 그 택배의 짝이 모두 밀렸을 수 있어서, 넣기 전에 멈춰서 물어요. 물었으면 참이에요. */
 function askPairs() {
   if (!L.endPairs(S.list)) return false;
@@ -2072,15 +2109,10 @@ function go() {
   }
   // 물음이 그대로 떠 있을 때 또 누른 것은 같이 넣으라는 답이에요
   if (S.say.asked) L.answered(S.list, S.say.asked);
-  const { ids, cancel } = L.takeDoubted(S.list);
-  if (ids.length) {
-    S.wish = null;
-    cur.box.focus();
-    draw();
-    say(`아직 안 넣었어요. ${cancel ? '취소 · 반품 같은 말이 있는' : '원래 글을 한 번 더 봐야 할'} 폰이 ${ids.length}대 있어요. 같이 넣을까요?`, ['빼고 넣기', () => leaveOut(ids)], ['같이 넣기', () => { L.answered(S.list, ids); cur.box.focus(); go(); }]);
-    S.say.asked = ids;
-    showShot(ids[0]);
-    flash(ids[0]);
+  const doubted = L.takeDoubted(S.list);
+  if (doubted.ids.length) {
+    askDoubted(doubted, () => leaveOut(doubted.ids), () => { L.answered(S.list, doubted.ids); cur.box.focus(); go(); });
+    S.say.asked = doubted.ids;
     return;
   }
   if (L.tally(S.list).wait) {
@@ -2093,16 +2125,14 @@ function go() {
 
 /** 물은 폰들을 빼고 넣어요. 뺀 번호는 넣은 결과에 적어요. 넣을 것이 안 남으면 빼기만 하고, 되돌릴 수 있어요. */
 function leaveOut(ids) {
-  L.answered(S.list, ids);
-  const gone = ids.map(id => [rowOf(id), L.removeRow(S.list, id)]).filter(([, token]) => token);
-  cur.box.focus();
+  const { gone, n, back } = takeOut(ids);
   if (L.tally(S.list).send) {
-    S.left.push(...gone.map(([r]) => ({ number: r.number, why: '[빼고 넣기]로 뺐어요' })));
+    S.left.push(...gone.map(r => ({ number: r.number, why: '[빼고 넣기]로 뺐어요' })));
     draw();
     go();
     return;
   }
-  sayBack(`${gone.length}대를 뺐어요. 이제 넣을 폰이 없어요`, '빼기', () => gone.reverse().forEach(([, token]) => L.undo(S.list, token)));
+  sayBack(`${n}대를 뺐어요. 이제 넣을 폰이 없어요`, '빼기', back);
   changed();
 }
 

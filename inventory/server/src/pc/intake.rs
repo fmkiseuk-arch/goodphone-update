@@ -286,6 +286,8 @@ struct Waiting {
     supplier: Option<i64>,
     /// 벌써 적힌 통신사(`모름`이면 없어요).
     carrier: Option<String>,
+    /// 벌써 적힌 입고가(원).
+    cost: Option<i64>,
     /// 비어 있는 것: `model` · `carrier` · `cost`.
     left: Vec<&'static str>,
 }
@@ -298,7 +300,8 @@ fn waiting(conn: &Connection, u: &UnitIn) -> rusqlite::Result<Option<Waiting>> {
     conn.query_row(
         "SELECT b.supplier_id, u.model_id IS NULL, u.carrier = 'unknown', u.cost IS NULL,
                 NULLIF(u.carrier, 'unknown'), u.unit_id, u.batch_id, u.place_id, p.name, b.in_date,
-                u.model_id, CASE WHEN u.state = 'out' THEN COALESCE(u.out_kind, 'sale') END
+                u.model_id, CASE WHEN u.state = 'out' THEN COALESCE(u.out_kind, 'sale') END,
+                u.cost
          FROM units u JOIN batches b ON b.batch_id = u.batch_id
          JOIN places p ON p.place_id = u.place_id
          WHERE u.unit_id = ?1
@@ -321,6 +324,7 @@ fn waiting(conn: &Connection, u: &UnitIn) -> rusqlite::Result<Option<Waiting>> {
                 out: r.get(11)?,
                 supplier: r.get(0)?,
                 carrier: r.get(4)?,
+                cost: r.get(12)?,
                 left: cells.filter_map(|(cell, empty)| empty.then_some(cell)).collect(),
             })
         },
@@ -469,6 +473,7 @@ fn told(
         place.insert("supplier_id".to_string(), json!(there.supplier));
         place.insert("left".to_string(), json!(there.left));
         place.insert("carrier".to_string(), json!(there.carrier));
+        place.insert("cost".to_string(), json!(there.cost));
         place.insert("warn".to_string(), json!(warn));
     }
     Ok(line)

@@ -283,11 +283,20 @@ fn everyone(ts: &TestServer) -> [(&'static str, Http); 3] {
     ]
 }
 
-/// 200이고 값(입고가 · 출고가 · 결제) 칸이 하나도 없는 답.
+/// 200이고 값(입고가 · 출고가 · 결제) 칸이 하나도 없는 답. 하나만 달라요: 확인 대기에 있는 폰에 벌써 적힌
+/// 입고가는 개통실 · 관리자의 답(`where`에 `unit_id`가 있어요)에만 있어요.
 fn ok(r: &Resp) -> Value {
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let v = r.json();
-    assert_eq!(forbidden_keys_in(&v), Vec::<String>::new(), "{v}");
+    let mut rest = v.clone();
+    let rows = rest.get_mut("rows").and_then(Value::as_array_mut);
+    for row in rows.into_iter().flatten() {
+        let there = row.get_mut("where").and_then(Value::as_object_mut);
+        if let Some(there) = there.filter(|there| there.contains_key("unit_id")) {
+            there.remove("cost");
+        }
+    }
+    assert_eq!(forbidden_keys_in(&rest), Vec::<String>::new(), "{v}");
     v
 }
 
@@ -2951,8 +2960,9 @@ fn the_office_is_told_what_a_waiting_phone_lacks() {
         assert_eq!(v[4]["where"], stock, "{role}: 재고는 채울 것이 없어요");
         assert_eq!(v[5]["where"], Value::Null, "{role}: 새 폰이에요");
         let left = [&["model", "carrier", "cost"][..], &["model", "cost"], &["cost"], &[]];
-        // 글의 통신사와 견줄 수 있게, 벌써 적힌 통신사도 말해요
+        // 글의 것과 견줄 수 있게, 벌써 적힌 통신사와 입고가도 말해요
         let carriers = [Value::Null, json!("SKT"), json!("SKT"), json!("SKT")];
+        let costs = [Value::Null, Value::Null, Value::Null, json!(950000)];
         for (i, left) in left.iter().enumerate() {
             let number = format!("GPTEST000{}", i + 1);
             let mut want = place.clone();
@@ -2962,6 +2972,7 @@ fn the_office_is_told_what_a_waiting_phone_lacks() {
                 want["supplier_id"] = json!(seed::supplier_id(&ts, "시험거래처"));
                 want["left"] = json!(left);
                 want["carrier"] = carriers[i].clone();
+                want["cost"] = costs[i].clone();
                 want["warn"] = Value::Null;
             }
             assert_eq!(v[i]["where"], want, "{role} {number}");

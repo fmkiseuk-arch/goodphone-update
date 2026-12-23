@@ -5500,6 +5500,80 @@ test('fill: 새 폰과 섞여 있으면 확인 대기의 폰은 상자로, 새 �
   }
 });
 
+test('fill: 취소 · 반품 이야기가 있는 폰은 그 폰에 넣기 전에도 한 번 물어요. 그 답은 [입고 완료]의 답이 아니에요', async () => {
+  const line = (number, more = '') => `UIP17PR-256 실버 ${number} KT 입고가 95만${more}`;
+  const TALK = [line(APPLE1), line(APPLE2, ' 취소'), line('GPTEST0009', ' 취소')].join('\n');
+  const ASK = '아직 안 넣었어요. 취소 · 반품 같은 말이 있는 폰이 1대 있어요. 같이 넣을까요?';
+  const sent = page => fills(page).map(c => c.body.rows.map(r => r.number));
+  const each = async work => {
+    const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] });
+    await withPage(at.route, async page => {
+      await page.choose(page.$('#intake-supplier'), '2');
+      await page.paste(TALK);
+      await page.click(fillGo(page));
+      assert.deepEqual([page.status(), sent(page), flashed(page)], [ASK, [], [APPLE2]]);
+      await work(page);
+    });
+  };
+  await each(async page => {
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual([sent(page), page.numbers(), page.status()], [[[APPLE1]], ['GPTEST0009'], '1대에 넣었어요 · 1대는 뺐어요']);
+    // 뺀 폰은 확인 대기에 그대로 있어요. 되돌리면 넣은 것은 안 돌아오고 뺀 것만 돌아와요
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers().sort(), [APPLE2, 'GPTEST0009'].sort());
+  });
+  for (const answer of [page => page.button('같이 넣기'), fillGo]) {
+    await each(async page => {
+      await page.click(answer(page));
+      assert.deepEqual([sent(page), page.numbers(), page.status()], [[[APPLE1, APPLE2]], ['GPTEST0009'], '2대에 넣었어요']);
+      // 새 폰의 것은 아직 안 물었어요
+      await page.click(page.go());
+      assert.deepEqual([page.status(), page.posts('/intake').length], [ASK, 0]);
+    });
+  }
+  // 떠 있는 물음이 그 폰들의 것이라, 바로 누른 [입고 완료]는 새 폰을 따로 물어요
+  await each(async page => {
+    await page.click(page.go());
+    assert.deepEqual([page.status(), page.posts('/intake').length, flashed(page).includes('GPTEST0009')], [ASK, 0, true]);
+  });
+});
+
+test('fill: 물을 폰뿐이면 [빼고 넣기]는 빼기만 하고 되돌릴 수 있어요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS] });
+  await withPage(at.route, async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT 입고가 95만 취소`);
+    await page.click(fillGo(page));
+    await page.click(page.button('빼고 넣기'));
+    assert.deepEqual([fills(page), page.numbers(), page.status()], [[], [], '1대를 뺐어요. 이제 넣을 폰이 없어요']);
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual(page.numbers(), [APPLE1]);
+  });
+});
+
+test('fill: 모델을 못 정한 확인 대기의 폰이 남아도 새 폰을 넣었으면 이번 것은 끝났어요: 매장은 처음으로 돌아가고 다음 글은 지난번 거래처가 맞는지 물어요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS] });
+  await withPage(at.route, async page => {
+    await page.paste(`거래처: 가상거래처\n아이폰 17 ${APPLE1}\nUIP17PR-256 실버 GPTEST0008 KT`);
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(page.go());
+    assert.deepEqual([page.numbers(), page.$('#intake-place').value], [[APPLE1], '1']);
+    await page.paste('UIP17PR-256 실버 GPTEST0009 KT');
+    assert.equal(guessLine(page), '지난번 거래처예요. 맞나요? 맞아요');
+  });
+});
+
+test('fill: 그 폰에 적힌 입고가나 그 묶음의 거래처가 글과 다르면 이미 다 들어 있다고 하지 않아요', async () => {
+  const OF = { [APPLE1]: { carrier: 'KT', cost: 950000 }, [APPLE2]: { carrier: 'KT', cost: 1170000 } };
+  const at = waiting({ [APPLE1]: [], [APPLE2]: [] }, { at: number => OF[number] });
+  await withPage(at.route, async page => {
+    await page.paste(COSTS(APPLE1, APPLE2));
+    assert.equal(page.status(), `2대를 읽었어요 · ${APPLE1}은(는) 모델 · 통신사 · 입고가가 이미 다 들어 있어요. [묶음 보기]에서 [확인]해 주세요 · ${APPLE2}은(는) 못 넣어요: 그 폰의 입고가는 1,170,000원이에요. 글(950,000원)과 다르니 묶음에서 봐 주세요`);
+    await page.click(page.button('비우기'));
+    await page.paste(`거래처: 가상거래처\n${COSTS(APPLE1)}`);
+    assert.equal(page.status(), `1대를 읽었어요 · ${APPLE1}은(는) 못 넣어요: 그 묶음의 거래처는 시험도매예요. 여기 적힌 거래처(가상거래처)와 다르니 묶음에서 봐 주세요`);
+  });
+});
+
 test('fill: 답이 안 오면 줄은 그대로이고 다시 누를 수 있어요. 벌써 들어가 있었으면 바뀌었다고 하지 않고 넣었다고 해요', async () => {
   const lost = new Set(['before', 'after']);
   const at = waiting(four(), { 'POST /intake/fill': body => {
@@ -5713,14 +5787,14 @@ test('fill: 짐작한 통신사는 칸에도 안 보이고 안 넣어요. 위에
     await page.paste(`UIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
     const said = () => fillBox(page).querySelectorAll('p').map(p => p.textContent);
     const has = '이미 확인 대기에 있는 폰 2대예요(다산). 글에 적힌 모델 이름 2';
-    assert.deepEqual(said(), [`${has}를 그 폰에 넣을까요?`, '통신사 2 · 입고가 2는 글에 없거나 못 읽어서 못 넣어요. 통신사는 위에서 고르면 같이 넣어요']);
+    assert.deepEqual(said(), [`${has}를 그 폰에 넣을까요?`, '통신사 2 · 입고가 2는 글에 없거나 확실하지 않아서 못 넣어요. 통신사는 위에서 고르면 같이 넣어요']);
     assert.deepEqual([page.rows().map(r => r.carrier), page.$('#intake-carrier').value], [['', ''], '']);
     await page.choose(page.$('#intake-carrier'), 'SKT');
-    assert.deepEqual(said(), [`${has}와 위에서 고른 통신사 SKT(2대)를 그 폰에 넣을까요?`, '입고가 2는 글에 없거나 못 읽어서 못 넣어요. 묶음에서 적어 주세요']);
+    assert.deepEqual(said(), [`${has}와 위에서 고른 통신사 SKT(2대)를 그 폰에 넣을까요?`, '입고가 2는 글에 없거나 확실하지 않아서 못 넣어요. 묶음에서 적어 주세요']);
     await page.choose(page.rows()[1].tr.querySelector('.it-carrier'), 'KT');
     await page.click(fillGo(page));
     assert.deepEqual(fills(page)[0].body.rows.map(r => r.carrier), ['SKT', 'KT']);
-    assert.equal(page.status(), '2대에 넣었어요. 입고가 2는 글에 없거나 못 읽어서 비어 있어요. 묶음에서 적어 주세요');
+    assert.equal(page.status(), '2대에 넣었어요. 입고가 2는 글에 없거나 확실하지 않아서 비어 있어요. 묶음에서 적어 주세요');
     // 다 넣어서 목록이 비었으니 고른 통신사도 다음 것에 안 남아요
     assert.equal(page.$('#intake-carrier').value, 'SKT', '거래처의 기본이에요');
     await page.choose(page.$('#intake-supplier'), '2');
@@ -5762,7 +5836,7 @@ test('fill: 다 찬 폰이 여럿이면 몇 대인지 말하고, 비어 있는�
     await page.click(page.button('묶음 보기'));
     assert.deepEqual(page.went, ['#pending']);
     await page.paste(`UIP17PR-256 실버 ${APPLE3} KT`);
-    assert.equal(page.status(), `1대를 읽었어요 · ${APPLE3}은(는) 못 넣어요: 입고가가 비어 있어요. 글에 없거나 못 읽었어요`);
+    assert.equal(page.status(), `1대를 읽었어요 · ${APPLE3}은(는) 못 넣어요: 입고가가 비어 있어요. 글에 없거나 확실하지 않아요`);
   });
 });
 
@@ -5868,7 +5942,7 @@ test('fill: 붙여 둔 사이 매장이 먼저 올려서 [입고 완료]가 막�
     return blockedReply(...[APPLE1, APPLE2].map(number => ({ brand: 'apple', number, verdict: 'blocked', message: '다산 확인 대기에 이미 있어요(12/5 입고)', where: { state: 'pending', place_name: '다산', in_date: '2026-12-05' } })));
   }, 'POST /intake/fill': body => { for (const r of body.rows) assert.ok(r.unit_id > 0); return { status: 200, data: { filled: body.rows.map(r => ({ unit_id: r.unit_id, model: true, carrier: true, cost: true })), kept: [], same: [], clash: [], batches: ['b1'] } }; } });
   await withPage(at.route, async page => {
-    await page.choose(page.$('#intake-supplier'), '1');
+    await page.choose(page.$('#intake-supplier'), '2');
     await page.paste(COSTS(APPLE1, APPLE2));
     assert.ok(fillBox(page).hidden);
     await page.click(page.go());

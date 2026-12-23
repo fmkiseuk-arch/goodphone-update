@@ -138,9 +138,15 @@ async function openLoad(page) {
   if (!(await d.evaluate(e => e.open))) await d.locator('summary').click();
 }
 
-/** 찍개처럼 글자를 5ms 사이로 치고 Enter를 눌러요(ends가 거짓이면 Enter를 안 보내는 찍개예요). 때를 적어 보내서, 기계가 바빠도 화면에는 그 사이로 보여요. */
+/** 찍개처럼 글자를 5ms 사이로 치고 Enter를 눌러요(ends가 거짓이면 Enter를 안 보내는 찍개예요). 때를 적어 보내서, 기계가 바빠도 화면에는 그 사이로 보여요.
+ *  찍은 지 0.1초 안에 온 바로 가기(Ctrl+글쇠)는 찍개가 덤으로 보낸 것이라 화면이 막아요. 사람은 그렇게 빨리 못 눌러서, 화면의 시계로 그만큼 지난 뒤에 다음 걸음으로 가요. */
 async function scanKeys(page, text, ends = true) {
   const cdp = await page.context().newCDPSession(page);
+  await page.evaluate(() => {
+    if (window.__gp_keys) return;
+    window.__gp_keys = 1;
+    window.addEventListener('keydown', e => { window.__gp_keys = e.timeStamp; }, { capture: true });
+  });
   let at = Date.now() / 1000;
   for (const key of ends ? [...text, 'Enter'] : text) {
     at += 0.005;
@@ -152,6 +158,7 @@ async function scanKeys(page, text, ends = true) {
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ev });
   }
   await cdp.detach();
+  await page.waitForFunction(() => performance.now() - window.__gp_keys > 150);
 }
 
 /** 클립보드 글이 `old`와 달라질 때까지 읽어요(복사는 비동기예요). 5초 안에 안 바뀌면 그대로 돌려줘요. */
@@ -9616,6 +9623,11 @@ async function main() {
     // 기다리다 멈춘 것이면 무엇을 기다렸는지도 한 줄(Playwright 호출 기록의 'waiting for …').
     const at = e instanceof StepError ? '' : (full.split('\n').find(l => /waiting for /.test(l)) || '').trim();
     console.log(`실패: ${step} — ${why}${at ? ` · ${at}` : ''}`);
+    // 멈춘 때의 화면들: 어느 주소에서 무슨 알림이 떠 있었는지(시험 자료뿐이에요)
+    for (const p of browser ? browser.contexts().flatMap(c => c.pages()) : []) {
+      const seen = p.evaluate(() => `${location.hash} [${[...document.querySelectorAll('.toast, dialog[open] h2')].map(x => x.textContent).join(' | ')}] ${document.activeElement && document.activeElement.id}`);
+      console.log(`  화면: ${String(await Promise.race([seen, new Promise(r => { setTimeout(r, 2000, '답이 없어요'); })]).catch(() => '닫혔어요')).slice(0, 400)}`);
+    }
     if (browser) await browser.close().catch(() => {});
     await server.stop();
     return 1;

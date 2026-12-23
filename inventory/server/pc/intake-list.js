@@ -44,9 +44,14 @@ export function groupOf({ seen }) {
 }
 /** 서버가 준 그대로의 묶음 글. held는 묶음이 바뀌기 전의 것이라 덧붙인 거래처를 떼요. */
 const sentGroup = (rows, g) => (rows.find(r => groupOf(r) === g) || { seen: { group: g.replace(/@\d*$/, '') } }).seen.group;
+/** 다음부터도 이 모델로 하라고 한 것 가운데 이 줄들의 것(서버에 보낼 모양). */
+const rebindOf = (list, rows) => {
+  const groups = new Set(rows.flatMap(r => [groupOf(r), r.held]));
+  return list.rebind.filter(g => groups.has(g)).map(g => sentGroup(rows, g));
+};
 /** 서버가 받지 않을 번호가 아니면 true(보는 중 · 못 찾아본 번호도 넣을 수 있어요). */
 export const canSend = row => !(row.seen && OUT.has(row.seen.verdict));
-/** 확인 대기에 있는 그 폰 {unit_id, batch_id, supplier_id, left, carrier, warn, place}. 서버는 그 폰을 채울 수 있는 개통실 · 관리자에게만 말해요. 없으면 null. */
+/** 확인 대기에 있는 그 폰 {unit_id, batch_id, supplier_id, left, carrier, cost, warn, place}. 서버는 그 폰을 채울 수 있는 개통실 · 관리자에게만 말해요. 없으면 null. */
 export const thereOf = row => (row.seen && row.seen.there) || null;
 /** 그 폰의 이 칸(model · carrier · cost)이 비어 있어서 글의 것을 넣을 수 있는지. 글이 다른 폰이라고 하면(warn) 아니에요. */
 export function lacks(row, cell) {
@@ -1700,8 +1705,8 @@ export function putSeen(list, ask, answer) {
     const m = modelOf(list, row);
     const g = groupOf(row);
     const { model: old = null, late = false, group: was } = row.seen || {};
-    const { unit_id, batch_id, supplier_id = null, left = [], carrier = null, warn = null, place_name: place = '' } = a.where || {};
-    const there = unit_id ? { unit_id, batch_id, supplier_id, left, carrier, warn, place } : null;
+    const { unit_id, batch_id, supplier_id = null, left = [], carrier = null, cost = null, warn = null, place_name: place = '' } = a.where || {};
+    const there = unit_id ? { unit_id, batch_id, supplier_id, left, carrier, cost, warn, place } : null;
     row.look = 'ok';
     row.seen = {
       code_warn: a.code_warn || null,
@@ -1976,12 +1981,12 @@ export function alarms(list, env) {
 }
 
 /**
- * [입고 완료]에서 물을 폰들: 원래 글을 봐야 하는 것(ask) 가운데 아직 답을 못 들은 것. 보여 주기만 한 것은 답이 아니에요:
+ * [입고 완료]에서(all을 주면 그 폰들 가운데) 물을 폰들: 원래 글을 봐야 하는 것(ask) 가운데 아직 답을 못 들은 것. 보여 주기만 한 것은 답이 아니에요:
  * 답하기 전에 더 찍거나 붙이면 그 말이 없어져요. cancel: 모두 그 폰의 줄이나 비고에 그런 말이 있는지.
  */
-export function takeDoubted(list) {
+export function takeDoubted(list, all = live(list)) {
   // 모델만 묻는 것은 사람이 모델을 골랐으면 풀렸어요
-  const rows = live(list).filter(r => r.doubt.includes('ask') && !r.queried && (whysOf(r).includes('ask') || !byHand(modelOf(list, r))));
+  const rows = all.filter(r => r.doubt.includes('ask') && !r.queried && (whysOf(r).includes('ask') || !byHand(modelOf(list, r))));
   return { ids: rows.map(r => r.id), cancel: rows.every(r => r.said) };
 }
 /** 물은 폰들의 답을 들었어요(queried). 답한 것은 다시 안 물어요. */
@@ -2062,7 +2067,6 @@ export function startSends(list, env, uuid) {
   // 줄을 잠그기 전에 모두 봐 둬요: 잠긴 줄은 다른 줄의 통신사를 짐작할 때 안 봐요
   const took = new Map(live(list).map((of => r => [r, of(r)])(carriersOf(list, env))));
   const made = batchesOf(list, env).map(b => {
-    const groups = new Set(b.rows.flatMap(r => [groupOf(r), r.held]));
     const batch_id = uuid();
     const send = {
       batch_id, state: 'new', tries: 0, note, scans, count: b.count, supplierName: b.supplierName, placeName: b.placeName, ids: b.rows.map(r => r.id),
@@ -2070,7 +2074,7 @@ export function startSends(list, env, uuid) {
         batch_id, supplier_id: (b.supplier && b.supplier.id) || null, supplier_name: b.supplier && !b.supplier.id ? clean(b.supplier.name, SUPPLIER_MAX) : null,
         receive_method: list.head.method, tracking_no: b.tracking || null, note: clean(note, TEXT_MAX) || null,
         place_id: staff ? list.head.place : b.place, place_reason: staff && list.head.place !== null ? clean(list.head.reason, TEXT_MAX) : null,
-        rebind: staff ? [] : list.rebind.filter(g => groups.has(g)).map(g => sentGroup(b.rows, g)), units: b.rows.map(r => unitBody(list, r, env, took.get(r))),
+        rebind: staff ? [] : rebindOf(list, b.rows), units: b.rows.map(r => unitBody(list, r, env, took.get(r))),
       },
     };
     for (const r of b.rows) {
@@ -2150,7 +2154,26 @@ export function refuseSend(list, id, e, env = {}) {
 export function doneSend(list, id) {
   list.sends = list.sends.filter(s => s.batch_id !== id);
   list.rows = list.rows.filter(r => r.send !== id);
-  if (!list.rows.length) rest(list, list.was);
+  if (!list.rows.length) rest(list, list.was); else ended(list);
+}
+
+/**
+ * 넣은 뒤에 이미 확인 대기에 있는 폰만 남았으면(하나도 안 남았어도) 이번 것은 끝났어요. 그 폰을 언제 채우든, 위 칸의 매장 · 통신사와 [이번만] 고른 모델이 다음 것에
+ * 말없이 이어지면 안 돼요. 남은 폰의 것은 그 줄에 적어 둬요. 고쳐서 같은 묶음에 넣을 번호(번호 규칙에 안 맞는 것)가 있으면 아직이에요.
+ */
+export function ended(list) {
+  const { was, rows, picks } = list;
+  if (!was || rows.some(r => r.send || canSend(r) || r.seen.state !== 'pending')) return;
+  for (const r of rows) {
+    const { from, bind, held, ...choice } = modelOf(list, r) || {};
+    if (from === 'group' && !bind) r.pick = choice;
+    if (lacks(r, 'carrier') && !r.carrier) r.carrier = headCarrier(list, r);
+    if (!r.supplier && was.supplierSure && r.id <= was.seq) r.supplier = was.supplier;
+  }
+  const mine = new Set(rows.flatMap(r => [groupOf(r), r.held]));
+  const rebind = list.rebind.filter(g => mine.has(g));
+  rest(list, was);
+  Object.assign(list, { rebind, picks: Object.fromEntries(Object.entries(picks).filter(([g, m]) => m.bind && mine.has(g))) });
 }
 
 /**
@@ -2160,11 +2183,13 @@ export function doneSend(list, id) {
 export function sweep(list, env = {}) {
   if (list.rows.some(r => r.send || canSend(r))) return [];
   const of = carriersOf(list, env);
-  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(r) || Boolean(fillOf(list, r, of));
+  const stay = r => r.seen.verdict === 'invalid' || (r.look === 'wait' && tellsThere(env, r)) || differs(list, r, env) || Boolean(fillOf(list, r, of));
   const gone = list.rows.filter(r => !stay(r));
   list.rows = list.rows.filter(r => !gone.includes(r));
+  // 치운 확인 대기의 폰에 글의 불량 · 비고가 있으면 번호를 남겨요: 안 그러면 그대로 [확인]해요
+  noteAside(list, gone.filter(thereOf).map(r => [thereOf(r).batch_id, r]), env, false);
   dropPapers(list, gone);
-  if (gone.length && !list.rows.length) rest(list, list.was);
+  ended(list);
   return gone.map(r => ({ number: r.number, why: r.seen.message || OUT_TEXT.stock }));
 }
 
@@ -2230,10 +2255,22 @@ function otherCarrier(row) {
   const { carrier } = thereOf(row) || {};
   return carrier && row.carrier && !['unknown', carrier].includes(row.carrier) ? carrier : '';
 }
+/** 글과 다르게 그 폰에 벌써 적힌 입고가. 없으면 null. */
+function otherCost(row) {
+  const { cost = null } = thereOf(row) || {};
+  return cost !== null && row.cost !== null && row.cost !== cost ? cost : null;
+}
+/** 글이나 사람이 정한 거래처(목록에 있는 것만)가 그 폰의 묶음과 다르면 그 거래처, 아니면 null. 지난번 것이라 보이는 거래처는 짐작이라 아니에요. */
+function otherSupplier(list, row, env) {
+  const { supplier_id: id } = thereOf(row) || {};
+  const own = row.supplier ? !row.supplier.guess && row.supplier : list.head.supplierSure && list.head.supplier;
+  const said = own ? (env.suppliers || []).find(s => s.supplier_id === ownSupplier(env, own).supplier_id) : null;
+  return id && said && said.supplier_id !== id ? said : null;
+}
 /** 글이 그 폰에 있는 것과 다르다고 말해 둔 줄인지. */
-const differs = row => Boolean(thereOf(row) && (thereOf(row).warn || otherCarrier(row)));
-/** 채울 빈칸도, 글과 다른 것도 없는 확인 대기의 폰인지. */
-export const isFull = row => Boolean(thereOf(row)) && !thereOf(row).left.length && !differs(row);
+const differs = (list, row, env) => Boolean(thereOf(row) && (thereOf(row).warn || otherCarrier(row) || otherCost(row) !== null || otherSupplier(list, row, env)));
+/** 채울 빈칸도, 글과 다르거나 묶음에서 따로 적을 것도 없는 확인 대기의 폰인지: 그대로 [확인]하면 돼요. */
+export const isFull = (list, row, env) => Boolean(thereOf(row)) && !thereOf(row).left.length && !aside(row).length && !differs(list, row, env);
 
 /** 여기서 못 넣어서 사람이 묶음에서 볼 것들. */
 const aside = row => [row.defect && '불량', row.note && `비고(${row.note})`, row.tracking && `운송장(${row.tracking})`].filter(Boolean);
@@ -2288,7 +2325,7 @@ const numJosa = (text, open, shut) => `${text}${/[2459]$/.test(text) ? open : sh
 export function blankText(n, done = false) {
   const cells = cellsText(n);
   const how = n.carrier && !done ? '통신사는 위에서 고르면 같이 넣어요' : '묶음에서 적어 주세요';
-  return cells && `${numJosa(cells, '는', '은')} 글에 없거나 못 읽어서 ${done ? '비어 있어요' : '못 넣어요'}. ${how}`;
+  return cells && `${numJosa(cells, '는', '은')} 글에 없거나 확실하지 않아서 ${done ? '비어 있어요' : '못 넣어요'}. ${how}`;
 }
 
 /** 상자에 적을 말 {text, blank: 못 넣는 칸, more: 덧붙일 한 줄}. */
@@ -2312,22 +2349,28 @@ function fillNotes(list, row, env, of) {
   const m = lacks(row, 'model') ? modelOf(list, row) : null;
   const other = row.brand === 'apple' ? 'samsung' : 'apple';
   const has = otherCarrier(row);
+  const paid = otherCost(row);
+  const shop = otherSupplier(list, row, env);
+  const whose = shop && supplierName(env, { id: at.supplier_id });
   const next = changedOf(list, row).map(k => `${CHANGED[k]} ${k === 'cost' ? fmtWon(row.next.cost) : row.next[k]}`);
-  const rest = put ? aside(row) : [];
+  const rest = aside(row);
   // 글에 여러 개라 안 넣은 입고가는 글에 없는 것이 아니에요
   const unsaid = k => k !== 'cost' || !(row.doubt || []).includes('costs');
   const empty = put ? '' : stillBlank(row, {}, of).filter(unsaid).map(k => CELL_TEXT[k]).join(' · ');
   const warn = [
     kindOf(choiceModel(m)) === other && `번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`,
     m && modelLine(choiceModel(m)) === row.clash && '그 폰의 상자 바코드나 번호가 이 모델이 아니라고 해요. 모델을 다시 골라 주세요',
-    ...doubtsOf(row, byHand(m)).filter(d => (d === 'costs' ? lacks(row, 'cost') : put && ['above', 'ask'].includes(d))).map(d => DOUBT_TEXT[d]),
+    ...doubtsOf(row, byHand(m)).filter(d => (d === 'costs' ? lacks(row, 'cost') : put && (d === 'plus' ? lacks(row, 'model') : ['above', 'ask'].includes(d)))).map(d => DOUBT_TEXT[d]),
     ...(lacks(row, 'model') ? pairNotes(list, row, m) : []),
     m && oddPick(list, row),
-    lacks(row, 'carrier') && oddCarrier(list, row, env, of),
+    // 위 칸의 거래처와 다른 묶음이면 '이 거래처'가 어느 것인지 몰라요
+    lacks(row, 'carrier') && (whose ? oddCarrier(list, row, env, of).replace(/^이 거래처/, whose) : oddCarrier(list, row, env, of)),
+    shop && `그 묶음의 거래처는 ${whose || '다른 곳'}${whose && iga(whose) === '이' || !whose ? '이에요' : '예요'}. 여기 적힌 거래처(${shop.name})와 다르니 묶음에서 봐 주세요`,
     has && `그 폰의 통신사는 ${has}${iga(has) === '이' ? '이에요' : '예요'}. 글과 다르니 묶음에서 봐 주세요`,
+    paid !== null && `그 폰의 입고가는 ${fmtWon(paid)}이에요. 글(${fmtWon(row.cost)})과 다르니 묶음에서 봐 주세요`,
     next.length > 0 && `새로 붙인 글: ${next.join(' · ')}`,
     rest.length > 0 && `${rest.join(' · ')}${rest.at(-1).startsWith('비고') ? '는' : '은'} 묶음에서 따로 적어 주세요`,
-    empty && `${empty}${iga(empty)} 비어 있어요${row.via === 'paste' ? '. 글에 없거나 못 읽었어요' : ''}`,
+    empty && `${empty}${iga(empty)} 비어 있어요${row.via === 'paste' ? '. 글에 없거나 확실하지 않아요' : ''}`,
   ];
   const what = put && [(put.model || put.new_model) && '모델 이름', put.carrier && `통신사 ${put.carrier}`, put.cost !== undefined && `입고가 ${fmtWon(put.cost)}`];
   const info = put && (put.ask ? '모델을 고르면 넣어요' : `넣을 것: ${what.filter(Boolean).join(' · ')}`);
@@ -2355,22 +2398,30 @@ export function startFill(list, env) {
     const cells = { ...(model ? { model_id: model.model_id } : new_model ? { new_model } : {}), ...name, ...(model || new_model ? taught(list, row, env) : {}), ...(carrier ? { carrier } : {}), ...(cost === undefined ? {} : { cost }) };
     return { id: row.id, unit_id, batch_id, put, blank: stillBlank(row, put, of), body: { unit_id, number: row.number, ...cells } };
   });
-  const again = list.rebind.length ? { rebind: [...list.rebind] } : {};
-  return Array.from({ length: Math.ceil(rows.length / MAX_UNITS) }, (_, i) => rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS))
-    .map(some => ({ puts: some, body: { rows: some.map(x => x.body), ...again } }));
+  return Array.from({ length: Math.ceil(rows.length / MAX_UNITS) }, (_, i) => rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS)).map(some => {
+    const rebind = rebindOf(list, some.map(x => byId(list, x.id)));
+    return { puts: some, body: { rows: some.map(x => x.body), ...(rebind.length ? { rebind } : {}) } };
+  });
 }
 
-/** 넣은 줄(rows: [묶음, 줄]들)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). */
-function noteAside(list, rows) {
+/** 글과 다르게 그 폰에 벌써 적혀 있거나 글에 여러 개라서, 안 넣고 말해 줄 것들. */
+const oddOnes = (list, r, env) => {
+  const shop = otherSupplier(list, r, env);
+  return [
+    shop && `거래처(글은 ${shop.name})`, otherCarrier(r) && `통신사(글은 ${r.carrier})`, otherCost(r) !== null && `입고가(글은 ${fmtWon(r.cost)})`,
+    lacks(r, 'cost') && (r.doubt || []).includes('costs') && '입고가(글에 여러 개)',
+  ].filter(Boolean);
+};
+/** 넣은(put이 거짓이면 치운) 줄(rows: [묶음, 줄]들)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). */
+function noteAside(list, rows, env, put = true) {
   for (const batch of uniq(rows.map(([id]) => id))) {
     const mine = rows.filter(([id]) => id === batch).map(([, row]) => row);
     const what = new Map();
     for (const r of mine) {
-      const odd = otherCarrier(r) && `통신사(글은 ${r.carrier})`;
-      for (const x of [...aside(r), odd].filter(Boolean)) what.set(x, [...(what.get(x) || []), r.number]);
+      for (const x of [...aside(r), ...oddOnes(list, r, env)]) what.set(x, [...(what.get(x) || []), r.number]);
     }
     const { place } = mine.map(thereOf).find(Boolean) || {};
-    const who = numbers => (numbers.length > 1 && numbers.length === mine.length ? `넣은 ${numbers.length}대 모두` : numbers.join(', '));
+    const who = numbers => (put && numbers.length > 1 && numbers.length === mine.length ? `넣은 ${numbers.length}대 모두` : numbers.join(', '));
     const text = [...what].map(([x, numbers]) => `${x}: ${who(numbers)}`).join(' / ');
     if (text) tell(list, 'tips', { text: `글에 적힌 것 가운데 안 넣은 것이 있어요${place ? `(${place})` : ''}. 묶음에서 봐 주세요. ${text}`, batch });
   }
@@ -2381,7 +2432,7 @@ function noteAside(list, rows) {
  * 모델이라고 한 폰(clash)은 그 모델로 다시 권하지 않아요. {done, part: 넣었지만 그사이 찬 칸은 그대로 둔 대수, todo: 넣었지만 묶음에서 더 볼 것이 있는
  * 대수, kept, clash, blank: 넣었는데도 빈 칸마다의 대수, batches}를 돌려줘요.
  */
-export function putFilled(list, puts, { filled = [], same: had = [], clash = [], batches = [] }) {
+export function putFilled(list, puts, { filled = [], same: had = [], clash = [], batches = [] }, env = {}) {
   const out = { done: 0, part: 0, todo: 0, kept: 0, clash: 0, batches: [...batches] };
   const gone = [];
   const left = [];
@@ -2395,7 +2446,7 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
       if (row) rows.push([batch_id, row]);
       out.done += 1;
       if (got && (((put.model || put.new_model) && !got.model) || (put.carrier && !got.carrier) || (put.cost !== undefined && !got.cost))) out.part += 1;
-      if (row && (aside(row).length || otherCarrier(row))) out.todo += 1;
+      if (row && (aside(row).length || oddOnes(list, row, env).length)) out.todo += 1;
       if (!out.batches.includes(batch_id)) out.batches.push(batch_id);
     } else if (clash.includes(unit_id)) {
       out.clash += 1;
@@ -2405,7 +2456,7 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
       if (row) lookAgain(row);
     }
   }
-  noteAside(list, rows);
+  noteAside(list, rows, env);
   dropPapers(list, lift(list, r => gone.includes(r.id)).map(x => x.row));
   repair(list);
   if (gone.length && !list.rows.length) rest(list, list.was);
