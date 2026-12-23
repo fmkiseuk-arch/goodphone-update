@@ -757,6 +757,15 @@ test('fill: 색 곁에 모르는 말이 있는 글은 비고에 그대로 두고
   assert.deepEqual(run(`${APPLE2} 딥블루 블랙 그립톡 증정`), ['17프로 256 실버', '딥블루 블랙 그립톡 증정', '', '딥블루 블랙']);
   // 표의 비고 칸에 적은 것도요. 고쳐 달라는 말이 같이 있으면 그 색이에요
   for (const more of ['그립톡 증정', '그립톡 부탁드려요', '그립톡 확인 부탁드려요']) assert.deepEqual(run(`일련번호\t비고\n${APPLE2}\t딥블루 ${more}`), ['17프로 256 실버', `딥블루 ${more}`, '', '딥블루'], more);
+  // 앞의 색과 같아도 폰의 색이라는 말인지는 몰라요: 앞에서 물은 것이 그대로 남아요. 폰의 색이라고 했으면 없어져요
+  for (const [asked, more, name, hue] of [[`17프로 256 딥블루 ${APPLE2}`, '실버 그립톡 증정', '17프로 256 딥블루', undefined], [`${APPLE2} 딥블루 그립톡 증정`, '실버 맞교환건', undefined, '딥블루'], [`17프로 256 딥블루 ${APPLE2}`, '실버 맞아요', undefined, undefined], [`${APPLE2} 딥블루 그립톡 증정`, '실버 맞아요', undefined, undefined]]) {
+    const list = L.newList();
+    paste(list, `17프로 256 실버 ${APPLE2} SKT`);
+    look(list, hued);
+    for (const text of [asked, `${APPLE2} ${more} 입고가 117만`]) L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
+    const { next, cost } = row(list, APPLE2);
+    assert.deepEqual([next?.name, next?.hue, cost], [name, hue, 1170000], `${asked} → ${more}`);
+  }
   assert.deepEqual(run(`일련번호\t비고\n${APPLE2}\t딥블루로 변경 급함`), ['17프로 256 실버', '급함', `${APPLE2}이(가) 새로 붙인 글과 달라요: 모델`, null]);
 });
 

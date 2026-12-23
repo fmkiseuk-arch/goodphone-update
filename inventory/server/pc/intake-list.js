@@ -1170,7 +1170,9 @@ function fill(list, row, u, via, env) {
   const name = hue && hue.to && recoloured(row, hue.to);
   // 색 곁에 모르는 말이 있으면(화이트 그립톡 증정) 딸린 것이나 흠의 색일 수 있어요: 글은 비고에 그대로 두고 색은 노란 글로만 말해요. 표의 비고 칸은 고쳐 달라는 말이 없을 때만이에요
   const vague = Boolean(hue) && Boolean(more.noted ? cell && cell.odd && !cell.mend : hue.odd);
-  if (hue) Object.assign(more, vague ? { name: name === row.name ? name : '' } : { name, note: hue.note, noted: cell ? cell.note : more.noted }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
+  if (hue) Object.assign(more, vague ? {} : { name, note: hue.note, noted: cell ? cell.note : more.noted }, more.cancel ? {} : { doubt: more.doubt.filter(d => d !== 'ask'), asks: null });
+  // 어느 색으로 고친 것인지 몰라서 노란 글로만 말할 것. 이 폰의 색과 같으면 말할 것이 없어요
+  const unsure = Boolean(hue) && !more.name && !(vague && name === row.name);
   let any = false;
   let again = false;
   if (!row.raw && more.raw) {
@@ -1198,8 +1200,8 @@ function fill(list, row, u, via, env) {
   else if (more.heard.length && !same([row.heard, Boolean(row.among)], [more.heard, more.among])) { Object.assign(row, { heard: more.heard, among: more.among }); any = true; }
   if (more.tracking && !tracksOf(row).includes(more.tracking)) { addTo(row, more.tracking); any = true; }
   const next = { ...row.next };
-  if (other) delete next.gtin; // 새 글의 상품 바코드는 모델과 같이 적어 둬요(why)
-  if (more.name) delete next.hue; else if (hue) next.hue = hue.said;
+  if (other) for (const k of ['gtin', 'boxed']) delete next[k]; // 새 글의 상품 바코드는 모델과 같이 적어 둬요(why)
+  if (more.name) delete next.hue; else if (unsure) next.hue = hue.said;
   // 비고는 표의 비고 칸에서 온 것끼리만 견줘요: 카톡 줄에 덧붙인 말은 고친 비고가 아니에요
   const skip = { gtin: other || more.gtin_doubt, note: !(row.noted && more.noted) };
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]) && !skip[k])) {
@@ -1208,7 +1210,7 @@ function fill(list, row, u, via, env) {
     // 빈 입고가에 적어 둔 것은 다른 모델로 적힌 글의 것이에요
     if (key === 'name' && row.cost === null) delete next.cost;
     // 입고가는 모델의 값이에요. 모델이 다르게 적혔거나 어느 색인지 모르는 글의 것은, 앞의 모델에 붙지 않게 비어 있어도 안 채우고 물어요
-    if (own === null ? key === 'cost' && (other || Boolean(hue && !more.name)) : !agreed(list, row, key, more)) Object.assign(next, { [key]: more[key] }, { name: { why: whyOf(more) }, note: { noted: more.noted }, gtin: { boxed: more.boxed } }[key]);
+    if (own === null ? key === 'cost' && (other || unsure) : !agreed(list, row, key, more)) Object.assign(next, { [key]: more[key] }, { name: { why: whyOf(more) }, note: { noted: more.noted }, gtin: { boxed: more.boxed } }[key]);
     else if (blank(row[key])) { row[key] = more[key]; any = true; }
   }
   row.next = Object.keys(next).length ? next : null;
