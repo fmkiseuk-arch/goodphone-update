@@ -2945,8 +2945,8 @@ fn a_tail_that_names_another_phone_is_not_a_twin() {
     }
 }
 
-/// 기억한 글보다 거래처의 평소가 먼저예요: 그 글은 다른 거래처의 폰에서 배웠을 수 있어요. 거래처로 모를 때만 기억한 글이고, 섞여
-/// 있으면 물어요.
+/// 기억한 글은 어느 폰의 어느 색인지까지만 말해요: 다른 거래처의 폰에서 배웠을 수 있어요. 이름은 거래처의 평소이고, 거래처로 모르거나
+/// 섞여 있으면 그 색의 이름들 가운데 물어요.
 #[test]
 fn a_remembered_text_yields_to_the_suppliers_usual_name() {
     let c = twin_table();
@@ -2967,9 +2967,11 @@ fn a_remembered_text_yields_to_the_suppliers_usual_name() {
     ] {
         teach(text, taught);
         let ask = |supplier: i64| ask_from(&c, supplier, "apple", text);
-        let f = ask(9);
-        assert_eq!((what(&f), f.by_supplier), (by(taught, "text"), true), "{text:?}");
-        assert_eq!(what(&find(&c, "apple", text)), by(taught, "text"));
+        for f in [ask(9), find(&c, "apple", text)] {
+            assert_eq!((what(&f), f.by_supplier), ((None, None), true), "{text:?}");
+            assert_eq!(cands(&f)[..2], [taught, other], "{text:?}");
+            assert_eq!(f.phone, Some(id_of(&c, taught)), "어느 폰의 어느 색인지는 알아요: {text:?}");
+        }
         let f = ask(1);
         assert_eq!(what(&f), by(other, "supplier"), "{text:?}");
         assert_eq!(cands(&f), [taught], "{text:?}");
@@ -2994,6 +2996,40 @@ fn a_remembered_text_yields_to_the_suppliers_usual_name() {
     teach(plain, "UIP17PM-256 딥 블루");
     let f = ask_from(&c, 1, "apple", plain);
     assert_eq!((what(&f), f.by_supplier), (by("UIP17PM-256 딥 블루", "text"), false));
+}
+
+/// 기억한 글은 글의 말보다 먼저예요. 이름이 여럿인 폰을 가르친 글도 그래요: 글에 적힌 색이 달라도 가르친 색의 이름들 가운데 묻고, 그 거래처의
+/// 폰에 사람이 고른 이름이 있으면 그 이름이에요.
+#[test]
+fn a_remembered_text_tells_the_colour_of_a_phone_with_many_names() {
+    let c = twin_table();
+    let (uip, aip) = ("UIP17PR-256 딥 블루", "AIP17PR-256 딥 블루");
+    put_text(&c, &key_of(SILVER).unwrap(), SILVER, id_of(&c, uip)).unwrap();
+    let boxed = |supplier: i64| {
+        let ask = Ask { supplier: Some(supplier), ..with_gtin(GTIN, Some(SILVER)) };
+        look(&c, &ask)
+    };
+    let two = |f: &Found| {
+        assert_eq!((what(f), f.by_supplier), ((None, None), true));
+        let mut two = cands(f)[..2].to_vec();
+        two.sort();
+        two
+    };
+    let f = ask_from(&c, 9, "apple", SILVER);
+    assert_eq!((two(&f), f.phone), (vec![aip.to_string(), uip.to_string()], Some(id_of(&c, uip))));
+    // 바코드가 같은 색이라고 하면 이름만 몰라요. 다른 색이라고 하면 둘 다 보여 줘요
+    bind(&c, GTIN, aip);
+    let f = boxed(9);
+    assert_eq!((two(&f), f.phone), (vec![aip.to_string(), uip.to_string()], Some(id_of(&c, aip))));
+    bind(&c, GTIN, UIP);
+    let f = boxed(9);
+    assert_eq!((what(&f), f.phone), ((None, None), None));
+    assert_eq!(cands(&f)[..3], [UIP, uip, aip]);
+    // 이 거래처의 같은 글에 사람이 고른 이름
+    let set = format!("state = 'pending', name_text = '{SILVER}', name_key = '{}'", key_of(SILVER).unwrap());
+    came_from(&c, 9, aip, &set);
+    assert_eq!(what(&ask_from(&c, 9, "apple", SILVER)), by(aip, "recent"));
+    assert_eq!(two(&ask_from(&c, 8, "apple", SILVER)), [aip, uip]);
 }
 
 /// 90일 안의 같은 글은 어느 폰인지까지만 말해요. 이름은 그 거래처의 것이에요.

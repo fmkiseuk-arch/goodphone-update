@@ -2729,6 +2729,8 @@ struct Reading {
     exact: Vec<i64>,
     /// 글이 말하는 폰의 폰클 이름이 여럿일 때 그 이름들.
     twins: Vec<Twin>,
+    /// 기억한 글로 어느 폰의 어느 색인지는 아는데 폰클 이름은 모를 때, 그 글의 모델.
+    taught: Option<i64>,
     /// 같은 글에 사람이 고른 적이 있는 모델(기억한 글 · 앞의 폰). 후보보다 앞이에요.
     hints: Vec<i64>,
     /// 맞는 차례대로 모두(여덟 개만 보여 주는 것은 `ask_which`가 해요).
@@ -3579,7 +3581,8 @@ impl Finder {
                 reading.hints.push(hit.model_id);
             }
         }
-        // 폰클 이름이 여럿인 폰의 이름은 거래처가 정해요. 기억한 글은 다른 거래처의 폰에서 배웠을 수 있어서 거래처로 모를 때만 봐요
+        // 폰클 이름이 여럿인 폰의 이름은 거래처가 정해요. 기억한 글은 다른 거래처의 폰에서 배웠을 수 있어서 어느 폰의 어느 색인지까지만
+        // 말해요
         let mut names = match taught {
             Some(id) => table.names_of(&said, &reading, id),
             None => reading.twins.iter().map(|twin| twin.row).collect(),
@@ -3641,21 +3644,15 @@ impl Finder {
                     }
                 }
             }
-            Usual::Mixed => {
-                reading.exact.extend(reading.model.take());
-                if let Some(id) = taught.take() {
-                    reading.hints.extend(table.every_name(&names, id));
-                }
-            }
-            // 글을 기억한 뒤에 그 폰의 다른 이름이 표에 생겼으면 그 글도 어느 이름인지 몰라요
-            Usual::Unknown => {
-                let newer = |id: i64| {
-                    let (row, chg) = (table.row_of(id), remembered.as_ref().map(|(_, chg)| *chg));
-                    let both = row.zip(chg);
-                    both.is_some_and(|(row, chg)| !table.newer_names(&names, row, chg).is_empty())
-                };
-                if let Some(id) = taught.take_if(|id| newer(*id)) {
-                    reading.hints.extend(table.every_name(&names, id));
+            usual => {
+                let mixed = matches!(usual, Usual::Mixed);
+                reading.exact.extend(reading.model.take_if(|_| mixed));
+                if let Some(id) = taught.take_if(|_| !names.is_empty()) {
+                    // 글에 다른 색이 적혀 있어도 사람이 가르친 색이에요
+                    reading.model = None;
+                    reading.exact = table.every_name(&names, id);
+                    reading.hints.extend(&reading.exact);
+                    reading.taught = Some(id);
                 }
             }
         }
@@ -3665,6 +3662,10 @@ impl Finder {
             reading.sure.clear();
             reading.coded.clear();
         }
+        let agrees = |hit: &ModelHit| match reading.taught {
+            Some(id) => id == hit.model_id || table.same_but_name(id, hit.model_id),
+            None => table.agrees(&said, &reading, hit.model_id),
+        };
         let mut found = match (keyed, reading.model) {
             (Some(hit), Some(id)) if id == hit.model_id => settled(hit),
             // 바코드는 어느 폰의 어느 색인지까지만 말해요: 이름은 글이, 글이 안 말하면 거래처가 정해요
@@ -3672,9 +3673,7 @@ impl Finder {
                 let told = table.shade(id).map(|(row, shade)| row.hit(shade, how));
                 settled(told.unwrap_or(hit))
             }
-            (Some(hit), _) if table.agrees(&said, &reading, hit.model_id) => {
-                self.by_barcode(conn, ask, hit, &said, &reading)?
-            }
+            (Some(hit), _) if agrees(&hit) => self.by_barcode(conn, ask, hit, &said, &reading)?,
             (Some(hit), other) => {
                 let mut first = vec![hit.model_id];
                 first.extend(other);
@@ -3786,7 +3785,9 @@ impl Finder {
                         let Some((row, shade)) = table.shade(one.model_id) else {
                             continue;
                         };
-                        let told = !either && pins(text, &row.hit(shade, "recent"));
+                        let mut taught = reading.taught.iter();
+                        let taught = taught.any(|id| *id == one.model_id || table.same_but_name(*id, one.model_id));
+                        let told = !either && (taught || pins(text, &row.hit(shade, "recent")));
                         let from_here = one.supplier.is_some() && one.supplier == ask.supplier;
                         if from_here {
                             here.entry(one.model_id).or_default().push(one.unit_id);
@@ -3804,6 +3805,7 @@ impl Finder {
         // 거래처의 평소 이름으로 정한 것과, 어느 폰인지는 알아도 이 거래처의 이름은 모르는 것
         let mut usual = None;
         let mut open: Vec<(Vec<usize>, i64)> = Vec::new();
+        open.extend(reading.taught.map(|id| (names.clone(), id)));
         let mut hints = Vec::new();
         let mut seen = HashSet::new();
         for (id, told, from_here) in came.into_iter().filter(|one| seen.insert(*one)) {
@@ -3842,7 +3844,9 @@ impl Finder {
                 }
             }
         }
-        reading.hints.splice(0..0, hints);
+        // 기억한 글이 말하는 폰이 앞이에요
+        let at = reading.taught.map_or(0, |_| reading.hints.len());
+        reading.hints.splice(at..at, hints);
         ids.retain(|id| table.place.contains_key(id));
         if let Some((_, shade)) = usual.and_then(|id| table.shade(id)) {
             // 같은 바코드의 폰이 같은 폰의 다른 이름이면 거래처의 이름이에요
@@ -3855,8 +3859,9 @@ impl Finder {
                 !shade.is_some_and(|shade| table.is_twin(twins, one, &shade.colour))
             })
         };
+        let agrees = |id: i64| reading.taught.is_some() || table.agrees(said, &reading, id);
         if let (1, Some(id), true) = (ids.len(), ids.first(), reading.fresh.is_empty()) {
-            if !elsewhere(*id) && table.agrees(said, &reading, *id) {
+            if !elsewhere(*id) && agrees(*id) {
                 if usual == Some(*id) {
                     return Ok(by_supplier(&table, *id, names));
                 }
@@ -3887,7 +3892,7 @@ impl Finder {
         let mut others = came.iter().chain(open.iter().map(|(_, id)| id));
         let phone = others.next().copied().filter(|one| {
             others.all(|id| id == one || table.same_but_name(*one, *id))
-                && table.agrees(said, &reading, *one)
+                && (reading.taught.is_some() || table.agrees(said, &reading, *one))
         });
         first.extend(came);
         let mut found = ask_which(&table, first, &reading);
@@ -3949,7 +3954,7 @@ impl Finder {
     }
 
     /// 그 줄의 글(`by_text`)이나 바코드를 이 모델로 기억해도 폰클 이름을 또 묻는지: 이 거래처가 그 폰을 여러 이름으로 넣었거나, 넣은 적이
-    /// 없는데 바코드만 기억했어요(기억한 글은 거래처로 모르면 그 이름이에요).
+    /// 없는데 바코드만 기억했어요(기억한 글로 온 이 거래처의 폰은 사람이 고른 그 이름으로 붙어요: `by_recent`).
     pub fn asks_name(
         &mut self,
         conn: &Connection,

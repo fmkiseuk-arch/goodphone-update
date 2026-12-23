@@ -6794,7 +6794,7 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     // 그다음부터는 그 거래처의 이름이에요
     assert_eq!(found(&staff, &next(3)), (Some(uip), "supplier".into()));
 
-    // 개통실이 골라도 같아요. [다음부터도]라고 한 글만 기억하고, 그것도 거래처로 모를 때만 써요
+    // 개통실이 골라도 같아요. [다음부터도]라고 한 글은 기억해도 이름은 말하지 않아서, 처음 온 거래처면 또 물어요
     let picked = |n: usize| desk(&ts, vec![chosen(line(&format!("GPTEST000{n}"), CALLED), uip)]);
     ok(&put(&office, &picked(3)));
     assert_eq!(memory(&ts), want);
@@ -6804,7 +6804,7 @@ fn a_name_that_differs_by_supplier_is_not_remembered() {
     assert_eq!(memory(&ts), want);
     let last = seed::supplier(&ts, "가상거래처4", None);
     let ask = |supplier: i64| found(&staff, &from(row("GPTEST0009", CALLED), supplier));
-    assert_eq!(ask(last), (Some(uip), "text".into()));
+    assert_eq!(ask(last), (None, "".into()));
     assert_eq!(ask(seed::supplier_id(&ts, "시험거래처")), (Some(aip), "supplier".into()));
 }
 
@@ -6847,6 +6847,17 @@ fn a_nickname_is_taught_for_a_phone_with_many_names() {
     }
     let v = ask(&office, &from(nick("GPTEST0003"), both));
     assert_eq!((&v["model"], &v["candidates"][0]["colour"]), (&Value::Null, &json!("딥블루")));
+    // 처음 온 거래처와 거래처를 모르는 줄은 그 색의 이름들 가운데 물어요. 가르친 거래처의 이름이 말없이 붙지 않아요
+    for supplier in [json!(new), Value::Null] {
+        let v = ask(&office, &from(nick("GPTEST0003"), supplier));
+        assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)), "{v}");
+        let mut first = [0, 1].map(|i| v["candidates"][i]["model_id"].as_i64().unwrap());
+        first.sort_unstable();
+        assert_eq!(first, [aip.1, uip.1], "{v}");
+    }
+    ts.work_today("김시험", "창동");
+    let app = kim(&ts);
+    assert_eq!(app_came(&ts, &app, new, vec![pasted("GPTEST0005", "아이폰 17 프로 256 새벽빛")]).1, [None]);
 
     // 바코드가 다른 색에 붙어 있으면 바코드를 옮길 수 있어요. 처음 온 거래처면 옮겨도 이름을 또 물어서 말하지 않아요
     seed::model_key(&ts, "gtin", GTIN, uip.0);
@@ -6855,6 +6866,37 @@ fn a_nickname_is_taught_for_a_phone_with_many_names() {
         let got = keeps(from(blue.clone(), supplier));
         assert_eq!([&got[&uip.1], &got[&aip.1]], [&is, &is], "{supplier}");
         assert_eq!([&got[&uip.0], &got[&aip.0]], [&Value::Null; 2], "글이 다른 색을 말해요");
+    }
+
+    // 고르면 [확인] 전에도 그 거래처의 같은 글은 그 이름이고, [확인]하면 그 거래처의 이름이에요
+    let b = from(desk(&ts, vec![chosen(line("GPTEST0006", "아이폰 17 프로 256 새벽빛"), uip.1)]), new);
+    ok(&put(&office, &b));
+    assert_eq!(found(&office, &from(nick("GPTEST0007"), new)), (Some(uip.1), "recent".into()));
+    assert_eq!(confirm(&ts.pc_admin(), &b).status, 200);
+    assert_eq!(found(&office, &from(nick("GPTEST0007"), new)), (Some(uip.1), "supplier".into()));
+    assert!(memory(&ts).contains(&kept(key, aip.1)), "기억은 그대로예요");
+}
+
+/// 꼬리(`-NEW`)만 다른 이름도 같아요: 늘 `-NEW`로 넣던 거래처에서 가르친 별명이 처음 온 거래처의 폰까지 `-NEW`로 만들지 않아요.
+#[test]
+fn a_nickname_does_not_carry_the_name_of_the_supplier_that_taught_it() {
+    let ts = TestServer::start();
+    let of = |name: &str| seed::model(&ts, name, "블랙", Some("256G"), Some("갤럭시 S26 울트라"));
+    let (plain, new) = (of("SM-S948N_256G"), of("SM-S948N_256G-NEW"));
+    let teacher = seed::supplier(&ts, "가상거래처1", None);
+    stocked(&ts, teacher, "9000001", new);
+    let office = ts.pc_office("박시험");
+    let nick = |number: &str| galaxy(number, "S26 울트라 256 와인");
+    let b = from(desk(&ts, vec![chosen(nick("1000001"), new)]), teacher);
+    let key = "text:S26울트라256와인";
+    ok(&put(&office, &with(b, "rebind", json!([key]))));
+    assert_eq!(memory(&ts), [kept(key, new)]);
+    assert_eq!(found(&office, &from(nick("1000002"), teacher)), (Some(new), "supplier".into()));
+    for name in ["가상거래처2", "가상거래처3"] {
+        let v = ask(&office, &from(nick("1000002"), seed::supplier(&ts, name, None)));
+        assert_eq!((&v["model"], &v["by_supplier"]), (&Value::Null, &json!(true)), "{v}");
+        let ids = [0, 1].map(|i| v["candidates"][i]["model_id"].as_i64().unwrap());
+        assert!(ids.contains(&plain) && ids.contains(&new), "{v}");
     }
 }
 
