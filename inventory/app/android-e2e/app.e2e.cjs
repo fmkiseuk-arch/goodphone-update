@@ -305,11 +305,25 @@ async function overKeyboard(sel, name) {
   if (!ok) await issue(`키보드가 올라오면 ${name}이 가려요: ${line}`);
 }
 
-/** 칸을 눌러 키보드로 쳐요. 한글은 자판 대신 웹뷰에 바로 넣어요(adb는 한글을 못 쳐요). */
-async function typeWeb(sel, name, text, { korean = false, keep = false } = {}) {
+/** 칸을 눌러 키보드를 띄워요(tap: 누르는 일). 첫 누름에 떠야 해요. 안 뜨면 걸리는 점으로 적고, 뒤 걸음은 볼 수 있게 한 번 더 눌러요. */
+async function openKeyboard(tap, name) {
+  await tap();
+  const up = (limit) => until(`${name}: 키보드가 올라옴`, () => phone.keyboard(), limit);
+  if (await up(20_000).catch(() => false)) return;
+  await issue(`${name}을 한 번 눌러서는 키보드가 안 떠요`);
+  await tap();
+  await up(40_000);
+}
+
+/** 웹 화면의 칸을 눌러 커서를 둬요. */
+const into = (sel, name) => async () => {
   await tapWeb(sel, name);
   await until(`${name}에 커서`, () => web.page.eval((s) => document.activeElement === document.querySelector(s), sel), 10_000);
-  await until(`${name}: 키보드가 올라옴`, () => phone.keyboard(), 40_000);
+};
+
+/** 칸을 눌러 키보드로 쳐요. 한글은 자판 대신 웹뷰에 바로 넣어요(adb는 한글을 못 쳐요). */
+async function typeWeb(sel, name, text, { korean = false, keep = false } = {}) {
+  await openKeyboard(into(sel, name), name);
   await overKeyboard(sel, name);
   if (korean) await web.page.insert(text);
   else await phone.type(text);
@@ -589,6 +603,14 @@ async function releaseStage() {
     await phone.shot('내보내는 판 로그인');
   });
   if (!ok) return;
+  await step('가7 앱을 새로 켜고 이름 칸을 한 번 누르면 바로 키보드가 떠요(3번)', async () => {
+    for (let i = 1; i <= 3; i += 1) {
+      await phone.stop();
+      await phone.launch();
+      await loginUp();
+      await openKeyboard(async () => phone.tap(await phone.node('이름 칸', isBox)), `새로 켠 앱의 이름 칸(${i}번째)`);
+    }
+  });
   const shared = () => step('가6 라벨 사진을 공유하면 내보내는 판도 읽어요(줄일 때 바코드 읽기가 안 지워졌어요)', () => shareLabel('GPTEST0006', 'release'));
   if (sdk >= 37) {
     // 안드로이드 17부터는 가게 안 주소(10.… · 192.168.…)로 가려면 허락을 선언해야 해요. 시험 서버가 그런 주소(10.0.2.2)라 내보내는 판은 못 닿아요.
@@ -599,8 +621,7 @@ async function releaseStage() {
     return;
   }
   if (!await step('가2 이름 · 비밀번호를 치고 로그인하면 첫 화면이 보여요', async () => {
-    await phone.tap(await phone.node('이름 칸', isBox));
-    await until('키보드가 올라옴', () => phone.keyboard(), 40_000);
+    await openKeyboard(async () => phone.tap(await phone.node('이름 칸', isBox)), '이름 칸');
     await phone.type(TESTER.name);
     await phone.node('이름 칸에 친 이름', (n) => isBox(n) && n.text === TESTER.name, 15_000);
     await phone.hideKeyboard();
@@ -657,7 +678,9 @@ async function debugStart() {
 }
 
 async function login() {
-  await typeWeb('#login-name', '이름 칸', KIM.name, { korean: true });
+  await typeWeb('#login-name', '이름 칸', KIM.name, { korean: true, keep: true });
+  await phone.key('KEYCODE_ENTER'); // 자판의 [다음]
+  await until('이름 칸의 [다음]으로 비밀번호 칸에 감', () => web.page.eval(() => document.activeElement.id === 'login-pin'), 10_000);
   await typeWeb('#login-pin', '비밀번호 칸', KIM.pin, { keep: true });
   await phone.key('KEYCODE_ENTER');
   await until('첫 화면', async () => {
@@ -671,11 +694,35 @@ async function login() {
 async function debugStage() {
   if (!await step('나0 시험 판이 깔리고 웹뷰에 붙어요', debugStart)) return;
 
+  // [재 보기] 남기지 않아요: 비밀번호 칸이 <form> 밖이던 옛 모양과 지금 모양에서, 새로 그린 화면을 처음 누르면 키보드가 뜨는지
+  if (web.version >= 126) await step('나13 재 보기: 첫 누름의 키보드 — 옛 모양과 새 모양', async () => {
+    const seen = { 옛: [], 새: [] };
+    for (let i = 0; i < 5; i += 1) {
+      for (const way of ['옛', '새']) {
+        await phone.hideKeyboard();
+        await web.page.reload();
+        await until('새로 그린 화면', () => web.page.eval(() => window.__gpWatch && document.body && document.body.dataset.invReady === '1'), 60_000);
+        if (way === '옛') await web.page.eval(() => { for (const f of document.querySelectorAll('form')) f.replaceWith(...f.childNodes); });
+        await sleep(5_000);
+        const at = Date.now();
+        await into('#login-name', '이름 칸')();
+        const up = await until('키보드', () => phone.keyboard(), 5_000).then(() => Date.now() - at, () => null);
+        seen[way].push(up === null ? '안 뜸' : `${(up / 1000).toFixed(1)}초`);
+        say(`  ${i + 1}번째 ${way} 모양: ${seen[way].at(-1)}`);
+      }
+    }
+    say(`  옛 모양: ${seen.옛.join(' · ')}`);
+    say(`  새 모양: ${seen.새.join(' · ')}`);
+    await phone.hideKeyboard();
+    await web.page.reload();
+    await until('새로 그린 화면', () => web.page.eval(() => window.__gpWatch && document.body && document.body.dataset.invReady === '1'), 60_000);
+    await sleep(5_000);
+  });
+
   await step('나2 로그인 화면: 키보드가 비밀번호 칸을 안 가리고, 내려가면 화면이 돌아오고, 시스템 막대에 글자가 안 가려요', async () => {
     await bars('로그인 화면');
     const before = await place();
-    await tapWeb('#login-pin', '비밀번호 칸');
-    await until('키보드가 올라옴(mInputShown=true)', () => phone.keyboard(), 40_000);
+    await openKeyboard(into('#login-pin', '비밀번호 칸'), '비밀번호 칸');
     await overKeyboard('#login-pin', '비밀번호 칸');
     say(`  그림 ${await phone.shot('로그인 화면과 키보드')}`);
     await phone.hideKeyboard();
@@ -831,6 +878,8 @@ async function debugStage() {
           for (const name of ['직접 넣기', '완료']) await phone.node(`[${name}]`, (n) => said(n) === name && n.box.b > n.box.t, 15_000);
         }
         await scanDone();
+        // 결과가 앱 화면까지 온 뒤에 꺼요. 그 전에 끄면 다음에 켤 때 [찍어서 처리]로 이어서 열려요(찍다가 꺼진 줄 알아요. 일부러 그래요).
+        await until('찍은 결과를 받은 [찍어서 처리]', () => web.page.eval(async () => !(await window.__TAURI__.core.invoke('inv_status')).scan_for), 20_000);
       } finally {
         await phone.stop();
         await phone.sh('wm density reset; settings put system user_rotation 0');
@@ -852,7 +901,13 @@ async function debugStage() {
       await raw.send('Network.enable');
       await raw.send('Network.setBlockedURLs', { urls: ['*inv/main.js*'] });
       await raw.reload();
-      await phone.node('안내', isNotice, 40_000);
+      // 화면 나무(uiautomator)로는 못 봐요: 옛 웹뷰(83 · 113)는 이렇게 새로 그린 페이지의 글을 나무에 안 실어요. 화면에서 그 자리를 짚어요.
+      await until('안내', () => web.page.eval(() => {
+        const n = document.querySelector('#old-webview');
+        const r = n && n.getBoundingClientRect();
+        return Boolean(r && r.height) && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === n
+          && n.textContent.includes('이 폰의 화면 부품이 오래돼서 앱을 못 켜요');
+      }), 40_000);
       say(`  그림 ${await phone.shot('옛 웹뷰 안내')}`);
       check(!await web.page.eval(() => document.body.dataset.invReady), '막았는데 앱이 켜졌어요');
     } finally {

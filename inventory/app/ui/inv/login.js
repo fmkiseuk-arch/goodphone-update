@@ -115,8 +115,21 @@ export function showLogin(note = '') {
   else if (note && !waitTimer && !busy) say($('login-msg'), note);
 }
 
+/** 이름 칸의 엔터(자판의 [다음])는 비밀번호 칸으로 가요: 비밀번호 칸은 따로 <form>에 있어서(index.html) 자판이 스스로는 못 찾아요. */
+function nameThenPin(name, pin) {
+  $(name).addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    $(pin).focus();
+  });
+  // 비밀번호 칸의 엔터가 <form>을 보내지 않게 해요. 로그인은 그 칸의 keydown이 해요.
+  $(pin).form.addEventListener('submit', (e) => e.preventDefault());
+}
+
 export function initLogin(a) {
   app = a;
+  nameThenPin('login-name', 'login-pin');
+  nameThenPin('person-name', 'person-pin');
   $('btn-login').addEventListener('click', submit);
   $('login-pin').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submit();

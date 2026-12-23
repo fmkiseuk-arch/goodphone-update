@@ -107,8 +107,9 @@
     <p class="lead">출퇴근 앱의 이름과 비밀번호로 로그인해요.</p>
     <!-- 관리자 승인을 기다리는 동안 이 칸들은 숨기고 #login-approve를 보여요(화면 U4). -->
     <div id="login-fields">
-      <label class="field">이름<input id="login-name" autocomplete="off" maxlength="60"></label>
-      <label class="field">비밀번호<input id="login-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label>
+      <label class="field">이름<input id="login-name" autocomplete="off" enterkeyhint="next" maxlength="60"></label>
+      <!-- 비밀번호 칸은 자기만의 <form>에 둬요. <form> 밖의 칸과 한 양식이면, 앱을 켜고 처음 누른 칸에 키보드가 안 떠요(까닭: static.test.mjs의 first_tap_opens_the_keyboard). -->
+      <form class="field"><label>비밀번호<input id="login-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label></form>
       <button id="btn-login" class="big primary">로그인</button>
     </div>
     <p id="login-msg" class="small" hidden></p>
@@ -346,8 +347,9 @@
       <p class="sheet-text">이 입고를 [등록]할 사람의 이름과 비밀번호를 넣어 주세요</p>
       <!-- 이 폰에서 로그인한 최근 이름(누르면 이름 칸만 채워요) -->
       <div id="person-recent" class="chips" hidden></div>
-      <label class="field">이름<input id="person-name" autocomplete="off" maxlength="60"></label>
-      <label class="field">비밀번호<input id="person-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label>
+      <label class="field">이름<input id="person-name" autocomplete="off" enterkeyhint="next" maxlength="60"></label>
+      <!-- 로그인 화면처럼 비밀번호 칸만 따로 <form>에 -->
+      <form class="field"><label>비밀번호<input id="person-pin" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></label></form>
       <p id="person-msg" class="small" hidden></p>
       <div class="row-buttons">
         <button id="btn-person-ok" class="primary">확인</button>

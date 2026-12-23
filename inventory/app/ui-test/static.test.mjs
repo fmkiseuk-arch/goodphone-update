@@ -861,12 +861,34 @@ test('webview_stays_out_of_autofill: 폰이 이름과 비밀번호를 저장할�
   assert.match(body, /if \(Build\.VERSION\.SDK_INT >= 26\) \{?\s*webView\.importantForAutofill = View\.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS\b/);
   // 검토에서 찾음: 안드로이드 17은 그 표시가 있어도 웹 화면을 물어요. 그래서 웹 화면을 올릴 때 안쪽을 알리지 않는 틀로 한 겹 감싸요.
   // 틀이 안드로이드 14와 17에서 진짜로 막는지는 코틀린 시험(NoAutofillFrameTest)이 봐요. 여기서는 앱 겉이 그 틀을 쓰는지와, 틀이 막는 두 가지를 그대로 두었는지 봐요.
-  assert.match(kt, /override fun setContentView\(view: View\?\) \{\s*super\.setContentView\(if \(Build\.VERSION\.SDK_INT >= 26 && view is WebView\) NoAutofillFrame\(view\) else view\)\s*\}/, 'MainActivity.kt가 웹 화면을 틀로 감싸지 않아요');
+  assert.match(kt, /override fun setContentView\(view: View\?\) \{\s*super\.setContentView\(if \(Build\.VERSION\.SDK_INT >= 26 && view is WebView\) NoAutofillFrame\(view\) else view\)\s/, 'MainActivity.kt가 웹 화면을 틀로 감싸지 않아요');
   const frame = code('plugins/boxscan/android/src/main/java/NoAutofillFrame.kt');
   assert.match(frame, /\bimportantForAutofill = View\.IMPORTANT_FOR_AUTOFILL_YES\b/, "틀이 '중요하지 않음'이면 안드로이드가 틀을 건너뛰고 안쪽을 바로 물어요");
   const own = /override fun dispatchProvideAutofillStructure\([^)]*\) \{([^}]*)\}/.exec(frame);
   assert.ok(own, '틀이 물음에 스스로 답하지 않아요');
   assert.ok(!own[1].includes('super'), 'super를 부르면 안쪽 웹 화면까지 물어요');
+});
+
+// 가상 폰(안드로이드 17)에서 찾음: 앱을 새로 켜고 처음 누른 칸에 커서만 서고 키보드가 안 떴어요. 웹뷰 126부터(안드로이드 14부터)는 이름 칸과 비밀번호 칸이
+// 한 양식에 있으면 '저장한 비밀번호 고르기' 창을 띄우려고 첫 누름의 키보드를 막고, 창을 안 띄워도 다시 띄워 주지 않아요. <form> 밖의 칸은 모두 한 양식으로 쳐서
+// 로그인 화면이 아닌 칸도 걸려요. 비밀번호 칸만 든 <form>에 넣으면 로그인 양식으로 안 봐요(one-time-code 표시로는 안 돼요: 다른 비밀번호 칸이 없으면 그것을 써요).
+test('first_tap_opens_the_keyboard: 비밀번호 칸은 저마다 자기만 든 <form>에 있어요', () => {
+  const html = readFileSync(join(UI, 'index.html'), 'utf8').replace(/<!--[^]*?-->/g, '');
+  const pins = html.match(/<input\b[^>]*type="password"[^>]*>/g);
+  assert.equal(pins.length, 2, '비밀번호 칸: 로그인 화면 · 공용 폰의 이름 시트');
+  const forms = [...html.matchAll(/<form\b[^>]*>([^]*?)<\/form>/g)].map((m) => m[1]);
+  for (const pin of pins) {
+    const own = forms.filter((f) => f.includes(pin));
+    assert.equal(own.length, 1, `<form>에 없어요: ${pin}`);
+    assert.equal(own[0].match(/<(input|select|textarea)\b/g).length, 1, `다른 칸과 한 <form>에 있어요: ${pin}`);
+  }
+  // 이름 칸과 양식이 달라지면 자판의 [다음]이 없어져요. 이름 칸이 스스로 [다음]이라고 알리고, 누르면 비밀번호 칸으로 가요(login.js, E2E 1 · 9).
+  for (const id of ['login-name', 'person-name']) {
+    assert.match(html, new RegExp(`<input id="${id}"[^>]* enterkeyhint="next"`), `${id}: 자판의 [다음]`);
+  }
+  for (const f of readdirSync(join(UI, 'inv')).filter((n) => n.endsWith('.js'))) {
+    assert.doesNotMatch(readFileSync(join(UI, 'inv', f), 'utf8'), /type: 'password'|\.type = 'password'/, `${f}: 화면 코드가 만든 비밀번호 칸은 <form>에 안 들어가요`);
+  }
 });
 
 // 가상 폰 시험에서 찾음: 뒤로 가기로 앱을 끝내면 꺼지는 사이에 다시 켠 앱까지 죽었고(가3), 옛 웹뷰에서는 [찍기]와 치는 칸이 시스템 막대 · 키보드에
@@ -896,6 +918,15 @@ test('app_shell_leaves_and_makes_room: 앱 겉이 뒤로 가기에 끝나지 않
   assert.equal(/const val PAGE_COLOR = 0xFF([0-9A-F]{6})\.toInt\(\)/.exec(code('plugins/boxscan/android/src/main/java/Insets.kt'))[1].toLowerCase(), bg.slice(1));
   assert.match(css, /\nbody \{[^}]*background: var\(--bg\)/);
   assert.match(css, /\n\.bar \{[^}]*background: var\(--bg\)/);
+});
+
+// 가상 폰(안드로이드 14)에서 구글 플레이 서비스가 새로 켜지는 순간 앱이 같이 꺼졌어요: appcompat이 데려온 emoji2가 켤 때마다 구글의 글꼴 창구에
+// 붙는데, 붙어 있는 동안 그쪽이 꺼지면 안드로이드가 앱도 꺼요. 앱은 그 글꼴을 안 써요(이모지는 웹뷰와 안드로이드가 그려요).
+test('app_does_not_hang_on_google_fonts', () => {
+  const manifest = readFileSync(join(APP, 'src-tauri/gen/android/app/src/main/AndroidManifest.xml'), 'utf8').replace(/<!--[^]*?-->/g, '');
+  const startup = manifest.split('<provider').find((p) => p.includes('android:name="androidx.startup.InitializationProvider"')) || '';
+  assert.match(startup, /tools:node="merge"/);
+  assert.match(startup, /<meta-data\s+android:name="androidx\.emoji2\.text\.EmojiCompatInitializer"\s+tools:node="remove" \/>/);
 });
 
 /** old-webview.js를 가짜 창에서 돌려요. later: 맡긴 일(시간) 목록. */

@@ -722,13 +722,13 @@ const CRC = Array.from({ length: 256 }, (_, n) => {
 });
 const crc32 = (buf) => (buf.reduce((c, b) => CRC[(c ^ b) & 0xff] ^ (c >>> 8), 0xffffffff) ^ 0xffffffff) >>> 0;
 
-/** 라벨 한 장: 흰 종이에 바코드(가로는 가운데, 세로 가운데는 mid). unit은 가장 얇은 줄의 px. */
-function labelPng(text, { w = 1600, h = 1200, unit = 6, tall = 260, mid = h / 2 } = {}) {
+/** 라벨 한 장: 흰 종이에 바코드(가운데가 가로 at, 세로 mid). unit은 가장 얇은 줄의 px. */
+function labelPng(text, { w = 1600, h = 1200, unit = 6, tall = 260, at = w / 2, mid = h / 2 } = {}) {
   const bars = code128(text);
   const width = bars.reduce((a, b) => a + b, 0) * unit;
   if (width + unit * 20 > w) throw new Error('바코드가 종이보다 넓어요');
   const gray = Buffer.alloc(w * h, 255);
-  let x = Math.floor((w - width) / 2);
+  let x = Math.floor(at - width / 2);
   const top = Math.floor(mid - tall / 2);
   bars.forEach((n, i) => {
     if (i % 2 === 0) for (let y = top; y < top + tall; y += 1) gray.fill(0, y * w + x, y * w + x + n * unit);
@@ -753,9 +753,10 @@ module.exports = {
 
 if (require.main === module) {
   const [what, a, b, kind] = process.argv.slice(2);
-  // 카메라에 비출 그림: 가상 카메라는 그림을 세운 화면(3:4)에 꽉 차게 늘리고 왼쪽 위부터 보여 줘요(찍는 화면의 2배 확대는 안 먹어요. 첫 실행의
-  // 그림에서 쟀어요). 그래서 같은 3:4 종이에, 찍는 화면의 네모 가운데가 되는 높이(위에서 45%)에 네모보다 조금 좁게 그려요.
-  if (what === 'label') fs.writeFileSync(b, labelPng(a, kind === 'camera' ? { w: 1200, h: 1600, unit: 6, tall: 200, mid: 713 } : {}));
+  // 카메라에 비출 그림: 가상 카메라는 세운 그림(3:4)의 9/16만 보여 줘요(가로는 왼쪽 끝부터, 세로는 가운데. 1×를 눌러도 같아요). 안드로이드
+  // 11 · 14 · 16 · 17의 그림에서 쟀고 넷이 같아요: 1200×1600이면 가로 0~675, 세로 350~1250이 보이고, 찍는 화면의 네모는 가로 23~652, 세로
+  // 610~896이에요. 그 네모 안에, 양옆을 넉넉히 비우고 그려요.
+  if (what === 'label') fs.writeFileSync(b, labelPng(a, kind === 'camera' ? { w: 1200, h: 1600, unit: 3, tall: 140, at: 337, mid: 753 } : {}));
   else if (what === 'mask') maskFolder(a);
   else {
     console.error('쓰는 법: node phone.cjs label <번호 글> <파일.png> [camera] · node phone.cjs mask <폴더>');

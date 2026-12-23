@@ -242,6 +242,10 @@ async function main() {
     await open('login');
     await visible('inv-login');
     await page.locator('#inv-login').getByLabel('이름', { exact: true }).fill('김시험');
+    // 이름 칸의 엔터(폰 자판의 [다음])는 비밀번호 칸으로 가기만 해요. 비밀번호 칸이 따로 <form>에 있어서 자판이 스스로는 못 찾아요.
+    await page.locator('#login-name').press('Enter');
+    check(await page.evaluate(() => document.activeElement.id) === 'login-pin', '이름 칸의 엔터로 비밀번호 칸에 가지 않았어요');
+    check((await count('inv_login')) === 0, '이름 칸의 엔터가 로그인을 보냈어요');
     await page.locator('#login-pin').fill('0420');
     await page.locator('#login-pin').press('Enter');
     await page.locator('#login-pin').press('Enter');
@@ -2350,6 +2354,8 @@ async function main() {
     check((await page.locator('#person-name').inputValue()) === '김시험', '최근 이름 단추가 이름 칸을 채우지 않았어요');
     check((await page.locator('#person-pin').inputValue()) === '', '최근 이름 단추가 비밀번호 칸을 채웠어요');
     check(await page.evaluate(() => document.activeElement && document.activeElement.id === 'person-pin'), '최근 이름 단추 뒤에 비밀번호 칸으로 가지 않았어요');
+    await page.locator('#person-name').press('Enter');
+    check(await page.evaluate(() => document.activeElement.id) === 'person-pin' && await sheet.isVisible(), '시트의 이름 칸 엔터로 비밀번호 칸에 가지 않았어요');
     await sheet.getByLabel('비밀번호', { exact: true }).fill('0420');
     await sheet.getByRole('button', { name: '확인', exact: true }).click();
     await visible('inv-intake1');
