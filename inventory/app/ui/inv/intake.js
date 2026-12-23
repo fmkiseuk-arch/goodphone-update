@@ -3,7 +3,7 @@
 import { call, lostScan, scanner } from './api.js';
 import { $, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
 import { askPerson } from './login.js';
-import { carrierFollow, fixFirst, intakeBar } from './app-extra.js';
+import { carrierFollow, fixFirst, intakeBar, roParticle } from './app-extra.js';
 import { pasteBusy, pasteSheet, redrawPaste } from './paste.js';
 import {
   applyPaste, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
@@ -490,8 +490,14 @@ function decorate() {
 /** 상자에 자가유통이라고 적혀 자급제가 된 폰인가요. */
 const boxJageup = (dp) => dp.phone.self_dist === true && dp.carrier === '자급제';
 
-/** 2/3의 통신사 칸 옆 노란 글: 칸의 값이나 폰의 통신사가 이 거래처가 늘 쓰던 것과 다르면 보여요. 늘 쓰던 것을 알면 참이에요. */
+/**
+ * 2/3의 통신사 칸 옆 노란 글: 칸의 값이나 폰의 통신사가 이 거래처가 늘 쓰던 것과 다르면 보여요. 늘 쓰던 것을 알면 참이에요.
+ * 사람이 바꾼 폰과 칸의 값이 다르면(몇 대만 바꿔 칸이 되돌아왔어요) 뒤의 폰이 무엇으로 들어가는지도 말해요.
+ */
 function drawUsual2() {
+  const next = carrierName($('in-carrier2').value);
+  const apart = draft.phones.some((dp) => dp.carrier_by === 'hand' && carrierName(dp.carrier) !== next);
+  say($('carrier-next'), apart ? `뒤에 찍거나 붙이는 폰은 ${next}${roParticle(next)} 들어가요` : '', '');
   return drawUsual($('usual-line2'), draft.supplier_id, [$('in-carrier2').value, ...draft.phones.filter((dp) => !boxJageup(dp)).map((dp) => dp.carrier)]);
 }
 
@@ -658,8 +664,10 @@ async function setCarrier() {
     return;
   }
   const box = $('in-carrier2');
-  for (const dp of sel) Object.assign(dp, { carrier: box.value, carrier_by: 'hand' });
-  fillCarriers(box, draft.carrier || 'unknown'); // 칸을 되돌려요: 그대로 두면 뒤에 찍거나 붙인 폰까지 이 통신사가 돼요(roundCarrier)
+  const set = { carrier: box.value, carrier_by: 'hand' };
+  for (const dp of sel) Object.assign(dp, set);
+  if (sel.length === draft.phones.length) Object.assign(draft, set); // 모두 바꿨으면 이 입고의 통신사예요: 뒤에 찍는 폰도 따라가요
+  else fillCarriers(box, draft.carrier || 'unknown'); // 칸을 되돌려요: 그대로 두면 뒤에 찍거나 붙인 폰까지 이 통신사가 돼요(roundCarrier)
   say($('intake2-msg'), '');
   if (!(await save())) show2();
   decorate();

@@ -3044,9 +3044,9 @@ async function main() {
       await clean(step);
     }
 
-    step = '5i2. 붙인 글의 통신사는 그 줄의 폰에만 · 폰 하나만 바꾼 통신사는 다음 폰에 안 따라가요 · 물음의 답은 바로 저장(PA-통신사)';
+    step = '5i2. 붙인 글의 통신사는 그 줄의 폰에만 · 폰 하나만 바꾼 통신사는 다음 폰에 안 따라가고 모두 바꾼 것은 따라가요 · 물음의 답은 바로 저장(PA-통신사)';
     {
-      // text_carrier_stays_on_its_line · one_phone_carrier_does_not_stick · carrier_answer_is_saved
+      // text_carrier_stays_on_its_line · one_phone_carrier_does_not_stick · whole_intake_carrier_sticks · carrier_answer_is_saved
       const sheet = page.locator('#paste-sheet');
       const infos = () => page.locator('#paste-infos').innerText();
       const saved = async () => (await page.evaluate(() => window.__fakeState.draft.phones.map((x) => `${x.phone.number}/${x.carrier}/${x.carrier_by}`))).join(' ');
@@ -3095,6 +3095,7 @@ async function main() {
       await button('통신사 바꾸기').click();
       await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · KT 2대 · SKT 2대');
       check((await page.locator('#in-carrier2').inputValue()) === 'SKT', `폰 하나를 바꾼 뒤 통신사 칸: ${await page.locator('#in-carrier2').inputValue()}`);
+      check((await page.locator('#carrier-next').innerText()) === '뒤에 찍거나 붙이는 폰은 SKT로 들어가요', `칸이 되돌아온 것을 말하지 않았어요: '${await page.locator('#carrier-next').innerText()}'`);
       await openPaste('#btn-paste2', '0000006');
       check((await infos()).includes('같이 넣어요: 통신사 SKT'), `폰 하나를 바꾼 뒤 창의 통신사: ${await infos()}`);
       await put(5);
@@ -3138,6 +3139,43 @@ async function main() {
       await put(6);
       check((await saved()) === `${kept} 0000008/LG U+/hand`, `2/3의 칸을 바꾸고 붙인 뒤: ${await saved()}`);
       await clean(step);
+
+      // 이 입고의 폰을 모두 골라 바꿨으면 이 입고의 통신사예요: 칸이 그대로고, 뒤에 찍거나 붙이는 폰도 그 통신사예요(찍은 폰만 있어도 같아요).
+      for (const how of ['붙임', '찍음']) {
+        await start();
+        await page.locator('#in-supplier').selectOption('4');
+        if (how === '붙임') {
+          await openPaste('#btn-paste1', '1234567\n7654321');
+          await put(2);
+        } else {
+          await page.locator('#in-declared').fill('4');
+          await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '1234567' }, { number: '7654321' }]; });
+          await page.locator('#btn-scan').click();
+        }
+        await visible('inv-intake2');
+        await checked(2);
+        check(await page.locator('#carrier-next').isHidden(), `${how}: 바꾼 폰이 없는데 뒤의 폰을 말해요`);
+        for (const n of ['1234567', '7654321']) await page.locator('#intake-phones article.card').filter({ hasText: n }).locator('.pick-box').check();
+        await page.locator('#in-carrier2').selectOption('KT');
+        await button('통신사 바꾸기').click();
+        await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · KT 2대');
+        check((await page.locator('#in-carrier2').inputValue()) === 'KT' && await page.locator('#carrier-next').isHidden(), `${how}: 모두 바꾼 뒤 통신사 칸: ${await page.locator('#in-carrier2').inputValue()}`);
+        await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '0000005' }]; });
+        await button('더 찍기').click();
+        await checked(3);
+        await openPaste('#btn-paste2', '0000006');
+        check((await infos()).includes('같이 넣어요: 통신사 KT'), `${how}: 모두 바꾼 뒤 창의 통신사: ${await infos()}`);
+        await put(4);
+        await checked(4);
+        check((await saved()) === '1234567/KT/hand 7654321/KT/hand 0000005/KT/hand 0000006/KT/hand', `${how}: 모두 바꿨는데 뒤의 폰이 앞의 통신사로 들어갔어요: ${await saved()}`);
+        // 나갔다 와도 그대로예요.
+        await button('처음').click();
+        await visible('inv-home');
+        await button('입고').click();
+        await visible('inv-intake2');
+        check((await page.locator('#in-carrier2').inputValue()) === 'KT', `${how}: 다시 연 2/3의 통신사 칸: ${await page.locator('#in-carrier2').inputValue()}`);
+        await clean(step);
+      }
 
       // 거래처를 모르면 글의 통신사로 채우고 말해요. 뒤에 거래처를 고르면 글에 적힌 폰만 묻고, [그대로 두기]면 그 폰은 다시 안 바꿔요.
       await start();
