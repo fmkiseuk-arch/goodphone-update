@@ -3401,6 +3401,42 @@ test('photo: 사진에서 읽은 번호가 목록에 들어가고, 읽는 동안
   });
 });
 
+test('photo: 그만 읽거나 비우거나 사람이 바뀌면 읽던 사진도 바로 멈춰서, 다음 사진이 앞의 것을 기다리지 않아요', async () => {
+  const seen = [];
+  const h1 = hold();
+  await withPage(server({ see: byName }), async page => {
+    reader.read = async (files, { signal } = {}) => { seen.push(signal); await h1.wait; return { photos: [[code('1234567')]], failed: [], unsure: [] }; };
+    const photo = () => page.paste('', page.box(), [PNG('a.png')]);
+    await photo();
+    assert.equal(seen[0]?.aborted, false, '사진 읽기에 멈추라고 알릴 길이 없어요');
+    await page.click(page.button('사진 그만 읽기'));
+    assert.equal(seen[0].aborted, true, '[사진 그만 읽기]를 눌러도 읽던 사진을 끝까지 읽어요');
+    await photo();
+    assert.equal(seen[1].aborted, false, '그 뒤의 사진까지 멈춰요');
+    await page.click(page.button('비우기'));
+    assert.equal(seen[1].aborted, true, '[비우기]를 눌러도 읽던 사진을 끝까지 읽어요');
+    await photo();
+    intakeClear();
+    assert.equal(seen[2].aborted, true, '사람이 바뀌어도 앞 사람의 사진을 끝까지 읽어요');
+    h1.go();
+    await page.settle();
+  });
+});
+
+test('photo: 또렷하지 않아 뺀 바코드가 있으면 어느 사진에서 몇 개인지 알려요', async () => {
+  const rows = [{ brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows, skipped: { imei: 0, other: 0 } } }) }), async page => {
+    reader.read = async () => ({ photos: [[code('1234567')], []], failed: [], unsure: [{ name: 'a.png', count: 2 }, { name: 'b.png', count: 1 }] });
+    await page.paste('', page.box(), [PNG('a.png'), PNG('b.png')]);
+    assert.deepEqual(page.numbers(), ['1234567']);
+    assert.match(page.text('#intake-bad'), /a\.png: 바코드 2개는 또렷하지 않아서 뺐어요\. 조금 떨어져서 곧게 다시 찍어 주세요/);
+    assert.match(page.text('#intake-bad'), /b\.png: 바코드 1개는 또렷하지 않아서 뺐어요/);
+    // 되돌리면 같이 없어져요
+    await page.click(page.button('되돌리기'));
+    assert.doesNotMatch(page.text('#intake-bad') ?? '', /또렷하지/);
+  });
+});
+
 test('photo: 사진을 읽는 동안에는 넣지 않고 알려요. 그만 읽거나 비우면 늦게 온 사진의 번호는 안 들어와요', async () => {
   const waits = [];
   const rows = [{ brand: 'samsung', number: '1234567', raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false }];

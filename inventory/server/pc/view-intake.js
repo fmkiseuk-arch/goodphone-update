@@ -47,8 +47,8 @@ const NO_ENV = { suppliers: [], carriers: [], receive_methods: [], places: [], w
 /** 사진 읽기. 시험이 가짜로 갈아 끼워요. */
 export const reader = { read: readPhotos };
 
-/** 읽을 사진들. jobs: 남은 일({files} 아직 안 읽음 · {photos} 읽었는데 서버가 못 본 바코드). undo: 되돌릴 것들. 나머지는 끝에 알릴 셈이에요. */
-const freshShots = () => ({ on: false, jobs: [], undo: [], total: 0, done: 0, added: 0, same: 0, over: 0, none: 0, failed: 0, other: 0, kept: 0, why: '' });
+/** 읽을 사진들. jobs: 남은 일({files} 아직 안 읽음 · {photos} 읽었는데 서버가 못 본 바코드). undo: 되돌릴 것들. stop: 읽던 사진을 바로 멈춰요. 나머지는 끝에 알릴 셈이에요. */
+const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], undo: [], total: 0, done: 0, added: 0, same: 0, over: 0, none: 0, failed: 0, other: 0, kept: 0, why: '' });
 
 /**
  * 화면이 바뀌어도 남는 상태. waiting: 거래처 · 통신사 목록을 받기 전에 붙이거나 찍은 것 [글, how, 저장소에 적어 둘 것](받은 뒤 차례대로 읽어요).
@@ -122,6 +122,7 @@ function save() {
 
 function fresh() {
   gen += 1;
+  dropShots();
   S = blank();
   cur = null;
 }
@@ -1245,7 +1246,7 @@ async function readJob(shots, files) {
   const before = shots.done;
   let got = {};
   try {
-    got = await reader.read(files, { onProgress: done => { if (S.shots === shots) { shots.done = before + done; draw(); } } });
+    got = await reader.read(files, { signal: shots.stop.signal, onProgress: done => { if (S.shots === shots) { shots.done = before + done; draw(); } } });
   } catch (e) {
     if (S.shots !== shots) return [];
     shots.why = e.message;
@@ -1257,6 +1258,10 @@ async function readJob(shots, files) {
   for (const f of got.failed || []) {
     shots.failed += 1;
     fromShots(shots, () => L.addTip(S.list, f.why, f.name));
+  }
+  // 여러 상자를 찍었으면 한 대가 빠진 것일 수 있어요
+  for (const u of got.unsure || []) {
+    fromShots(shots, () => L.addTip(S.list, `바코드 ${u.count}개는 또렷하지 않아서 뺐어요. 조금 떨어져서 곧게 다시 찍어 주세요`, u.name));
   }
   // 서버가 안 받는 긴 글은 폰 번호도 상품 바코드도 아니에요
   const photos = (got.photos || []).map(codes => codes.filter(c => c.raw && c.raw.length <= CODE_MAX).slice(0, CODE_MAX));
@@ -1295,9 +1300,15 @@ function shotText(s) {
   return bits.join(' · ');
 }
 
+/** 읽던 사진을 버려요. 읽는 도구도 바로 멈춰서 다음에 넣은 사진이 기다리지 않아요. */
+function dropShots() {
+  S.shots.stop.abort();
+  S.shots = freshShots();
+}
+
 function stopShots() {
   const { shots } = S;
-  S.shots = freshShots();
+  dropShots();
   sayShots(shots, '사진은 그만 읽었어요');
   changed();
   cur.box.focus();
@@ -1340,7 +1351,8 @@ function clearList() {
   const typed = cur.box.value;
   const had = { more: S.more, other: S.other, kept: S.kept };
   const gone = L.clearAll(S.list, env());
-  Object.assign(S, { more: null, other: false, kept: [], waiting: [], results: [], shots: freshShots(), wish: null });
+  dropShots();
+  Object.assign(S, { more: null, other: false, kept: [], waiting: [], results: [], wish: null });
   cur.box.value = '';
   keys.reset();
   const left = S.list.rows.length;
