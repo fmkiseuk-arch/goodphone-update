@@ -959,6 +959,23 @@ test('덜 읽힌 라벨은 두 번씩만 보고, 거기서 무엇이든 읽혔�
   assert.equal(await looksOf('SQW3RT5YU8P', 14), 8);
 });
 
+test('사진을 가득 채운 줄무늬 천은 라벨처럼 보여도 원래 크기로 한 번만 봐요', async () => {
+  const [w, h] = [2400, 2000];
+  const img = { w, h, px: new Uint8Array(w * h) };
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) img.px[y * w + x] = 128 + 90 * Math.sin((x + 0.15 * y) / 2.2);
+  const even = M.evenLight(img);
+  const [cloth] = M.labelViews(M.tiltViews(even), M.barsIn(even), 1).reverse();
+  assert.ok(cloth.view.w * cloth.view.h > 4e6);
+  const asked = [];
+  await M.readLuma(img, (part, what) => {
+    if (what === 'level') asked.push(`${part.w} ${part.h}`);
+    return [];
+  });
+  const [once, twice] = cloth.first.map(v => `${Math.round(v.w * v.scale)} ${Math.round(v.h / 3)}`);
+  assert.ok(asked.includes(once));
+  assert.ok(!asked.includes(twice));
+});
+
 test('네모는 그림마다 보지 않아요: 통째로 한 번, 작은 사진은 2배로 한 번 더, 검은 바탕의 흰 네모는 반으로 줄여서', async () => {
   const squares = async (w, h) => (await readWith(D.paper(w, h), [])).asked.filter(a => a.what === 'squares' || a.what === 'inverted').map(a => [a.what, a.w, a.h]);
   assert.deepEqual(await squares(1600, 1300), [['squares', 1600, 1300], ['inverted', 800, 650]]);

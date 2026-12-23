@@ -1246,7 +1246,7 @@ const inView = ({ cx, cy, w, h, deg }, x, y) => {
 const LABEL_LOOKS = [[0, 1], [0, 2]];
 /** 잰 기울기가 1 ~ 2도쯤 틀릴 수도 있고 많이 흐린 사진은 줄마다 읽히다 말다 해서, 바코드가 있는 라벨은 조금씩 돌리고 옮겨서도 봐요. */
 const MORE_LOOKS = [[2, 3], [-2, 2], [1, 1], [-1, 1], [0, 1, 1], [0, 1, -1]];
-/** 그렇게까지 보는 라벨의 넓이(픽셀)를 다 더한 한도. 작은 라벨부터 봐요. */
+/** 2배로도 보는 라벨과, 조금씩 돌려 가며 더 보는 라벨의 넓이(픽셀)를 저마다 다 더한 한도. 작은 라벨부터 봐서, 천 무늬처럼 아주 큰 자리는 한 번만 봐요. */
 const LABELS_MAX = 4e6;
 /**
  * 덜 읽힌 라벨들을 세워서 볼 자리들: [{ view, first, more }], 작은 것부터. strips는 사진에서 찾은 막대 줄들이고, views는 사진을 k분의 1로 줄인 그림의
@@ -1337,15 +1337,17 @@ export async function readLuma(img, decode) {
   // 라벨을 통째로 세워 보는 것은 아직 덜 읽힌 라벨만이에요. 또렷한 사진은 여기서 거의 다 빠져요.
   const read = sure(reads, check);
   const bars = strips.filter(b => b.k === 1);
-  let left = LABELS_MAX;
+  let [twice, left] = [LABELS_MAX, LABELS_MAX];
   for (const [from, k] of [[even, 1], [evenHalf, 2]]) {
     const labels = labelViews(tiltViews(from).filter(view => !isDone(view, k, read, bars)), strips, k);
     for (const { view, first, more } of labels) {
       const how = { crisp: true, k, level: 1 };
-      const got = await look(from, first, ['level'], how);
+      const area = view.w * view.h;
+      twice -= area;
+      const got = await look(from, twice >= 0 ? first : first.slice(0, 1), ['level'], how);
       // 하나도 안 읽히고 뚜렷한 막대 줄도 없으면 대개 글씨뿐이에요. 줄인 그림에서 더 봐서 읽히는 것은 거의 없어요.
       if (k > 1 || (!got.length && !hasUnread(view, k, read, bars))) continue;
-      left -= view.w * view.h;
+      left -= area;
       if (left >= 0) await look(from, more, ['level'], how);
     }
     // 흐린 네모는 밝기를 펴고 또렷하게 해야 읽혀요. 덜 읽힌 라벨이 있을 때만 한 번 더 봐요.
