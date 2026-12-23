@@ -29,9 +29,11 @@ on:
       - 'inventory/scripts/**'
       - 'attendance/Code.gs'
       - 'attendance/README.md'
+      - 'attendance/Admin.html'
       - 'docs/superpowers/specs/2026-12-02-inventory-design.md'
       - 'docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md'
       - 'docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md'
+      - 'docs/superpowers/specs/**'
   workflow_dispatch:
 permissions:
   contents: read

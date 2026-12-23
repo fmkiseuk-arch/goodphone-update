@@ -608,6 +608,42 @@ fn pc_has(words: &str) -> bool {
         })
 }
 
+/// 저장소의 다른 곳(재고 앱 · 폰 플러그인 · 출퇴근)에 그 글이 정말 있는지. 길은 저장소 맨 위부터예요.
+fn repo_has(path: &str, words: &str) -> bool {
+    read(&format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).replace("\r\n", "\n").contains(words)
+}
+
+/// 안내서에 없는 글을 모아요. 한 번 돌려서 다 보이게 끝에 `done`으로 한꺼번에 떨어뜨려요.
+#[derive(Default)]
+struct Missing(Vec<String>);
+
+impl Missing {
+    /// `part`(안내서의 한 줄 · 한 절)에 `words`가 다 있어야 해요.
+    fn want(&mut self, id: &str, part: &str, words: &[&str]) {
+        for w in words {
+            if !part.contains(w) {
+                self.0.push(format!("{id}: {w}"));
+            }
+        }
+    }
+
+    /// `ok`가 아니면 적어요(차례 · 없어야 할 글).
+    fn hold(&mut self, id: &str, ok: bool, what: &str) {
+        if !ok {
+            self.0.push(format!("{id}: {what}"));
+        }
+    }
+
+    fn done(self) {
+        assert!(self.0.is_empty(), "안내서가 지금 화면과 달라요:\n{}", self.0.join("\n"));
+    }
+}
+
+/// `what`이 든 첫 줄. 없으면 빈 글(그 줄의 글이 모두 '없음'으로 모여요).
+fn line_in<'a>(part: &'a str, what: &str) -> &'a str {
+    part.lines().find(|l| l.contains(what)).unwrap_or("")
+}
+
 #[test]
 fn guide_install_day_review_final_check() {
     // 마지막 네 방향 확인(12-14): 새 재고 서버는 거래처·모델 표가 비어 있어서 첫 묶음 [확인]이 막혀요.
@@ -1139,6 +1175,10 @@ fn guide_has_rows_for_red_lines() {
         "백업이 하루 넘게",
         "마지막 전체 백업이 실패했어요",
         "전체 백업이 하루 넘게 없어요",
+        // 최종 점검 CONTRACT-1 · OPS2: 10분 백업 · 사진 백업이 실패한 줄과, 설치가 안 끝나 백업을 안 하는 줄.
+        "10분 백업이 실패했어요",
+        "사진 백업이 실패했어요",
+        "설치가 아직 안 끝나서 백업을 안 하고 있어요",
         "출퇴근 연결이 안 돼요",
         "되돌림",
         "새 판 점검 실패",
@@ -1748,7 +1788,9 @@ fn guide_final_check_before_install() {
     assert!(key.contains("폴더 창이 열리면") && key.contains("`http://127.0.0.1:47181`"), "{key}");
     assert!(help_row(&text, "출퇴근 연결 키가 달라요").contains("폴더 창"), "키가 이미 다를 때의 길");
     // PCADMIN-1 · 3: 켜 둔 화면이 언제 바뀌는지, 브라우저가 비밀번호를 저장할지 물으면 어떻게 하는지.
-    assert!(text.contains("켜 둔 PC 화면은 다음에 로그인할 때 새 화면으로 바뀌어요"));
+    for guide in [&text, &read(STAGE2_GUIDE)] {
+        assert!(guide.contains("켜 둔 PC 화면은 다음에 로그인할 때 저절로 새 화면으로 바뀌어요"));
+    }
     assert!(!read(STAGE2_GUIDE).contains("저절로 새로 열리지 않아요"));
     assert!(five.contains("**[안 함]**"));
     assert!(section(&read(SALES1), "## 2. ").contains("**[안 함]**"));
@@ -1757,6 +1799,483 @@ fn guide_final_check_before_install() {
     assert!(old.contains("10분 기다려도 그대로일 때만"), "{old}");
     let trash = read(ATTENDANCE);
     assert!(row_in(&trash, "휴지통으로 보냈어요").contains("오늘 안에"));
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A): 그 뒤에 고친 설치 프로그램 · 서버 · 출퇴근의 글과 할 일이 설치 안내에 있어요.
+#[test]
+fn install_guide_follows_the_second_final_fixes() {
+    let text = read(GUIDE);
+    let four = section(&text, "## 4. ");
+    let five = section(&text, "## 5. ");
+    let six = section(&text, "## 6. ");
+    let drill = section(&text, "## 되살리기 연습");
+    let daily = section(&text, "## 평소에는");
+    let help = section(&text, "## 문제 해결");
+    let wipe = section(&text, "## 지우기");
+    let mut m = Missing::default();
+
+    // WINREAL-1: 메뉴 2에서 브라우저 대신 폴더 창이 뜨는 것은 개발자에게 알려요(검은 창도 그렇게 말해요).
+    assert!(code_has("install/run.rs", "브라우저가 아니라 폴더 창이 떴으면 개발자에게 알려 주세요"));
+    m.want("WINREAL-1 4절", line_in(four, "- **2** 연결 다시 하기"), &["폴더 창이 뜨면 개발자에게 알려요"]);
+    m.want("WINREAL-1 6절", line_in(six, "메뉴 2를 한 번 해 봐요"), &["비밀번호 없이", "개발자에게"]);
+    m.want("WINREAL-1 열쇠 줄", help_row(&text, "연결 키를 바꿔야 해요"), &["폴더 창이 열린 것은", "개발자에게 알려요"]);
+    // OPSINSTALL-2: '파일 복사'에서 막히면 1분 뒤 한 번 더(메뉴가 나오면 1), 또 그러면 개발자에게.
+    assert!(code_has("install/run.rs", "파일 복사") && code_has("main.rs", "설치를 마치지 못했어요: "));
+    m.want(
+        "OPSINSTALL-2",
+        line_in(four, "'설치를 마치지 못했어요: …'면"),
+        &["'파일 복사'", "1분 뒤", "메뉴가 나오면 **1**", "개발자에게"],
+    );
+    // WINREAL-3: 시계의 방아쇠는 처음 한 번만 지워요. 두 번째 설치부터 '(건너뜀)'이어도 괜찮아요.
+    assert!(code_has("install/run.rs", "시계 맞추기 설정") && code_has("install/mod.rs", "\"triggerinfo\""));
+    m.want("WINREAL-3", line_in(four, "`(건너뜀)`은"), &["'시계 맞추기 설정 … (건너뜀)'도 괜찮아요"]);
+    // WINREAL-2: 멈춘 연결 프로그램은 서버가 스스로 다시 켜 봐요. 메뉴 1은 '없음'일 때만이에요(있는 것은 켜지 않아요).
+    let down = help_row(&text, "재고 서버는 켜져 있는데 밖에서 주소가 안 열려요");
+    for w in ["돌아가요", "멈춤", "없음", "연결 프로그램", "서버 상태"] {
+        assert!(code_has("setup/setup.js", w), "설치 화면에 '{w}'가 없어요");
+    }
+    m.want("WINREAL-2", down, &["스스로 다시 켜 봐요", "'서버 상태' 표", "'없음'이면", "메뉴 **1**"]);
+    // 못 켠 뒤에는 꼭 하루(24시간)가 지나야 다시 하는데, 예약 작업은 날마다 05:20에 떠요. 다음 날 조금만 일찍 떠도 그날은 건너뛰어서
+    // '다음 날'이라고 하지 않아요. 그동안 밖에서 못 들어오니 기다리지 말라고 해요.
+    assert!(
+        code_has("cfupdate/mod.rs", "pub const RETRY_MS: i64 = 86_400_000;") && code_has("install/mod.rs", "\"05:20\""),
+        "못 켠 뒤에 다시 하는 때를 바꿨으면 안내서의 '하루나 이틀 뒤'와 이 시험도 같이 고쳐요"
+    );
+    m.want("WINREAL-2 다시 하는 때", down, &["안 되면 하루나 이틀 뒤 새벽에", "기다리지 말고"]);
+    m.hold("WINREAL-2 다시 하는 때", !down.contains("다음 날 새벽"), "꼭 다음 날인 것은 아니에요");
+    // OPSSAFE-3: ②를 눌렀는데 출퇴근의 답이 늦은 글, 되살리기 목록(기다리는 때 · 백업한 때와 크기), 잘못 누른 [새로 시작].
+    let late = "출퇴근에는 이 PC로 적었는데 아직 마무리가 안 됐어요";
+    assert!(code_has("setup/setup.js", late) && code_has("setup/setup.js", "2분까지 걸릴 수 있어요"));
+    m.want("OPSSAFE-3 5절", line_in(five, late), &["1분쯤 뒤", "관리자 비밀번호", "한 번 더"]);
+    let broken = help_row(&text, "PC가 고장 났어요");
+    m.want("OPSSAFE-3 고장 줄", broken, &["2분까지 걸릴 수 있어요", "백업한 때와 크기"]);
+    // [새로 시작]과 [끝내기]를 다 누른 뒤에는 출퇴근이 아는 '지금' 판 번호가 빈 서버의 것이라, 골라져 있는 것이 그 빈 백업이에요. 그때 고를 것과
+    // 고르는 칸을 말해요(아래의 백업 목록은 눌러도 골라지지 않아요). 설치를 마친 뒤에는 ⑤가 안 보여요. 정말 되살아나는지는 t45의
+    // restore_after_finish_by_picking_the_old_backup 이 봐요.
+    assert!(code_has("setup/setup.js", "option.selected = group.epoch === r.data.current_epoch;"));
+    assert!(code_has("setup/page.html", "<label for=\"restore-epoch\">판 번호</label>"));
+    assert!(code_has("setup/setup.js", "show(\"finish-box\", inside && !setupDone);"));
+    m.want(
+        "OPSSAFE-3 빈 백업",
+        broken,
+        &[
+            "'판 번호' 칸",
+            "크기가 눈에 띄게 작은 백업이면",
+            "고장 나기 전에 만든 큰 백업을 골라요",
+            "⑤ **[끝내기]**까지 눌렀어도",
+            "로그인 칸이 보이면",
+            "그 단추가 안 보이면 이미 끝낸 거예요",
+        ],
+    );
+    m.want("OPSSAFE-3 연습", drill, &["2분까지 걸릴 수 있어요", "백업한 때와 크기"]);
+    // SECPRIV-1 · 3: PC가 회사 밖으로 나가면 윈도우를 초기화해요. 메뉴 3 끝의 글과 안내서가 같은 일을 시켜요.
+    assert!(code_has("install/run.rs", "(db-…, delta-…, photos-…)를 지우고 휴지통을 비워요"));
+    assert!(code_has("install/mod.rs", "새 서버에서 예전 접수의 손님 이름이 보이는지 확인한 뒤 이 폴더를 지우고 휴지통을 비워요"));
+    m.want("SECPRIV-1", wipe, &["회사 밖으로", "이 PC 초기화", "**[모든 항목 제거]**"]);
+    // 윈도우의 [모든 항목 제거]는 처음에 파일만 지우고 드라이브는 정리하지 않아요. [설정 변경]에서 데이터 정리를 켜야 남이 되살리기 어려워요.
+    m.want("SECPRIV-1 데이터 정리", wipe, &["**[설정 변경]**", "데이터 정리(드라이브 정리)를 **예**로", "파일만 지워서", "한두 시간"]);
+    let reset: Vec<usize> = ["**[모든 항목 제거]**", "**[설정 변경]**", "데이터 정리(드라이브 정리)"].iter().filter_map(|w| wipe.find(w)).collect();
+    m.hold("SECPRIV-1 데이터 정리", reset.len() == 3 && reset.windows(2).all(|w| w[0] < w[1]), "차례가 달라요");
+    m.want("SECPRIV-1 고장 줄", broken, &["'자료까지 지우기'"]);
+    // BRIDGE-1: [PC 옮기기]가 기다리는 글과, 접수 열쇠 때문에 시작하지 않은 글 둘.
+    let moving = help_row(&text, "**PC를 바꿔요**");
+    assert!(code_has("setup/setup.js", "옮길 준비를 하는 중이에요…"));
+    for w in ["출퇴근에 다른 접수 열쇠가 있어서 옮기기를 시작하지 않았어요", "접수 열쇠를 출퇴근에 맡기지 못해서 옮기기를 시작하지 않았어요"] {
+        assert!(code_has("setup/steps.rs", w), "steps.rs에 '{w}'가 없어요");
+        m.want("BRIDGE-1", moving, &[w]);
+    }
+    assert!(pc_has("이 PC 열쇠 맡기기"));
+    m.want("BRIDGE-1", moving, &["옮길 준비를 하는 중이에요…", "30초", "**[이 PC 열쇠 맡기기]**"]);
+    // SRVCORE-1: 출퇴근에서 이름을 바꾼 뒤 재고 쪽에서 할 일.
+    assert!(code_has("error.rs", "님 폰으로 등록돼 있어요") && repo_has("attendance/Admin.html", "id=\"hRename\">이름 바꾸기"));
+    let renamed = line_in(help, "**[이름 바꾸기]**");
+    m.want("SRVCORE-1", renamed, &["님 폰으로 등록돼 있어요", "**[명단 새로 받기]**", "**[저장]**", "**[해제]**", "새 이름으로"]);
+    let order: Vec<usize> = ["[명단 새로 받기]", "[저장]", "[해제]", "새 이름으로 로그인"].iter().filter_map(|w| renamed.find(w)).collect();
+    m.hold("SRVCORE-1", order.len() == 4 && order.windows(2).all(|w| w[0] < w[1]), "차례가 달라요");
+    // TEXT-5: 설치 화면 ①과 관리자 비밀번호 칸의 글.
+    assert!(code_has("setup/steps.rs", "연결 정보 한 줄이 맞지 않아요. 칸을 비우고(Ctrl+A → Delete)"));
+    assert!(code_has("setup/mod.rs", "관리자 비밀번호를 넣어 주세요"));
+    m.want("TEXT-5", help_row(&text, "연결 정보 한 줄이 맞지 않아요"), &["관리자 비밀번호를 넣어 주세요", "**Ctrl+A → Delete**"]);
+    // CRASH-1: 새 판이 안 돼서 돌아간 뒤: 폰 입고는 저절로, PC에서 한 것은 다시, 접수는 장부 먼저.
+    assert!(code_has("pc/notices.rs", "자료로 돌아갔어요(") && code_has("pc/notices.rs", "그 사이 접수는 판매 장부에서 먼저 찾아봐요"));
+    m.want("CRASH-1", help_row(&text, "자료로 돌아갔어요("), &["다시 해요", "폰에서 저절로 다시 와요", "판매 장부에서 먼저 찾아봐요", "그 사이"]);
+    // SLIPNO: 되살리거나 되돌린 날 접수번호가 뛰는 것은 고장이 아니에요.
+    assert!(code_has("slip/store.rs", "SEQ_SKIP: i64 = 500"));
+    m.want("SLIPNO", line_in(help, "접수번호가 갑자기 500"), &["고장이 아니에요", "개통실에 알려", "0001부터"]);
+    // CFREAL-5: 클라우드플레어가 앱을 막은 글(와이파이 탓이 아니에요).
+    let blocked = "서버 앞의 클라우드플레어가 앱을 막았어요. 와이파이 문제가 아니에요. 관리자에게 알려 주세요";
+    assert!(repo_has("inventory/app/client/src/http.rs", blocked));
+    m.want("CFREAL-5", line_in(help, blocked), &["3절 0번", "개발자에게"]);
+    // ATTOPS-6: 구글의 실행 실패 메일. 출퇴근 안내서의 같은 줄과 말이 같아요.
+    let mail = line_in(help, "Apps Script 실행 실패");
+    for w in ["영어일 수 있어요", "10분마다 도는 일이 한 번 실패했다는 뜻이에요", "10분 뒤 저절로 다시 해요", "빨간 띠가 없으면 그대로 두세요", "며칠 이어서 오면"] {
+        m.want("ATTOPS-6", mail, &[w]);
+        m.want("ATTOPS-6 출퇴근 안내서", &read(ATTENDANCE), &[w]);
+    }
+    // NEWEYE-7: 되살리기 연습은 문을 닫은 뒤에 해요. 그동안 남는 PC에 들어간 것은 본 PC에 없어요(접수는 장부에만).
+    m.want(
+        "NEWEYE-7",
+        drill,
+        &["가게 문을 닫은 뒤에 해요", "새로 입고 · 확인 · 접수를 하지 않아요", "판매 장부에만 남아요", "다시 접수하지 마세요"],
+    );
+    // PAIR: 매장 짝은 처음 맞출 때 묻지 않아요. 바꾸거나 지울 때만 물어요.
+    assert!(pc_has("짝을 맞췄어요") && pc_has("'짝 지우기'"));
+    m.want("PAIR", line_in(five, "[설정 → ⑤ 매장 짝]"), &["처음 맞출 때는 묻지 않아요", "**[짝 지우기]**"]);
+    // F5: 저절로 바뀌는 기능이 아직 없는 옛 화면은 처음 새 판으로 올린 날 한 번만 F5를 눌러요.
+    m.want("F5", daily, &["처음 새 판으로 올린 날", "**F5**를 한 번"]);
+    // LOGCHECK: 진짜 구글 드라이브에서 백업에 걸린 시간을 서버 기록에서 봐요(개발자가 보는 줄, 관리자 권한).
+    assert!(code_has("config.rs", "\"logs\"") && code_has("ops/runlog.rs", "\"server-\""));
+    let log = line_in(six, "op=backup_part");
+    m.want("LOGCHECK", log, &["개발자", "관리자", "`logs`", "op=backup_list", "op=backup_done", "2분", "5분"]);
+    m.done();
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A): 판매 ① 안내가 고친 상담 화면과 같은 말을 해요.
+#[test]
+fn sales1_guide_follows_the_second_final_fixes() {
+    let text = read(SALES1);
+    let three = section(&text, "## 3. ");
+    let mut m = Missing::default();
+    // PCCONSULT-8: 할부 선납은 [손님 보기]에도 나와요.
+    assert!(pc_has("`선납 현금 ${wonText(Q.sel.cash)}원`"));
+    m.want("PCCONSULT-8", line_in(three, "**[손님 보기]**"), &["할부에 선납이 있으면", "'선납 현금 ○원'"]);
+    // PCCONSULT-12: 돈 칸은 숫자와 '만'만 적은 글을 그 금액으로 읽고, 그 밖의 글은 숫자만 읽어요('30만5천'은 305).
+    assert!(pc_has(r"/^\d{1,9}(\.\d+)?만$/.test(t)?String(wonSet(t)):v"));
+    for label in ["'공시지원금 (고칠 수 있음)'", "'추가지원금(원)'", "'현금가(원)'", "'카드가(원)'", "'월 결합할인(원) · 자동'"] {
+        assert!(pc_has(label), "상담 화면에 {label} 칸이 없어요");
+    }
+    m.want(
+        "PCCONSULT-12",
+        line_in(three, "'12.5만'"),
+        &["공시지원금", "추가지원금", "현금가", "카드가", "월 결합할인", "'20만'", "'30만5천'", "숫자만 읽어요"],
+    );
+    // PCCONSULT-10: 다른 통신사를 봤다가 본래 통신사 줄로 돌아오면 다시 기기변경이에요(PC · 앱 같아요).
+    let back = "if (S.car === chgCar && S.typ === 'mnp') {";
+    let forget = "if (['sk', 'car', 'typ', 'devq'].includes(";
+    for file in ["inventory/server/pc/view-consult.js", "inventory/app/ui/inv/consult.js"] {
+        assert!(repo_has(file, back) && repo_has(file, forget), "{file}: 기기변경으로 되돌리는 줄이 없어요");
+    }
+    m.want(
+        "PCCONSULT-10",
+        line_in(section(&text, "## 4. "), "  7. 3사 비교에서"),
+        &["본래 통신사 줄을 다시 누르면 기기변경으로 돌아와요", "판매구분 · 통신사 · 유형 · 단말을 손으로 바꿨으면"],
+    );
+    // SRVSALES-2: 카드 상세를 못 받은 날의 알림과, 한 번도 못 받은 카드.
+    assert!(code_has("sales/fetch.rs", "{s} 카드 상세 {}개는 {} 자료예요"));
+    assert!(code_has("sales/parse.rs", "NO_CARD_INFO: &str = \"자료 없음\"") && pc_has("brk('결제 구분', I.auto)"));
+    m.want(
+        "SRVSALES-2",
+        line_in(section(&text, "## 문제 해결"), "카드 상세 ○개는 ○월 ○일 ○○:○○ 자료예요"),
+        &["앞 자료", "'결제 구분'", "'자료 없음'", "카드사에 확인"],
+    );
+    // SRVSALES-1: 앞 공시를 쓴 단말이 한 통신사에 넷을 넘으면 알림이 한 줄로 묶이고, 누르면 단말 코드가 보여요(PC · 앱 같아요).
+    assert!(code_has("sales/fetch.rs", "SUP_NOTES_SHOWN: usize = 4;") && code_has("sales/fetch.rs", "{s} 단말 {n}개 공시는 "));
+    for file in ["inventory/server/pc/view-consult.js", "inventory/app/ui/inv/consult.js"] {
+        assert!(repo_has(file, "h('summary', null, t), more.map("), "{file}: 눌러서 펼치는 알림이 없어요");
+    }
+    m.want(
+        "SRVSALES-1",
+        line_in(section(&text, "## 문제 해결"), "결과가 '일부 어제 자료'예요"),
+        &["한 통신사에 넷을 넘으면 'SK 단말 ○개 공시는 …'처럼 한 줄로 묶여 나와요", "누르면 단말 코드가 보여요"],
+    );
+    // PCCONSULT-4: 저장한 요금제가 그날 자료에 없으면 다른 요금제로 열려요(금액도 달라져요).
+    let gone = "저장한 요금제가 오늘 자료에 없어 ${now}(으)로 바뀌었어요";
+    for file in ["inventory/server/pc/sales-text.js", "inventory/app/ui/inv/sales-text.js"] {
+        assert!(repo_has(file, gone), "{file}: 요금제가 바뀌었다는 글이 없어요");
+    }
+    m.want("PCCONSULT-4", line_in(three, "- 즐겨찾기: 자주 쓰는"), &["'저장한 요금제가 오늘 자료에 없어 ○○(으)로 바뀌었어요'", "요금제를 다시 보고"]);
+    m.done();
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A): 판매 ② 안내가 고친 접수 화면 · 서버와 같은 말을 해요.
+#[test]
+fn sales2_guide_follows_the_second_final_fixes() {
+    let text = read(SALES2);
+    let seller = section(&text, "## 2. 판매사");
+    let office = section(&text, "## 3. 개통실");
+    let admin = section(&text, "## 4. 관리자");
+    let table = section(&text, "## 5. 이럴 땐");
+    let mut m = Missing::default();
+    // APPSCAN-3: 두 대가 찍히면 칸에 넣지 않고, 찍힌 번호를 보여 주며 한 대만 찍으라고 해요.
+    let two = "대가 찍혔어요(${[...found.keys()].join(' · ')}). 팔 폰 한 대만 찍어 주세요";
+    assert!(repo_has("inventory/app/ui/inv/slip.js", two));
+    m.want("APPSCAN-3", line_in(seller, "**[일련번호 찍기]**로"), &["**팔 폰 한 대만**", "칸에 넣지 않고", "'2대가 찍혔어요(찍힌 번호). 팔 폰 한 대만 찍어 주세요"]);
+    // WX(MONEY-1): 할부 선납은 확인 한 장에 따로 나와요. HANDSELL-7 · PCSLIP-4: 알리기만 하고 막지 않는 줄 둘.
+    assert!(pc_has("if (s.pay !== '현금' && Number(s.cash) > 0) add('선납 현금', won(s.cash) + '원');"));
+    m.want("WX", line_in(seller, "5. 다시 **[접수]**"), &["할부에 선납이 있으면 '선납 현금' 줄도"]);
+    for said in ["전 통신사가 새 통신사와 같아요. 기변이 아닌지 봐 주세요", "이 들어가요. 아니면 상담에서 보험을 빼 주세요"] {
+        assert!(pc_has(said), "화면에 없어요: {said}");
+        m.want("확인 한 장의 알림", seller, &[said]);
+    }
+    // WX(HANDSELL-2): 다음 손님으로 넘어갈 때 앞 손님의 약속 글은 비우고 한 줄로 알려요(폰 앱 · PC 같아요).
+    assert!(pc_has("note: `앞 손님 때 적은 ") && pc_has("글은 상담에서 지웠어요. 이 손님과도 약속했으면 다시 적어 주세요."));
+    for (id, line) in [("WX 폰 앱", "6. 끝나면 접수번호와 장부 상태"), ("WX PC", "단추 옆에 **[새 손님 접수]**가 있어요")] {
+        let line = line_in(seller, line);
+        m.want(id, line, &["변경판매 · 추가판매 글은 비우고(판매구분을 바꿔 안 보이던 칸도요)", "한 줄로 알려요", "이 손님과도 약속했으면 다시 적어요"]);
+        let order = [line.find("위 상담은 그대로 있어요"), line.find("변경판매 · 추가판매 글은 비우고")];
+        m.hold(id, order[0] < order[1], "'그대로 있어요' 뒤에 비우는 것을 말해요");
+    }
+    // PCSLIP-2 · 8(와 공시 고침 · 변경판매): 특이사항 맨 앞에 프로그램이 붙이는 표시 다섯.
+    for (code, said) in [
+        ("`[공시 고침: ${supAmt(edit)}]`", "[공시 고침: 자료 ○원 → ○원]"),
+        ("`[변경판매: ${chg}]`", "[변경판매: …]"),
+        ("`[제휴카드 카드가 ${won(s.cardAmt)}원]`", "[제휴카드 카드가 ○원]"),
+        ("`[추가판매: ${more}]`", "[추가판매: …]"),
+        ("`[TV2 셋톱: ${s.a3}]`", "[TV2 셋톱: …]"),
+    ] {
+        assert!(pc_has(code), "화면에 없어요: {code}");
+        m.want("PCSLIP-2 · 8", office, &[said]);
+    }
+    m.want("PCSLIP-2 · 8", line_in(office, "특이사항 맨 앞"), &["프로그램이 붙인 표시", "장부에 따로 칸이 없는 값", "꼭 봐요"]);
+    // SRVSLIP-1: 드롭다운을 '경고 표시'로 바꾸는 일이 [연결]과 첫 시험 접수보다 먼저예요. 멈춘 접수는 옛 이름 그대로 가요.
+    let at = |w: &str| admin.find(w).unwrap_or(usize::MAX);
+    let swap = at("'경고 표시'로 바꿔요");
+    m.hold("SRVSLIP-1", swap < at("**[연결]**") && swap < at("시험 접수를 하나"), "'경고 표시'가 첫 시험 접수보다 먼저예요");
+    m.want(
+        "SRVSLIP-1",
+        line_in(table, "장부가 값을 받지 않는 것 같아요"),
+        &["**경고 표시**", "**[다시 넣기]**", "옛 이름 그대로 가요", "⑭는 다음 접수부터"],
+    );
+    m.want("SRVSLIP-1 설치 안내", line_in(&read(GUIDE), "- **판매 ②**(손님 접수"), &["첫 시험 접수를 하기 전에", "'경고 표시'"]);
+    // SRVSLIP-2: 못 넣은 접수를 장부에 손으로 적으면 두 줄이 돼요.
+    assert!(pc_has("장부에 손으로 적지 마세요. 풀리면 서버가 저절로 넣어요"));
+    m.want("SRVSLIP-2", line_in(office, "**장부에 손으로 적지 마세요.**"), &["둘 중 하나를 지워요", "지워도 다시 들어가지 않아요"]);
+    // SRVSLIP-5: [다시 넣기]의 답은 못 넣었다고 단정하지 않아요.
+    assert!(pc_has("`아직 장부에 안 들어갔어요${why}. 30초쯤 뒤 목록을 다시 봐 주세요`"));
+    m.want("SRVSLIP-5", line_in(office, "**못 넣은 접수**"), &["'아직 장부에 안 들어갔어요", "30초쯤 뒤 목록을 다시 봐 주세요'", "**[새로 보기]**"]);
+    // SRVSLIP-X1: 출퇴근 연결이 끊긴 것은 저절로 다시 넣어요. 오래 가면 볼 곳은 [서버 상태]의 '출퇴근 연결' 줄이에요.
+    assert!(pc_has("`출퇴근 연결: ${doorText(code)}. 풀리면 저절로 다시 넣어요`"));
+    assert!(pc_has("{ id: 'status', label: '서버 상태' }") && pc_has("['출퇴근 연결', doorText(door.state)"));
+    m.want("SRVSLIP-X1", line_in(table, "출퇴근 연결: …"), &["풀리면 저절로 다시 넣어요", "그대로 두면", "**[서버 상태]**의 '출퇴근 연결'"]);
+    // ATTDOOR-1: 시험 줄은 칸만 비우지 말고 줄째 지워요(깔린 식이 남게).
+    m.want("ATTDOOR-1", line_in(admin, "시험 줄을 지울 때는"), &["줄 번호를 오른쪽 클릭 → [행 삭제]", "Delete 키로 칸만 비우지 않아요"]);
+    m.done();
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A): 판매 ③ 안내가 고친 인쇄 창 · 장 확인 화면과 같은 말을 해요.
+#[test]
+fn sales3_guide_follows_the_second_final_fixes() {
+    let text = read(SALES3);
+    let first = section(&text, "## 2. 처음 한 번");
+    let print = section(&text, "## 3. 서식지 인쇄하기");
+    let check = section(&text, "## 5. 칸이 어긋나면");
+    let mut m = Missing::default();
+    // PCSLIP-3 · LEFT-4: 인쇄한 뒤 바꾸면 다시 묻는 값. 비운 채 인쇄한 전 통신사는 대리점 · 일련번호처럼 묻지 않아요.
+    let asks = line_in(print, "'인쇄한 서식지와 달라요: …'");
+    for (code, said) in [
+        ("'전 통신사': S.typ === 'mnp'", "전 통신사"),
+        ("원스톱: S.onestop === 'ON'", "원스톱"),
+        ("추가판매: String(c.wextra", "추가판매"),
+        ("if (place) diff.push('매장');", "매장"),
+        ("diff.push('판매자')", "판매자"),
+    ] {
+        assert!(pc_has(code), "화면에 없어요: {code}");
+        m.want("PCSLIP-3", asks, &[said]);
+    }
+    m.want("PCSLIP-3", asks, &["비어 있던 대리점·전 통신사·일련번호"]);
+    // HANDSELL-6: 매장을 모르면 '매장 고르기'로 열리고, 고르기 전에는 [인쇄]가 잠겨요.
+    assert!(pc_has("PICK_STORE: '매장 고르기'") && pc_has("NEED_STORE: '매장을 골라 주세요'"));
+    m.want("HANDSELL-6", line_in(print, "매장은 오늘 출근한 매장으로"), &["출근을 찍기 전이거나", "'매장 고르기'", "매장을 골라야 **[인쇄 (○장)]**이 눌려요"]);
+    // SAVE: 다른 사람이 먼저 저장한 장은 덮어쓰지 않고 알려요. 서식지 설정은 틀린 칸에 빨간 테두리를 보여요.
+    assert!(pc_has("그 사이 ${theirs.by}님이 이 장을 저장했어요. 새 값을 보고 다시 눌러 주세요${mine}") && pc_has("` · 적던 것: ${"));
+    m.want(
+        "SAVE",
+        line_in(check, "님이 이 장을 저장했어요"),
+        &["다른 사람이 먼저 저장했으면", "새 값을 보고 다시 눌러 주세요", "**[맞음]**", "**[고칠 것]**", "'적던 것: …'"],
+    );
+    assert!(pc_has("notSaved(wrongCell(e.field, body));") && pc_has("cell.setAttribute('aria-invalid', 'true');"));
+    m.want("SAVE", line_in(first, "**서식지 설정**"), &["저장되지 않으면 틀린 칸에 빨간 테두리가 보여요", "그 칸을 고치고 **[저장]**을 다시 눌러요"]);
+    m.done();
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A): 판매 ④ 안내가 고친 단가표 칸 · 올린 결과와 같은 말을 해요.
+#[test]
+fn sales4_guide_follows_the_second_final_fixes() {
+    let text = read(SALES4);
+    let first = section(&text, "## 2. ");
+    let consult = section(&text, "## 3. ");
+    let slip = section(&text, "## 4. ");
+    let mut m = Missing::default();
+    // SRVSALES-5: 이름이 같은데 값이 다른 두 줄은 읽지 않아요. 흔한 꼴(세 통신사 칸의 이름이 다 같음)이면 한 통신사 값만 달라도 줄째 빠져요
+    // (t97의 same_name_of_one_carrier_is_checked). 결과 줄에는 어느 통신사인지 안 나와요. 엑셀에서 하나로 고쳐 다시 올려요.
+    assert!(code_has("price/parse.rs", "DUP_DIFF: &str = \"같은 이름인데 값이 달라요\""));
+    assert!(
+        code_has("price/parse.rs", "} else if let Some(i) = kept.iter().position(|k| k.names == pr.names) {"),
+        "이름이 다 같은 두 줄을 줄째 빼지 않게 고쳤으면 안내서의 이 줄과 이 시험도 같이 고쳐요"
+    );
+    m.want(
+        "SRVSALES-5",
+        line_in(first, "'같은 이름인데 값이 달라요'"),
+        &["그 두 줄은 읽지 않았어요", "한 통신사 값만 달라도 세 통신사 값이 모두 빠져요", "엑셀에서 하나로 고쳐 다시 올려요"],
+    );
+    // SRVSALES-3: 이름 끝의 중가 · 저가 · 금액은 떼고 같은 기종으로 봐요. 앞에 빈칸이 없으면 떼지 않아요.
+    assert!(pc_has(r"const TIER = /\s+(?:(?:중가|저가)\s*"));
+    m.want("SRVSALES-3", line_in(consult, "**조건**에서 줄을 골라요"), &["'중가' · '저가' · '69,000원'", "같은 기종의 조건으로 보여요", "띄어쓰기 없이 붙은 이름은 떼지 않아요"]);
+    // PCCONSULT-5: 손으로 체크한 뒤에도 상담에서 고르거나 뺀 부가는 따라가요.
+    assert!(pc_has("else for (const n of Object.keys(init)) if (s.init && s.init[n] !== init[n]) s.joined[n] = init[n];"));
+    m.want("PCCONSULT-5", line_in(consult, "3. **부가서비스**"), &["손으로 체크한 뒤에도", "상담에서 고르거나 뺀 부가는 따라가요"]);
+    // PCCONSULT-1: 즐겨찾기 · 최근 견적을 불러와도 새 판으로 바뀌어요(앱 · PC 같아요). 올리는 관리자 줄도 같은 말이에요.
+    for file in ["inventory/server/pc/view-consult.js", "inventory/app/ui/inv/consult.js"] {
+        let code = read(&format!("{}/../../{file}", env!("CARGO_MANIFEST_DIR")));
+        m.hold("PCCONSULT-1", code.matches("PB.reset();").count() >= 3, &format!("{file}: [새 상담] · 즐겨찾기 · 최근 견적 모두 새 판으로"));
+    }
+    m.want("PCCONSULT-1", line_in(consult, "'새 단가표가 있어요'"), &["즐겨찾기 · 최근 견적을 **[불러오기]**", "새 판으로 바뀌어요"]);
+    // 판매4 경고: 단가표 이름의 월정액과 그 통신사 조건의 월정액이 다른 줄. 노란 줄로 먼저 보이는 것은 넷이에요.
+    assert!(pc_has("원으로 적혀 있어요. 상담 요금제에 맞는지 확인해 주세요`"));
+    m.want(
+        "월정액 경고",
+        slip,
+        &["'고른 단가표 줄은 이름에 월 ○○원, 조건에 월 ○○원으로 적혀 있어요. 상담 요금제에 맞는지 확인해 주세요'", "위 네 줄은 상담 단가표 칸의"],
+    );
+    m.done();
+}
+
+const SPECS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/superpowers/specs");
+
+/// 주소 속 자리 글(`{batch_id}` · `{id}`)을 모두 `{}`로: 문서와 코드가 자리 이름을 달리 적어도 견줘요.
+fn holes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..=at]);
+        rest = &rest[at + 1..];
+        let end = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        if end > 0 && rest[end..].starts_with('}') {
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 문서에 `{메서드} {주소}`가 적혀 있는지. 한 줄에 `POST devices/{}/approve` · `reject`처럼 끝 토막만 이어 적은 것도 돼요.
+fn names_address(docs: &str, own: &str, method: &str, path: &str) -> bool {
+    let whole = |line: &str, words: &str| {
+        line.match_indices(words).any(|(at, _)| {
+            !line[at + words.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || "_-/{.".contains(c))
+        })
+    };
+    let heads: Vec<String> = ["", "/", own, own.trim_start_matches('/')].iter().map(|pre| format!("{method} {pre}")).collect();
+    docs.lines().any(|line| {
+        heads.iter().any(|head| {
+            whole(line, &format!("{head}{path}"))
+                || path.rsplit_once('/').is_some_and(|(up, last)| {
+                    line.find(&format!("{head}{up}/")).is_some_and(|at| line[at..].contains(&format!("`{last}`")))
+                })
+        })
+    })
+}
+
+/// 약속문서(DOC3A): 서버의 모든 주소가 약속 · 설계 문서에 적혀 있어요. 코드에 주소를 더하고 문서에 안 적으면 떨어져요.
+#[test]
+fn contracts_name_every_address() {
+    let mut docs = String::new();
+    for e in fs::read_dir(SPECS).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "md") {
+            docs.push_str(&holes(&read(p.to_str().unwrap())));
+            docs.push('\n');
+        }
+    }
+    let mut missing = Vec::new();
+    for (own, list) in [("/pc/api/", goodphone_server::pc::route_list()), ("/api/v1/", goodphone_server::api_v1::route_list())] {
+        assert!(list.len() > 20, "{own} 주소가 {}개뿐이에요", list.len());
+        for (method, path) in list {
+            if !names_address(&docs, own, method, &holes(path.trim_start_matches('/'))) {
+                missing.push(format!("{method} {own}{}", path.trim_start_matches('/')));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "약속 · 설계 문서에 없는 주소: {missing:#?}");
+}
+
+/// 약속문서(DOC3A): 서버의 실패 코드(`src/error.rs`의 표)도 모두 약속 · 설계 문서에 적혀 있어요.
+#[test]
+fn contracts_name_every_error_code() {
+    let docs: String = fs::read_dir(SPECS)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .map(|p| read(p.to_str().unwrap()))
+        .collect();
+    let table = read(concat!(env!("CARGO_MANIFEST_DIR"), "/src/error.rs"));
+    let codes: Vec<&str> = table.split("=> (").skip(1).filter_map(|x| x.trim_start().strip_prefix('"')?.split('"').next()).collect();
+    assert!(codes.len() > 50, "{codes:?}");
+    let missing: Vec<&&str> = codes.iter().filter(|c| !docs.contains(&format!("`{c}`"))).collect();
+    assert!(missing.is_empty(), "약속 · 설계 문서에 없는 실패 코드: {missing:?}");
+}
+
+/// 약속문서(DOC3A): 고친 규칙이 설계 문서에 옛 말로 남아 있지 않아요(판매 ④ 5장의 줄 고르기 · 부가 체크, 판매 ① 5-1의 공시를 못 받은 단말).
+#[test]
+fn designs_follow_the_second_final_fixes() {
+    let price = read(&format!("{SPECS}/2026-12-19-sales4-price-design.md"));
+    let consult = read(&format!("{SPECS}/2026-12-16-sales1-consult-design.md"));
+    let mut m = Missing::default();
+    // 줄 고르기: 이름 끝에 적힌 금액이 먼저이고, 그다음이 블록 머리의 월정액이에요.
+    assert!(pc_has("const fee = tierFee(name) ?? top;"));
+    assert!(pc_has("return rows.find(r => r.fee === planFee) || rows.find(r => r.alt === planFee) || rows[0];"));
+    let pick = line_in(&price, "- **줄 고르기**");
+    m.want("줄 고르기", pick, &["**이름 끝에 적힌 금액이 먼저**", "없으면 그 블록 조건의 월정액", "둘이 다르면", "맨 위 블록의 줄"]);
+    m.hold("줄 고르기", !pick.contains("**그 블록 조건의 월정액이 상담에서 고른 요금제 월정액과 같은 줄**"), "블록 조건만 보던 옛 규칙이 없어요");
+    // SRVSALES-3: 이름 끝의 중가 · 저가 · 금액은 떼고 견줘요(앞에 빈칸이 있을 때만).
+    m.want("SRVSALES-3", line_in(&price, "  - 자동: 두 이름을 다듬어 맞춰요."), &["이름 끝에 빈칸을 두고 붙은 `중가` · `저가` · `69,000원`은 떼고 견줘요"]);
+    // PCCONSULT-5: 손으로 체크한 뒤에도 상담에서 고르거나 뺀 부가는 따라가요.
+    m.want("PCCONSULT-5", line_in(&price, "- **부가 체크 처음 값**"), &["손으로 바꾼 뒤에도 상담에서 고르거나 뺀 그 부가는 따라가요"]);
+    // 월정액이 두 가지로 적힌 줄의 알림.
+    m.want("월정액 알림", line_in(&price, "  - 상담 요금제가 고른 조건의 월정액보다 낮거나"), &["이름의 월정액과 블록 조건의 월정액이 달라 한쪽에만 맞거나"]);
+    // 앱도 같은 답을 받아요(칸 이름만 달라요).
+    assert!(code_has("price/api.rs", "answer(&st, place, have, \"book\").await"));
+    m.want("앱 단가표", line_in(&price, "`GET /api/v1/price?have=<표지>`"), &["`table.book`", "사람 열쇠"]);
+    // SRVSALES-1 · 2차 점검 SRVREST-2: 공시를 못 받은 단말은 빼지 않고 앞 자료 공시를 써요.
+    assert!(code_has("sales/fetch.rs", "if lost * 3 > devs.len() {"));
+    assert!(code_has("sales/fetch.rs", "parse::keep_prev_sups(&mut val, &input, pc)"));
+    let after = section(&consult, "다 받은 뒤 판단");
+    m.hold("공시", !after.contains("못 받은 단말만 빼고 갱신해요"), "단말을 빼던 옛 규칙이 없어요");
+    m.want("공시", after, &["1/3 이하로 못 받았으면, 못 받은 단말만 **어제 공시**를 쓰고", "상담 화면에 알려요", "그 통신사를 통째로 어제 자료로"]);
+    m.done();
+}
+
+/// 설치 전 최종 고치기 두 번째(DOC3A ATTNEW): 출퇴근 안내서가 새 알림 · 밤 요약 · setup 끝 글을 코드와 같은 말로 알려 줘요.
+#[test]
+fn attendance_readme_follows_the_second_final_fixes() {
+    let text = read(ATTENDANCE);
+    let night = section(&text, "\n## 하루 마감 정리 (자동, 밤 11시 30분)");
+    let door = section(&text, "\n## 재고 서버 연결 (재고 서버를 쓸 때만)");
+    let help = section(&text, "\n## 문제 해결");
+    let mut m = Missing::default();
+    // ① 저절로 못 하는 밤을 사장님께 한 번 알려요. 새 코드를 처음 돌리면 앞서 빠진 밤도 한 번 와요(closeLost = 알린 마지막 밤).
+    assert!(repo_has("attendance/Code.gs", "notify_(set, '밤 마감을 못 한 날이 있어요',"));
+    assert!(repo_has("attendance/Code.gs", "d > (sent.closeLost || '')"));
+    m.want(
+        "밤 마감을 못 한 날",
+        line_in(help, "\"밤 마감을 못 한 날이 있어요\" 알림"),
+        &["저절로는 안 해요", "'하루 마감 정리'", "`결근?`", "`적립`", "새 코드를 넣은 바로 뒤에도 한 번 올 수 있어요", "같은 날짜로 또 오지는 않아요"],
+    );
+    m.want("하루 마감 정리", line_in(night, "`밤 마감을 못 한 날이 있어요`"), &["이미 마감한 달의 날짜도 알려요", "**[마감 취소]** → 고치기 → 다시 **[마감하기]**"]);
+    // ② 밤 요약: 대타 · 외근 · 지원이 적힌 칸은 그대로 두고 기록이 없다고 알려요(하루 마감 정리 절에 이미 있어요).
+    assert!(repo_has("attendance/Code.gs", "add('대타·외근·지원 등이 적힌 날인데 출퇴근 기록 없음', res.kept"));
+    m.want("밤 요약", line_in(night, "칸에 `대타`·`외근`·지원 매장처럼"), &["**칸을 그대로 두고**", "사장님께 출퇴근 기록이 없다고 알려요", "결근으로 바꿔 주세요"]);
+    // ③ setup 끝 글은 시트에 60초 떠 있어요. 실행 로그에는 남아요. 끝의 두 갈래('이미 쓰고 있으면' · '처음이면')는 안내의 3번과 같은 말이에요.
+    assert!(repo_has("attendance/Code.gs", "이미 쓰고 있으면 배포 → 배포 관리 → 연필 → 버전: 새 버전 → 배포를 눌러 주세요"));
+    assert!(repo_has("attendance/Code.gs", "새 배포 → 웹 앱으로 배포하세요.', 60);"));
+    m.want(
+        "setup 끝 글",
+        line_in(door, "2. 위쪽 함수 고르는 칸에서 `setup`을 고르고"),
+        &["'설정 완료!'", "시트의 글은 1분쯤 뒤에 사라지고, 실행 로그의 글은 남아 있어요", "'처음이면 … 웹 앱으로 배포하세요'는 처음 설치할 때 얘기예요"],
+    );
+    // ATTHR-6: 이제 돌려보내거나 퇴사로 취소된 요청의 사진도 휴지통으로 가요. 그 전에 남은 사진은 한 번 직접 지워요(건강 정보).
+    assert!(repo_has("attendance/Code.gs", "/** 거절·취소(퇴사 정리도)·돌려보낸 요청의 증빙 사진을 휴지통으로"));
+    assert!(repo_has("attendance/Code.gs", "r.state = '돌려보냄';") && repo_has("attendance/Code.gs", "r.done = stamp + ' 퇴사';"));
+    assert!(repo_has("attendance/Code.gs", "first.date + ' ' + p.name + ' ' + (KIND_NAME[first.kind] || first.kind)"));
+    assert!(repo_has("attendance/Code.gs", "여러 날 신청은 사진 한 장을 같이 써요"));
+    // 같은 사진(증빙 칸의 주소)을 쓰는 다른 요청이 대기 · 수락 · 승인이면 코드도 사진을 남겨요. 손으로 지울 때도 같은 조건이에요.
+    assert!(repo_has("attendance/Code.gs", "proofId_(q.proof) === fid && /대기|수락|승인/.test(q.state)"));
+    m.want(
+        "ATTHR-6",
+        line_in(help, "- **[출퇴근 증빙] 폴더에"),
+        &["점장이 돌려보낸 요청", "퇴사로 취소된 요청", "저절로 휴지통으로", "한 번만 직접 지워 주세요", "날짜·이름·종류", "`돌려보냄`·`취소`", "`증빙` 칸의 주소가 같아요", "`대기`·`수락`·`승인`인 날이 하나라도 있으면 지우지 않아요"],
+    );
+    m.done();
 }
 
 /// 판매 ③ 서식지 안내(계획 B Task 9): 절 차례(바뀌는 것 → 처음 한 번 → 인쇄 → 다시 인쇄 → 어긋나면 → 이럴 땐), 꼭 있는 글,

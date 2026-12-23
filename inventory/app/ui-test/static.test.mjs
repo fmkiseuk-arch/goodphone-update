@@ -261,6 +261,67 @@ test('app_guide_round9: 비행기 모드 묶음은 PC [확인 대기] 탭을 눌
   assert.ok(five.includes('**[확인 대기]** 탭'), five);
 });
 
+/**
+ * 안내서와 화면을 같이 봐요(설치 전 최종 고치기 두 번째 DOC3A). `rows`는 [번호, 화면 글이 든 파일, 화면 글, 안내에서 줄을 찾는 글, 그 줄에 있어야 할 글들].
+ * 화면 글이 코드에서 없어지면 그 자리에서, 안내에 빠진 글은 모아서 한꺼번에 떨어져요.
+ */
+function guideFollows(guide, rows) {
+  const missing = [];
+  for (const [id, file, shown, find, words] of rows) {
+    assert.ok(readFileSync(join(APP, '..', file), 'utf8').includes(shown), `${id}: ${file}에 '${shown}'이 없어요`);
+    const line = guide.split('\n').find((l) => l.includes(find)) || '';
+    for (const w of [find, ...words]) if (!line.includes(w)) missing.push(`${id}: ${w}`);
+  }
+  assert.equal(missing.join('\n'), '', '안내서가 지금 화면과 달라요');
+}
+
+test('app_guide_follows_second_final_fixes: 최종 고치기에서 바뀐 앱 글과 할 일이 안내에 있어요', () => {
+  const guide = readFileSync(join(APP, '..', 'docs/1단계-앱-안내.md'), 'utf8');
+  guideFollows(guide, [
+    // 다른 사람 폰에 로그인했을 때의 글(이름 자리만 ○○).
+    ['SRVCORE-1', 'server/src/error.rs', "이 폰은 {이름} 님 폰으로 등록돼 있어요. 이름이나 폰 주인이 바뀌었으면 관리자에게 PC [설정]에서 이 폰을 [해제]해 달라고 하고, 같이 쓰는 폰이면 '공용 폰'으로 바꿔 달라고 해 주세요",
+      "이 폰은 ○○ 님 폰으로 등록돼 있어요. 이름이나 폰 주인이 바뀌었으면 관리자에게 PC [설정]에서 이 폰을 [해제]해 달라고 하고, 같이 쓰는 폰이면 '공용 폰'으로 바꿔 달라고 해 주세요", []],
+    // 로그인이 저절로 끝난 까닭.
+    ['APPSTOCK-10', 'app/ui/inv/main.js', '로그인이 끝났어요. 다시 로그인해 주세요.', '로그인이 끝났어요. 다시 로그인해 주세요.', ['찍던 목록과 보내기 대기는 남아 있어요']],
+    // 공용 폰의 [받을 이동].
+    ['APPCLIENT-1', 'app/ui/inv/moves.js', '받을 이동을 볼 사람의 이름과 비밀번호를 넣어 주세요', '받을 이동을 볼 사람의 이름과 비밀번호를 넣어 주세요', ['**[받을 이동]**']],
+    // 아직 한 대도 안 찍은 입고: 적던 값은 남아요.
+    ['APPSTOCK-7', 'app/ui/inv/intake.js', 'keepStep1(e.target.id)', '아직 한 대도 안 찍었으면', ["'하던 일'", '**[입고]**', '적던 값', '**[이 입고 버리기]**']],
+    // 손으로 넣은 번호의 라벨 사진: 채우는 차례가 화면 글과 같아요.
+    ['APPSCAN-1', 'app/client/src/register.rs', '손으로 넣은 번호는 라벨 사진이 있어야 해요. [← 2/3으로] → [더 찍기] → 라벨을 네모에 맞추고 [직접 넣기]로 같은 번호를 한 번 더 넣어 주세요',
+      '손으로 넣은 번호는 라벨 사진이 있어야 해요', ['**[← 2/3으로]**', '**[더 찍기]**', '네모에 맞추고', '**[직접 넣기]**', '한 번 더']],
+    // 3/3 요약의 위치(다르면 1/3으로), 출근 전이라 모르는 위치(제때 온 입고는 서버가 '출근부터 찍어 주세요'로 돌려보내요), 어제 찍기 시작한 입고.
+    ['APPSTOCK-3', 'app/ui/inv/intake.js', '`위치: ${placeName()}`', "'위치: 매장 이름'", ['[등록]하기 전에', '**[← 2/3으로]**', '**[← 1/3으로]**', '**[매장이 달라요]**']],
+    ['APPSTOCK-3', 'app/ui/inv/intake.js', "return '근무 위치를 몰라요'", "'위치: 근무 위치를 몰라요'", ["'출근부터 찍어 주세요'"]],
+    ['APPSTOCK-3', 'server/src/error.rs', '"출근부터 찍어 주세요"', "'출근부터 찍어 주세요'", ['출퇴근 앱에서 출근을 찍']],
+    ['APPSTOCK-3', 'app/ui/inv/intake.js', '에 찍기 시작한 입고예요', '에 찍기 시작한 입고예요', ['노란']],
+    // 앱이 예전 판이면 연결돼도 못 보내요.
+    ['APPSTOCK-9', 'app/ui/inv/intake.js', '보내기 대기에 넣었어요. 앱을 업데이트하면 보내요', '보내기 대기에 넣었어요. 앱을 업데이트하면 보내요', ['예전 판', '그 위에']],
+    // 라벨 사진이 빠진 폰.
+    ['NEWEYE-4', 'app/ui/inv/intake.js', '대는 라벨 사진이 빠졌어요(폰에서 읽거나 저장하지 못했어요). 저장 공간을 확인해 주세요', '대는 라벨 사진이 빠졌어요', ['저장 공간']],
+    // 서버 주소: 받은 주소를 그대로 붙여 넣어도 돼요.
+    ['TEXT-7', 'app/client/src/address.rs', "split(['/', '?', '#'])", '- **서버 주소**', ['붙여 넣어도 돼요', '`/pc`']],
+  ]);
+  const html = readFileSync(join(UI, 'index.html'), 'utf8');
+  for (const b of ['← 2/3으로', '← 1/3으로', '매장이 달라요']) assert.ok(html.includes(`>${b}</button>`), `화면의 [${b}]`);
+});
+
+test('stage0_guide_follows_second_final_fixes: 찍는 화면 · 사진 화면에서 바뀐 것이 0단계 시험 안내에 있어요', () => {
+  const guide = readFileSync(join(APP, '..', 'docs/0단계-시험-안내.md'), 'utf8');
+  const JAVA = 'app/plugins/boxscan/android/src/main/java';
+  guideFollows(guide, [
+    // 사진을 다 읽기 전에 [완료].
+    ['APPSCAN-4', `${JAVA}/PhotoImportActivity.kt`, '장을 읽는 중이에요. 지금 끝내면 그 사진은 결과에 없어요', '장을 읽는 중이에요. 지금 끝내면 그 사진은 결과에 없어요', ['**[완료]**', '**[더 기다리기]**', '○대 찾았어요']],
+    // 직접 넣은 번호를 고치면 사진 아래에 한 줄이 더 적혀요.
+    ['0단계', `${JAVA}/LiveScanActivity.kt`, '"고쳐 넣음 · ', '"고쳐 넣음"', ['[고치기]', '한 줄 더']],
+    // 글씨 읽기를 못 쓰는 동안: 한꺼번에 초록이 되지 않고, 목록에 들어간 것부터 한 대씩이에요.
+    ['0단계', `${JAVA}/LiveScanActivity.kt`, '1초 쉬어요', '글씨 읽기를 못 쓰는 동안은', ['한꺼번에 비추면', '들어간 것부터 한 대씩 초록']],
+  ]);
+  const kt = readFileSync(join(APP, 'plugins/boxscan/android/src/main/java/PhotoImportActivity.kt'), 'utf8');
+  assert.ok(kt.includes('"더 기다리기"') && kt.includes('"지금 끝내기"') && kt.includes('button("완료"'), '사진 화면의 단추');
+  assert.ok(readFileSync(join(APP, 'plugins/boxscan/android/src/main/java/ImportMath.kt'), 'utf8').includes('대 찾았어요"'), '사진마다 나오는 글');
+});
+
 // ── 2단계 안내서(계획 2D Task 2) ──
 
 /** 2단계 안내서와 화면 글 모음(앱 HTML·앱 화면 JS·앱 Rust·PC 화면 JS). */
@@ -385,6 +446,32 @@ test('stage2_guide_promises: 화면이 하는 것만 말해요', () => {
   assert.ok(guide.includes('**[끝내기]**를 다시'), '재고조사 다시 끝내기');
 });
 
+test('stage2_guide_follows_second_final_fixes: 최종 고치기에서 바뀐 글과 할 일이 2단계 안내에 있어요', () => {
+  const { guide } = stage2Texts();
+  guideFollows(guide, [
+    // 새 앱을 깔기 전에: 하던 재고조사의 답을 못 받은 채 새 앱으로 바뀌면 앞 조사를 이어 갈 수 없어요.
+    ['2단계-새앱전-재고조사', 'app/ui/inv/app-extra.js', '`재고조사 ${n}대`', '깔기 전에 하던 재고조사', ["'하던 일'", '**[끝내기]**', '**[버리기]**']],
+    // 개통실은 여러 매장의 재고를 한 번에 찍을 수 있어서 위치마다 줄이 나뉘어요.
+    ['SRVSTOCK-2', 'app/client/src/act.rs', '"{} 재고 {n}대"', '| 우리 매장 재고 |', ['개통실은 위치마다 줄이 나뉘어요']],
+    // 공용 폰: 한 줄을 처리하면 나머지 줄은 이름을 다시 물어요. [받을 이동]도 이름부터 물어요.
+    ['RACE-1', 'app/ui/inv/act.js', "'이름 넣고 처리'", '- **공용 폰**은 줄마다', ['줄이 둘로 나뉘면 한 줄씩', '나머지 줄은 다시']],
+    ['APPCLIENT-1', 'app/ui/inv/moves.js', '받을 이동을 볼 사람의 이름과 비밀번호를 넣어 주세요', '- **[받을 이동]**', ['공용 폰', '이름과 비밀번호']],
+    // 답을 못 받은 재고조사.
+    ['SRVSTOCK-1', 'app/client/src/stocktake.rs', 'fn renew_if_sent', '답을 못 받은 뒤에 더 찍', ['새 조사로 들어가', 'PC [재고조사]에 따로']],
+    // 모델별 입고가: Enter도 [넣기], 안 넣고 [확인]하면 물어요.
+    ['HANDOFFICE', 'server/pc/view-batch.js', '모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?', '모델별 입고가에 적은 값을 아직 안 넣었어요. 그대로 확인할까요?', ['**Enter**', '**[넣기]**']],
+    // 엑셀을 거치며 앞의 0이 빠진 번호.
+    ['PCSTOCK-7', 'server/pc/view-lookup.js', '찾지 못했어요. 갤럭시 번호는 7자리예요. 엑셀에서 앞의 0이 빠졌는지 봐요', '찾지 못했어요. 갤럭시 번호는 7자리예요. 엑셀에서 앞의 0이 빠졌는지 봐요', ['**[번호 찾기]**', '앞에 0을 붙여']],
+    ['PCSTOCK-7', 'server/pc/view-cost.js', '못 찾음 · 앞의 0이 빠졌을 수 있어요', '못 찾음 · 앞의 0이 빠졌을 수 있어요', ['[원가 대기]']],
+    // 받은 파일과 목록이 다를 때의 단추, 폰클에 넣은 뒤에 다시 확인한 묶음.
+    ['SRVOFFICE-1', 'server/pc/view-list.js', '`받은 파일의 ${mine.length}묶음 폰클에 넣었어요`', "'받은 파일의 n묶음 폰클에 넣었어요'", ["'나머지 m묶음은 받은 파일에 없어요'"]],
+    ['SRVOFFICE-1', 'server/pc/view-list.js', '`나머지 ${left}묶음은 받은 파일에 없어요`', "'나머지 m묶음은 받은 파일에 없어요'", ['**[이 목록 대량입고 파일]**']],
+    ['SRVOFFICE-1', 'server/pc/intake-extra.js', '폰클에 넣은 뒤에 다시 확인한 묶음이에요. 이번에 확인한 폰만 폰클에 따로 넣거나 고쳐 주세요', '폰클에 넣은 뒤에 다시 확인한 묶음이에요', ['이번에 확인한 폰만', '**[표시 지우기]**', '**[폰클에 넣었어요]**']],
+  ]);
+  const batch = readFileSync(join(APP, '..', 'server/pc/view-batch.js'), 'utf8');
+  assert.ok(batch.includes("mc.parentNode.querySelector('.mc-apply').click();"), 'PC: 모델별 입고가의 Enter');
+});
+
 test('wrong_sale_says_what_to_do: 잘못 누른 판매는 관리자가 PC [나감 취소]로 되돌린다고 화면과 안내가 말해요(APPSTOCK-5)', () => {
   const { INVENTORY, guide } = stage2Texts();
   const read = (rel) => readFileSync(join(INVENTORY, rel), 'utf8');
@@ -492,6 +579,23 @@ test('sales_calc_copy_matches: 앱 상담 파일 셋이 PC 정본과 같아요',
     try { copy = readFileSync(join(INV, f)); } catch { /* 없으면 빈 값 → 다름 */ }
     assert.ok(main.equals(copy), `${f}: bash inventory/scripts/sync-sales-calc.sh를 돌려 주세요`);
   }
+});
+
+// 약속문서(DOC3A): 붙여넣기 설계 2장에 적은 함수 · 답의 칸 · 못 읽은 까닭이 실제 파일(paste-read.js)과 같아요.
+test('paste_design_ch2_matches_reader: 붙여넣기 설계 2장이 paste-read.js와 같은 말을 해요', async () => {
+  const doc = readFileSync(join(APP, '..', '..', 'docs/superpowers/specs/2026-12-23-paste-intake-design.md'), 'utf8');
+  const two = doc.slice(doc.indexOf('\n## 2. '), doc.indexOf('\n## 3. '));
+  const reader = await import('../ui/inv/paste-read.js');
+  const named = [...new Set([...two.matchAll(/`([a-zA-Z]+)\(/g)].map((m) => m[1]))];
+  for (const f of ['readStock', 'scan', 'pair', 'numbersIn', 'oneNumber', 'splitCustomer']) assert.ok(named.includes(f), `설계 2장에 ${f}가 없어요`);
+  for (const f of named) assert.equal(typeof reader[f], 'function', `paste-read.js에 ${f}가 없어요`);
+  const cells = (re) => (two.match(re) || ['', ''])[1].split(',').map((c) => c.trim().replace('[]', '')).sort();
+  const got = reader.readStock('UIP17PR-256 실버 QW3RT5YU8P');
+  assert.deepEqual(cells(/`readStock\([^`]*`[^`]*`\{([^}]*)\}`/), Object.keys(got).sort());
+  assert.deepEqual(cells(/`rows`의 한 줄: `\{([^}]*)\}`/), Object.keys(got.rows[0]).sort());
+  const src = readFileSync(join(INV, 'paste-read.js'), 'utf8');
+  const bad = two.slice(two.indexOf('`bad`의 까닭:'));
+  for (const why of ['length', 'none', 'out']) assert.ok(bad.includes(`\`${why}\``) && src.includes(`'${why}'`), `못 읽은 까닭 ${why}`);
 });
 
 // 같은 바이트 셋은 화면·저장소·시계를 만지지 않는 순수 파일이에요(주석은 빼고 코드만 봐요 — 첫 줄 설명 주석에

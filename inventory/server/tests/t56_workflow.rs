@@ -383,10 +383,14 @@ fn paths_cover_files_the_tests_read() {
         "inventory/scripts/**",
         "attendance/Code.gs",
         "attendance/README.md",
+        // t57_guide 의 install_guide_follows_the_second_final_fixes 가 [이름 바꾸기] 단추를 읽어요(DOC3A).
+        "attendance/Admin.html",
         // t57_guide 의 specs_use_made_up_examples 가 읽어요.
         "docs/superpowers/specs/2026-12-02-inventory-design.md",
         "docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md",
         "docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md",
+        // t57_guide 의 contracts_name_every_address · contracts_name_every_error_code 가 설계 · 약속 문서를 모두 읽어요(DOC3A).
+        "docs/superpowers/specs/**",
     ] {
         let line = format!("      - '{want}'");
         assert!(paths.contains(&line.as_str()), "paths에 {want}가 없어요");

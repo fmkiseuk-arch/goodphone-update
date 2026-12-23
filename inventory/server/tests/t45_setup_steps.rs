@@ -883,6 +883,54 @@ fn restore_after_new_start_picks_the_old_backup() {
     assert_eq!(numbers, ["8880011"]);
 }
 
+/// 설치 전 점검 OPSSAFE-3: [새로 시작]에 이어 ⑤ [끝내기]까지 누르면 '지금' 백업이 빈 서버의 것이에요(화면이 그것을 먼저 골라
+/// 둬요). 그때도 옛 PC의 백업을 고르면 되살아나고, ②의 단추와 ⑤는 더 누를 것이 없어요(안내서의 'PC가 고장 났어요' ③~⑤).
+#[test]
+fn restore_after_finish_by_picking_the_old_backup() {
+    let ts1 = new_server(None);
+    seed::place(&ts1, "본점", 0);
+    seed::batch(
+        &ts1,
+        "본점",
+        "stock",
+        &[("samsung", "8880021", None)],
+        "2026-12-04",
+    );
+    finished(&ts1);
+    let epoch1 = ts1.state.settings.epoch();
+
+    let ts2 = new_server(Some((&ts1.door, &ts1.clock)));
+    let admin = finished(&ts2);
+    let list = || {
+        let pin = json!({ "admin_pin": ADMIN_PIN });
+        admin.post("/setup/api/restore/list", &pin).json()
+    };
+    wait_until("빈 서버의 첫 백업", Duration::from_secs(10), || {
+        list()["epochs"].as_array().is_some_and(|e| e.len() == 2)
+    });
+    assert_eq!(list()["current_epoch"], json!(ts2.state.settings.epoch()));
+    let r = admin.post(
+        "/setup/api/restore/start",
+        &json!({ "admin_pin": ADMIN_PIN, "epoch": epoch1 }),
+    );
+    assert_eq!(r.status, 200);
+    assert_eq!(r.json()["pick"]["epoch"], json!(epoch1));
+    wait_until("다시 켜기 요청", Duration::from_secs(30), || {
+        ts2.state.core.exit_requested() == Some(3)
+    });
+    let ts2 = ts2.restart();
+    let v = admin_session(&ts2).get("/setup/api/state").json();
+    assert!(v["restored_at"].is_i64(), "{v}");
+    assert_eq!(v["claim_button"], Value::Null);
+    assert_eq!(v["setup_done"], json!(true));
+    let numbers: Vec<String> = ts2.read(|c| {
+        let mut stmt = c.prepare("SELECT number FROM units").expect("문");
+        let rows = stmt.query_map([], |r| r.get(0)).expect("읽기");
+        rows.collect::<Result<_, _>>().expect("줄")
+    });
+    assert_eq!(numbers, ["8880021"]);
+}
+
 #[test]
 fn public_url_rules() {
     let ts = new_server(None);

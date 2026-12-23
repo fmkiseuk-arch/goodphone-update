@@ -553,6 +553,7 @@ GET /api/v1/batches/recent
 | `GET devices` · `POST devices/{id}/approve` · `reject` · `release` · `share` | `admin` | 폰·브라우저 승인·거절·해제·공용 폰으로(2-13) | 4-3, 4-4 |
 | `POST batches/{batch_id}/undo-confirm` · `undo-reject` · `POST units/{unit_id}/undo-reject` | `admin` | 되돌리기 `{reason}`(2-13). 폰클에서 들여온 묶음의 `undo-confirm`·`undo-reject`는 409 `bad_state`(폰클 들여오기 설계 2-7) | 6-4 |
 | `GET status` · `POST update-now` | `admin` | 서버 상태 / 지금 업데이트(2-13) | 6-1, 11-3 |
+| `GET address-qr.svg` | `office`·`admin` | 앱 주소 바꾸기 QR 그림(SVG). 내용은 서버 공개 주소 글 그대로예요(이 문서 4-2). 공개 주소가 없거나 그릴 수 없으면 404 `not_found` | 11-2 |
 | `POST pk-import/preview` · `POST pk-import/commit` · `GET pk-import` · `POST pk-import/{import_id}/undo` | `admin` | 폰클 처음 재고 들여오기: 미리 보기 · 들여오기 · 지난 들여오기 20개 · 되돌리기(몸은 6MB까지, 파일은 4MB까지. 미리 보기는 쓰기 멈춤에도 읽기로 쳐요) | 폰클 들여오기 설계 2-9 |
 | `POST pk-file` | `office`·`admin` | 대량입고 파일 `{batch_ids[1~200]}` → 폰클 입고표준폼 xlsx(`X-Gp-No-Model`). 확인 안 된 묶음은 409 `bad_state`. 시험 묶음의 폰은 줄에 넣지 않아요(거절하지 않아요). 기록을 남기지 않고 쓰기 멈춤에도 돼요 | 폰클 들여오기 설계 4-3 |
 | `GET /pc/photos/{sha256}` · `GET /pc/photos/{sha256}/thumb` | `office`·`admin` | 큰 사진 / 작은 미리 보기. `image/jpeg` + `X-Content-Type-Options: nosniff` + `Cache-Control: no-store` + `X-Robots-Tag: noindex, nofollow`(0-2. 실패한 답에도요). 로그인이 없으면 401이에요. 깨진 사진의 미리 보기는 404(화면에 '미리 보기 없음') | 5-5, 9-4, 11-6 |
