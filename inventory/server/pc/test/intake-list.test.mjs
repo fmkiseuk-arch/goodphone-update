@@ -907,7 +907,7 @@ test('carrier: 글에 적힌 통신사가 거래처의 평소와 같거나, 상�
   // 한 대에만 적은 통신사는 그 폰의 것이에요. 번호를 못 읽은 줄의 것도 그 줄의 것이에요
   assert.deepEqual(read(`거래처: 가온시험\nUIP17PR-256 실버 ${APPLE2} SKT\n${one}`), [['SKT', 0], ['LG U+', 0]]);
   assert.deepEqual(read(`거래처: 가온시험\nUIP17PR-256 실버 QW3RT5YU KT\n${one}`), LG);
-  assert.deepEqual(read(sheet('SKT/KT', '')), [['', 1], ['LG U+', 0]]);
+  assert.deepEqual(read(sheet('SKT/KT', '-')), [['', 1], ['LG U+', 0]]);
   // 뒤 폰의 제목인 통신사는 그 폰들의 것이고, 앞의 말은 그래도 물어요
   assert.deepEqual(read(`거래처: 가온시험\n${one}\nSKT\nUIP17PR-256 실버 ${APPLE2}`), [['LG U+', 0], ['SKT', 0]]);
   assert.deepEqual(read(`거래처: 가온시험\n오늘 SKT로 두 대 보내드려요\n${one}\nSKT\nUIP17PR-256 실버 ${APPLE2}`), [['', 1], ['SKT', 0]]);
@@ -923,12 +923,35 @@ test('carrier: 글에 적힌 통신사가 거래처의 평소와 같거나, 상�
   assert.deepEqual(read(`거래처: 가온시험\n${one} KT`, few), [['', 1]]);
 });
 
+test('carrier: 합친 통신사 칸의 SKT/KT · 알뜰은 그 아래 줄들의 말이기도 해요. 첫 줄만 묻고 나머지를 말없이 평소로 넣지 않아요', () => {
+  const env = { ...ENV, suppliers: [{ supplier_id: 3, name: '가온시험', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+', usual_how: 'all' }] };
+  const read = (...cells) => {
+    const list = L.newList();
+    L.defaults(list, env);
+    const text = `거래처\t통신사\t모델\t일련번호\n${cells.map((c, i) => `${i ? '' : '가온시험'}\t${c}\tUIP17PR-256 실버\t${[APPLE1, APPLE2, APPLE3][i]}`).join('\n')}`;
+    L.addRead(list, L.readLong(text, { suppliers: ['가온시험'], places: [] }), 'paste', env);
+    look(list, () => ({ model: SILVER, how: 'name' }));
+    const at = () => list.rows.map(r => L.carrierOfRow(list, r, env));
+    const asked = () => list.rows.map(r => (/글에 (.+) 적혀 있어요\. 통신사를 골라 주세요/.exec(texts(list, r.number, env)) || [])[1] || '');
+    return { list, at, asked };
+  };
+  for (const [cell, what] of [['SKT/KT', 'SKT · KT가'], ['알뜰', "'알뜰'이"], ['3사 공용', "'3사 공용'이"], ['유심만', "'유심만'이"]]) {
+    const { list, at, asked } = read(cell, '', '');
+    assert.deepEqual([at(), asked()], [['', '', ''], [what, what, what]], cell);
+    // 위에서 고르면 세 대가 모두 그것이에요
+    const { filled } = L.setHead(list, 'carrier', 'KT', env);
+    assert.deepEqual([at(), filled, L.lacking(list, env)], [['KT', 'KT', 'KT'], 0, null], cell);
+  }
+  // 제 칸에 통신사가 적힌 줄부터는 그것이에요. '-'는 합친 칸이 아니라 없다는 말이에요
+  assert.deepEqual([read('SKT/KT', 'KT', '').at(), read('SKT', 'SKT/KT', '').at(), read('SKT/KT', '-', '').at()], [['', 'KT', 'KT'], ['SKT', '', ''], ['', 'LG U+', 'LG U+']]);
+});
+
 test('carrier: 줄에 못 붙인 통신사 말도 손님 값은 안 남기고, 한도를 넘는 긴 글에서도 그 폰에만 붙어요', () => {
   const env = { ...ENV, suppliers: [{ supplier_id: 3, name: '가온시험', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+' }] };
   const kept = JSON.stringify(L.keepable(`거래처: 가온시험\n통신사: 010-1234-5678 900101-1234567 가나다라마바사아자차카타파하\nUIP17PR-256 실버 ${APPLE1}`, false));
   assert.doesNotMatch(kept, /1234-5678|900101|타파하/);
   const no = i => `GP${String(i).padStart(4, '0')}TEST`;
-  const text = `거래처\t모델명\t일련번호\t통신사\n${Array.from({ length: 620 }, (_, i) => `가온시험\tUIP17PR-256 실버\t${no(i)}\t${i === 3 || i === 610 ? '알뜰' : ''}`).join('\n')}`;
+  const text = `거래처\t모델명\t일련번호\t통신사\n${Array.from({ length: 620 }, (_, i) => `가온시험\tUIP17PR-256 실버\t${no(i)}\t${i === 3 || i === 610 ? '알뜰' : '-'}`).join('\n')}`;
   const list = L.newList();
   L.addRead(list, L.readLong(text, { suppliers: ['가온시험'], places: [] }), 'paste', env);
   assert.equal(list.rows.length, 620);

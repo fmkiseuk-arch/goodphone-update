@@ -585,7 +585,7 @@ function hear(read, text, opt) {
     const line = shops ? whole.replace(shops, ' ') : whole;
     const words = saidIn(line);
     const [, label] = CARRIER_LABEL.exec(line) || [];
-    return { words: words.length ? words : unread(label || (CARRIER_UNSURE.exec(line) || [''])[0]), cell: cells.length > 1 && !saidIn(above).length ? above : '' };
+    return { words: words.length ? words : unread(label || (CARRIER_UNSURE.exec(line) || [''])[0]), cell: cells.length > 1 ? above : '' };
   });
   if (!said.some(x => x.words.length || x.cell)) return read;
   // 줄마다의 폰들. 폰은 나온 차례라서 앞 폰의 줄부터 찾아요
@@ -604,8 +604,9 @@ function hear(read, text, opt) {
   said.forEach(({ words, cell }, i) => {
     if (on[i].length) {
       add(on[i], words.filter(w => !on[i].some(r => r.carrier === w)));
-      // 모르는 말은 읽개가 비고로 옮겨요. '미정'은 빈칸으로 봐요
-      add(on[i].filter(r => /^(?:미정|모름)$/.test(cell) || (cell && r.note.includes(plain(cell, HEARD_MAX)))), unread(cell));
+      // 하나로 못 정한 칸의 글(알뜰 · SKT/KT)은 읽개가 비고로 옮겨요(합친 칸이면 그 아래 줄에도). '미정'은 빈칸으로 봐요
+      const own = saidIn(cell);
+      add(on[i].filter(r => /^(?:미정|모름)$/.test(cell) || (cell && r.note.includes(plain(cell, HEARD_MAX)))), own.length ? own : unread(cell));
     } else if (words.length && !lost.has(i)) {
       // 바로 위나 아래 폰이 이 줄의 통신사를 받았으면 그 폰의 말이에요
       const near = [on.slice(0, i).filter(x => x.length).at(-1), on.slice(i).find(x => x.length)].flatMap(x => x || []);
