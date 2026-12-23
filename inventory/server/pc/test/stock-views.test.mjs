@@ -1602,7 +1602,7 @@ async function withClock(work) {
 const BLANK = { model_id: null, state: 'pending' };
 
 /**
- * 모델을 못 찾은 폰 1번의 [이름 붙이기] 창에서 work를 해요. unit은 폰에 더할 칸, hints는 `GET /units/1/model`의 답(함수면 불러요),
+ * 폰 1번의 [이름 붙이기] 창(unit에 모델이 있으면 [이름 바꾸기])에서 work를 해요. unit은 폰에 더할 칸, hints는 `GET /units/1/model`의 답(함수면 불러요),
  * found는 모델 표에서 찾은 것, bind(보낸 것)는 이름 붙이기의 답, later는 다시 읽을 때 폰에 더할 칸이에요.
  */
 async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_name: null, warn: null }, found = [], bind, later = () => ({}) }, work) {
@@ -1619,7 +1619,7 @@ async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_n
   };
   await withPage(route, async page => {
     await renderBatch(page.root, BATCH_CTX);
-    await page.click(page.button('이름 붙이기'));
+    await page.click(page.button('이름 붙이기') || page.button('이름 바꾸기'));
     const dlg = page.dialog();
     await work(page, dlg, {
       cell: name => dlg.querySelector(`#naming-new-${name}`),
@@ -1864,10 +1864,11 @@ test('naming_asks_once_for_the_phones_with_the_same_text', async () => {
   const unit = { name_text: 'S26 블랙', app_model: { model: 'S26', colour: '블랙', capacity: null } };
   const hints = { candidates: [HIT_A], suggest: null, pet_name: null, warn: null };
   const answer = (sent, model_id = 7) => ({
-    status: 200, data: { model_id, saved_keys: [], applied_unit_ids: sent.same ? [1, 2, 3] : [1], same_text_unit_ids: sent.same ? [] : [2, 3] },
+    status: 200,
+    data: { model_id, saved_keys: [], applied_unit_ids: sent.same ? [1, 2, 3] : [1], same_text_unit_ids: sent.same ? [] : [2, 3], same_text_model_id: null },
   });
   const first = { model_id: 7, rebind: false, was: BLANK };
-  const rest = { model_id: 7, rebind: false, same: true, was: { model_id: 7, state: 'pending' } };
+  const rest = { model_id: 7, rebind: false, same: true, same_text_model_id: null, was: { model_id: 7, state: 'pending' } };
   await withNaming({ unit, hints, bind: answer }, async (page, dlg, { press, say }) => {
     await page.settle();
     await press('블랙');
@@ -1900,6 +1901,34 @@ test('naming_asks_once_for_the_phones_with_the_same_text', async () => {
     await at.press('만들고 붙이기');
     await at.say('예');
     assert.deepEqual(page.sends().map(c => [c.body.new?.model_name, c.body.model_id, c.body.was]), [['SM-T009N', undefined, BLANK], [undefined, 55, { model_id: 55, state: 'pending' }]]);
+  });
+});
+
+test('renaming_asks_about_the_phones_that_had_the_same_name', async () => {
+  // 'S26 블랙' 다섯 대에 한 번에 잘못 붙인 이름을 한 대에서 고치면, 나머지 네 대는 묻지도 말하지도 않고 틀린 채로 [확인]됐어요.
+  const bind = sent => ({
+    status: 200,
+    data: sent.same ? { model_id: 7, applied_unit_ids: [1, 2, 3, 4, 5], same_text_unit_ids: [], same_text_model_id: null }
+      : { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [2, 3, 4, 5], same_text_model_id: 8 },
+  });
+  const start = { unit: { name_text: 'S26 블랙', model: MODEL_B }, hints: { candidates: [HIT_A], suggest: null, pet_name: null, warn: null }, bind };
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    // 이미 붙은 이름을 덮는 것이라, 이름 없는 폰에 붙일 때와 다르게 커서는 [아니요]예요.
+    assert.equal(globalThis.document.activeElement.textContent, '아니요');
+    assert.equal(await say('예'), '같은 글의 폰 4대도 지금 같은 모델이에요. 5대를 모두 바꿀까요?');
+    assert.deepEqual(page.sends().map(c => c.body), [
+      { model_id: 7, rebind: false, was: { model_id: 8, state: 'pending' } },
+      { model_id: 7, rebind: false, same: true, same_text_model_id: 8, was: { model_id: 7, state: 'pending' } },
+    ]);
+    assert.deepEqual([page.toasts(), page.dialog()], [['5대에 이름을 붙였어요'], null]);
+  });
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    await say('아니요');
+    assert.deepEqual([page.sends().length, page.toasts(), page.dialog()], [1, ['1대에 이름을 붙였어요 · 같은 글의 폰 4대는 그대로예요'], null]);
   });
 });
 

@@ -3073,7 +3073,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "1000001", black, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": black, "applied_unit_ids": ids(&["1000001", "1000002"]), "saved_keys": [text], "same_text_unit_ids": []})
+        json!({"model_id": black, "applied_unit_ids": ids(&["1000001", "1000002"]), "saved_keys": [text], "same_text_unit_ids": [], "same_text_model_id": null})
     );
     assert_eq!(model_of(&ts, "1000002"), Some(black));
     assert_eq!(model_of(&ts, "1000005"), None);
@@ -3085,7 +3085,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "1000003", white, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": white, "applied_unit_ids": ids(&["1000003"]), "saved_keys": [], "same_text_unit_ids": ids(&["1000004"])})
+        json!({"model_id": white, "applied_unit_ids": ids(&["1000003"]), "saved_keys": [], "same_text_unit_ids": ids(&["1000004"]), "same_text_model_id": null})
     );
     // 글이 스스로 다른 모델을 말하면 그 폰만 바꾸고 글은 기억하지 않아요
     assert_eq!(model_of(&ts, "GPTEST0001"), Some(silver));
@@ -3114,7 +3114,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "2000004", black, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": black, "applied_unit_ids": ids(&["2000004"]), "saved_keys": [], "same_text_unit_ids": ids(&["2000005"])})
+        json!({"model_id": black, "applied_unit_ids": ids(&["2000004"]), "saved_keys": [], "same_text_unit_ids": ids(&["2000005"]), "same_text_model_id": null})
     );
     assert_eq!(memory(&ts), want);
 
@@ -3589,9 +3589,12 @@ fn the_rest_with_the_same_text_are_named_when_asked() {
         assert_ne!(model_of(&ts, number), Some(black), "{number}");
     }
     assert_eq!(memory(&ts), known, "글은 기억하지 않아요");
-    let followed = "SELECT COUNT(*) FROM events WHERE kind = 'model_bound'
-                    AND json_extract(data, '$.same_text') = 1";
-    assert_eq!(count(&ts, followed), 2);
+    let followed = format!(
+        "SELECT COUNT(*) FROM events WHERE kind = 'model_bound'
+         AND json_extract(data, '$.same_as') = {}",
+        id("1000001")
+    );
+    assert_eq!(count(&ts, &followed), 2);
     let r = office.post(&url, &with(again, "same", json!("예")));
     assert_eq!(refused(&r), bad("same"));
 
@@ -3604,6 +3607,88 @@ fn the_rest_with_the_same_text_are_named_when_asked() {
     let (silver, _) = pro(&ts);
     let v = ok(&name_unit(&ts, &office, "TESTSN0001", silver, false));
     assert_eq!(v["same_text_unit_ids"], json!([id("TESTSN0002")]));
+}
+
+/// 이름을 바꿀 때도 글과 모델이 같던 폰이 더 있으면 알려 줘요. 한 번에 붙인 이름이 틀렸을 때 한 대만 바뀌면, 나머지는 틀린 채로 [확인]돼요.
+#[test]
+fn renaming_tells_of_the_phones_that_had_the_same_name() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let big = seed::model(&ts, "SM-S942N_512G", "블랙", Some("512G"), None);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let id = |number: &str| unit_id(&ts, number);
+    let ids = |numbers: &[&str]| json!(numbers.iter().map(|n| id(n)).collect::<Vec<_>>());
+    let models = |numbers: &[&str]| -> Vec<Option<i64>> {
+        numbers.iter().map(|n| model_of(&ts, n)).collect()
+    };
+    // 이름을 붙이고 (글이 같은 폰들, 그 폰들에 지금 붙은 모델)
+    let named = |number: &str, model: i64| {
+        let v = ok(&name_unit(&ts, &office, number, model, false));
+        assert_eq!(v["applied_unit_ids"], ids(&[number]));
+        (v["same_text_unit_ids"].clone(), v["same_text_model_id"].clone())
+    };
+    // '예'라고 했을 때: 들은 모델을 그대로 돌려보내요
+    let rest = |number: &str, model: i64, had: Value| {
+        let was = json!({"model_id": model, "state": "pending"});
+        let body = json!({"model_id": model, "rebind": false, "same": true, "same_text_model_id": had, "was": was});
+        office.post(&format!("/pc/api/units/{}/model", id(number)), &body)
+    };
+    let none = (json!([]), json!(null));
+
+    let all = ["1000001", "1000002", "1000003", "1000004", "1000005", "1000006"];
+    let b = parcel(&ts, all.map(|n| galaxy(n, "S26 블랙")).to_vec());
+    ok(&put(&staff, &b));
+    named("1000006", big); // 사람이 따로 512G라고 한 폰은 끝까지 두어요
+    assert_eq!(named("1000001", big), (ids(&all[1..5]), json!(null)));
+    ok(&rest("1000001", big, json!(null)));
+    assert_eq!(models(&all), [Some(big); 6]);
+    // 따라 붙은 폰에서 고쳐도 먼저 붙인 폰까지 말해요. '예' 전에는 그 폰만 바뀌어요
+    assert_eq!(
+        named("1000003", black),
+        (ids(&["1000001", "1000002", "1000004", "1000005"]), json!(big))
+    );
+    assert_eq!(models(&all[..4]), [Some(big), Some(big), Some(black), Some(big)]);
+    let v = ok(&rest("1000003", black, json!(big)));
+    assert_eq!(v["applied_unit_ids"], ids(&all[..5]));
+    assert_eq!(v["same_text_unit_ids"], json!([]));
+    assert_eq!(models(&all[..5]), [Some(black); 5]);
+    assert_eq!(model_of(&ts, "1000006"), Some(big));
+    // 같은 모델을 또 고르면 물을 것이 없어요
+    assert_eq!(named("1000003", black), none);
+    // 묻는 사이 옆 사람이 다른 이름을 붙인 폰은 두어요
+    assert_eq!(named("1000002", white).1, json!(black));
+    named("1000005", big);
+    ok(&rest("1000002", white, json!(black)));
+    assert_eq!(models(&all[..5]), [Some(white), Some(white), Some(white), Some(white), Some(big)]);
+    // 따로 붙인 폰끼리는 서로 묻지 않아요
+    assert_eq!(named("1000005", black), none);
+    assert_eq!(memory(&ts), []);
+    for odd in [json!("1"), json!(1.5), json!(true)] {
+        assert_eq!(refused(&rest("1000002", white, odd)), bad("same_text_model_id"));
+    }
+
+    // 글을 읽고 저절로 찾은 이름도 같아요. 글과 다른 색이라 기억하지는 않아요
+    let read = |n: &str, text: &str, model: i64| with(galaxy(n, text), "model_id", json!(model));
+    let full = ["2000001", "2000002", "2000003"];
+    ok(&put(&staff, &parcel(&ts, full.map(|n| read(n, "S26 256 블랙", black)).to_vec())));
+    assert_eq!(models(&full), [Some(black); 3]);
+    assert_eq!(named("2000001", white), (ids(&full[1..]), json!(black)));
+    assert_eq!(models(&full), [Some(white), Some(black), Some(black)]);
+    ok(&rest("2000001", white, json!(black)));
+    assert_eq!(models(&full), [Some(white); 3]);
+    assert_eq!(memory(&ts), []);
+
+    // 이름 없는 폰은 [확인]이 막혀서 말없이 틀리지 않아요. 이름이 있던 폰부터 묻고, 그때 이름 없는 폰은 그대로예요
+    let mix = ["3000001", "3000002", "3000003"];
+    let half = [read(mix[0], "S26 블랙", big), read(mix[1], "S26 블랙", big), galaxy(mix[2], "S26 블랙")];
+    ok(&put(&staff, &parcel(&ts, half.to_vec())));
+    assert_eq!(models(&mix), [Some(big), Some(big), None]);
+    assert_eq!(named(mix[0], black), (ids(&mix[1..2]), json!(big)));
+    ok(&rest(mix[0], black, json!(big)));
+    assert_eq!(models(&mix), [Some(black), Some(black), None]);
+    assert_eq!(named(mix[0], white).1, json!(black));
 }
 
 /// 창을 연 사이 옆 사람이 이름을 붙였거나 확인했으면, 화면이 알던 것(`was`)과 달라서 바꾸기 전에 물어요.
