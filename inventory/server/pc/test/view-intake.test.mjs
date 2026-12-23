@@ -677,6 +677,50 @@ test('paste: 고친 시트를 다시 붙이면 달라진 값을 말하고, 눌�
   }, { session: STAFF });
 });
 
+test('paste: 거래처가 고쳐 보낸 글의 모델 · 색도 말없이 버리지 않아요. 새 값으로 바꾸면 그 모델로 들어가요', async () => {
+  const text = colour => `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 ${colour} ${APPLE2} SKT`;
+  const fixed = async page => {
+    await page.paste(text('실버'));
+    await page.paste(text('실버'));
+    assert.deepEqual([page.status(), page.$('#intake-bad').hidden], ['이미 목록에 있어요', true]);
+    await page.paste(text('코스믹 오렌지'));
+    assert.equal(page.status(), '이미 목록에 있어요 · 1대는 적힌 값이 달라요');
+    assert.match(page.text('#intake-bad'), /GPTEST0001이\(가\) 새로 붙인 글과 달라요: 모델\. 앞의 값을 그대로 뒀어요/);
+    assert.deepEqual(page.rows().map(r => /새로 붙인 글: 모델 UIP17PR-256 코스믹 오렌지/.test(r.note)), [false, true]);
+  };
+  const models = calls => calls.map(c => (c.body.units || c.body.rows).map(u => [u.number, u.model_id]));
+  await withPage(server({ see: byName }), async page => {
+    await fixed(page);
+    await page.click(page.button('새 값으로 바꾸기'));
+    assert.deepEqual([page.status(), /코스믹 오렌지/.test(page.rows()[1].model), page.$('#intake-bad').hidden], ['1대를 새로 붙인 글대로 바꿨어요', true, true]);
+    await page.click(page.go());
+    assert.deepEqual(models(page.posts('/intake')), [[[APPLE1, 7], [APPLE2, 8]]]);
+  });
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { at: () => ({ supplier_id: 1 }) });
+  await withPage(at.route, async page => {
+    await fixed(page);
+    await page.click(page.button('새 값으로 바꾸기'));
+    await page.click(fillGo(page));
+    assert.deepEqual(models(fills(page)), [[[APPLE1, 7], [APPLE2, 8]]]);
+  });
+  // 새 글의 모델을 물어보는 사이에 넣으면 기다렸다가 넣고, 끝내 못 물어봤으면 앞의 모델로 넣지 않고 말해요
+  for (const ok of [true, false]) {
+    const h1 = hold();
+    let n = 0;
+    const read = async body => { n += 1; if (n === 2) { await h1.wait; if (!ok) return null; } return { status: 200, data: { rows: body.rows.map(r => seen(r, byName(r))) } }; };
+    await withPage(server({ 'POST /intake/read': read }), async page => {
+      await fixed(page);
+      await page.click(page.button('새 값으로 바꾸기'));
+      await page.click(page.go());
+      assert.deepEqual([page.posts('/intake').length, page.rows()[1].wait], [0, true]);
+      h1.go();
+      await page.settle();
+      assert.deepEqual(models(page.posts('/intake')), ok ? [[[APPLE1, 7], [APPLE2, 8]]] : []);
+      if (!ok) assert.match(page.status(), /아직 안 넣었어요/);
+    });
+  }
+});
+
 test('tracking: 운송장이 여럿이면 앞의 것을 덮지 않고 더하고 개수를 말해요. 칸에 못 들어가는 것은 비고로 옮길 수 있어요', async () => {
   await withPage(server({ see: byName }), async page => {
     const field = () => page.$('#intake-tracking').value;
