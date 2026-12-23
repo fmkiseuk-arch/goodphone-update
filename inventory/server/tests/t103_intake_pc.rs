@@ -1448,6 +1448,44 @@ fn intake_photo_never_gives_the_next_box_without_asking() {
     assert!(right > 3_000, "{counts}");
 }
 
+/// 번호가 하나만 읽힌 사진도 멀리 있는 상품 바코드는 다른 상자 것일 수 있어요. 진짜 라벨에서는 상품 바코드 길이의 1.2~2.1배 떨어져 있어요.
+#[test]
+fn intake_photo_doubts_a_far_barcode_beside_one_number() {
+    let ts = TestServer::start();
+    let h = ts.pc_staff("김시험");
+    let moved = |bar: &Value, by: [f64; 2]| {
+        let mut bar = bar.clone();
+        for key in ["bbox", "axis"] {
+            if let Some(at) = bar[key].as_array_mut() {
+                for (i, v) in at.iter_mut().enumerate() {
+                    *v = json!(v.as_f64().unwrap() + by[i % 2]);
+                }
+            }
+        }
+        bar
+    };
+    // 상품 바코드의 자리(번호 바코드에서)와 길이는 `box_label`의 것이에요
+    for (number, gtin, at, long) in [
+        ("1234567", GTIN, [171.0, -84.0], 159.0),
+        ("QW3RT5YU8P", "0195951419190", [567.0, -63.0], 273.0),
+    ] {
+        let [code, product] = box_label(number, gtin, 0.0, 0.0, 0.0);
+        let label = [code.clone(), product.clone()];
+        assert_eq!(shot(&h, &label), [(json!(gtin), json!(false))], "제 라벨");
+        let own = f64::hypot(at[0], at[1]) / long;
+        for times in [4.0, 5.4] {
+            let by = [0, 1].map(|i| at[i] * (times / own - 1.0));
+            let far = [code.clone(), moved(&product, by)];
+            let what = format!("{number} {times}배");
+            assert_eq!(shot(&h, &far), [(json!(gtin), json!(true))], "{what}");
+        }
+        // 맨 아래 상자는 번호만, 위의 두 상자(서로 같은 모델)는 상품 바코드만 읽혔어요
+        let up = [-190.0, -380.0].map(|y| moved(&product, [0.0, y]));
+        let got = shot(&h, &[&[code], &up[..]].concat());
+        assert!(all_doubted(&got, 1), "{number}: {got:?}");
+    }
+}
+
 #[test]
 fn intake_photo_checks_its_body() {
     let ts = TestServer::start();
