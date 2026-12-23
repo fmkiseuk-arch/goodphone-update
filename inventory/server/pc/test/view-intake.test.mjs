@@ -675,6 +675,18 @@ test('paste: 고친 시트를 다시 붙이면 달라진 값을 말하고, 눌�
     assert.match(page.text('#intake-bad'), /새로 붙인 글과 달라요: 통신사/);
     assert.doesNotMatch(`${page.body.textContent}${JSON.stringify(page.calls)}`, /1,5[05]0,000|15[05]0000/);
   }, { session: STAFF });
+  // 비고 칸만 고친 표도 같아요. 누르면 새 비고로 들어가요
+  const noted = note => `모델명\t일련번호\t통신사\t입고처\t비고\nUIP17PR-256 실버\t${APPLE1}\tSKT\t가상거래처\t${note}`;
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(noted('박스 찌그러짐'));
+    await page.paste(noted('박스 교체함'));
+    assert.equal(page.status(), '이미 목록에 있어요 · 1대는 적힌 값이 달라요');
+    assert.match(page.rows()[0].note, /새로 붙인 글: 비고 박스 교체함/);
+    await page.click(page.button('새 값으로 바꾸기'));
+    assert.doesNotMatch(page.rows()[0].note, /새로 붙인 글|찌그러짐/);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake')[0].body.units.map(u => u.note), ['박스 교체함']);
+  });
 });
 
 test('paste: 못 바꾸는 줄(재고에 있는 폰)이 다르게 적혔으면 [새 값으로 바꾸기]를 안 보여 줘요. 답이 늦게 와서 못 바꾸게 돼도요', async () => {
