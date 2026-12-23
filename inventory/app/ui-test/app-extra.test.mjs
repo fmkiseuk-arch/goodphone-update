@@ -292,6 +292,53 @@ test('dismissAsk: 뒤로 가기로 닫힌 물음은 null, [취소]는 false, 떠
   }
 });
 
+/** 번호 찾기(lookup.js)를 그릴 만큼만 흉내 낸 화면. look(글): 칸에 넣고 [찾기]를 눌러 [서버에 물은 번호들, 알림 글, 그린 글]을 돌려줘요. */
+async function fakeLookup() {
+  class Node {
+    constructor(text = '') { Object.assign(this, { own: text, kids: [], on: {}, value: '', hidden: false, classList: { toggle() {} } }); }
+    get textContent() { return this.own + this.kids.map((k) => k.textContent).join(' '); }
+    set textContent(text) { this.own = text; this.kids = []; }
+    append(...kids) { this.kids.push(...kids); }
+    replaceChildren() { this.textContent = ''; }
+    setAttribute() {}
+    addEventListener(type, f) { this.on[type] = f; }
+  }
+  const els = {}, asked = [], el = (id) => els[id] || (els[id] = new Node());
+  globalThis.Node = Node;
+  globalThis.document = { getElementById: el, createElement: () => new Node(), createTextNode: (text) => new Node(text), querySelectorAll: () => [] };
+  globalThis.window = { __TAURI__: { core: { invoke: async (name, args) => { asked.push([name, ...args.inputs]); return args.inputs.map((query) => ({ query, units: [] })); } } } };
+  const { initLookup } = await import('../ui/inv/lookup.js');
+  initLookup();
+  return async (text) => {
+    asked.length = 0;
+    el('lookup-text').value = text;
+    el('btn-lookup-go').on.click();
+    await new Promise((r) => setTimeout(r, 0));
+    return [asked.flat(), el('lookup-msg').textContent, el('lookup-results').textContent];
+  };
+}
+
+// 이름과 주민번호가 이어 붙어 서버로 가고 화면 제목에 그대로 나왔어요. 뺐다는 말도, 다음에 할 일도 없었어요.
+test('번호 찾기: 주민번호처럼 보이는 것과 그 곁의 이름은 서버로도 화면으로도 안 가고, 몇 개를 뺐는지와 다음에 할 일을 말해요', async () => {
+  try {
+    const look = await fakeLookup();
+    const hid = (n) => `주민번호처럼 보여서 ${n}개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요`, none = (n) => `${n} 서버에 없는 번호예요.`;
+    assert.deepEqual(await look('7654321'), [['inv_lookup', '7654321'], '', none('7654321')]);
+    // 앞에 찾은 답도 치워요: 새로 넣은 글의 답으로 읽으면 안 돼요
+    for (const text of ['261223-1234567', '900101-1234567', '9001011234567', '김가상 900101-1234567', '김가상\n900101-1234567', 'S26 256 블랙 261223-1234567']) assert.deepEqual(await look(text), [[], `폰 번호가 없어요. ${hid(1)}`, ''], text);
+    assert.deepEqual(await look('김가상 900101-1234567\n이가상 261223-1234567'), [[], `폰 번호가 없어요. ${hid(2)}`, '']);
+    assert.deepEqual((await look('김가상\n010-1234-5678')).slice(0, 2), [[], '폰 번호가 없어요. 번호가 아닌 글 2개는 뺐어요']);
+    assert.deepEqual(await look('김가상 900101-1234567 7654321'), [['inv_lookup', '7654321'], hid(1), none('7654321')]);
+    // 뺀 금액도 다음에 할 일까지 말해요
+    const won = '금액으로 보이는 숫자 1개는 뺐어요: 1250000. 폰 번호면 그 번호만 따로 넣어 주세요';
+    assert.deepEqual(await look('1234567 1250000'), [['inv_lookup', '1234567'], won, none('1234567')]);
+    assert.deepEqual(await look('1234567 1250000\n김가상 900101-1234567'), [['inv_lookup', '1234567'], `${won}. ${hid(1)}`, none('1234567')]);
+    assert.deepEqual((await look(' , \n')).slice(0, 2), [[], '찾을 번호를 넣어 주세요']);
+  } finally {
+    for (const k of ['Node', 'document', 'window']) delete globalThis[k];
+  }
+});
+
 test('expectLeft · moreLabel: 받을 이동에 남은 폰이 있으면 [남은 폰 찍기](전체 점검 U4-4)', () => {
   const N = (number) => ({ brand: 'samsung', number });
   const L = (number) => ({ ...N(number), line: `${number} · 모델 모름 · 아직` });

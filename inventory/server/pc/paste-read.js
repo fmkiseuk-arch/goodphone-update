@@ -2658,6 +2658,15 @@ function boxOf(text, opt) {
   if (one && one.kind === 'unit') return [{ n: one.number, sure: true }];
   // 물음표 · 느낌표에서 말이 끝나요: 그 뒤는 다른 번호예요(C8PTESTSN012?/0000002)
   let all = tidy(text).replace(MAIL, ' ').replace(/\s?(?<![?!])[?!]+(?=[\s/,]|$)/g, ',').split('\n').map((l) => typedRaw(l) || l).join('\n');
+  // 주민번호처럼 보이는 것. 담을 곳을 준 칸은 뺐다고 말할 수 있는 칸이에요. 손님 값이라 숫자 말고 몇 번째 줄인지만 담아요
+  const hid = new Map(), rid = (s, line, gone) => s.replace(RRN_LIKE, (no, ...m) => {
+    if (!isRrn(no, ...m)) return no;
+    const n = no.replace(/\D/g, '');
+    if (!hid.has(n)) hid.set(n, line);
+    return gone;
+  });
+  if (opt.rrn) all = all.split('\n').map((l, i) => rid(l, i + 1, ', ')).join('\n');
+  const hidden = new Set(hid.values());
   // 시트의 가로 한 줄만 붙였고 칸마다 번호 같은 글뿐이면 저마다 한 번호예요. 줄이 여럿이면 열을 보고 번호 칸을 찾아요
   const wide = all.split('\n').filter((l) => l.includes('\t'));
   const like = (c) => /^(?=.*[A-Za-z])(?=.*\d.*\d)[A-Za-z0-9]{6,12}$/.test(c) || (/^\d{6,9}$/.test(c) && !/00$|^20[2-4]\d[01]\d[0-3]\d$/.test(c) && !SHORT_DATE.test(c));
@@ -2676,8 +2685,16 @@ function boxOf(text, opt) {
     // weak(금액일 때가 많은 끝이 00인 일곱 자리 · 번호 칸 밖의 것)는 그 줄에 다른 번호가 없을 때만 봐요
     const own = new Map();
     for (const x of box) { const key = `${x.line}${x.weak ? '?' : ''}`; if (!own.has(key)) own.set(key, []); own.get(key).push(x.text); }
-    list = all.split('\n').flatMap((l, i) => ([`${i + 1}`, `${i + 1}?`].map((key) => own.get(key) || []).find((xs) => xs.some(solid)) || l.split(/[,\t;]/)).map((s) => ({ ...asIs(s), line: i + 1 }))).filter((x) => x.n);
-    if (list.some((x) => /\d/.test(x.n))) list = list.filter((x) => /\d/.test(x.n));
+    // 주민번호를 뺀 줄의 다른 말은 손님 이름일 수 있어서, 이어 붙이지 않고 번호 같은 낱말만 봐요
+    list = all.split('\n').flatMap((l, i) => {
+      const mine = [`${i + 1}`, `${i + 1}?`].map((key) => own.get(key) || []);
+      return (mine.find((xs) => xs.some(solid)) || (hidden.has(i + 1) ? mine.flat() : l.split(/[,\t;]/))).map((s) => ({ ...asIs(s), line: i + 1 }));
+    }).filter((x) => x.n);
+    if (hidden.size || list.some((x) => /\d/.test(x.n))) list = list.filter((x) => /\d/.test(x.n));
+  }
+  if (opt.rrn) {
+    list = list.filter((x) => x.sure || rid(x.n, x.line, '') === x.n); // 이어 붙이고서야 보이는 것(90 0101-…)
+    opt.rrn.push(...hid.values());
   }
   // 다른 번호와 한 줄에 있는 금액. 담을 곳을 준 칸은 뺐다고 말할 수 있는 칸이에요. 안 준 칸에서는 말없이 빠지지 않게 그대로 둬요
   if (opt.won) {
@@ -2693,7 +2710,9 @@ function boxOf(text, opt) {
 /** 번호 칸(번호 찾기 · 재고조사 · 이동 …)에 붙인 글 → 번호들(나온 차례, 겹치면 한 번, 500을 넘어도 모두). 번호 모양이 아닌 것(R58N12 · 자릿수가
  *  다른 숫자)도 적힌 그대로 같이 돌려줘요: 규칙 밖의 옛 번호를 찾을 수 있고, 못 읽은 줄이 말없이 사라지지 않게요. 메일 주소는 빼요.
  *  opt.won: 빈 배열을 주면, 다른 번호와 한 줄에 있는 만 원 단위의 백만 원대(1234567 1250000)는 금액으로 보고 거기에 담고 돌려주는 번호에서는
- *  빼요(뺐다고 말해 주세요). 안 주면 번호들과 같이 있어요. */
+ *  빼요(뺐다고 말해 주세요). 안 주면 번호들과 같이 있어요.
+ *  opt.rrn: 빈 배열을 주면, 주민번호처럼 보이는 것과 그 곁의 이름은 돌려주지 않고 뺀 것마다 몇 번째 줄인지를 거기에 담아요(숫자는 손님 값이라 안
+ *  담아요. 몇 개를 뺐고 폰 번호면 뒤의 일곱 자리만 넣으라고 말해 주세요). 안 주면 숫자만 이어 붙여 같이 돌려줘요. */
 export function numbersIn(text, opt = {}) {
   return boxOf(text, opt).map((x) => x.n);
 }

@@ -4,6 +4,7 @@ import { call, scanner } from './api.js';
 import { $, carrierName, fill, h, say, show, when } from './dom.js';
 import { openAct } from './act.js';
 import { eventLine, stateLine } from './app-extra.js';
+import { numbersIn } from './paste-read.js';
 import { askNumbers } from './paste-rules.js';
 
 /** 묶음 상태(약속 1-4). */
@@ -39,13 +40,27 @@ function answerBlock(a) {
 /** 찾은 차례: 마지막에 찾은 번호의 답만 그려요(늦게 온 앞 답이 새 번호의 카드를 덮지 않게, HANDAPP-11). */
 let gen = 0;
 
-/** `dropped`: 칸에 적혔지만 번호가 아니라서 서버에 안 묻는 글의 수(손님 이름 · 전화 등). */
-async function find(inputs, dropped = 0) {
+/**
+ * 안 찾고 뺀 것과 다음에 할 일을 말하는 글(없으면 빈 글). `dropped`: 번호가 아니라서 서버에 안 묻는 글의 수(손님 이름 · 전화 등), 그 가운데 `won`은 번호 곁에 적힌
+ * 금액들, `rrn`은 주민번호처럼 보이는 것마다 하나예요(손님 값이라 몇 개인지만 말해요).
+ */
+function leftOut(dropped, won, rrn) {
+  const rest = rrn.length ? 0 : dropped - won.length; // 주민번호가 든 글이면 그 곁의 이름까지 손님 글이라 한 번만 말해요
+  return [
+    won.length ? `금액으로 보이는 숫자 ${won.length}개는 뺐어요: ${won.slice(0, 3).join(' · ')}${won.length > 3 ? ' …' : ''}. 폰 번호면 그 번호만 따로 넣어 주세요` : '',
+    rrn.length ? `주민번호처럼 보여서 ${rrn.length}개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요` : '',
+    rest > 0 ? `번호가 아닌 글 ${rest}개는 뺐어요` : '',
+  ].filter(Boolean).join('. ');
+}
+
+/** `note`: 안 찾고 뺀 것을 말하는 글. 말없이 빼지 않아요. */
+async function find(inputs, note = '') {
   const msg = $('lookup-msg');
   const mine = ++gen;
   const list = inputs.map((s) => s.trim()).filter(Boolean);
   if (!list.length) {
-    say(msg, dropped ? `폰 번호가 없어요(번호가 아닌 글 ${dropped}개는 뺐어요)` : '찾을 번호를 넣어 주세요');
+    if (note) fill($('lookup-results')); // 앞에 찾은 답을 이 글의 답으로 읽지 않게
+    say(msg, note ? `폰 번호가 없어요. ${note}` : '찾을 번호를 넣어 주세요');
     return;
   }
   say(msg, '찾는 중이에요…', 'wait');
@@ -53,7 +68,7 @@ async function find(inputs, dropped = 0) {
   try {
     const answers = await call('inv_lookup', { inputs: list });
     if (mine !== gen) return;
-    say(msg, dropped ? `번호가 아닌 글 ${dropped}개는 뺐어요` : '', '');
+    say(msg, note, '');
     fill($('lookup-results'), answers.map(answerBlock));
   } catch (e) {
     if (mine === gen) say(msg, e.message);
@@ -119,8 +134,12 @@ export async function openRecent() {
 
 export function initLookup() {
   $('btn-lookup-go').addEventListener('click', () => {
-    const { numbers, dropped } = askNumbers($('lookup-text').value);
-    find(numbers, dropped);
+    const text = $('lookup-text').value;
+    const { numbers, dropped } = askNumbers(text);
+    const won = [];
+    const rrn = [];
+    numbersIn(text, { won, rrn }); // 무엇을 뺐는지 말할 것만 받아요. 서버에는 askNumbers가 고른 번호만 가요
+    find(numbers, leftOut(dropped, won, rrn));
   });
   $('btn-lookup-scan').addEventListener('click', scanFind);
 }

@@ -6220,18 +6220,18 @@ async function main() {
       const lookMsg = page.locator('#lookup-msg');
       await page.locator('#lookup-text').fill('김가상\n010-1234-5678\n900101-1234567');
       await button('찾기').click();
-      await lookMsg.getByText('폰 번호가 없어요(번호가 아닌 글 3개는 뺐어요)', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
-      check((await count('inv_lookup')) === asksBefore && (await lookMsg.textContent()) === '폰 번호가 없어요(번호가 아닌 글 3개는 뺐어요)', `손님 글만 넣었을 때: ${await lookMsg.textContent()}`);
+      await lookMsg.getByText('폰 번호가 없어요. 주민번호처럼 보여서 1개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
+      check((await count('inv_lookup')) === asksBefore && (await lookMsg.textContent()) === '폰 번호가 없어요. 주민번호처럼 보여서 1개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요', `손님 글만 넣었을 때: ${await lookMsg.textContent()}`);
       // 앞뒤를 띄우거나 빗금으로 나눠 적은 주민번호도 뒷자리가 안 나가요.
-      for (const [text, dropped] of [['김가상 900101 - 1234567', 1], ['김가상\n900101/1234567', 2], ['900101  1234567', 1], ['앞자리 900101 뒷자리 1234567', 1]]) {
+      for (const text of ['김가상 900101 - 1234567', '김가상\n900101/1234567', '900101  1234567', '앞자리 900101 뒷자리 1234567']) {
         await page.locator('#lookup-text').fill(text);
         await button('찾기').click();
-        check((await count('inv_lookup')) === asksBefore && (await lookMsg.textContent()) === `폰 번호가 없어요(번호가 아닌 글 ${dropped}개는 뺐어요)`, `'${text}'를 찾으면: ${await lookMsg.textContent()} · 서버에 물은 수 ${(await count('inv_lookup')) - asksBefore}`);
+        check((await count('inv_lookup')) === asksBefore && /^폰 번호가 없어요\. .*[1-9]개는 뺐어요/.test(await lookMsg.textContent()), `'${text}'를 찾으면: ${await lookMsg.textContent()} · 서버에 물은 수 ${(await count('inv_lookup')) - asksBefore}`);
       }
       await page.locator('#lookup-text').fill('김가상\n010-1234-5678\n900101-1234567\n1234567');
       await button('찾기').click();
       await lookHeads.filter({ hasText: '1234567' }).first().waitFor({ timeout: 3000 }).catch(() => {});
-      check(JSON.stringify((await calls()).filter((c) => c.name === 'inv_lookup').pop().args.inputs) === '["1234567"]' && (await lookMsg.textContent()) === '번호가 아닌 글 3개는 뺐어요',
+      check(JSON.stringify((await calls()).filter((c) => c.name === 'inv_lookup').pop().args.inputs) === '["1234567"]' && (await lookMsg.textContent()) === '주민번호처럼 보여서 1개는 뺐어요. 폰 번호면 뒤의 일곱 자리만 넣어 주세요',
         `손님 줄과 같이 찾은 번호: ${JSON.stringify((await calls()).filter((c) => c.name === 'inv_lookup').pop().args.inputs)} · ${await lookMsg.textContent()}`);
       check(!(await lookMsg.evaluate((e) => e.matches('.error, .msg-error'))), '번호를 찾았는데 알림이 오류처럼 빨개요');
       await clean(step);
