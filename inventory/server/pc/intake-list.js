@@ -1,6 +1,6 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
-import { MANY_WON, costsSaid } from './cost-paste.js';
+import { MANY_WON, costsSaid, countWhys, looksText, mendsText } from './cost-paste.js';
 import { LINE_MAX, carrierOf, huesIn, pair, placeNamed, readStock, scan, tableText, tidy, unlisted, whysOf } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
@@ -781,34 +781,38 @@ const CANCEL_SAID = /취소|정정|반품|반납|회수|교품|교환(?!권)|보
 
 /**
  * 번호 곁에 '입고가 95만'처럼 적은 금액을 그 폰의 입고가로 넣고, 안 넣은 것은 세어 둬요(unpriced: lost 어느 폰의 것인지 몰라요 · maybe 입고가인지 몰라요 ·
- * no 넣으면 안 돼요: [까닭, 수]들). 시트의 입고가 칸에서 읽은 금액도 부가세가 빠졌거나 어느 칸이 입고가인지 모르면 빼요.
+ * no 넣으면 안 돼요: [까닭, 수]들 · told 넣은 입고가를 고치는 것일 수 있는 줄들 · look 넣은 폰의 비고나 줄에 있는 다른 금액들). 시트의 입고가 칸에서 읽은 금액도 부가세가 빠졌거나 어느 칸이 입고가인지 모르면 빼요.
  * 한 번호의 입고가가 여러 개면(many) 읽개는 앞의 것만 줘서, 비우고 의심(costs)을 달아요.
  */
 function price(read, text, opt) {
-  const { costs, lost, maybe, no: whys, table, many } = costsSaid(tableText(text, opt) || text);
-  if (!costs.size && !lost && !maybe && !whys.length && !table.size && !many.size) return read;
+  const { costs, looks, lost, maybe, no: whys, table, many, told } = costsSaid(tableText(text, opt) || text);
+  if (!costs.size && !lost && !maybe && !whys.length && !table.size && !many.size && !told.length) return read;
   const bare = r => r.number.replace(/^0+/, '');
   const said = r => costs.get(r.number) ?? costs.get(bare(r)) ?? null;
   const twice = r => many.has(bare(r));
-  const no = new Map();
-  const add = why => no.set(why, (no.get(why) || 0) + 1);
-  whys.forEach(add);
+  const no = [...whys], look = [];
+  const add = why => no.push(why);
   let open = 0;
   const rows = read.rows.map(r => {
     if (twice(r)) return { ...r, cost: null, doubt: [...r.doubt, 'costs'] };
-    const mine = x => x && x.said.includes(bare(r)), at = table.get(r.line);
-    const here = (mine(at) ? at : [...table.values()].find(mine)) || {}, had = r.cost ?? null;
+    const at = table.get(r.line);
+    const here = (at && at.nos.has(bare(r)) ? at : [...table.values()].find(x => x.own.has(bare(r)))) || {}, had = r.cost ?? null;
     if (blank(had)) {
       const v = here.won ?? said(r);
       if (here.why) add(here.why);
       if (here.open) open += 1;
+      if (v !== null) look.push(here.look || looks.get(r.number) || looks.get(bare(r)));
       return v === null ? r : { ...r, cost: v };
     }
-    const why = here.why || (here.won !== undefined && here.won !== had ? MANY_WON : null);
+    const why = here.why || here.none || (here.won !== undefined && here.won !== had && !here.two ? MANY_WON : null);
     if (why) add(why);
-    return why ? { ...r, cost: null } : r;
+    else look.push(here.look);
+    return why ? { ...r, cost: null } : here.two ? { ...r, cost: here.won } : r;
   });
-  return { ...read, unpriced: { lost, maybe: maybe + open, no: [...no] }, rows };
+  // 이름 없이 적은 금액(119만)은 넣은 입고가가 없으면 그 폰의 값일 수 있고, 넣은 입고가나 그 합과 같으면 같은 말이에요
+  const put = rows.map(r => r.cost ?? null).filter(v => !blank(v)), same = new Set([...put, put.reduce((a, b) => a + b, 0)]);
+  const loose = put.length ? 0 : told.filter(t => t.won !== null).length;
+  return { ...read, unpriced: { lost, maybe: maybe + open + loose, no: countWhys(no), told: put.length ? told.filter(t => !same.has(t.won ?? t.only)) : [], look: look.filter(Boolean) }, rows };
 }
 
 /** 비고에 있어도 그 폰의 취소 · 반품이 아닌 말: 딸린 것의 말(박스 분실 · 필름 교환)과 기한 · 없다는 말(교환 7일 이내 · 취소 없음 · 개통취소건 아님), 정정발행 · 미취소 · 일반품. */
@@ -1297,7 +1301,7 @@ export function addRead(list, read, via, env) {
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
   for (const { name, as } of read.unlisted || []) tell(list, 'tips', { text: `글에 적힌 '${name}'은(는) 거래처 목록에 없어요. 그 아래 폰은 ${as} 것으로 읽었어요. 다르면 빼고 따로 붙여 주세요` });
   warn.push(...uniq((read.unlisted || []).map(x => `거래처 '${x.name}'은(는) 목록에 없어요`)));
-  const { lost, maybe, no } = { lost: 0, maybe: 0, no: [], ...read.unpriced };
+  const { lost, maybe, no, told: mends, look } = { lost: 0, maybe: 0, no: [], told: [], look: [], ...read.unpriced };
   const many = read.rows.some(r => (r.doubt || []).includes('costs'));
   if (env.role === 'staff') {
     if (out.added.length && (lost || no.length || many || read.rows.some(r => !blank(r.cost ?? null)))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
@@ -1310,6 +1314,7 @@ export function addRead(list, read, via, env) {
     if (maybe) tell(list, 'tips', { text: `번호 곁의 금액 ${maybe}개는 입고가인지 몰라서 안 넣었어요. 입고가면 ${WHERE}` });
     warn.push('입고가는 안 넣은 것이 있어요');
   }
+  if (env.role !== 'staff') for (const text of [...looksText(look), ...(mends.length ? [mendsText(mends)] : [])]) tell(list, 'tips', { text });
   if (via === 'scan') {
     for (const r of read.rows) scanned(list, r);
     repair(list);

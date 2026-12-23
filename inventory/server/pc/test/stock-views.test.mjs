@@ -735,6 +735,22 @@ test('cost_paste_refuses_money_that_may_not_be_the_cost', async () => {
   });
 });
 
+test('cost_paste_says_other_money_in_yellow_and_keeps_it_after_apply', async () => {
+  const said = '비고에 다른 금액이 있어요(특가 93만). 넣은 입고가가 맞는지 봐 주세요';
+  const paste = applied => ({ status: 200, data: { applied, matched: [{ unit_id: 100, number: 'T000000', cost: 950000, release_price: 1000000 }], has_value: [], not_found: [], bad_lines: [] } });
+  await withPage(costRoute(1, (method, path, sent) => (path === '/cost-wait/paste' ? paste(sent.apply) : null)), async page => {
+    const yellow = () => page.root.querySelector('div.paste-result').querySelectorAll('span.it-yellow').map(x => x.textContent);
+    await renderCost(page.root, CTX);
+    page.type(page.root.querySelector('textarea'), '일련번호\t입고가\t비고\nT000000\t950000\t특가 93만');
+    await page.click(page.button('미리 보기'));
+    await page.settle();
+    assert.deepEqual(yellow(), [said]);
+    await page.click(page.button('넣기', page.root.querySelector('div.paste-result')));
+    await page.settle();
+    assert.deepEqual([page.toasts(), yellow()], [['1대에 넣었어요'], [said]], '넣고 나니 봐 달라는 말이 사라졌어요');
+  });
+});
+
 test('cost_paste_previews_as_soon_as_it_is_pasted', async () => {
   await withPage(pasteRoute(), async page => {
     await renderCost(page.root, CTX);

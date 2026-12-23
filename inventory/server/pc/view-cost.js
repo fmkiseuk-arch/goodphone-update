@@ -5,7 +5,7 @@ import { api } from './api.js';
 import { h, clear, toast, askYes } from './dom.js';
 import { fmtWon, parseMoney, modelText, carrierText, costAskText, pasteAskText } from './logic.js';
 import { mergeCostGroups, lostZero, costChanged, costDoneText } from './intake-extra.js';
-import { badTexts, costPlan, isOneCell, pasteInto, zeroFilled } from './cost-paste.js';
+import { badTexts, costPlan, isOneCell, looksText, pasteInto, zeroFilled } from './cost-paste.js';
 import { isGuest, stayText } from './paste-everywhere.js';
 
 /** 무리의 묶음 링크는 5개까지 보여요. */
@@ -167,7 +167,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
   /** 보내고, 서버가 못 읽은 줄에 여기서 뺀 줄(plan.bad)을 더해 돌려줘요. short는 앞의 0을 채워 다시 찾은 번호예요. */
   const send = async (plan, apply) => {
     const a = await api('POST', '/cost-wait/paste', { text: plan.text, apply });
-    return { ...a, bad_lines: [...(a.bad_lines || []), ...plan.bad], short: plan.short };
+    return { ...a, bad_lines: [...(a.bad_lines || []), ...plan.bad], short: plan.short, look: plan.look };
   };
   const showAnswer = (a, plan) => {
     clear(result);
@@ -190,6 +190,7 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
     if (bad.length) {
       result.append(h('ul', { class: 'blocked' }, badTexts(bad).map(t => h('li', {}, t))));
     }
+    for (const t of looksText(a.look || [])) result.append(h('p', {}, h('span', { class: 'it-yellow' }, t)));
     if (!a.applied && a.matched.length) {
       result.append(h('button', {
         type: 'button', class: 'primary',
@@ -254,12 +255,12 @@ export async function renderCost(root, ctx, kept = { answer: null, boxes: new Ma
     text,
     h('div', { class: 'row' }, h('button', { type: 'button', on: { click: preview } }, '미리 보기')),
     result);
-  // 붙여넣기로 넣은 뒤: 못 찾음 · 못 읽음 · 이미 있음이 있으면 마저 처리하게 그 답을 남겨 둬요.
+  // 붙여넣기로 넣은 뒤: 못 찾음 · 못 읽음 · 이미 있음 · 봐 달라는 말이 있으면 마저 처리하게 그 답을 남겨 둬요.
   const a = kept.answer;
   if (kept.text?.value.trim() && kept.text.value !== kept.said) {
     text.value = kept.text.value; // 넣은 줄은 '이미 있음'으로 나와요. 머리줄이 있어야 어느 칸이 입고가인지 알아서 통째로 옮겨요.
     preview();
-  } else if (a && (a.not_found.length || a.has_value.length || (a.bad_lines || []).length)) showAnswer(a);
+  } else if (a && (a.not_found.length || a.has_value.length || (a.bad_lines || []).length || (a.look || []).length)) showAnswer(a);
   boxes.get(typing)?.focus();
   if (inText) {
     text.focus();

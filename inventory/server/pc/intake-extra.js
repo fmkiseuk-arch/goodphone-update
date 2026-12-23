@@ -2,8 +2,8 @@
 // 처음 값, [다음 묶음], 폰클 넣음 글, 최근 확인의 날짜 단추, 원가 대기 합치기, 사유 단추.
 // 화면·저장소·지금 시각을 쓰지 않아요(지금 시각은 화면 파일이 넘겨요). 받은 값은 고치지 않아요.
 import { fmtWon, fmtKst, modelText, carrierText, appModelText, pasteAskText } from './logic.js';
-import { LESS_WON, taxDoubts, taxOut } from './cost-paste.js';
-import { LINE_MAX, moneyOf, oneNumber, tidy } from './paste-read.js';
+import { EACH_NO, LESS_WON, looksText, taxDoubts, taxOut } from './cost-paste.js';
+import { LINE_MAX, moneyOf, numbersIn, oneNumber, tidy } from './paste-read.js';
 
 /** 사유 단추 글(누르면 사유 칸을 채우기만 해요). '확인'이라는 글은 쓰지 않아요. */
 export const REASONS = Object.freeze({
@@ -409,6 +409,9 @@ const bareName = cell => cell.replace(/\([^)]*\)|\s/g, '');
 const headName = cell => cell.replace(/\s/g, '').replace(/\((?:(?:단위:?)?(?:원|₩|KRW)|(?:VAT|부가세)포함가?|[,·/])+\)/gi, '');
 const isCost = cell => COST_HEAD.test(headName(cell)) || ANY_HEAD.test(headName(cell));
 
+/** 만원 · 천원 단위라고 적은 입고가 머리글이면 그 단위. */
+const unitOf = cell => { const m = /\((?:단위\s*:?\s*)?([만천]원?)\)/.exec(cell); return m && isCost(cell.replace(m[0], '')) ? `${m[1][0]}원` : ''; };
+
 const ASIDE = '괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 머리글을 빼고 붙여 주세요';
 
 /** 입고가로 볼 수 없는 금액 머리글이면 그 까닭, 금액의 머리글이 아니면 ''. */
@@ -433,7 +436,7 @@ function costOf(cell) {
  * → null(값 하나거나 그사이 빠진 폰의 칸이에요. 브라우저가 지금처럼 그 칸에 넣어요) · `{stop, lines, shape}`(아무것도 안 넣는 까닭과 그 줄들. shape:
  *   금액이 이상한 것이 아니라 이 칸에 넣을 꼴이 아니에요) ·
  *   `{puts: [{u, cost, said}], strange, gone, left, twice}`(넣을 것 · 이 묶음에 없는 번호들 · 뺀 폰의 번호들 · 폰이 모자라 남은 줄 수 · 소계가
- *   들어갔을지 모르는 폰의 번호들)
+ *   들어갔을지 모르는 폰의 번호들. 넣는 폰의 비고에 다른 금액이 있으면 look도 있어요)
  */
 export function readCosts(text, units, at) {
   if (!units[at] || !unitEditable(units[at])) return null;
@@ -465,6 +468,9 @@ export function readCosts(text, units, at) {
   const notHere = why => ({ ...stop(why), shape: true });
   const badLines = bad => stop('읽지 못한 줄이 있어요. 고치거나 빼고 다시 붙여 주세요', bad);
   if (rows.length > LINE_MAX) return stop(`한 번에 ${LINE_MAX}줄까지예요. 이 묶음의 줄만 복사해 주세요`);
+
+  const unit = rows.flatMap(r => r.cells.map(unitOf)).find(Boolean);
+  if (unit) return stop(`단위가 ${unit}이에요. 원으로 바꾸거나 [원가 대기]에 붙여 주세요`);
 
   const cell = (r, c) => r.cells[c] || '';
   const ours = (r, c) => phones.has(numberOf(cell(r, c)));
@@ -506,6 +512,7 @@ export function readCosts(text, units, at) {
     return { puts, strange: [], gone: [], left: list.length - to.length, twice: twiceOf(puts) };
   }
 
+  if (!hits.get(num) && rows.some(r => r.cells.some(c => numbersIn(c).filter(n => phones.has(numberOf(n))).length > 1))) return stop(EACH_NO);
   if (!hits.get(num)) {
     return notHere(rows.some(r => r.cells.some(c => oneNumber(c))) ? '이 묶음에 있는 번호가 하나도 없어요. 다른 묶음의 시트가 아닌지 봐 주세요'
       : '어느 폰의 입고가인지 알 수 없어요. 번호와 입고가 두 칸이나 입고가 칸만 복사해 주세요');
@@ -526,12 +533,27 @@ export function readCosts(text, units, at) {
   if (rows.some(r => ours(r, num) && more.some(c => differs(r, c)))) {
     return stop('금액이 든 칸이 여럿이라 어느 것이 입고가인지 알 수 없어요. 번호와 입고가 두 칸만 복사해 주세요');
   }
-  // 따로 있는 부가세 칸의 말('별도' · 포함 여부의 X · 더 큰 VAT포함가)도 이 금액의 이야기예요
-  const doubts = named.length ? taxDoubts(text) : [];
+  // 부가세 칸의 말('별도' · 포함 여부의 X) · 할인 칸 · 비고의 정정한 금액 · 수량도 이 금액의 이야기예요
   const rowAt = line => rows.find(r => r.n === line);
+  const { doubts: said, looks } = named.length ? taxDoubts(text) : unnamedDoubts();
+  const doubts = said.filter(d => !d.row || d.why === LESS_WON || ours(rowAt(d.line), num));
   if (doubts.length) {
-    if (doubts.some(d => d.why !== LESS_WON)) return stop(doubts.find(d => d.why !== LESS_WON).why);
+    const odd = doubts.filter(d => d.why !== LESS_WON), whole = odd.find(d => !d.row);
+    if (whole) return stop(whole.why);
+    if (odd.length) return badLines(odd.map(d => [rowAt(d.line), d.why]));
     return badLines(doubts.some(d => d.head) ? [[rows[head], LESS_WON]] : doubts.filter(d => rowAt(d.line)).map(d => [rowAt(d.line), LESS_WON]));
+  }
+  /** 입고가라고 적은 칸이 없는 표(금액 · 공급가 · 머리글 없는 표): 고른 두 칸의 머리글만 '일련번호 · 입고가'로 바꿔 같은 자로 봐요. */
+  function unnamedDoubts() {
+    const top = head >= 0 ? head : rows.findIndex(r => ours(r, num)) - 1;
+    const titled = head >= 0 || (top >= 0 && rows[top].cells.filter(Boolean).length > 1 && !rows[top].cells.some(c => numberOf(c) || 'won' in costOf(c)));
+    const names = cols.length ? [...Array(Math.max(...cols) + 1).keys()].map(c => {
+      const was = titled ? cell(rows[top], c) : '';
+      return c === num ? '일련번호' : c === cost ? `입고가${/단가/.test(was) ? '(단가)' : ''}${(was.match(/\([^)]*\)/g) || []).join('')}` : was;
+    }) : [];
+    const lined = all.map(r => (titled && r === rows[top] ? names : r.cells).join('\t'));
+    const { doubts, looks } = taxDoubts((titled ? lined : [names.join('\t'), ...lined]).join('\n')), at = d => ({ ...d, line: titled ? d.line : d.line - 1 });
+    return { doubts: doubts.map(at), looks: looks.map(at) };
   }
   const [got, strange, gone, bad] = [new Map(), new Set(), new Set(), []];
   for (const r of rows.slice(head + 1)) {
@@ -539,7 +561,7 @@ export function readCosts(text, units, at) {
     const { won, why } = costOf(cell(r, cost));
     if (!number) {
       if (r.cells.some(c => SUM_ROW.test(bareName(c)))) continue;
-      bad.push([r, r.cells.map(notCost).find(Boolean) || '번호를 못 읽었어요']);
+      bad.push([r, r.cells.map(notCost).find(Boolean) || (numbersIn(cell(r, num)).filter(n => phones.has(numberOf(n))).length > 1 ? EACH_NO : '번호를 못 읽었어요')]);
     } else if (!phones.has(number)) strange.add(number);
     else if (!phones.get(number).length) gone.add(number);
     else if (why) bad.push([r, why]);
@@ -551,9 +573,10 @@ export function readCosts(text, units, at) {
   const missed = c => rows.some(r => ours(r, c) && !got.has(numberOf(cell(r, c))) && !gone.has(numberOf(cell(r, c))));
   if (cols.some(missed)) return stop('번호 칸이 둘이에요. 번호와 입고가 두 칸만 복사해 주세요');
   if (!got.size) return stop('이 묶음에서 뺀 번호뿐이에요. 넣을 폰이 없어요');
+  const look = looks.filter(x => got.has(numberOf(cell(rowAt(x.line), num))));
   return {
     puts: [...got].flatMap(([number, { won, said }]) => phones.get(number).map(u => ({ u, cost: won, said }))),
-    strange: [...strange], gone: [...gone], left: 0, twice: [],
+    strange: [...strange], gone: [...gone], left: 0, twice: [], ...(look.length && { look }),
   };
 }
 
@@ -588,7 +611,7 @@ const someOf = list => list.slice(0, 3).join(', ') + (list.length > 3 ? ` 외 ${
 export const keptText = n => (n ? `그사이 바뀐 ${n}대는 그대로 뒀어요` : '');
 
 /** 붙인 입고가를 넣은 뒤의 글. n은 바꾼 폰 수이고, 나머지는 readCosts의 답과 kept(그사이 누가 바꿔서 둔 수)예요. */
-export function costPutText(n, { puts, strange, gone, left, kept = 0 }) {
+export function costPutText(n, { puts, strange, gone, left, look = [], kept = 0 }) {
   const same = puts.length - n - kept;
   return [
     n ? `${n}대에 넣었어요` : '',
@@ -597,5 +620,6 @@ export function costPutText(n, { puts, strange, gone, left, kept = 0 }) {
     strange.length ? `이 묶음에 없는 번호 ${strange.length}개(${someOf(strange)})` : '',
     gone.length ? `이 묶음에서 뺀 번호 ${gone.length}개(${someOf(gone)})` : '',
     left ? `남은 ${left}줄은 넣지 않았어요` : '',
+    ...looksText(look),
   ].filter(Boolean).join(' · ');
 }

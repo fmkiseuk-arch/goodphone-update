@@ -566,7 +566,7 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     assert.equal(why('일련번호\t매입가\t부가세(별도)\n1234567\t900000\t'), "부가세 칸이 따로 있어서 매입가가 입고가인지 알 수 없어요. 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요");
     assert.equal(why('일련번호\t입고가\tVAT포함가\n1234567\t900000\t990000\n1234568\t910000\t1001000'), '입고가 칸이 여러 개라(입고가 · VAT포함가) 넣지 않았어요. 하나만 남기고 붙여 주세요');
     assert.deepEqual(stop('일련번호\t입고가\tVAT별도\n1234567\t900000\t\n1234568\t910000\t').lines, [`1번째 줄 '일련번호 입고가 VAT별도': ${less}`]);
-    for (const [heads, more] of [['입고가\t부가세', '포함'], ['입고가\t부가세 포함 여부', 'O'], ['입고가\t출고가(VAT별도)', '1550000'], ['입고가\t부가세', '90000']]) {
+    for (const [heads, more] of [['입고가\t부가세', '포함'], ['입고가\t부가세 포함 여부', 'O'], ['입고가\t출고가(VAT별도)', '1550000'], ['입고가\t부가세', '81818']]) {
       assert.deepEqual(read(`일련번호\t${heads}\n1234567\t900000\t${more}\n1234568\t910000\t${more}`), put([['1234567', 900000], ['1234568', 910000]]), heads);
     }
     const two = '금액이 든 칸이 여럿이라 어느 것이 입고가인지 알 수 없어요. 번호와 입고가 두 칸만 복사해 주세요';
@@ -586,7 +586,9 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     // 부가세 칸이 따로 있으면 단가는 부가세를 뺀 금액일 때가 많아요. 입고가라고 적었으면 그 말을 믿어요
     for (const tax of ['부가세', 'VAT', '세액']) {
       assert.equal(why(`일련번호\t단가\t${tax}\n1234567\t900000\t90000`), "부가세 칸이 따로 있어서 단가가 입고가인지 알 수 없어요. 맞으면 머리줄을 '입고가'로 고쳐 붙여 주세요", tax);
-      assert.deepEqual(read(`일련번호\t입고가\t${tax}\n1234567\t900000\t90000`), put([['1234567', 900000]]), tax);
+      assert.deepEqual(read(`일련번호\t입고가\t${tax}\n1234567\t900000\t81818`), put([['1234567', 900000]]), tax);
+      // 부가세가 든 금액이면 11분의 1이에요. 딱 10%면 입고가라고 적었어도 부가세를 뺀 금액이에요
+      assert.deepEqual(stop(`일련번호\t입고가\t${tax}\n1234567\t900000\t90000`).lines, ["2번째 줄 '1234567 900000 90000': 부가세 칸이 입고가의 10%라 부가세를 뺀 금액으로 보여요. 맞는 입고가 하나만 남기고 붙여 주세요"], tax);
     }
     assert.deepEqual(read('일련번호\t입고가\t매입가\n1234567\t900000\t'), put([['1234567', 900000]]), '빈 칸하고는 헷갈리지 않아요');
     // 표 둘을 옆으로 나란히 놓은 글
@@ -606,6 +608,74 @@ describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
     assert.equal(why(Array.from({ length: 501 }, () => '900000').join('\n')), '한 번에 500줄까지예요. 이 묶음의 줄만 복사해 주세요');
     // 두 칸의 값이 같으면 헷갈릴 것이 없어요
     assert.deepEqual(read('일련번호\t단가\t매입가\n1234567\t900000\t900000'), put([['1234567', 900000]]));
+  });
+
+  test('부가세를 뺐거나 할인 · 정정하기 전이거나 여러 대의 값이면 멈추고 까닭을 말해요. 머리글이 금액 · 공급가여도 같아요', () => {
+    const says = text => { const r = X.readCosts(text, units, 0); return r.stop ? [r.stop, ...r.lines].join(' ') : `넣었어요 ${r.puts.map(p => p.cost)}`; };
+    const less = "'부가세 별도' 같은 말이 있어서", two = put([['1234567', 900000], ['1234568', 910000]]);
+    for (const name of ['입고가', '금액', '가격', '공급가', '구매 단가', '합계']) {
+      const sheet = (head, a, b) => `일련번호\t${name}\t${head}\n1234567\t900000\t${a}\n1234568\t910000\t${b}`;
+      for (const [head, a, b] of [['VAT별도', '', ''], ['부가세 포함 여부', 'X', 'O'], ['부가세', '별도', '포함'], ['부가세(별도)', '', ''], ['VAT포함', 'N', 'Y'], ['비고', '세액별도', ''], ['비고', 'v별도', '']]) {
+        assert.ok(says(sheet(head, a, b)).includes(less), `${name} · ${head}: ${says(sheet(head, a, b))}`);
+      }
+      for (const [head, a, b] of [['부가세', '포함', '포함'], ['부가세 포함 여부', 'O', 'O'], ['비고', '급함', '유심 별도'], ['출고가(VAT별도)', '', '']].filter(([head]) => !/부가세|VAT/.test(head) || name !== '합계')) assert.deepEqual(read(sheet(head, a, b)), two, `${name} · ${head}`);
+      // 비고의 정정한 금액
+      for (const said of ['115만으로 정정', '5만 할인', '-5만', '최종 85만', '입고가 85만', '입고가 85만으로 정정']) {
+        const got = X.readCosts(sheet('비고', '급함', said), units, 0);
+        assert.deepEqual([got.stop, got.lines.length], ['읽지 못한 줄이 있어요. 고치거나 빼고 다시 붙여 주세요', 1], `${name} · ${said}`);
+        assert.match(got.lines[0], /^3번째 줄 '1234568 910000 /);
+      }
+      assert.deepEqual(read(sheet('비고', '출고가 155만으로 변경', '12/23 변경')), two, name);
+      // 우리 폰의 줄이 아니면 그 줄 때문에 멈추지 않아요
+      assert.deepEqual(read(`${sheet('비고', '', '')}\n7654321\t920000\t5만 할인`), put([['1234567', 900000], ['1234568', 910000]], { strange: ['7654321'] }), name);
+      // 번호 없는 합계 줄
+      const sum = won => `일련번호\t${name}\n1234567\t900000\n1234568\t910000\n합계\t${won}`;
+      assert.match(says(sum('1,991,000')), /합계\(1,991,000원\)가 입고가를 더한 것보다 딱 10% 많아요/, name);
+      assert.deepEqual(read(sum('1,810,000')), two, name);
+    }
+    // 머리글이 없는 표
+    for (const text of ['1234567\t900000\t별도\n1234568\t910000\t', '1234567\t900000\tVAT별도\n1234568\t910000\t']) assert.ok(says(text).includes(less), text);
+    assert.match(says('1234567\t900000\n1234568\t910000\n합계\t1991000'), /딱 10% 많아요/);
+    assert.match(says('1234567\t900000\t5만 할인\n1234568\t910000\t'), /할인하거나 정정한 금액이 따로 있어요\(5만 할인\)/);
+    assert.deepEqual(read('1234567\t900000\t급함\n1234568\t910000\t'), two);
+    // 수량이 2인 줄
+    for (const name of ['금액', '합계', '매입금액', '입고가', '공급가', '가격']) {
+      assert.match(says(`일련번호\t수량\t${name}\n1234567\t2\t2380000`), /수량이 2라서 한 대 값인지 알 수 없어요\. 한 대 값만 남기고 붙여 주세요/, name);
+      assert.deepEqual(read(`일련번호\t수량\t${name}\n1234567\t1\t900000\n1234568\t1\t910000`), two, name);
+    }
+    for (const name of ['단가', '입고단가', '구매 단가']) assert.deepEqual(read(`일련번호\t수량\t${name}\n1234567\t2\t900000`), put([['1234567', 900000]]), name);
+  });
+
+  test('단위가 만원이거나 한 칸에 번호가 여럿이면 그렇게 말해요', () => {
+    const says = text => X.readCosts(text, units, 0).stop;
+    for (const unit of ['만원', '천원']) {
+      const why = `단위가 ${unit}이에요. 원으로 바꾸거나 [원가 대기]에 붙여 주세요`;
+      for (const text of [`일련번호\t입고가(${unit})\n1234567\t119`, `일련번호\t금액(단위: ${unit})\n1234567\t119`, `입고가(${unit})\n119\n120`, `입고가 (${unit})\n119\n120`]) assert.equal(says(text), why, text);
+    }
+    const many = '번호가 한 칸에 여러 개라 넣지 않았어요. 한 줄에 번호 하나씩 적어 붙여 주세요';
+    assert.equal(says('일련번호\t매입금액\n1234567 / 1234568\t2000000'), many);
+    assert.deepEqual(stop('일련번호\t입고가\n1234567\t900000\n택배비 5,000원 별도').lines, ["3번째 줄 '택배비 5,000원 별도': 번호를 못 읽었어요"]);
+    assert.deepEqual(stop('일련번호\t단가\n1234567, 1234568\t1000000\n0123456\t900000').lines, [`2번째 줄 '1234567, 1234568 1000000': ${many}`]);
+  });
+
+  test('비고나 이름 모르는 칸에 다른 금액이 있으면 넣고 봐 달라고 말해요. 막을 말이면 멈춰요', () => {
+    const LOOK = '넣은 입고가가 맞는지 봐 주세요', one = [['1234567', 1200000]], two = [...one, ['1234568', 1190000]];
+    const says = text => { const r = stop(text); return `${r.stop} ${r.lines.join(' ')}`; };
+    for (const [head, said, where = '비고에'] of [['입고가', '특가 115만'], ['단가', '3만 추가'], ['금액', '특가 115만'], ['공급가', '3만 추가']]) {
+      const got = read(`일련번호\t${head}\t비고\n1234567\t1200000\t${said}\n1234568\t1190000\t`);
+      assert.deepEqual(got, put(two, { look: [{ line: 2, where, said }] }), `${head}: ${said}`);
+      assert.equal(X.costPutText(2, { ...got, puts: got.puts }), `2대에 넣었어요 · 비고에 다른 금액이 있어요(${said}). ${LOOK}`);
+    }
+    // 이 묶음에 없는 번호의 비고는 말하지 않아요
+    assert.deepEqual(read('일련번호\t입고가\t비고\n1234567\t1200000\t\n7711201\t1190000\t특가 115만'), put(one, { strange: ['7711201'] }));
+    assert.deepEqual(read('일련번호\t입고가\t비고\n1234567\t1200000\t출고가 155만'), put(one));
+    for (const said of ['115만으로 정정(기존 120만)', '가개통 5만 할인', '할인 50000', '5만 공제', '정산가 115만', '120만→115만', '단가 115만', '단가조정 115만']) assert.match(says(`일련번호\t입고가\t비고\n1234567\t1200000\t${said}`), /할인하거나 정정한 금액이 따로 있어요/, said);
+    for (const [head, cell] of [['비고', '세금 따로'], ['부가세유무', '무'], ['계산서', '별도'], ['계산서', '10%']]) assert.match(says(`일련번호\t입고가\t${head}\n1234567\t1200000\t${cell}`), /'부가세 별도' 같은 말이 있어서/, `${head}: ${cell}`);
+    for (const count of ['EA', '갯수', '입고수량', '수량(EA)']) assert.match(says(`일련번호\t${count}\t매입금액\n1234567\t2\t2380000`), /수량이 2라서/, count);
+    assert.deepEqual(read('일련번호\t입고가\t비고\n1234567\t1200000\t카드 결제 시 10% 추가'), put(one));
+    // 머리줄이 두 줄이라 입고가 칸이 갈라졌어요. 아랫줄이 한 마디(현금가)뿐이면 갈라진 것이 아니라 그 줄을 짚어 줘요
+    for (const [top, low, row] of [['입고가', '출고', '1200000'], ['입고가', '별도', '1200000'], ['입고가\t', '할인전\t할인후', '1200000\t']]) assert.match(says(`일련번호\t${top}\n\t${low}\n1234567\t${row}`), /머리줄이 두 줄이라 어느 칸이 입고가인지 몰라요/, low);
+    assert.deepEqual(stop('일련번호\t입고가\n\t현금가\n1234567\t1200000').lines, ["2번째 줄 '현금가': 입고가 칸이 아니에요"]);
   });
 
   test('넣기 전에 물을 것: 번호 같은 금액 · 출고가와 많이 다른 금액 · 이미 적힌 입고가', () => {

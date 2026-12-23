@@ -4503,6 +4503,23 @@ test('huesIn: 비고 · 모델 글에서 색을 적힌 그대로 골라요. 두 
   ]) assert.deepEqual(P.huesIn(text), { hues, rest }, text);
 });
 
+test('S56 비고에 다르게 적은 원가(사입가 · 구매가 · 납품단가 · 매입액 · 도매 · 입고가변경 · 원가조정)도 비고에 남기지 않아요: 직원 화면에 보여요', () => {
+  const notes = (said) => [`모델명\t일련번호\t비고\nS26 울트라 256 블랙\tQW3RT5YU8P\t${said}`, `S26 울트라 256 블랙 QW3RT5YU8P ${said}`, `S26 울트라 256 블랙\nQW3RT5YU8P\n${said}`]
+    .map((text) => { const r = P.readStock(text); return [r.rows[0].number, r.rows[0].note, r.bad.map((b) => b.text || '').join()]; });
+  for (const word of ['사입가', '사입 가격', '사입', '구매가', '구매단가', '구매금액', '구입가', '납품가', '납품단가', '매입액', '매입단가', '매입금액', '매입가', '입고단가', '입고금액', '입고가격', '입고원가', '도매', '도매단가', '입고가변경', '입고가 정정', '매입가조정', '단가변경', '단가 조정', '원가조정', '원가변경', '사입가는', '구매가:']) {
+    for (const won of ['115만', '1,150,000', '1,150,000원', '115만원', '115만 5천', '1150000', '115']) {
+      const [cell, chat, below] = notes(`${word} ${won} 급함`);
+      assert.deepEqual(cell, ['QW3RT5YU8P', '급함', ''], `${word} ${won}`);
+      for (const [number, note] of [chat, below]) assert.deepEqual([number, /\d/.test(note)], ['QW3RT5YU8P', false], `${word} ${won}: ${note}`);
+    }
+  }
+  // '도매 · 사입' 뒤의 번호 · 시각 · 용량은 금액이 아니에요
+  for (const said of ['도매 7711203 교환품', '사입 7711203 교환', '매입 7711203 교환', '도매 1234567 교환', '도매 7711210', '도매 12시 도착', '사입 3시 30분 도착', '도매 12:30 도착', '사입 256 실버', '도매 512 블랙', '사입 1024실버', '도매 256G 실버']) assert.equal(notes(said)[0][1], said);
+  for (const [said, left] of [['도매 1190000 급함', '급함'], ['도매 1045440 급함', '급함'], ['도매 128 급함', '급함'], ['도매 1195 급함', '급함'], ['사입 119만 급함', '급함'], ['도매 1,190,000 급함', '급함'], ['사입 119 급함', '급함'], ['도매가 7711203 급함', '급함'], ['사입 1,190,000원 256 실버', '256 실버']]) assert.equal(notes(said)[0][1], left, said);
+  // 입고가가 아닌 말은 그대로예요
+  for (const said of ['12월 정산', '유심 7,700원', '매입 26.12.20', '매입 12/20', '구매처 가나유통', '구매 2건', '도매 3대', '사입 12/20', '납품 12월 3일', '구매 12/20', '도매꾹 2번', '사입 3대']) assert.equal(notes(said)[0][1], said);
+});
+
 test('S53 통신사 이름표에 통신사를 둘 적은 글(통신사: SKT 3대, KT 2대)은 한쪽으로 몰지 않아요', () => {
   const nets = (t) => P.readStock(t).rows.map((u) => [u.carrier, u.doubt.includes('ask') || u.doubt.includes('above')]);
   for (const head of ['통신사: SKT 3대, KT 2대', '통신사: SKT 1대, KT 1대', '통신사: SKT 1대 / KT 1대', '개통 통신사: SKT 1대, LGU+ 1대']) {

@@ -1962,6 +1962,176 @@ test('sheet_cost: 부가세가 빠졌거나 어느 칸이 입고가인지 모르
   assert.deepEqual(read(sheet('입고가(VAT별도)', '1100000', '1100000'), STAFF), { costs: [null, null], tips: [], warn: ['입고가는 개통실이 넣어요. 빼고 읽었어요'] });
 });
 
+/** 붙인 글의 폰마다 {번호: 입고가}와 노란 글들. 돈이 맞는지 보는 시험들이 써요. */
+const pricedBy = (text, env = ENV) => {
+  const list = L.newList();
+  const r = L.addRead(list, L.readLong(text, OPT), 'paste', env);
+  return { costs: Object.fromEntries(list.rows.map(x => [x.number, x.cost])), tips: list.tips.map(t => t.text), warn: r.warn };
+};
+
+test('sheet_cost: 머리줄이 두 줄이라 입고가 칸이 갈라진 시트의 금액은 넣지 않고 말해요', () => {
+  const [A, B] = ['7711201', '7711202'];
+  // 윗줄은 매입금액인데 아랫줄은 공급가액 · 세액 · 합계: 첫 칸은 부가세를 뺀 금액이에요
+  for (const [top, low, row] of [
+    ['매입금액\t\t', '공급가액\t세액\t합계', '1,000,000\t100,000\t1,100,000'], ['단가\t', '출고가\t공급가', '1,550,000\t1,190,000'],
+    ['단가\t', '출고\t입고', '1,550,000\t1,190,000'], ['입고가\t', '할인전\t할인후', '1,200,000\t1,150,000'], ['입고가\t', '정상\t실제', '1,200,000\t1,150,000'],
+  ]) {
+    const { costs, tips } = pricedBy(`모델명\t일련번호\t${top}\n\t\t${low}\nS26 울트라 256 블랙\t${A}\t${row}\nS26 울트라 256 블랙\t${B}\t${row}`);
+    assert.deepEqual([costs, tips.length], [{ [A]: null, [B]: null }, 1], low);
+    assert.match(tips[0], /^입고가 2개는 안 넣었어요\. 머리줄/, low);
+  }
+  // 아랫줄이 입고가 칸을 또렷이 말하면 그 칸이에요. 단위 · '부가세 포함' · 빈 줄은 두 줄 머리글이 아니에요
+  for (const [top, low, row] of [
+    ['금액\t금액', '입고가\t출고가', '1,190,000\t1,550,000'], ['금액\t', '출고가\t입고가', '1,550,000\t1,190,000'], ['단가\t', '출고가\t입고가', '1,550,000\t1,190,000'], ['입고가\t비고', '(원)\t', '1,190,000\t급함'],
+    ['입고가\t비고', '(부가세 포함)\t', '1,190,000\t'], ['입고가\t비고', '원\t', '1,190,000\t'], ['단가\t비고', '입고가\t', '1,190,000\t'], ['입고가\t비고', '\t', '1,190,000\t'],
+  ]) {
+    assert.deepEqual(pricedBy(`모델명\t일련번호\t${top}\n\t\t${low}\nS26 울트라 256 블랙\t${A}\t${row}`), { costs: { [A]: 1190000 }, tips: [], warn: [] }, `${top} / ${low}`);
+  }
+  // 쪽마다 머리줄이 다시 나오는 시트 · 번호 칸이 빈 줄이 먼저 나오는 시트는 그대로예요
+  const head = '모델명\t일련번호\t입고가', page = x => `S26 울트라 256 블랙\t${x}\t1,190,000`;
+  assert.deepEqual(pricedBy([head, page(A), head, page(B)].join('\n')).costs, { [A]: 1190000, [B]: 1190000 });
+  assert.deepEqual(pricedBy([head, head, page(A)].join('\n')).costs, { [A]: 1190000 });
+  assert.deepEqual(pricedBy([head, '버즈\t\t미정', page(A)].join('\n')).costs, { [A]: 1190000 });
+  // 읽개가 입고가 칸으로 아는 이름은 돈을 가르는 쪽도 알아요(모르면 멀쩡한 시트가 막혀요)
+  for (const name of ['입고가', '입고 가격', '매입단가', '원가', '단가', '★입고가', '[입고가]', '※ 입고가 ※', "'입고가'", '입고가!', '입고가/비고', '#매입가', '입고가(원)', '입고가 (VAT포함)', '♥단가♥']) {
+    assert.deepEqual(pricedBy(`모델명\t일련번호\t${name}\nS26 울트라 256 블랙\t${A}\t1,190,000`), { costs: { [A]: 1190000 }, tips: [], warn: [] }, name);
+  }
+});
+
+test('sheet_cost: 돈의 까닭은 그 폰의 줄에서만 찾아요. 번호에 쉼표가 있어도, 다른 줄에 같은 숫자가 있어도요', () => {
+  const M = 'S26 울트라 256 블랙', sheet = (heads, ...rows) => `모델명\t일련번호\t${heads}\n${rows.map(r => `${M}\t${r}`).join('\n')}`;
+  // 시트가 번호에 쉼표를 찍은 칸
+  for (const [heads, more] of [['입고가(VAT별도)', ''], ['입고가\t비고', '\tVAT별도'], ['입고가\t합계', '\t1,100,000'], ['입고가\t최종입고가', '\t950,000']]) {
+    const got = pricedBy(sheet(heads, `7,711,202\t1,000,000${more}`));
+    assert.deepEqual([got.costs, got.tips.length], [{ 7711202: null }, 1], heads);
+  }
+  assert.deepEqual(pricedBy(sheet('입고가\t비고', '7,711,202\t1,000,000\t급함')), { costs: { 7711202: 1000000 }, tips: [], warn: [] });
+  // 금액이 빈 줄은 비어 있어야 해요: 다른 줄의 비고 · 긴 번호 · 금액 속의 같은 숫자를 그 폰의 것으로 읽지 않아요
+  for (const [rows, want] of [
+    [['7700211\t1,200,000\t7700212 교환품', '7700212\t\t'], { 7700211: 1200000, 7700212: null }], [['7700212\t\t', '7700211\t1,200,000\t7700212 교환품'], { 7700211: 1200000, 7700212: null }],
+    [['1234567\t1,190,000\t', '0234567\t\t'], { 1234567: 1190000, '0234567': null }], [['7700211\t1000000\t', '0001000\t\t'], { 7700211: 1000000, '0001000': null }],
+  ]) assert.deepEqual(pricedBy(sheet('입고가\t비고', ...rows)).costs, want, rows.join(' / '));
+});
+
+test('sheet_cost: 부가세를 뺐거나 할인 · 정정하기 전이거나 여러 대의 값인 금액은 넣지 않아요. 까닭이 같으면 노란 글은 한 줄이에요', () => {
+  const M = 'S26 울트라 256 블랙', [A, B] = ['7711201', '7711202'];
+  const sheet = (heads, a, b) => `모델명\t일련번호\t${heads}\n${M}\t${A}\t${a}\n${M}\t${B}\t${b}`;
+  for (const [heads, a, b, why] of [
+    ['입고가\t부가세', '1,000,000\t100,000', '1,000,000\t90,909', /부가세 칸이 입고가의 10%라/], ['입고가\t세액', '1000000\t별도', '1000000\t포함', /'부가세 별도' 같은 말/], ['입고가\t비고', '1000000\tv별도', '1000000\t', /'부가세 별도' 같은 말/],
+    ['단가\t할인\t금액', '1,200,000\t50,000\t1,150,000', '1,000,000\t\t1,000,000', /할인하거나 정정한 금액이 따로 있어요\(할인 50,000원\)/], ['입고가\t정산가', '1200000\t1150000', '1000000\t', /정산가 1,150,000원/],
+    ['입고가\t비고', '1200000\t115만으로 정정', '1000000\t출고가 155만으로 변경', /115만으로 정정/], ['입고가\t비고', '1200000\t5만 할인', '1000000\t색상 변경', /5만 할인/], ['입고가\t비고', '1200000\t입고가 115만', '1000000\t입고가 100만', /금액이 여러 개라/],
+    ['수량\t매입금액', '2\t2380000', '1\t1000000', /수량이 2라서 한 대 값인지 알 수 없어요/],
+  ]) {
+    const got = pricedBy(sheet(heads, a, b));
+    assert.deepEqual([got.costs, got.tips.length], [{ [A]: null, [B]: 1000000 }, 1], `${heads} ${a}`);
+    assert.match(got.tips[0], /^입고가 1개는 안 넣었어요\. /);
+    assert.match(got.tips[0], why);
+  }
+  // 표 모두의 이야기
+  for (const text of [`${sheet('입고가', '1000000', '900000')}\n합계\t\t2090000`, `${sheet('입고가', '1000000', '900000')}\n공급가액\t\t1900000\n세액\t\t190000\n합계\t\t2090000`, sheet('입고가\t+VAT', '1000000\t1100000', '900000\t990000')]) {
+    const got = pricedBy(text);
+    assert.deepEqual([got.costs, got.tips.length], [{ [A]: null, [B]: null }, 1], text);
+  }
+  assert.deepEqual(pricedBy(`${sheet('입고가', '1100000', '990000')}\n공급가액\t\t1900000\n세액\t\t190000\n합계\t\t2090000`).costs, { [A]: 1100000, [B]: 990000 });
+  // 머리줄의 'VAT별도'를 비고의 같은 금액이 이기지 못해요
+  assert.deepEqual(pricedBy(sheet('입고가(VAT별도)\t비고', '1000000\t입고가 1,000,000', '900000\t')).costs, { [A]: null, [B]: null });
+  // 한 칸에 이어 적은 번호 둘: 한 대 값(단가)이면 둘 다 넣고, 두 대의 금액이면 둘 다 안 넣어요
+  const two = (heads, row) => pricedBy(`모델명\t일련번호\t${heads}\n${M}\t${A} / ${B}\t${row}`);
+  assert.deepEqual(two('단가', '1000000'), { costs: { [A]: 1000000, [B]: 1000000 }, tips: [], warn: [] });
+  assert.deepEqual(two('단가\t수량\t금액', '1000000\t2\t2000000').costs, { [A]: 1000000, [B]: 1000000 });
+  for (const [heads, row] of [['수량\t매입금액', '2\t2000000'], ['매입금액', '2000000'], ['수량\t입고가', '2\t2000000']]) {
+    const got = two(heads, row);
+    assert.deepEqual([got.costs, got.tips.length], [{ [A]: null, [B]: null }, 1], heads);
+  }
+  assert.deepEqual(pricedBy(`모델명\t일련번호\t수량\t매입금액\n${M}\t${A}\t2\t2380000\n${M}\t${B}\t\t`).costs, { [A]: null, [B]: null }, '합친 칸');
+  // 모델마다 수량을 한 번만 적고 금액은 폰마다 적은 표: 수량은 그 모델의 대수예요
+  for (const head of ['입고가', '매입금액']) assert.deepEqual(pricedBy(`모델명\t수량\t일련번호\t${head}\n${M}\t2\t${A}\t1000000\n\t\t${B}\t1000000`).costs, { [A]: 1000000, [B]: 1000000 }, head);
+  // 이미 고친 금액이면 비고에 정정했다고 적혀 있어도 넣어요. 일부만 보낸 입금액 · 할인 코드는 깎은 금액이 아니에요
+  for (const [heads, a, b] of [['입고가\t비고', '1150000\t115만으로 정정', '1000000\t105만 → 100만 정정'], ['입고가\t비고', '1150000\t최종 1,150,000원', '1000000\t5만 할인해서 100만'], ['입고가\t입금액\t미수금', '1200000\t700000\t500000', '1000000\t1000000\t0'], ['입고가\t할인코드\t할인쿠폰', '1200000\t1234\t5000', '1000000\t\t']]) {
+    const got = pricedBy(sheet(heads, a, b));
+    assert.deepEqual([Object.values(got.costs).map(Boolean), got.tips], [[true, true], []], `${heads} ${a}`);
+  }
+  for (const said of ['120만에서 115만으로 정정', '120만 → 115만 정정', '120만에서 5만 할인']) assert.deepEqual(pricedBy(sheet('입고가\t비고', `1200000\t${said}`, '1000000\t')).costs, { [A]: null, [B]: 1000000 }, said);
+  // 비고의 입고가가 같으면 옆 칸에 다른 숫자(순번 · 지원금)가 있어도 넣어요
+  assert.deepEqual(pricedBy(sheet('NO\t공시지원금\t입고가\t비고', '1\t500000\t1200000\t입고가 120만', '2\t500000\t1000000\t입고가 105만')).costs, { [A]: 1200000, [B]: null });
+  // 폰마다 금액이 달라도 까닭이 같으면 한 줄이에요
+  const many = pricedBy(`모델명\t일련번호\t입고가\t할인\n${[1, 2, 3, 4, 5].map(n => `${M}\t771120${n}\t1200000\t${n}0000`).join('\n')}`);
+  assert.deepEqual(many.tips, ['입고가 5개는 안 넣었어요. 할인하거나 정정한 금액이 따로 있어요(할인 10,000원 등). 맞는 입고가 하나만 남기고 붙여 주세요']);
+  // 카톡 한 줄의 합계
+  const talk = pricedBy(`${M} ${A} 입고가 1,190,000 합계 1,309,000`);
+  assert.deepEqual([talk.costs, talk.tips.length], [{ [A]: null }, 1]);
+  assert.deepEqual(pricedBy(`${M} ${A} 입고가 1,190,000 합계 1,190,000`).costs, { [A]: 1190000 });
+});
+
+test('said_cost: 번호 없는 줄의 할인 · 정정은 입고가를 막지 않고 그 줄을 보여 줘요. 직원에게는 말하지 않아요', () => {
+  const A = '7711201', talk = `S26 울트라 256 블랙 ${A} 입고가 120만`, sheet = `모델명\t일련번호\t입고가\nS26 울트라 256 블랙\t${A}\t1,200,000`;
+  for (const [said, an] of [['대당 3만원 추가 할인', '이'], ['3만원씩 할인해 드려요', ''], ['2만원씩 인상됩니다', ''], ['115만입니다', ''], ['죄송합니다 115만입니다', ''], ['1,150,000원', '이'], ['총 3만원 할인', '이'], ['출고가 155만, 115만으로 정정합니다', '']]) {
+    const want = { costs: { [A]: 1200000 }, tips: [`'${said}'${an}라는 줄이 있어요. 넣은 입고가가 맞는지 봐 주세요`], warn: [] };
+    for (const text of [`${talk}\n${said}`, `${talk}\n\n${said}`, `${said}\n${talk}`, `${sheet}\n${said}`]) assert.deepEqual(pricedBy(text), want, text);
+    assert.deepEqual([pricedBy(`${talk}\n${said}`, STAFF).costs, pricedBy(`${talk}\n${said}`, STAFF).tips], [{ [A]: null }, []], said);
+  }
+  for (const said of ['전부 3만원씩 빼 드릴게요', '3만 네고', '5만 DC']) assert.equal(pricedBy(`${talk}\n${said}`).tips.filter(t => t.startsWith(`'${said}'`)).length, 1, said);
+  // 시트 아래의 할인 줄
+  assert.deepEqual(pricedBy(`${sheet}\n할인\t\t-50,000\n합계\t\t1,150,000`).tips, ["'할인 -50,000'라는 줄이 있어요. 넣은 입고가가 맞는지 봐 주세요"]);
+  // 이름 없이 적은 금액이 입고가나 그 합과 같으면 할 말이 없어요
+  for (const text of [`${talk}\n120만`, `${talk}\nS26 플러스 256 실버 7711202 입고가 95만\n2,150,000원`]) assert.deepEqual(pricedBy(text).tips, [], text);
+  assert.deepEqual(pricedBy(`${talk}\n대당 3만원 할인\n2만원 추가 할인`).tips, ["'대당 3만원 할인' 같은 줄이 2개 있어요. 넣은 입고가가 맞는지 봐 주세요"]);
+  // 다른 돈 · 낼 돈 · 금액이 없는 말이면 할 말이 없어요
+  for (const said of ['카드 결제 시 3% 추가', '카드 결제시 3만원 추가', '출고가 155만으로 변경', '추가지원금 5만', '유심비 7,700원 별도', '총 350만원 입금 부탁드려요', '합계 1,200,000원', '택배비 1만원 추가', '색상 변경했어요', '12/23 변경', '감사합니다', '3대 추가요']) {
+    assert.deepEqual(pricedBy(`${talk}\n${said}`), { costs: { [A]: 1200000 }, tips: [], warn: [] }, said);
+  }
+  // 넣은 입고가가 없으면 맞는지 볼 것도 없어요
+  assert.deepEqual(pricedBy(`S26 울트라 256 블랙 ${A}\n3만원씩 할인해 드려요`).tips, []);
+});
+
+test('said_cost: 넣은 입고가 곁에 모르는 금액이 있으면 노란 글로 말하고, 직원에게는 말하지 않아요', () => {
+  const M = 'S26 울트라 256 블랙', [A, B, C] = ['7711201', '7711202', '7711203'], LOOK = '넣은 입고가가 맞는지 봐 주세요';
+  const sheet = (...notes) => `모델명\t일련번호\t입고가\t비고\n${notes.map((note, i) => `${M}\t${[A, B, C][i]}\t1200000\t${note}`).join('\n')}`, talk = said => `${M} ${A} 입고가 120만 ${said}`;
+  assert.deepEqual(pricedBy(sheet('특가 115만', '')), { costs: { [A]: 1200000, [B]: 1200000 }, tips: [`비고에 다른 금액이 있어요(특가 115만). ${LOOK}`], warn: [] });
+  assert.deepEqual(pricedBy(sheet('특가 115만', '3만 추가', '')).tips, [`비고에 다른 금액이 있어요(특가 115만 등 2대). ${LOOK}`]);
+  assert.deepEqual(pricedBy(talk('특가 115만')), { costs: { [A]: 1200000 }, tips: [`입고가 곁에 다른 금액이 있어요(특가 115만). ${LOOK}`], warn: [] });
+  assert.deepEqual(pricedBy(`모델명\t일련번호\t입고가\t적용가\n${M}\t${A}\t1200000\t1150000`).tips, [`적용가 칸에 다른 금액이 있어요(1,150,000원). ${LOOK}`]);
+  assert.deepEqual(pricedBy(`${talk('')}\n${A} 115만입니다`).tips.filter(t => t.startsWith('같은 번호의 줄에')), [`같은 번호의 줄에 다른 금액이 있어요(115만입니다). ${LOOK}`]);
+  // 안 넣은 폰은 그 까닭만 말해요. 이름을 아는 다른 돈과 이미 깎은 금액은 할 말이 없어요
+  assert.deepEqual(pricedBy(sheet('5만 할인, 선금 100만')).tips.map(t => t.includes('다른 금액이 있어요')), [false]);
+  for (const note of ['출고가 155만', '공시 50만', '유심비 7,700원 별도', '5만 할인된 금액임', '이미 할인 5만', '고객 할인 5만']) for (const text of [sheet(note), talk(note)]) assert.deepEqual(pricedBy(text), { costs: { [A]: 1200000 }, tips: [], warn: [] }, note);
+  for (const text of [sheet('특가 115만'), talk('특가 115만')]) assert.deepEqual([pricedBy(text, STAFF).tips, /115|120/.test(pricedBy(text, STAFF).warn.join())], [[], false], text);
+});
+
+test("said_cost: '단가 1190000 · 정산가 1,190,000'도 넣지 않은 금액으로 세어요. 구입가 · 확정단가 칸도요", () => {
+  const M = 'S26 울트라 256 블랙', A = '7711206', one = /^번호 곁의 금액 1개는/;
+  for (const said of ['단가 1190000', '공급가 1190000', '구매가 1190000', '정산가 1,190,000', '정산가 1190000', '정산단가 119만', '결제금액 1190000']) {
+    const { costs, tips } = pricedBy(`${M} ${A} ${said}`);
+    assert.deepEqual([costs, tips.length, one.test(tips[0])], [{ [A]: null }, 1, true], said);
+  }
+  for (const said of ['출고가 1550000', '공시 500000', '정산금 350000', '유심비 100000', '카드가 1190000', 'KT', '12/23']) assert.deepEqual(pricedBy(`${M} ${A} ${said}`).tips, [], said);
+  for (const head of ['구입가', '최종가', '최종단가', '확정단가', '적용단가', '실단가', '현금가', '네고가', '최종금액', '대금']) assert.match(pricedBy(`모델명\t일련번호\t${head}\n${M}\t${A}\t1190000`).tips.join(), one, head);
+});
+
+test('said_cost: 무슨 돈인지 모르는 금액은 어떻게 적어도 넣지 않고 세어서 말해요', () => {
+  const M = 'S26 울트라 256 블랙', [A, B] = ['7711206', '7711207'];
+  const MAYBE = n => [`번호 곁의 금액 ${n}개는 입고가인지 몰라서 안 넣었어요. 입고가면 [확인 대기]에서 적어 주세요`];
+  for (const name of ['단가', '구매가', '납품가', '공급가', '도매가', '할인가', '매입액']) for (const won of ['119만', '119만원', '1,190,000', '1,190,000원', '1190000원']) {
+    assert.deepEqual([pricedBy(`${M} ${A} ${name} ${won}`).costs, pricedBy(`${M} ${A} ${name} ${won}`).tips], [{ [A]: null }, MAYBE(1)], `${name} ${won}`);
+  }
+  assert.deepEqual(pricedBy(`${M} ${A} 출고가 155만 단가 119만`).tips, MAYBE(1));
+  for (const said of ['출고가 1,550,000', '출고가 1,550,000원', '판매가 155만', '공시지원금 50만', '케이스값 15,000원', '판매가 155만에서 150만으로 변경', '택배비 1만원']) assert.deepEqual(pricedBy(`${M} ${A} ${said}`).tips, [], said);
+  // 모델 줄에만 적고 번호는 아래에 적은 글
+  for (const said of ['120만', '단가 119만', '1,190,000원', '- 119만']) {
+    const got = pricedBy(`${M} ${said}\n${A}\n${B}`);
+    assert.deepEqual([got.costs, got.tips], [{ [A]: null, [B]: null }, MAYBE(1)], said);
+  }
+  assert.deepEqual(pricedBy(`${M} 출고가 155만\n${A}\n${B}`).tips, []);
+  // 번호 아래에 금액만 적은 글
+  assert.deepEqual(pricedBy(`${M}\n${A}\n119만\nS26 플러스 256 실버\n${B}\n95만`), { costs: { [A]: null, [B]: null }, tips: MAYBE(2), warn: ['입고가는 안 넣은 것이 있어요'] });
+  assert.deepEqual(pricedBy(`${M}\n119만\n${A}`).tips, MAYBE(1));
+  // 시트: 입고가 칸은 없는데 입고가일 수 있는 칸에 금액이 있어요
+  const sheet = (heads, row) => pricedBy(`모델명\t일련번호\t${heads}\n${M}\t${A}\t${row}`);
+  for (const name of ['최종입고가', '실입고가', '합계', '총액', '정산가', '입금가', '결제금액', '매입액', '매입', '공급가', '금액']) assert.deepEqual([sheet(name, '1,190,000').costs, sheet(name, '1,190,000').tips], [{ [A]: null }, MAYBE(1)], name);
+  assert.deepEqual(sheet('입고가\t합계', '\t1,190,000').tips, MAYBE(1), '입고가 칸이 비었어요');
+  for (const name of ['출고가', '판매가', '정산금', '합계', '입고']) assert.deepEqual(sheet(name, name === '합계' ? '' : name === '입고' ? '12/23' : '1,550,000').tips, [], name);
+});
+
 test('said_cost: 뒤에 정정한다고 적은 번호는 앞의 입고가도 안 넣고, 그 줄에 노란 글로 말해요', () => {
   const TWICE = '글에 이 번호의 입고가가 여러 개라 안 넣었어요. [확인 대기]에서 적어 주세요';
   for (const said of [`${APPLE1} 입고가 119만으로 정정`, `${APPLE1} 119만으로 정정`]) {
