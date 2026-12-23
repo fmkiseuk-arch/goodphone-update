@@ -2928,8 +2928,9 @@ fn app_guide_teaches_paste() {
     assert!(repo_has(&format!("{UI}/inv/paste.js"), "`확인할 줄 ${doubts}개 보기`") && repo_has(&html, "class=\"link\">글 고치기</button>"));
     m.want("볼 줄", line_in(paste, "**[확인할 줄 n개 보기]**"), &["노란 글", "**[글 고치기]**", "**[취소]**"]);
     assert!(repo_has(&format!("{UI}/inv/intake.js"), "`방금 붙인 ${n}대 되돌리기`"));
-    m.want("되돌리기", line_in(paste, "**[방금 붙인 n대 되돌리기]**"), &["껐다 켠 뒤", "**[이 폰 빼기]**"]);
-    m.want("손으로 친 번호", line_in(paste, "손으로 친 번호"), &["라벨 사진이 없어도", "한 번 더"]);
+    assert!(repo_has(&html, "이번에 온 대수") && repo_has(&format!("{UI}/inv/paste-rules.js"), "pair[0] === 'declared_count'"));
+    m.want("되돌리기", line_in(paste, "**[방금 붙인 n대 되돌리기]**"), &["껐다 켠 뒤", "**[이 폰 빼기]**", "온 대수가 비어요", "**이번에 온 대수**"]);
+    m.want("손으로 친 번호", line_in(paste, "손으로 친 번호"), &["라벨 사진이 없어도", "한 번 더", "그 박스를 찍으면"]);
     m.want("입고가", line_in(paste, "입고가는"), &["개통실이 PC에서", "**[매장이 달라요]**"]);
     m.want("한 번에", line_in(paste, "500대"), &["누를 때만"]);
 
