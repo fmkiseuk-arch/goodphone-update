@@ -2961,6 +2961,27 @@ fn the_usual_name_leads_when_the_colour_is_asked() {
     assert_eq!(mine(9, "KT"), [true, false], "모르는 거래처면 통신사예요");
 }
 
+/// 표에 없는 색 말로 물을 때도 그래요. 꼬리(`-NEW`)만 더 붙은 이름이 후보에서 통째로 빠지면, 늘 그 이름으로 넣던 거래처의 폰에 다른 이름을 고르게 돼요.
+#[test]
+fn the_usual_name_leads_when_the_colour_is_not_in_the_table() {
+    let c = twin_table();
+    let (old, new) = ("SM-S948N_256G", "SM-S948N_256G-NEW");
+    stocked(&c, 1, "SM-S948N_256G 블랙", 1);
+    stocked(&c, 2, "SM-S948N_256G-NEW 블랙", 1);
+    for text in ["S26 울트라 256 퍼플", "S26 울트라 256 그린", "SM-S948N 256 네이비"] {
+        for (supplier, names) in [(1, [old, new]), (2, [new, old])] {
+            let f = ask_from(&c, supplier, "samsung", text);
+            assert_eq!(what(&f), (None, None), "{supplier} {text:?}");
+            let mut shown: Vec<&str> = f.candidates.iter().map(|m| m.model_name.as_str()).collect();
+            shown.dedup();
+            assert_eq!(shown, names, "{supplier} {text:?}");
+            assert_eq!(f.suggest.unwrap().model_name, names[0], "{supplier} {text:?}");
+        }
+        let f = ask_from(&c, 9, "samsung", text);
+        assert!(f.candidates.iter().any(|m| m.model_name == new), "처음 온 거래처: {text:?}");
+    }
+}
+
 /// 평소 이름이 앞이어도 색이 먼저예요: 글이 말하는 색, 그다음 같은 글로 왔던 폰의 색, 그 색 안에서 그 거래처(모르면 통신사)의 이름.
 #[test]
 fn the_colour_comes_before_the_usual_name() {

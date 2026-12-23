@@ -2502,12 +2502,13 @@ impl Table {
                 found.push((APART, shade, order, *model_id));
             }
         }
-        // 글에 적힌 색이 있으면 그 색만 줘요. 가장 잘 맞는 줄에 그 색이 없으면 그 줄의 색을 모두 보여 줘요
+        // 글에 적힌 색이 있으면 그 색만 줘요. 가장 잘 맞는 줄에 그 색이 없으면 그 줄(폰클 이름이 여럿이면 그 이름 모두)의 색을 모두 보여 줘요
         if whole.rest.iter().any(|w| matches!(w, Word::Colour { .. })) {
             let best = found.iter().map(|f| f.0).min().filter(|r| *r < APART);
             let said = |rank: u8| found.iter().any(|f| f.0 == rank && f.1 < UNSAID);
             let bare = best.filter(|rank| !said(*rank));
-            found.retain(|f| f.1 < UNSAID || Some(f.0) == bare);
+            let named = |id: i64| self.row_of(id).is_some_and(|row| twins.contains(&row));
+            found.retain(|f| f.1 < UNSAID || Some(f.0) == bare || bare.is_some() && named(f.3));
         }
         // 글이 이름 · 용량 · 색까지 그대로 말하는 모델이 맨 앞이에요
         found.sort_unstable_by_key(|f| (!out.exact.contains(&f.3), *f));

@@ -5707,6 +5707,23 @@ fn the_window_shows_what_the_same_text_came_as() {
     }
 }
 
+/// 표에 없는 색으로 온 폰의 [이름 붙이기] 창도 그 거래처가 늘 넣던 이름부터 보여 줘요. 꼬리(`-NEW`)만 더 붙은 이름이어도 빠지지 않아요.
+#[test]
+fn the_window_leads_with_the_usual_name_for_a_new_colour() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let new = seed::model(&ts, &format!("{S26}-NEW"), "블랙", Some("256G"), None);
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    stocked(&ts, supplier, "1000001", new);
+    ts.work_today("김시험", "창동");
+    ok(&put(&ts.pc_staff("김시험"), &parcel(&ts, vec![galaxy("1000002", "S26 256 퍼플")])));
+    let v = ok(&ts.pc_office("박시험").get(&format!("/pc/api/units/{}/model", unit_id(&ts, "1000002"))));
+    let ids = v["candidates"].as_array().unwrap().iter().map(|m| m["model_id"].as_i64().unwrap());
+    let ids: Vec<i64> = ids.collect();
+    assert_eq!((ids[0], ids.contains(&black)), (new, true), "{v}");
+    assert_eq!(v["suggest"], json!({"model_name": format!("{S26}-NEW"), "colour": "퍼플"}));
+}
+
 /// 이름 붙이기 창도 같은 셈이에요: 후보는 그 묶음의 거래처가 늘 넣던 이름(거래처로 모르면 그 통신사의 이름)이 맨 앞이고, 붙이면 같은
 /// 묶음의 같은 글에 같이 붙지만 글은 기억하지 않아요(그래서 기억한 글과 달라도 묻지 않아요).
 #[test]
