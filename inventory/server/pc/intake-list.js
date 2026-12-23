@@ -1402,7 +1402,11 @@ export function fixBad(list, id) {
 }
 /** 고치는 줄의 번호로 온 줄(row)이면 그 줄의 것을 따라요. 번호가 비슷해야 해요: 칸을 비우고 다른 번호를 쳤을 수 있어요. */
 function mended(list, row, env) {
-  const near = m => m.text.toUpperCase().split(/[^\dA-Z]+/).some(w => w.length > 4 && apart(w, row.number) < MEND_MAX);
+  const near = m => {
+    const words = m.text.toUpperCase().split(/[^\dA-Z]+/);
+    // 번호를 빈칸 · 붙임표로 갈라 적어서 못 읽은 줄이면 이웃한 두 조각이 한 번호예요
+    return [...words, ...words.slice(1).map((w, i) => words[i] + w)].some(w => w.length > 4 && apart(w, row.number) < MEND_MAX);
+  };
   const from = list.mends.find(near);
   if (!from) return;
   const { supplier = null, carrier = null, place = null } = from;

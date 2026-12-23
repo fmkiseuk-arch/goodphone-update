@@ -5789,6 +5789,19 @@ test('done: 자릿수가 달라 못 읽은 줄은 넣은 뒤에 [고치기]로 �
     type(other, `${BAD}2`);
     assert.deepEqual([where(other, APPLE3).slice(1), where(other, 'GPTEST0912').slice(1)], [['SKT', 1], ['SKT', 1]], String(fill));
   }
+  // 번호를 붙임표나 빈칸으로 갈라 적은 줄도요. 고치면 한 덩어리가 돼요
+  for (const [name, bad, number] of [['UIP17PR-256 실버', 'QW3RT-5YU8K', 'QW3RT5YU8K'], ['UIP17PR-256 실버', 'QW3RT 5YU8K', 'QW3RT5YU8K'], ['S26 256 블랙', '123 4567', '1234567'], ['S26 256 블랙', '123-4567', '1234567']]) {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.addRead(list, L.readLong(`거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}\n${name} ${bad}`, OPT), 'paste', ENV);
+    look(list, () => NAMED);
+    L.setHead(list, 'carrier', 'KT', ENV);
+    L.setHead(list, 'place', 2, ENV);
+    finish(list, false);
+    fix(list, `${name} ${bad}`);
+    type(list, `${name} ${number}`);
+    assert.deepEqual([where(list, number), list.mends], [[{ id: 1 }, 'KT', 2], []], bad);
+  }
   // 번호만 있는 줄도요. 그 번호를 고쳐 친 뒤에는, 비슷한 번호를 쳐도 다음 것이에요
   const bare = start(false);
   L.addRead(bare, L.readLong('GPTEST092', OPT), 'paste', ENV);
