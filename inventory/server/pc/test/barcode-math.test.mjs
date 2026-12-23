@@ -828,6 +828,19 @@ test('엔진이 준 값은 그 사진과 견줘서 걸러요(막대가 가늘어
   }
 });
 
+test('번진 막대에서 소문자가 섞인 값이 나오면 버리고, 같은 자리에서 맞는 값과 같이 나오면 맞는 값만 줘요', async () => {
+  // 서버는 소문자를 대문자로 바꿔 봐서, 그대로 내보내면 세상에 없는 폰이 한 대로 들어가요.
+  const img = D.paper(1500, 1250, 200);
+  const [{ box: [x0, y0, x1, y1] }] = D.paste(img, D.label(200, 48).bars(SERIAL, D.code128(SERIAL), 15, 8, 14), { cx: 750, cy: 600, unit: 3, n: 3 });
+  const soft = D.blur(img, 2.4);
+  const asIf = async raws => {
+    const got = await M.readLuma(soft, async part => (part.w === 1500 && part.h === 1250 ? raws.map(raw => ({ raw, format: 'Code128', quad: quad(x0, y0, x1 - x0, y1 - y0) })) : []));
+    return [values(got.codes), got.unsure];
+  };
+  for (const wrong of ['T', 'Y', 'W', 'P'].map(c => SERIAL.replace(c, c.toLowerCase()))) assert.deepEqual(await asIf([wrong]), [[], 1], wrong); // 뺐다고는 말해요
+  for (const wrong of [SERIAL.replace('Y', 'y'), SERIAL.toLowerCase(), 'S1LyHU9UQ97']) assert.deepEqual(await asIf([wrong, SERIAL]), [[SERIAL], 0], wrong);
+});
+
 test('기운 라벨에서 바로 아래 바코드는 네모가 겹쳐도 다른 바코드예요', () => {
   // 20도 기울면 감싼 네모끼리는 서로의 가운데를 덮어요. 바코드 제 방향으로 봐야 안 헷갈려요.
   const list = ['SQW3RT5YU8P', '490154203237518', 'SGPTEST0001'].map((raw, i) => {
