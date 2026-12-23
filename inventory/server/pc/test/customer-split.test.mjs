@@ -47,7 +47,7 @@ function form(typed = {}) {
   return f;
 }
 const COMPANY = '법인명: 가상법인\n법인번호: 110111-1234567\n연락처: 010-1234-5678\n대표자: 김가상';
-const COMPANY_CELLS = { kind: '법인', name: '가상법인', phone: '010-1234-5678', rrn: '110111-1234567', agent: '김가상' };
+const COMPANY_CELLS = { kind: '법인', name: '가상법인', phone: '010-1234-5678', rrn: '110111-1234567', agent: '김가상', agent_rel: '대표' };
 const KID = '이름: 김아들\n주민번호: 100101-3234567\n대리인: 김가상(부) 010-1234-5678 800101-1234567';
 const KID_CELLS = { kind: '미성년자', name: '김아들', rrn: '100101-3234567', agent: '김가상', agent_rel: '부', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' };
 
@@ -58,7 +58,7 @@ test('switch_corp: 법인번호가 있으면 구분은 그대로 두고 단추�
   assert.equal(f.button, '법인으로 바꾸고 넣기');
   f.press();
   assert.deepEqual(f.cells, COMPANY_CELLS);
-  assert.deepEqual([f.lines, f.button], [['구분을 법인으로 바꿨어요', '이름 · 전화 · 법인번호 · 대리인을 나눠 넣었어요'], '']);
+  assert.deepEqual([f.lines, f.button], [['구분을 법인으로 바꿨어요', '이름 · 전화 · 법인번호 · 대리인 · 관계를 나눠 넣었어요'], '']);
   f.undo();
   assert.deepEqual([f.cells, f.lines, f.button], [{ kind: '개인' }, ['넣은 칸을 비웠어요', '구분을 개인으로 되돌렸어요'], '']);
   assert.equal(f.split.undo, null);
@@ -101,7 +101,7 @@ test('switch_needs_proof: 증거가 뚜렷하지 않으면 단추 없이 지금�
   for (const kind of ['미성년자', '법인']) for (const text of [KID, COMPANY]) assert.equal(form({ kind }).paste(text).button, '', `${kind} ${text}`);
   // 단추가 있을 때 말고는 customerPlan이 하는 말과 같아요
   const room = () => 200;
-  for (const text of [KID, COMPANY]) assert.deepEqual(form({ kind: '법인' }).paste(text).lines, S.customerPlan(text, 'name', { ...NONE, kind: '법인' }, room).lines);
+  assert.deepEqual(form({ kind: '법인' }).paste(KID).lines, S.customerPlan(KID, 'name', { ...NONE, kind: '법인' }, room).lines);
 });
 
 /** 법인번호(N)를 적는 여러 꼴: 이름표와 번호 사이에 무엇이 끼어 있어도 사람의 주민번호가 아니에요. */
@@ -225,6 +225,28 @@ test('corp_main_line: 회사의 대표번호는 대표의 전화가 아니에요
   for (const kind of ['개인', '미성년자']) {
     const g = form({ kind }).paste('박가상 120101-3234567\n가상대리점 대표번호 02-555-1234');
     assert.deepEqual([g.now.phone, g.now.agent_phone, g.button, g.lines[1]], ['', '', '', '이 글은 못 넣었어요: 대표번호 02-555-1234, 가상대리점'], kind);
+  }
+});
+
+test('corp_relation: 대표라고 적은 사람이 대리인이면 관계도 대표예요. 대리인이라고만 적은 글이면 관계를 적으라고 해요', () => {
+  const co = '법인명: 가상상사\n법인번호: 110111-1234567\n';
+  for (const who of ['대표자: 김가상', '대표 김가상', '대표이사 김가상', '대표자 성명: 김가상', '대표자명:\n김가상', '대표님: 김가상', '대리인: 김가상(대표)', '대리인: 김가상 (대표이사)']) {
+    const f = form().paste(co + who).press();
+    assert.deepEqual([f.now.agent, f.now.agent_rel, f.lines], ['김가상', '대표', ['구분을 법인으로 바꿨어요', '이름 · 법인번호 · 대리인 · 관계를 나눠 넣었어요']], who);
+    assert.deepEqual(form({ kind: '법인' }).paste(co + who).cells, f.cells, `${who}: 처음부터 법인`);
+    assert.deepEqual(f.undo().cells, { kind: '개인' }, who);
+  }
+  assert.equal(form({ kind: '법인' }).paste('법인명\t법인번호\t대표자\n가상상사\t110111-1234567\t김가상').now.agent_rel, '대표');
+  assert.equal(form({ kind: '법인' }).paste('대표 김가상 010-1234-5678', 'agent').now.agent_rel, '대표');
+  // 대리인이 대표인지 모르는 글이에요
+  for (const [who, at] of [[`${co}대리인: 이시험 010-9876-5432`], [`${co}대표자: 김가상\n대리인: 이시험 010-9876-5432`], [`${co}대리인: 이시험\n대표자: 김가상`], ['이시험 010-9876-5432', 'agent']]) {
+    const f = form({ kind: '법인' }).paste(who, at);
+    assert.deepEqual([f.now.agent, f.now.agent_rel, f.lines[f.lines.length - 1]], ['이시험', '', '관계를 적어 주세요'], who);
+  }
+  // 글이나 칸에 이미 있으면 그대로예요
+  for (const [who, typed] of [[`${co}대리인: 이시험\n관계: 직원`], [`${co}대표자: 이시험`, { agent_rel: '직원' }]]) {
+    const f = form({ kind: '법인', ...typed }).paste(who);
+    assert.deepEqual([f.now.agent, f.now.agent_rel, f.lines.includes('관계를 적어 주세요')], ['이시험', '직원', false], who);
   }
 });
 
@@ -379,7 +401,7 @@ test('switch_all_back: 되돌린 뒤에 남은 것이 있는지 알려요(앱은
     return S.customerBack(f.split, f.now).all;
   };
   const plain = '이름: 김가상\n연락처: 010-1234-5678';
-  assert.deepEqual([all(plain, {}), all(plain, { phone: '010-9876-5432' }), all(KID, {}, true), all(COMPANY, { agent_rel: '대표' }, true), all(COMPANY, { agent: '이가상' }, true)], [true, false, true, false, false]);
+  assert.deepEqual([all(plain, {}), all(plain, { phone: '010-9876-5432' }), all(KID, {}, true), all(COMPANY, { agent_rrn: '800101-1234567' }, true), all(COMPANY, { agent: '이가상' }, true)], [true, false, true, false, false]);
 });
 
 test('notice_place: 구분이 개인이라 대리인 칸이 없어졌으면 알림은 이름 칸 아래에 둬요', () => {
@@ -507,9 +529,9 @@ for (const side of ['PC', '앱']) {
     assert.deepEqual([shown(), told()[2], buttons()], [{ kind: '개인', name: '가상법인', phone: '010-1234-5678' }, '법인번호가 있어요', ['법인으로 바꾸고 넣기', '되돌리기']]);
     await press('법인으로 바꾸고 넣기');
     assert.deepEqual([shown(), box('rrn').parent.children[0].textContent.startsWith('법인번호')], [COMPANY_CELLS, true]);
-    await page.write(box('agent_rel'), '대표');
+    await page.write(box('agent_rrn'), '800101-1234567');
     await press('되돌리기');
-    assert.deepEqual([shown(), told()], [{ kind: '법인', agent_rel: '대표' }, ['넣은 칸을 비웠어요', '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요']]);
+    assert.deepEqual([shown(), told()], [{ kind: '법인', agent_rrn: '800101-1234567' }, ['넣은 칸을 비웠어요', '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요']]);
   });
 
   test(`${side} 접수: 구분을 손으로 바꾸면 단추가 없어져요`, async () => {

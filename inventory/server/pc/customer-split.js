@@ -134,8 +134,8 @@ function corpNumbers(plain) {
 
 /**
  * 손님 글을 읽고 구분과 붙인 칸(at)을 보고 누구의 것인지 정해요 → {values: 칸마다의 값, lost: 못 넣는 글들, missing: 지금 구분에 없는 칸들,
- * note: 왜 그 칸인지, boss: 회사의 대표를 적은 글인지, sign: 글로 보면 맞는 구분(뚜렷할 때만)}. 잘못 넣으면 남의 번호로 개통하게 돼서,
- * 모르는 것은 lost로 가요.
+ * note: 왜 그 칸인지, boss: 회사의 대표를 적은 글인지, rel: 글에 없어도 아는 관계, sign: 글로 보면 맞는 구분(뚜렷할 때만)}. 잘못 넣으면 남의
+ * 번호로 개통하게 돼서, 모르는 것은 lost로 가요.
  */
 function readCustomer(text, at, now) {
   const { kind, today } = now;
@@ -254,11 +254,15 @@ function readCustomer(text, at, now) {
     else lost.push(`${label} ${tel}`);
   }
   for (const key of Object.keys(values)) values[key] = (key.endsWith('phone') && phoneShape(values[key])) || cleanField(key, values[key]);
+  // 대표라고 적은 사람이 법인의 대리인이면 관계는 대표예요('대리인: 이시험 / 대표자: 김가상'의 이시험은 아니에요)
+  const chief = new RegExp(`대표(?:자|이사)?님?(?:\\s?(?:성함|성명|이름|명))?[^가-힣\\d]{0,9}${quote(values.agent || '-')}|${quote(values.agent || '-')}[^\\S\\n]{0,3}\\(\\s?대표`).test(plain);
+  const rel = kind === '법인' && values.agent !== undefined && values.agent_rel === undefined && (boss || chief) ? '대표' : '';
+  if (rel) rest = rest.filter(line => !/^\(?대표(?:자|이사)?님?\)?$/.test(bare(line)));
   // 구분이 '개인'은 아닌 뚜렷한 증거: 법인번호가 있고 손님의 주민번호는 없거나, 어린 손님에게 대리인이 있어요
   let sign = '';
   if (kind === '개인' && corp.length) sign = values.rrn === undefined && corp.some(number => CORP_HEAD.test(number)) ? '법인' : '';
   else if (kind === '개인' && !boss && AGENT_KEYS.some(key => values[key] !== undefined) && young(values.rrn || now.rrn, today)) sign = '미성년자';
-  return { values, lost, rest, missing, note, boss, sign };
+  return { values, lost, rest, missing, note, boss, rel, sign };
 }
 
 /**
@@ -351,6 +355,15 @@ const roomIn = room => key => AGENT_MAX[key] || room(key);
 /** 넣은 칸(puts) 가운데 그대로인 칸을 넣기 전으로 돌리는 [칸, 값]들. */
 const backTo = (puts, now, old) => customerUndo(puts, now, old).keys.map(key => [key, old[key] || '']);
 
+/** 화면에 쓸 셈: plan과 같고, 빈 관계 칸은 아는 관계로 채워요. 법인의 대리인인데 관계를 모르면 적으라고 해요(비어 있으면 [접수]가 안 돼요). */
+function planFor(read, at, now, room, over, keep) {
+  const blank = !bare(now.agent_rel);
+  const got = plan(read.rel && blank ? { ...read, values: { ...read.values, agent_rel: read.rel } } : read, at, now, room, over, keep);
+  const put = key => got.puts.some(([k]) => k === key);
+  if (got && now.kind === '법인' && blank && put('agent') && !put('agent_rel')) got.lines.push('관계를 적어 주세요');
+  return got;
+}
+
 /** 개인으로 읽은 글(mine)을 미성년자로도 읽어 봐요: 부모라는 말이 없으면 그래야 어른이 대리인으로 보여요. 아이와 어른의 글이 아니면 null이에요. */
 function asKid(text, at, now, mine) {
   const { today } = now;
@@ -365,12 +378,12 @@ export function customerPaste(text, at, now, room, over, last) {
   const mine = readCustomer(text, at, now);
   const kid = mine.sign ? null : asKid(text, at, now, mine);
   const sign = kid ? '미성년자' : mine.sign;
-  const got = plan(kid || mine, at, now, room, over);
+  const got = planFor(kid || mine, at, now, room, over);
   if (!got) return null;
   const { puts, lines, none, other } = got;
   const old = over ? { [at]: now[at] } : {};
   const next = { ...now, kind: sign };
-  const then = sign && !other && plan(kid || readCustomer(text, at, next), at, next, roomIn(room), over);
+  const then = sign && !other && planFor(kid || readCustomer(text, at, next), at, next, roomIn(room), over);
   const offer = then && then.puts.some(([key]) => SWITCH[sign].need.includes(key)) ? { at, kind: sign, line: SWITCH[sign].line, text, puts, old } : null;
   return { kind: '', cells: puts, split: { at, lines, none, offer, undo: puts.length ? { puts, old } : last ? last.undo : null } };
 }
@@ -384,7 +397,7 @@ export function customerSwitch(split, now, room) {
   const keep = puts.map(([key]) => key).filter(key => !back.some(([k]) => k === key) && bare(now[key]));
   const over = at in old && before[at] === old[at];
   const next = { ...before, ...Object.fromEntries(keep.map(key => [key, ''])), kind };
-  const got = plan(readCustomer(text, at, next), at, next, roomIn(room), over, keep);
+  const got = planFor(readCustomer(text, at, next), at, next, roomIn(room), over, keep);
   // 그 사이에 다른 손님의 것을 적었어요. 고치고 다시 누를 수 있어요
   if (!got || !got.puts.length) return { kind: '', cells: [], split: { ...split, offer: { ...offer, line: got ? got.lines[0] : offer.line } } };
   const cells = Object.entries({ ...Object.fromEntries(back), ...Object.fromEntries(got.puts) }).filter(([key, value]) => now[key] !== value);
