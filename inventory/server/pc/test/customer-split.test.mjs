@@ -1071,6 +1071,25 @@ test('parent_label: 예금주 아래에 엄마 · 보호자의 것이라고 적�
   }
 });
 
+test('payer_parent: 예금주 · 카드주가 부모라고 적은 글에서도 그 줄의 주민번호와 전화는 손님 칸에 안 들어가요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', I = '850505-2345678', H = '010-2222-3333';
+  for (const word of ['예금주', '카드주', '납부자', '계좌주']) for (const label of ['주민번호', '주민', '생년월일']) for (const his of [`${word}: 박나무(엄마) ${label} ${I}`, `${word}: 박나무 (아버지) ${label}: ${I}`, `${word} 엄마 ${label} ${I}`, `${word}: 엄마 박나무 ${label} ${I}`]) {
+    assert.deepEqual(guestOf(form().paste(`이름: 김가상\n연락처: ${TEL}\n${his}`)), ['김가상', TEL, undefined], his);
+    assert.deepEqual(guestOf(form().paste(`${his}\n이름: 김가상\n주민번호: ${ID}\n연락처: ${TEL}`)), ['김가상', TEL, ID], his);
+    assert.deepEqual(guestOf(form().paste(`이름: 김가상\n주민번호: ${ID}\n연락처: ${TEL}\n${his} 연락처 ${H}`)), ['김가상', TEL, ID], his);
+  }
+  // 예금주라고 안 적고 계좌 뒤에 이름만 적은 글도 같아요
+  assert.deepEqual(guestOf(form().paste(`이름: 김가상\n연락처: ${TEL}\n국민 123456-04-123456 박나무 주민번호 ${I}`)), ['김가상', TEL, undefined]);
+  // 미성년자 글: 아이의 것은 아이 칸에 그대로 있어요
+  const { cells } = form({ kind: '미성년자' }).paste(`예금주: 박나무(엄마) 주민번호 ${I}\n이름: 김새봄\n주민번호: 120101-3234567\n연락처: ${TEL}`);
+  assert.deepEqual([cells.name, cells.rrn, cells.phone], ['김새봄', '120101-3234567', TEL]);
+});
+
+test("family_plan: 요금 할인 메모로 적은 '가족결합' 뒤의 개통번호는 손님의 전화예요", () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678';
+  for (const text of [`이름 김가상 주민번호 ${ID} SK 번호이동 가족결합 개통번호 ${TEL}`, `김가상\t${ID}\t가족결합\t개통번호\t${TEL}`, `가족결합 연락처 ${TEL} 김가상 주민번호 ${ID}`]) assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
+});
+
 test('other_tel_words: 손님이 예금주 본인이거나 개통번호라고 적었어도 비상연락처 · 결합가족의 번호는 손님의 전화가 아니에요', () => {
   const ID = '900101-1234567', TEL = '010-1234-5678', me = `김가상\n${ID}\n${TEL}`;
   for (const word of ['비상연락처', '결합가족', '추천인', '배우자']) assert.deepEqual(guestOf(form().paste(`${me}\n국민 123456-04-123456 김가상\n${word} 번호: 010-2222-3333`)), ['김가상', TEL, ID], word);
