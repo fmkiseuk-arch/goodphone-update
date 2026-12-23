@@ -844,6 +844,14 @@ test('pastePlan: 거래처는 비어 있고 글에 하나뿐이고 목록에 있
   assert.deepEqual(blind('1234567\nQW3RT5YU8P'), []);
 });
 
+test('pastePlan: 목록에 없는 거래처가 폰들 사이의 제목 줄에 적혔으면, 그 아래 폰을 어느 거래처 것으로 읽었는지 말해요', () => {
+  const two = (line) => plan(`가상부가1\n1234567\n\n${line}\n7654321`);
+  const p = two('누리통신 2대');
+  assert.deepEqual(p.warns, ["글에 적힌 '누리통신'은(는) 거래처 목록에 없어요. 그 아래 폰은 가상부가1 것으로 읽었어요. 다르면 나눠서 붙여 주세요"]);
+  assert.deepEqual([p.fills.supplier_id, p.phones.length], [4, 2]);
+  for (const line of ['확인 부탁드립니다', '담당 김시험', 'SK텔레콤', '가상부가1']) assert.deepEqual(two(line).warns, [], line);
+});
+
 test('pastePlan: 통신사는 글에 적힌 것 → 고른 것 → 거래처의 것 차례예요', () => {
   const sheet = (...cs) => ['일련번호\t통신사', ...cs.map((c, i) => `${1234567 + i}\t${c}`)].join('\n');
   const by = (p) => p.phones.map((dp) => `${dp.carrier}/${dp.carrier_by}`);
@@ -1105,6 +1113,17 @@ test('pastePlan: 다른 매장의 폰이 섞여 있으면 몇 대가 어느 매�
   assert.deepEqual(warns('창동\n3456789', 3), []);
   const had = ['1234567', '7654321'].map((number) => ({ phone: { brand: '갤럭시', number, source: '자동' }, carrier: 'KT' }));
   assert.deepEqual(warns(mixed, 3, { phones: had }), []);
+  // 끝의 '점 · 매장'만 다르게 적은 것도 그 매장이에요(PC와 같아요)
+  for (const said of ['창동점', '창동 매장', '창동지점 2대', '매장: 창동점']) assert.deepEqual([warns(`${said}\n1234567\n7654321`, 3), warns(`${said}\n1234567\n7654321`, 1)], [[], ['글에 적힌 창동 2대가 본점으로 들어가요. 창동 것이면 [매장이 달라요]로 넣어 주세요']], said);
+});
+
+test('pastePlan: 한 줄에 매장이 둘이면, 매장이 따로 안 적힌 폰을 넣을 때 어느 매장들인지 말해요', () => {
+  const warns = (text, d = {}) => plan(text, emptyDraft({ supplier_id: 5, declared_count: 9, ...d }), { here: 1 }).warns;
+  const said = '매장이 둘 적혀 있어요: 본점 · 창동. 위치를 확인하고, 나눠 갈 폰은 따로 붙여 주세요';
+  for (const line of ['본점 1대 + 창동점 1대', '본점/창동', '매장: 본점/창동점']) assert.deepEqual(warns(`${line}\n1234567\n7654321`), [said], line);
+  // 매장이 안 적힌 폰이 이미 목록에 있거나, 폰마다 매장이 적혔으면 말할 것이 없어요
+  const had = [{ phone: { brand: '갤럭시', number: '7654321', source: '자동' }, carrier: 'KT' }];
+  assert.deepEqual([warns('본점/창동\n본점\n1234567'), warns('본점/창동\n1234567 본점\n7654321', { phones: had })], [[], []]);
 });
 
 test('applyPaste · undoPaste: 넣은 만큼만 되돌리고, 그 뒤에 찍은 폰 · 고친 칸은 그대로예요', () => {

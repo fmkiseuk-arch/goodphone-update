@@ -712,6 +712,17 @@ test('bad: 못 읽은 줄 · 겹친 번호 · 잘린 줄 · 적힌 대수와 다
   assert.deepEqual(ok.tips, []);
 });
 
+test('few: 모델마다 적힌 대수와 읽은 수가 다르면 어느 모델인지 말해요. 번호와 막는 것은 그대로예요', () => {
+  const N = 'UIP17PR-256 실버', AP = i => `GPTFW${String(i).padStart(5, '0')}`;
+  const into = text => { const list = L.newList(), { warn } = paste(list, text) || {}; return [list.rows.map(r => r.number), list.tips.map(t => t.text), warn, list.bad.length]; };
+  assert.deepEqual(into(`가상거래처\n${N} 3대\n${AP(1)}\n${AP(2)}`), [[AP(1), AP(2)], [`'${N}'에는 3대라고 적혀 있는데 2대를 읽었어요. 번호를 세어 보세요`], [], 0]);
+  assert.deepEqual(into(`가상거래처\n${N} 2대\n${AP(1)}\n${AP(2)}`)[1], []);
+  // 많으면 셋까지만 이름을 말하고, 글에 모두 몇 대가 있으면 그 말만 해요
+  const five = ['실버', '블랙', '블루', '골드', '화이트'].map((c, i) => `UIP17PR-256 ${c} 3대\n${AP(i * 2)}\n${AP(i * 2 + 1)}`).join('\n');
+  assert.deepEqual(into(five)[1], [...['실버', '블랙', '블루'].map(c => `'UIP17PR-256 ${c}'에는 3대라고 적혀 있는데 2대를 읽었어요. 번호를 세어 보세요`), '모델 2개도 적힌 대수와 읽은 대수가 달라요. 번호를 세어 보세요']);
+  assert.deepEqual(into(`총 15대\n${five}`)[1], ['글에는 15대라고 적혀 있는데 10대를 읽었어요']);
+});
+
 test('bad: 같은 글을 두 번 붙여도 못 읽은 줄이 두 번 쌓이지 않아요', () => {
   const list = L.newList();
   const t = `총 3대\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 GPTEST001`;
@@ -1817,6 +1828,42 @@ test('place: 개통실은 글의 매장을 쓰고, 직원은 오늘 근무 매�
   assert.deepEqual(far.tips.map(t => t.text), ['글에 적힌 매장이 목록에 없어요: 없는매장']);
 });
 
+test('shops: 한 줄에 매장이 둘이면 매장은 비워 두고, 말없이 넣지 않게 노란 글로 말해요', () => {
+  const said = (names, n = '둘') => `매장이 ${n} 적혀 있어요: ${names}. 위 칸에서 고르고, 나눠 갈 폰은 따로 붙여 주세요`, two = said('가상1호점 · 가상2호점');
+  const into = (text, env = ENV) => {
+    const list = L.newList();
+    L.defaults(list, env);
+    const out = L.addRead(list, readStock(text, { ...OPT, places: env.places.map(p => p.name) }), 'paste', env);
+    return [L.tipsOf(list, env).map(t => t.text), out.warn, list.rows.map(r => L.placeOf(list, r, env))];
+  };
+  const phones = `UIP17PR-256 실버\n${APPLE1}\n${APPLE2}`, three = { ...ENV, places: [...ENV.places, { place_id: 3, name: '가상3호점' }] };
+  for (const line of ['가상1호점 1대 + 가상2호점 1대', '가상1호점/가상2호점', '매장: 가상1호점 · 가상2호점']) assert.deepEqual(into(`${line}\n${phones}`), [[two], [two], [1, 1]], line);
+  assert.deepEqual(into(`가상2호점/가상1호점\n${phones}`, STAFF), [[said('가상2호점 · 가상1호점')], [said('가상2호점 · 가상1호점')], [1, 1]]);
+  assert.deepEqual(into(`가상1호점/가상2호점/가상3호점\n${phones}`, three)[0], [said('가상1호점 · 가상2호점 · 가상3호점', '여럿')]);
+  // 아래 폰마다 매장이 따로 적혔으면 그 매장이고 말하지 않아요
+  assert.deepEqual(into(`가상1호점 1대 + 가상2호점 1대\n가상1호점\nUIP17PR-256 실버 ${APPLE1}\n가상2호점\nUIP17PR-256 실버 ${APPLE2}`), [[], [], [1, 2]]);
+});
+
+test("place: 매장 칸이나 줄에 '점 · 지점 · 매장'을 붙이거나 빼고 적어도 하나에만 맞으면 그 매장이고, 둘에 맞으면 비워 두고 말해요", () => {
+  const into = (text, env = ENV) => {
+    const list = L.newList(), opt = { ...OPT, places: env.places.map(p => p.name) };
+    const { warn } = L.addRead(list, L.readLong(text, opt), 'paste', env);
+    return [list.rows.map(r => L.placeOf(list, r, env)), list.tips.map(t => t.text), warn];
+  };
+  const column = said => `일련번호\t매장\n${APPLE1}\t${said}`;
+  for (const said of ['가상2호점', '가상2호', '가상2호 매장', '가상2호지점']) for (const text of [column(said), `가상거래처 ${said}\n${APPLE1}`, `매장: ${said}\n${APPLE1}`]) assert.deepEqual(into(text), [[2], [], []], text);
+  // 직원에게는 넣는 매장과 다를 때만 말해요
+  const staff = { ...STAFF, work: { ...STAFF.work, place_id: 2, place_name: '가상2호점' } };
+  assert.deepEqual(into(column('가상2호'), staff), [[2], [], []]);
+  const both = { ...ENV, places: [...ENV.places, { place_id: 3, name: '가상2호 매장' }] };
+  assert.deepEqual(into(column('가상2호'), both), [[null], ['글에 적힌 매장이 목록에 없어요: 가상2호'], ['매장이 목록에 없어요: 가상2호']]);
+  assert.deepEqual([into(column('가상2호점'), both)[0], into(column('가상2호매장'), both)[0]], [[2], [3]]);
+  // 읽개를 안 거친 매장 글도 같은 견줌이에요
+  const list = L.newList();
+  L.addUnits(list, [{ brand: 'apple', number: APPLE1, place: '가상2호' }], 'paste', ENV);
+  assert.equal(list.rows[0].place, 2);
+});
+
 test('said_cost: 글에 입고가라고 적은 금액은 그 번호의 폰에 넣고, 어느 폰의 것인지 모르면 말해요', () => {
   const read = (text, env = ENV) => {
     const list = L.newList();
@@ -1829,7 +1876,7 @@ test('said_cost: 글에 입고가라고 적은 금액은 그 번호의 폰에 �
   for (const said of ['입고가 950,000원', '입고가 95만', '매입가: 950000', '원가 95만원']) assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} SKT ${said}`), { costs: [[APPLE1, 950000]], tips: [], warn: [] }, said);
   assert.deepEqual(read(`UIP17PR-256 실버 ${APPLE1} 입고가 95만\nUIP17PR-256 블랙 ${APPLE2} 입고가 97만`).costs, [[APPLE1, 950000], [APPLE2, 970000]]);
   // 용량 · 대수 · 전화 · 쉼표를 찍은 번호는 금액이 아니에요
-  for (const t of ['S26 256 블랙\n1234567', 'S26 256 블랙 3대\n1234567 SKT', 'S26 울트라 512 티타늄 1234567', 'S26 256 블랙 1,234,567', '문의 010-1234-5678\nS26 256 블랙 1234567 12/4 입고']) assert.deepEqual(read(t), { costs: read(t).costs, tips: [], warn: [] }, t);
+  for (const t of ['S26 256 블랙\n1234567', 'S26 256 블랙 3대\n1234567 SKT\n1234568 SKT\n1234569 SKT', 'S26 울트라 512 티타늄 1234567', 'S26 256 블랙 1,234,567', '문의 010-1234-5678\nS26 256 블랙 1234567 12/4 입고']) assert.deepEqual(read(t), { costs: read(t).costs, tips: [], warn: [] }, t);
   // 모델 줄이나 따로 한 줄에 적은 것은 한 대 값인지 몰라서 안 넣고 말해요
   assert.deepEqual(read(`UIP17PR-256 실버 입고가 95만\n${APPLE1}\n${APPLE2}`), { costs: [[APPLE1, null], [APPLE2, null]], tips: [NONE(1)], warn: ['입고가는 안 넣은 것이 있어요'] });
   assert.deepEqual(read(`모델: UIP17PR-256 실버\n일련번호: ${APPLE1}\n입고가: 950,000`).tips, [NONE(1)]);
@@ -4099,6 +4146,46 @@ test('supplier: 글의 거래처가 목록의 것과 조금 다르면 비슷한 
   L.newSupplier(own, '시험도메');
   const back = L.unpack(L.pack(own, '나'), '나');
   assert.deepEqual([like(own), like(back), back.rows.map(r => L.supplierOf(back, r))], [[], [], [{ name: '시험도메' }]]);
+});
+
+test('supplier: 목록에 없는 거래처가 폰들 사이의 제목 줄에 적혔으면, 그 아래 폰을 어느 거래처 것으로 읽었는지 말해요. 폰의 거래처는 안 바꿔요', () => {
+  const names = [...OPT.suppliers, '라온텔레콤', '라온모바일', '(주)새벽유통', '블랙샵'];
+  const env = { ...ENV, suppliers: names.map((name, i) => ({ supplier_id: i + 1, name, default_carrier: null })) };
+  const read = (text, places = OPT.places) => {
+    const list = L.newList();
+    const { warn } = L.addRead(list, L.readLong(text, { ...OPT, suppliers: names, places }), 'paste', env);
+    return [list.rows.map(r => (L.supplierOf(list, r) || {}).id), list.tips.map(t => t.text), warn];
+  };
+  const phone = number => `UIP17PR-256 실버 ${number}`;
+  const two = line => read(`가상거래처\n${phone(APPLE1)}\n\n${line}\n${phone(APPLE2)}`);
+  const told = (name, ids = [1, 1]) => [ids, [`글에 적힌 '${name}'은(는) 거래처 목록에 없어요. 그 아래 폰은 가상거래처 것으로 읽었어요. 다르면 빼고 따로 붙여 주세요`], [`거래처 '${name}'은(는) 목록에 없어요`]];
+  for (const line of ['누리통신', '[누리통신]', '<누리통신>', '★누리통신★', '----누리통신----', '2. 누리통신', '(주)누리통신', '누리 통신', '누리통신 2대', '누리통신 입고', '누리통신 물건입니다', '누리통신꺼', '누리통신입니다', '누리통신 박과장님', '누리통신 12/23',
+    '거래처 누리통신', '누리통신 SKT 2대', '누리통신 가상2호점', '누리통신\t\t', '[김시험] [오후 3:12] 누리통신']) assert.deepEqual(two(line), told('누리통신'), line);
+  for (const name of ['누리텔레콤', '누리모바일', '누리유통', '누리상사', '누리상회', '누리네트웍스', '누리샵', '라온', '새벽']) assert.deepEqual(two(name), told(name), name);
+
+  // 앞말이 매장 이름과 같아도 '통신 · 유통'까지가 거래처 이름이에요. 매장 이름을 다 적었으면(본점 모바일) 거래처가 아니에요
+  for (const places of [['본점', '누리점'], ['본점', '누리']]) for (const name of ['누리 통신', '누리 유통 2대', '[누리 통신]', '누리 모바일 물건입니다']) assert.deepEqual(read(`가상거래처\n${phone(APPLE1)}\n${name}\n${phone(APPLE2)}`, places), told(name.match(/누리 (?:통신|유통|모바일)/)[0].replace(' ', '')), `${places} ${name}`);
+  for (const line of ['누리점 모바일', '본점 모바일 입고', '누리점 통신']) assert.deepEqual(read(`가상거래처\n${phone(APPLE1)}\n${line}\n${phone(APPLE2)}`, ['본점', '누리점']).slice(1), [[], []], line);
+
+  // 모르는 거래처가 먼저 적혀도 위 칸이 하나뿐인 아는 거래처라 그쪽으로 들어가요. 같은 이름은 한 번만 말해요
+  assert.deepEqual(read(`누리통신\n${phone(APPLE1)}\n\n가상거래처\n${phone(APPLE2)}`), told('누리통신'));
+  assert.deepEqual(read(`가상거래처\n${phone(APPLE1)}\n누리통신\n${phone(APPLE2)}\n누리통신\n${phone(APPLE3)}`), told('누리통신', [1, 1, 1]));
+  // 500대가 넘는 글도요
+  const many = serials(620);
+  assert.deepEqual(read(['가상거래처', ...many.map(phone).flatMap((x, i) => (i === 610 ? ['누리통신', x] : [x]))].join('\n')).slice(1), told('누리통신').slice(1));
+
+  const none = [[1, 1], [], []];
+  for (const line of ['확인 부탁드립니다', '이상입니다', '감사합니다', '담당 김시험', '김시험', '박과장 010-1234-5678', '서울시 가상구 시험로 12', 'SK텔레콤', 'KT', 'KT모바일', '에스케이텔레콤', '헬로모바일', '유모바일', '토스모바일', '리브모바일', '프리텔레콤', '프리티 모바일', '알뜰모바일', '이야기모바일', '아이즈모바일', '쉐이크모바일', '이지모바일 2대', '통신사 확인 중', '가상2호점', '가상 거래처', '가상', '블랙', '미개봉',
+    '누리통신은 내일 보낼게요', '누리통신 도착했나요?', '정산은 누리통신으로 해 주세요']) assert.deepEqual(two(line), none, line);
+  // 아는 거래처 · 이름표로 적은 거래처는 그 거래처로 읽혀요. 다른 거래처의 제목이 바로 아래에 있거나 아래에 폰이 없으면 물을 폰이 없어요
+  assert.deepEqual(two('새벽유통'), [[1, 5], [], []]);
+  assert.deepEqual(two('거래처: 누리통신'), [[1, undefined], [], []]);
+  assert.deepEqual(two('누리통신\n시험 도매'), [[1, 2], [], []]);
+  assert.deepEqual(read(`가상거래처\n${phone(APPLE1)}\n${phone(APPLE2)}\n누리통신`), none);
+  // 아는 거래처가 하나도 없으면 위 칸이 물어요
+  assert.deepEqual(read(`누리통신\n${phone(APPLE1)}`), [[undefined], [], []]);
+  // 카톡 보낸 사람의 거래처는 그 사람의 폰만이라, 다른 사람 말의 폰은 거래처가 비어 있어요
+  assert.deepEqual(read(`[가상거래처] [오후 3:10] ${phone(APPLE1)}\n[이시험] [오후 3:11] 누리통신\n[이시험] [오후 3:11] ${phone(APPLE2)}`)[1].filter(t => t.includes('누리통신')), []);
 });
 
 test('carrier: 직접 적은 거래처가 목록에 있는 이름이면 넣을 때처럼 그 거래처의 통신사를 따르고, 다르게 적힌 것은 알려요', () => {

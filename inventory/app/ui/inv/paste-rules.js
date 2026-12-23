@@ -3,7 +3,7 @@
 // 시험은 ui-test/app-extra.test.mjs에 있어요.
 import { roParticle } from './app-extra.js';
 import { inSerial, serialCols } from './customer-split.js';
-import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul, whysOf } from './paste-read.js';
+import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul, unlisted, whysOf } from './paste-read.js';
 
 /** 붙여 넣은 폰의 source(client/src/scan.rs의 PASTED와 같아요). */
 const PASTED = '붙임';
@@ -692,6 +692,7 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
     if (s.warn) warns.push(s.warn);
     else if (s.id == null && d.supplier_id == null && read.rows.some((r) => r.stranger)) warns.push('보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 골라 주세요');
     supplier = s.unknown || null;
+    for (const { name, as } of unlisted(plain, read.rows, names)) warns.push(`글에 적힌 '${name}'은(는) 거래처 목록에 없어요. 그 아래 폰은 ${as} 것으로 읽었어요. 다르면 나눠서 붙여 주세요`);
   }
 
   // 통신사: 글에 적힌 것은 그 줄의 폰에만 들어가요. 안 적힌 폰과 뒤에 찍을 폰은 위 칸의 것이고, 위 칸은 사람이 고른 것 → 거래처의 것 → 지금 것이에요.
@@ -738,6 +739,8 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   // 말만 하는 것
   const place = placeWarn(put, (lists && lists.places) || [], here, d.place_id != null);
   if (place) warns.push(place);
+  const shops = put.some((r) => !squeeze(r.place)) ? read.shops : [];
+  if (shops.length) warns.push(`매장이 ${shops.length > 2 ? '여럿' : '둘'} 적혀 있어요: ${shops.join(' · ')}. 위치를 확인하고, 나눠 갈 폰은 따로 붙여 주세요`);
   if (put.some((r) => r.cost != null)) infos.push('입고가는 개통실이 PC에서 넣어요. 빼고 읽었어요');
   const { texts, guest, price, asks } = cleanTexts(put, lines);
   if (guest || odd || old.guest) infos.push('손님 정보로 보이는 글은 빼고 넣어요');

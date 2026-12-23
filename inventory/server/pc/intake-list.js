@@ -1,7 +1,7 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
 import { MANY_WON, costsSaid } from './cost-paste.js';
-import { LINE_MAX, carrierOf, huesIn, pair, readStock, scan, tableText, tidy, whysOf } from './paste-read.js';
+import { LINE_MAX, carrierOf, huesIn, pair, placeNamed, readStock, scan, tableText, tidy, unlisted, whysOf } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
 /** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
@@ -74,9 +74,9 @@ function carrierIn(env, text) {
 }
 
 function placeIn(env, text) {
-  const key = squeeze(text);
-  const p = key && (env.places || []).find(x => squeeze(x.name) === key);
-  return p ? p.place_id : null;
+  const places = env.places || [];
+  const name = placeNamed(text, places.map(x => x.name));
+  return name ? places.find(x => x.name === name).place_id : null;
 }
 
 const supplierName = (env, s) => (s ? s.name || ((env.suppliers || []).find(x => x.supplier_id === s.id) || {}).name || '' : '');
@@ -868,10 +868,11 @@ function hueSaid(note, off = []) {
 
 /**
  * 글을 끝까지 읽고(readOn), 어느 폰의 것인지 모르는 통신사 말도 들어 두고(hear), 글에 적힌 입고가도 넣어요(price). 물을 폰(ask)에는 cancel: 글에 취소 · 반품 같은 말이 있어요 · said: 그 말이
- * 그 폰의 줄이나 비고에 있어요(안내나 다른 폰의 말일 수도 있어서 따로예요).
+ * 그 폰의 줄이나 비고에 있어요(안내나 다른 폰의 말일 수도 있어서 따로예요). unlisted: 제목 줄에 적힌, 목록에 없는 거래처들 [{name, as}].
  */
 export function readLong(text, opt) {
-  const read = denied(price(hear(readOn(text, opt), text, opt), text, opt), text);
+  const all = denied(price(hear(readOn(text, opt), text, opt), text, opt), text);
+  const read = { ...all, unlisted: unlisted(text, all.rows, opt, readOn) };
   if (!CANCEL_SAID.test(text)) return read;
   const lines = linesOf(text);
   const told = lines.filter(t => CANCEL_SAID.test(t)).map(squeeze).join('\n');
@@ -1258,6 +1259,12 @@ export function addRead(list, read, via, env) {
     warn.push(text);
   }
   const places = uniq(read.rows.map(r => r.place).filter(p => squeeze(p)));
+  const shops = read.shops || [];
+  if (shops.length) {
+    const text = `매장이 ${shops.length > 2 ? '여럿' : '둘'} 적혀 있어요: ${shops.join(' · ')}. 위 칸에서 고르고, 나눠 갈 폰은 따로 붙여 주세요`;
+    tell(list, 'tips', { text });
+    warn.push(text);
+  }
   if (env.role === 'staff') {
     const today = placeOf(list, null, env);
     for (const p of places.map(x => clean(x, SUPPLIER_MAX))) if (placeIn(env, p) !== today || today === null) tell(list, 'tips', { text: placeText(p), place: p });
@@ -1280,6 +1287,8 @@ export function addRead(list, read, via, env) {
   const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: shipOf(r), hand: r.sender ? hand : null })), via, env);
   out.suppliers = uniq(names.map(name => supplierName(env, supplierIn(env, name))));
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
+  for (const { name, as } of read.unlisted || []) tell(list, 'tips', { text: `글에 적힌 '${name}'은(는) 거래처 목록에 없어요. 그 아래 폰은 ${as} 것으로 읽었어요. 다르면 빼고 따로 붙여 주세요` });
+  warn.push(...uniq((read.unlisted || []).map(x => `거래처 '${x.name}'은(는) 목록에 없어요`)));
   const { lost, maybe, no } = { lost: 0, maybe: 0, no: [], ...read.unpriced };
   const many = read.rows.some(r => (r.doubt || []).includes('costs'));
   if (env.role === 'staff') {
@@ -1310,6 +1319,9 @@ export function addRead(list, read, via, env) {
     tell(list, 'tips', { text: `글에는 ${read.said}대라고 적혀 있는데 ${read.rows.length}대를 읽었어요` });
     warn.unshift(`글에는 ${read.said}대라고 적혀 있어요`);
   }
+  const few = read.few || [];
+  for (const f of few.slice(0, 3)) tell(list, 'tips', { text: `'${f.text}'에는 ${f.said}대라고 적혀 있는데 ${f.got}대를 읽었어요. 번호를 세어 보세요` });
+  if (few.length > 3) tell(list, 'tips', { text: `모델 ${few.length - 3}개도 적힌 대수와 읽은 대수가 달라요. 번호를 세어 보세요` });
   if (read.dup) tell(list, 'tips', { text: `같은 번호가 ${read.dup}번 더 있어서 한 번만 넣었어요` });
   if (out.over + cut) {
     const [behind, from] = out.last ? ['뒤 ', `${out.last} 다음 줄부터 골라서 `] : ['', ''];
