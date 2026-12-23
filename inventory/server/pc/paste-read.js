@@ -461,12 +461,12 @@ const LINKS = /(?:https?:\/\/|www\.)\S+|(?<!\S)\S{1,120}\.(?:jpe?g|png|gif|heic|
 const MAIL = /(?<![\w.%+-])[\w.%+-]{1,64}@[A-Za-z\d-]{1,63}(?:\.[A-Za-z\d-]{1,63}){0,5}\.[A-Za-z]{2,}/g;
 // 지운 자리 · 끊는 자리 표시(글에 쓰이지 않는 글자)
 const [CUT, SPLIT, OPEN, SHUT, GONE, OTHER, LINK, KNOWN, ARROW] = '\uE001\uE002\uE003\uE004\uE005\uE006\uE007\uE008\uE009', PLUS = '\uE00B';
-// 화살표. '>'만 적은 것은 매장(거래처) 둘이나 번호 둘 사이에 있을 때만이에요('<시험점> 번호'의 '>'는 닫는 꺾쇠예요). 세모(▶)와 양쪽 화살표(↔)는 번호 둘 사이에
+// 화살표. '>'만 적은 것은 아는 이름과 매장 사이나 번호 둘 사이에 있을 때만이고, '<시험점> 가상점'의 '>'는 닫는 꺾쇠예요. 세모(▶)와 양쪽 화살표(↔)는 번호 둘 사이에
 // 있을 때만이고, 번호마다 앞에 붙인 세모(▶번호 ▶번호)는 글머리예요
-const LINE_TO = '[-=~\u3161]>+|[\u2192\u21D2\u21E8\u2794\u279C-\u279E\u27A1\u27F6]', BOTH_TO = '[\u2194\u21C4\u21D4]', WEDGE = '[\u25B6\u25B7\u25BA]';
-const TO = new RegExp(`\\s*(?:${LINE_TO}|(?<=\uE008\\s{0,2})>+(?=\\s{0,2}\uE008)|(?<=[A-Z0-9]{7}\\s{0,2})(?:>+|${BOTH_TO}|${WEDGE})(?=\uFE0F?\\s{0,2}[A-Z0-9]{7}))\uFE0F?\\s*`, 'gi');
+const LINE_TO = '[-=~\u3161]>+|[\u2192\u21D2\u21E8\u2794\u279C-\u279E\u27A1\u27F6]', BOTH_TO = '[\u2194\u21C4\u21D4]', WEDGE = '[\u25B6\u25B7\u25BA]', NAMED = '\uE008\\d+p?[ft]?\uE008'; // NAMED: 아는 이름의 자리(knownIn의 mark). p는 매장이에요
+const TO = new RegExp(`\\s*(?:${LINE_TO}|(?<=\uE008\\s{0,2})(?:(?<!<\\s{0,2}${NAMED}\\s{0,2})|(?=>+\\s{0,2}${NAMED}\\s{0,2}>))>+(?=\\s{0,2}\uE008\\d+p)|(?<=[A-Z0-9]{7}\\s{0,2})(?:>+|${BOTH_TO}|${WEDGE})(?=\uFE0F?\\s{0,2}[A-Z0-9]{7}))\uFE0F?\\s*`, 'gi');
 const WEDGES = new RegExp(`(?<![A-Z0-9]{7}\\s{0,2})${WEDGE}\uFE0F?\\s{0,2}[A-Z0-9]{7,14}\\s{0,2}${WEDGE}`, 'i'), WEDGE_ANY = new RegExp(`${WEDGE}\uFE0F?`, 'g');
-const KNOWN_MARK = new RegExp(`${KNOWN}\\d+[ft]?${KNOWN}`, 'g'); // 아는 이름의 자리(knownIn의 mark)
+const KNOWN_MARK = new RegExp(NAMED, 'g');
 
 const BESIDE_ID = new RegExp(`(?<![가-힣])([가-힣]{2,4})?( {0,3})((?:주민(?:등록)?\\s?(?:번호)?\\s?:?\\s?)?)((?<!\\d)(?:19(?=\\d{6}\\D))?\\d{6}(?:${ID_GAP})[1-8]\\d{6}(?!\\d))`, 'g');
 
@@ -654,6 +654,10 @@ function shipLines(lines) {
 const STREET = /[가-힣\d](?:로|길|동|리|읍|면|가)\s?(?:산|지하)?\s?\d{1,5}(?!\d)|\d\s?번지/;
 // 번지 없이 동 이름 뒤에 건물과 호 · 층 · 단지를 적은 집 주소(서울 가상구 시험동 시험빌라 202호. '…점 3층'은 매장이에요), 띄어 적은 길(시험로 12길 34)
 const ROOM = /^(?!.*[가-힣]점(?![가-힣]))[\d\s,()]*[가-힣]+(?:\s[가-힣]{1,5}[시군구]){0,2}\s[가-힣\d]{1,8}(?:동|읍|면|리|\d가)\s[^,/]{0,30}?\d{1,5}\s?(?:호|층|단지|동)(?!점)/, SIDE_ROAD = /([가-힣]로)\s?(\d{1,5})\s?((?:번|가)?길)(?=\s?\d)/;
+// 주소에 붙은 우편번호(12345 · (우)12345 · 우편번호: 12345). 탭(시트의 칸)은 안 넘어요
+const ZIP_AS = '(?:(?<![가-힣])[(\\[]? ?우(?:편 ?번호)? ?[)\\].:]{0,2} ?)?', ZIP = '[(\\[]?(?<!\\d)\\d{5}(?!\\d)[)\\]]?', ZIP_ENDS = new RegExp(`^${ZIP}[ ,]*|[ ,]*${ZIP_AS}${ZIP}$`, 'g'), ZIP_BEFORE = new RegExp(`${ZIP_AS}(?:${ZIP})?[ ,]*$`), ZIP_AFTER = new RegExp(`^[ ,]*${ZIP_AS}${ZIP}`);
+// 집 주소 끝의 동네: (시험동) · (시험동, 시험아파트) · (시험동2가). HOME_END: 길 번호와 그 동네 사이에 건물 이름을 적은 것(시험로 34 시험아파트 (시험동))
+const HOOD = '\\( ?[가-힣]{1,6}(?: ?\\d{1,2}[동가]|(?<!이|자|수|변|작|진|공)동(?: ?\\d가)?)(?=[ ,)])[^()\\t]{0,30}\\)', HOODS = new RegExp(HOOD, 'g'), HOME_END = new RegExp(`^([ ,]*(?:[가-힣A-Za-z0-9·]{1,15} ?){1,3})${HOOD}`);
 // 지운 손님 값(GONE) 바로 앞뒤에 적은 이름. 탭(시트의 칸)은 안 넘어요
 const SIR = '(?:[^\\S\\t]?(?:고객님?|손님|님|씨))?', NEAR = '[^\\S\\t]{0,3}[,/|():·]?[^\\S\\t]{0,3}';
 const GUEST_BEFORE = new RegExp(`(^|[^가-힣A-Za-z0-9])([가-힣]{2,4}?)${SIR}(${NEAR}${GONE})`, 'g'), GUEST_AFTER = new RegExp(`(${GONE}${NEAR})([가-힣]{2,4}?)${SIR}(?![가-힣A-Za-z0-9])`, 'g');
@@ -752,13 +756,15 @@ function unnumber(lines) {
 }
 
 const SENDER = /보내는|보낸|출발|발송|출고/; // 매장 이름 곁에 있으면 그 매장은 폰이 떠난 곳이에요
-const APART = /\d\s?[대개]|나눠|나누|각각|씩|보내|보냅|보낼|받는|갑니다|갈게|가요|도착|배송|입고|출고|으로/; // 매장 둘을 적은 줄이 폰을 나눠 보내는 말인지
+const APART = /\d\s?[대개]|나눠|나누|각각|씩|보내|보냅|보낼|받는|갑니다|갈게|가요|도착|배송|입고|출고|물건|물량|으로/; // 매장 둘을 적은 줄이 폰을 나눠 보내는 말인지
 
 const NAME_NEXT = /^(?:출고|발송|입고|물건|물량)|^(?:건|분|도매|대리점|통신|본사|택배|퀵)$/; // 거래처 이름 뒤에 올 만한 말
 const NO_NAMES = new Set();
-// 거래처 이름 뒤에 붙여 쓴 말: '…예요'와 '…물건이에요'(시험도매예요 · 시험도매꺼예요). '로' 뒤의 숫자가 대수가 아니면 길 이름이에요(시험로 34)
+// 거래처 이름 뒤에 붙여 쓴 말: '…예요'와 '…물건이에요'(시험도매예요 · 시험도매꺼예요)
 const IS_IT = '이에요|예요|에요|이요|이?고요|요|임', ITS = `(?:물건|물량|물품|제품|상품|폰|꺼|거|것|건)(?:입니다|${IS_IT})|껍니다|겁니다|물건|물량|건`;
-const IS_TAIL = new RegExp(`^(?:${IS_IT})$`), NAME_TAILS = `에서|으로|로(?!\\s?\\d{1,5}(?!\\d|\\s?[대개]))|꺼|님|이고|입니다|은|는|이|가|${IS_IT}|${ITS}`;
+const IS_TAIL = new RegExp(`^(?:${IS_IT})$`), NAME_TAILS = `에서|으로|로|꺼|님|이고|입니다|은|는|이|가|${IS_IT}|${ITS}`;
+// 매장 이름에만 붙는 말. '과 · 하고'는 뒤가 매장일 때만(시험점과 가상점), '에'는 그리로 간다는 말이 이어질 때만이에요(시험점에 2대)
+const JOINT = '하고|이?랑|과|와|에는?', IS_JOINT = new RegExp(`^(?:${JOINT})$`), INTO = /^\s*(?:\d{1,3}\s?[대개](?![가-힣])|[,/)]|$|보(?:내(?!던)|냅|낼|냈)|입고|도착|배송)/;
 
 /** 등록한 이름에서 회사 말을 뗀 이름((주)새벽텔레콤 → 새벽텔레콤)도 그 거래처예요. 떼고 나서 다른 곳과 같아지거나, 두 글자뿐이거나, 모델 · 통신사 말이면 안 봐요. */
 function plainNames({ supplier, place }) {
@@ -784,9 +790,20 @@ export function placeNamed(said, places) {
 
 // '점'을 뺀 매장 말(bare)은 동네 · 길 이름이기도 해요: 시험 123-4 · 시험 3층 · 시험 2가. 받침 뒤의 '로'(시험로)도 말끝이 아니라 길이에요
 // 줄 맨 앞에 적었으면 뒤의 말로 알아요: 시험으로 갑니다 · 시험 도착 · 시험 재고 3대
-const SHOP_NEXT = /^\s*(?:도착|완료|재고|확인|오늘|보[냈냅]|총|수량|부탁|감사)/, GOING = /^\s*(?:갑|가[는요]|간|보[내낸냅]|이동|입고|배송|발송|출발)/;
+const SHOP_NEXT = /^\s*(?:도착|완료|재고|확인|오늘|보[냈냅]|총(?=\s?\d)|수량|부탁|감사)/, GOING = /^\s*(?:갑|가[는요]|간|보[내낸냅]|이동|입고|배송|발송|출발)/;
 const LOTS = /^\s?(?:산\s?)?\d{1,5}(?:-\d{1,5}|\s?(?:번지|번?가?길|가|동|층|단지|호))/, ROADS = /[로길]$/;
 const takesRo = (s) => [0, 8].includes((s.charCodeAt(s.length - 1) - 0xAC00) % 28);
+// '점'을 뺀 매장 말 뒤에 오면 거기까지가 처음 보는 거래처의 이름이에요(시험 총판)
+const FIRM_NEXT = /^\s*(?:총판|통신(?!사)|텔레콤|모바일|유통(?!기)|상사|상회|도매|대리점|본사)/;
+// 이름 뒤의 숫자가 대수 · 때인지(2대 · 3건 · 24일 · 3시 · 12/24 · 14:00)
+const COUNT_NEXT = /^\s?\d{1,5}(?:[대개시월]|일(?!원)|:\d\d|\s?\/\s?\d{1,2}(?!\d|\s?[층동호])|(?:\s?(?:[대개건]|박스|상자|세트)|차)(?![가-힣]))/;
+/** 이름 뒤의 숫자가 폰의 말인지(17프로 · 17-256 · 17 256 · 256 실버). 길 이름 뒤의 번지(시험로 34 · 시험로 17 101동)는 아니에요. */
+function phoneNext(rest) {
+  const [, n = '', tail = '', next = ''] = rest.match(/^\s?(\d{1,5})(?!\d)([^\s,/]*)[\s,/]*([^\s,/]*)/) || [], word = tail ? n + tail : AGE.test(n) || CAPACITY.test(n) ? next : '';
+  const own = word ? bitsOf(word, NO_NAMES) : [], phone = (x) => x.k === 'carrier' || x.c === 'M' || x.c === 'C' || hasCap(x);
+  return (AGE.test(n) && SHORT_KIND.test(tail || next)) || !!(word && (carrierSaid(word) || /^\d{1,3}대/.test(word))) || (own.some(phone) && own.every((x) => phone(x) || AGE.test(x.text)));
+}
+const isLot = (rest) => /^\s?\d{1,5}(?!\d)/.test(rest) && !COUNT_NEXT.test(rest) && !phoneNext(rest);
 
 /** 등록한 매장을 그 말(점 · 지점 · 매장)을 붙이거나(stem) 빼고 적은 것. 그렇게 부를 매장이 둘이면 안 봐요. 뺀 것이 거래처의 이름이거나 흔한 말이면(하나점 → 하나)
  *  붙인 것만 봐요. 말 속에 나오는 말(오늘 · 전시)은 띄어 적은 것(오늘 매장으로 갑니다)도 아니에요. */
@@ -804,35 +821,58 @@ function plainPlaces({ supplier, place }) {
 /** 아는 이름들(입고처 · 매장) → 글에서 찾는 규칙 `{items, mark, has}`. 띄어쓰기가 달라도, 말투(…에서 · …꺼)가 붙어도 같은 이름이에요.
  *  세 글자까지의 거래처 이름(제일 · 오늘폰)은 말 속의 낱말일 수 있어서(제일 급한 거 · 오늘 폰 두 대), 적힌 그대로이고 말투(…에서 · …입니다)가 붙었거나 뒤에 처음 보는
  *  우리말이 안 올 때만이에요. `anywhere`(사람 이름 속에서 찾을 때)면 그것도 안 가려요. */
-function knownIn(lists, end = `(${NAME_TAILS})?(?=$|[^가-힣A-Za-z0-9]|\\d{1,3}대(?!리))`, anywhere = false) {
+function knownIn(lists, end = `(${NAME_TAILS}|${JOINT})?(?=$|[^가-힣A-Za-z0-9]|\\d{1,3}대(?!리))`, anywhere = false) {
   const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name, said: name, short: !anywhere && key === 'supplier' && squeeze(name).length < 4 })));
   if (!items.length) return null;
   if (!anywhere) items.push(...plainNames(lists), ...plainPlaces(lists));
   items.sort((a, b) => b.said.length - a.said.length);
   const letters = (name, short) => (short ? name.split(/[\s()._·-]+/).filter(Boolean) : [...name.replace(/[\s()._·-]+/g, '')]).map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}');
   const one = ({ said, stem, tight, short }) => (stem ? `(${letters(stem)}${tight ? '' : '[^\\S\\n]?'}(?:지점|매장|점))` : `(${letters(said, short)})`);
-  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map(one).join('|')})${end}`, 'gi'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
-  const real = (m, rest, before) => {
-    const tail = m[items.length + 1] || '', { short, bare, said } = items[which(m)];
-    if (bare && (tail ? tail === '로' && !takesRo(said) : LOTS.test(rest) || (ROADS.test(said) && /^\s?\d{1,5}(?!\d|\s?[대개])/.test(rest)))) return false;
+  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map(one).join('|')})${end}`, 'gi'), first = new RegExp(`\\s*${re.source}`, 'iy'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
+  const real = (m, rest, before, deep = 0) => {
+    const tail = m[items.length + 1] || '', { key, short, bare, said } = items[which(m)];
+    if (tail === '로' && isLot(rest)) return false; // 시험로 34
+    if (IS_JOINT.test(tail)) return key === 'place' && (tail[0] === '에' ? INTO.test(rest) : deep > 8 || (nextIn(rest, deep + 1) || {}).key === 'place');
+    if (bare && (tail ? tail === '로' && !takesRo(said) : (FIRM_NEXT.test(rest) && !nextIn(rest)) || (LOTS.test(rest) && !phoneNext(rest)) || (ROADS.test(said) && isLot(rest)))) return false;
     if (!short) return true;
     if (bare && !/[\p{L}\p{N}]/u.test(before) && (tail ? tail === '으로' || (tail === '로' && GOING.test(rest)) : SHOP_NEXT.test(rest))) return true;
     if (tail && !/^(?:으?로|은|는|이|가)$/.test(tail)) return !IS_TAIL.test(tail); // 블랙 하나예요
     const next = (rest.match(/^[^\S\n]+([가-힣][^\s,/]*)/) || [])[1];
     return !next || NAME_NEXT.test(next) || items.some((x) => squeeze(next).startsWith(squeeze(x.said))) || bitsOf(next, NO_NAMES).every((x) => x.c !== 'O' && x.c !== 'W');
   };
+  /** 바로 뒤에 이어 적은 아는 이름(시험점과 가상점의 가상점). */
+  const nextIn = (rest, deep) => { first.lastIndex = 0; const m = first.exec(rest); return m && real(m, rest.slice(m[0].length), '-', deep) ? items[which(m)] : null; };
+  /** 글에서 찾은 이름들. 쉼표 · 빗금 · '과'로 이어 적은 매장(시험, 가상으로 보냅니다)은 맨 앞의 것이 줄 맨 앞이면 모두 줄 맨 앞에 적은 거예요. */
+  const hits = (s) => {
+    const out = [];
+    let from = 0, end = -1;
+    for (const m of s.matchAll(re)) {
+      const at = m.index, to = at + m[0].length, item = items[which(m)], start = end >= 0 && /^[\s,/·&+]{0,4}$/.test(s.slice(end, at)) ? from : at;
+      if (!real(m, s.slice(to), s.slice(0, start))) continue;
+      out.push({ item, at, to, tail: m[items.length + 1] || '', no: which(m) });
+      [from, end] = item.key === 'place' ? [start, to] : [0, -1];
+    }
+    return out;
+  };
   return {
     items,
     has: (s) => items.some((x) => squeeze(x.said) === squeeze(s)),
-    mark: (s) => s.replace(re, (...m) => {
-      const at = m[items.length + 2];
-      if (!real(m, s.slice(at + m[0].length), s.slice(0, at))) return m[0];
-      const tail = m[items.length + 1] || '';
-      return ` ${KNOWN}${which(m)}${tail === '에서' ? 'f' : /로$/.test(tail) ? 't' : ''}${KNOWN} `;
-    }),
-    all: (s) => [...new Set([...s.matchAll(re)].filter((m) => real(m, s.slice(m.index + m[0].length), s.slice(0, m.index))).map((m) => items[which(m)]))],
+    mark: (s) => {
+      let out = '', done = 0;
+      for (const { item, at, to, tail, no } of hits(s)) {
+        out += `${s.slice(done, at)} ${KNOWN}${no}${item.key === 'place' ? 'p' : ''}${tail === '에서' ? 'f' : /로$|^에/.test(tail) ? 't' : ''}${KNOWN} ${IS_JOINT.test(tail) && tail[0] !== '에' ? '· ' : ''}`;
+        done = to;
+      }
+      return out + s.slice(done);
+    },
+    all: (s) => [...new Set(hits(s).map((x) => x.item))],
   };
 }
+
+// 쉼표 · 빗금 · '과'나 대수만으로 이은 매장들(시험점, 가상점으로 · 시험점으로 1대 가상점 1대). 하나에만 '으로'를 붙였어도 모두 받는 곳이에요.
+// 보낸 곳(본점에서)과, 사이에 다른 말이 있는 것(본점 재고, 시험점으로)은 아니에요
+const SHOP_AT = '\uE008\\d+pt?\uE008', NEXT_TO = '[\\s()[\\]<>]{0,4}', SOME = '\\d{1,3}\\s?[대개]씩?', AND = `${NEXT_TO}(?:${SOME}${NEXT_TO})?(?:[,/·ㆍ&+|]|하고|이?랑|[과와및]|그리고)${NEXT_TO}(?:${SOME}${NEXT_TO})?`;
+const CHAIN = new RegExp(`${SHOP_AT}(?:(?:${AND}|${NEXT_TO}${SOME}${NEXT_TO})${SHOP_AT})+(?=${NEXT_TO}${SOME})|${SHOP_AT}(?:${AND}${SHOP_AT})+`, 'g');
 
 /** 빈칸으로 나눈 글 한 토막 → 낱말들: 물결 · 빗금 · 붙여 쓴 번호에서 나누고 앞뒤 기호를 떼요. */
 function partsOf(word, names) {
@@ -847,7 +887,7 @@ function partsOf(word, names) {
 /** 줄(칸) 하나 → 낱말들(이름에도 번호에도 안 쓰는 것은 뺀 차례). 끊는 자리(쉼표 · 빗금 · 화살표)는 cut, 괄호 속 말은 `in`. */
 function wordsOf(line, names, known = null) {
   let s = ` ${line.slice(0, 40000).replace(/\s+/g, ' ')} `;
-  if (known) s = known.mark(s);
+  if (known) s = known.mark(s).replace(CHAIN, (all) => (/t\uE008/.test(all) ? all.replace(/p(?=\uE008)/g, 'pt') : all));
   s = s.replace(/\s\+\s?(?:모델|기종)(?![가-힣])/g, ' 플러스 ');
   const marks = /[^\w\s가-힣-]/.test(s); // 기호가 하나도 없는 줄은 기호를 다루는 규칙을 건너뛰어요(긴 글이 빨라요)
   if (marks && WEDGES.test(s)) s = s.replace(WEDGE_ANY, ' ');
@@ -1710,8 +1750,15 @@ function readAll(text, opt, box) {
     // 집 주소와, 지운 값 바로 곁의 손님 이름. 비고에 남으면 재고와 폰클 파일까지 가요
     const road = line.replace(SIDE_ROAD, '$1$2$3'), h = (STREET.test(road) || /\d\s?(?:[호층동]|단지)/.test(road)) && addrIn(road, false, false);
     // 주소 속의 동네 · 길 이름이 매장 이름과 같을 수 있어요(시험점 · 시험로 34). '점'까지 적었거나 숫자가 든 이름(시험동 2호점)은 진짜 매장이에요
-    const inHome = (w) => w.k === 'cut' || (w.k === 'known' ? w.key === 'place' && !/\d|[점장]$/.test(w.said) : isName(w) && w.c !== 'M' && w.c !== 'C' && !hasCap(w));
-    if (h && (STREET.test(h.v) || ROOM.test(h.v)) && wordsOf(h.v, names, known).every(inHome)) line = road.slice(0, h.a) + GONE + road.slice(h.b).replace(/^(?:호실?|층|동)(?![가-힣])/, '');
+    const area = (w) => w.key === 'place' && !/\d|[점장]$/.test(w.said), inHome = (w) => w.k === 'cut' || (w.k === 'known' ? area(w) : isName(w) && w.c !== 'M' && w.c !== 'C' && !hasCap(w));
+    if (h && (STREET.test(h.v) || ROOM.test(h.v))) {
+      if (wordsOf(h.v.replace(ZIP_ENDS, ''), names, known).every(inHome)) {
+        const rest = road.slice(h.b).replace(/^(?:호실?|층|동)(?![가-힣])/, '').replace(HOME_END, (all, home) => (wordsOf(home, names, known).every((w) => w.k === 'cut' || (isName(w) && (w.c === 'O' || w.c === 'W') && (BUILDING.test(w.text) ? !/점$/.test(w.text) : !hueless(w.text)))) ? '' : all));
+        line = road.slice(0, h.a).replace(ZIP_BEFORE, '') + GONE + rest.replace(ZIP_AFTER, '');
+      }
+      // 그래도 남은 (시험동)이 매장 이름과 같으면 그 집의 동네예요
+      if (known) line = line.replace(HOODS, (all) => (known.all(all).some(area) ? ' ' : all));
+    }
     if (!line.includes(GONE)) return line;
     const drop = (name) => isGuest(name) && !(known && known.has(name));
     return line.replace(GUEST_BEFORE, (m, a, name, b) => (drop(name) ? `${a}${b}` : m)).replace(GUEST_AFTER, (m, a, name) => (drop(name) ? a : m));
@@ -1958,7 +2005,7 @@ function readAll(text, opt, box) {
       at.slice(1).forEach((k, n) => { if (r.cells.slice(at[n] + 1, k).some((c) => ONLY_TO.test(c)) || TO_END.test(r.cells[at[n]]) || TO_ON.test(r.cells[k])) ask(r, [at[n], k]); });
     }
     // 주소 칸은 칸째 버려요. 모두 매장 이름만 적은 칸이면 받는 매장이에요
-    const shops = (i) => { const all = body.filter((r) => r.cells[i]); return all.length > 0 && all.every((r) => r.words[i].length === 1 && r.words[i][0].key === 'place'); };
+    const shops = (i) => { const all = body.filter((r) => r.cells[i] && !NOTHING.test(r.cells[i])); return all.length > 0 && all.every((r) => r.words[i].length === 1 && r.words[i][0].key === 'place'); };
     if (keys) keys = keys.map((k, i) => (k === 'other' && /주소/.test(heads[i]) && shops(i) ? null : k));
     if (!keys) {
       heads = capsOf(rows);
@@ -2598,7 +2645,7 @@ function fromSenders(rows, lines, whos, labels, known, names, opt) {
 // 거래처 이름의 끝말. 통신사 · 알뜰폰의 이름(KT모바일 · 에스케이텔레콤)은 그렇게 끝나도 거래처가 아니에요
 const FIRM_END = '(?:통신|텔레콤|모바일|유통|상사|상회|네트웍스|샵)', IS_FIRM = new RegExp(`.${FIRM_END}$`), FIRM_APART = new RegExp(`(?<=[가-힣A-Za-z0-9])(?<!점|매장) (?=${FIRM_END}(?![가-힣]))`, 'g');
 // 통신사 · 알뜰폰 이름이에요. '○○모바일'이라는 거래처도 있어서 아는 이름만이에요
-const NET_FIRM = /^(?:(?:SK|KT|LG|U\+|에스케이|케이티|엘지|유플러스)(?:엠|M|세븐|7|유|U|헬로)?(?:통신|텔레콤|모바일)|(?:헬로|유|토스|리브|프리티|알뜰|이야기|티플러스|아이즈|모빙|스노우맨|핀다이렉트|쉐이크|이지|스마텔)모바일|프리텔레콤)$/i;
+const NET_FIRM = /^(?:(?:SK|KT|LG|U\+|에스케이|케이티|엘지|유플러스)(?:엠|M|세븐|7|유|U|헬로)?(?:통신|텔레콤|모바일)|(?:헬로|유|U|엠|M|세븐|7|인스|코드|찬스|조이|에이|A|토스|리브|프리티|알뜰|이야기|티플러스|아이즈|모빙|스노우맨|핀다이렉트|쉐이크|이지|스마텔)모바일|프리텔레콤)$/i;
 // 제목 줄에서 거래처 이름 곁에 적는 말: 차례 · 대수 · 날짜 · 전화 · 사람(박과장님)
 const BESIDE = new RegExp(`^(?:\\d{1,4}[대개번차월일]?|0\\d{8,10}|[가-힣]|(?:거래|입고|매입)처|[가-힣]{0,4}(?:${RANK}|담당자?|영업)님?)$`);
 const TALKER = /^\[[^\]]{1,40}\]\s?\[[^\]]{0,10}\d{1,2}:\d{2}\]\s?/; // 카톡에서 복사한 [보낸 사람] [시각]
