@@ -1750,6 +1750,14 @@ test('붙이기: 주민번호가 든 글은 [입고하기]로 안 보내요(목�
   assert.equal(page.hash(), `#lookup/${APPLE}`);
 });
 
+test('붙이기: 이름도 전화도 없이 주민번호 하나만 있어도 손님 글이에요. 입고일과 일련번호는 아니에요', () => {
+  for (const id of ['900101-1234567', '900101 1234567', '900101.1234567', '900101-1******', '9001011234567']) {
+    assert.equal(E.isGuest(id), true, id);
+    assert.deepEqual(E.readPaste(`${id}\n${APPLE}`), { ask: [APPLE], all: [APPLE], left: 1, guest: true }, id);
+  }
+  for (const text of [`251201 1234567\n${APPLE}`, `2025-12-01\t${APPLE}`, `${APPLE}\n1234567`]) assert.equal(E.isGuest(text), false, text);
+});
+
 const GUEST = '손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요';
 /** 이 PC에 남은 것(기억 · 주소창)과 서버로 나간 것. */
 const traces = () => `${stored()}${page.hash()}${JSON.stringify(page.calls.map(c => [c.path, c.body]))}`;

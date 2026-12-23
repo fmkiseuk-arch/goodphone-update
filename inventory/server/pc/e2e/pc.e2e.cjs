@@ -1318,7 +1318,18 @@ async function main() {
       await paste.click();
       await page.keyboard.type('0');
       check(await missing.isVisible(), '붙여넣기 칸에 한 글자 치자 못 찾은 번호가 사라졌어요');
+      // cost_sheet_paste(붙여넣기 PX-4): 시트의 여러 칸을 복사해 붙이면 번호와 입고가만 골라 바로 미리 보여요(순번이 금액이 되지 않아요).
       await paste.fill('');
+      await page.evaluate(t => navigator.clipboard.writeText(t), `순번\t모델\t일련번호\t입고가\n1\tSM-S942N_256G\t${left}\t870,000`);
+      await paste.press('Control+V');
+      await out.getByText('맞음 1 · 이미 있음 0 · 못 찾음 0 · 못 읽음 0', { exact: true }).waitFor();
+      check((await out.locator('tbody tr').allInnerTexts()).join() === `${left}\t870,000원\t맞음`, `시트에서 붙인 입고가가 달라요(${(await out.locator('tbody tr').allInnerTexts()).join()})`);
+      await paste.fill('');
+      // money_box_scan(붙여넣기 PX-1): 입고가 칸에 커서를 두고 찍으면 번호가 금액으로 남지 않고 까닭을 말해요.
+      await typedBox.fill('87');
+      await scanKeys(page, '0000002');
+      await page.locator('.toast', { hasText: '여기는 입고가 칸이에요. 번호는 칸 밖을 누르고 찍어 주세요' }).first().waitFor();
+      check((await typedBox.inputValue()) === '87' && (await page.locator('dialog[open]').count()) === 0, `입고가 칸에 찍은 번호가 금액으로 남았어요(${await typedBox.inputValue()})`);
       await typedBox.fill('');
 
       // 화면을 열어 둔 사이 동료가 모델을 고친 폰(최종 점검 RACE-2): 화면이 본 모델이 지금과 다르면 서버가 넣지 않고, 화면은 그렇다고
@@ -3824,6 +3835,14 @@ async function main() {
       await split.getByText('넣은 칸을 비웠어요', { exact: true }).waitFor();
       check((await custNow()) === '|||', '[되돌리기]를 눌렀는데 나눠 넣은 칸이 비지 않았어요');
       await sp.locator('#slip-cust-name').fill('손님시험');
+      // other_customer_stays · guest_text_says_where: 적힌 손님과 이름이 다른 글은 하나도 안 넣고, 칸 밖에 붙이면 어디에 붙일지 말해요.
+      await sp.locator('#slip-cust-phone').press('Control+V');
+      await split.getByText('적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요', { exact: true }).waitFor();
+      check((await custNow()) === '손님시험|||', '다른 손님의 글이 적힌 손님의 칸에 섞였어요');
+      await sp.evaluate(() => document.activeElement.blur());
+      await sp.keyboard.press('Control+V');
+      await sp.locator('.toast', { hasText: '접수의 손님 칸을 누르고 붙여 주세요' }).first().waitFor();
+      check((await custNow()) === '손님시험|||', '칸 밖에 붙인 손님 글이 접수에 들어갔어요');
     }
     // addr_popup_fills: [주소 찾기]는 따로 뜨는 작은 창에서 다음 주소 검색을 열고, 고른 주소가 택배주소 칸에 들어가요
     // (사장님 기본 검사 ⑥). 시험은 다음 스크립트를 가짜로 바꿔 밖에 나가지 않아요: 처음엔 못 받는 경우, 다음엔 고르는 경우.
@@ -8205,6 +8224,11 @@ async function main() {
         await pp.locator('.lm-acts').getByRole('button', { name: '위치 고치기', exact: true }).click();
         await ask.locator('#ask-pick').selectOption({ label: '본점' });
         await ask.getByRole('button', { name: '확인', exact: true }).click();
+        // ask_box_scan(붙여넣기 PX-1): 사유 창에 찍어도 번호가 사유로 들어가지 않고 창도 그대로예요.
+        await pp.waitForFunction(() => document.activeElement && document.activeElement.id === 'ask-text');
+        await scanKeys(pp, '7700001');
+        await pp.locator('.toast', { hasText: '창을 닫은 뒤 찍어 주세요' }).first().waitFor();
+        check((await ask.locator('#ask-text').inputValue()) === '', '사유 창에 찍은 번호가 사유로 들어갔어요');
         await ask.locator('#ask-text').fill('가상 옮김');
         await ask.getByRole('button', { name: '확인', exact: true }).click();
         await ask.getByText('2대의 위치를 본점으로 고칠까요?', { exact: true }).waitFor();
@@ -8212,6 +8236,18 @@ async function main() {
         await pp.locator('.lm-said', { hasText: '2대 했어요' }).waitFor();
         const at = await rows.evaluateAll(trs => trs.map(tr => tr.children[5].textContent));
         check(at[0] === '본점' && at[1] !== '본점' && at[2] === '본점', `고른 두 대만 본점으로 바뀌지 않았어요(${at.join(',')})`);
+        // more_scan_stacks · fresh_to_intake: 이어 찍은 번호는 아래에 쌓이고 뺀 체크는 그대로예요. 서버에 없는 번호는 [입고하기] 목록에 올려요.
+        await pp.evaluate(() => { document.activeElement.blur(); });
+        await scanKeys(pp, 'QW3RT5YU8P');
+        await rows.nth(3).waitFor();
+        check((await rows.locator('.number').allTextContents()).join() === [...many, 'QW3RT5YU8P'].join(), '이어 찍은 번호가 요약표 아래에 쌓이지 않았어요');
+        check(!(await rows.nth(1).getByRole('checkbox').isChecked()), '이어 찍었더니 뺀 체크가 되살아났어요');
+        await pp.getByRole('button', { name: '못 찾은 번호를 [입고하기]에 올리기', exact: true }).click();
+        const listed = pp.locator('tr[data-row] .number');
+        await listed.first().waitFor();
+        check((await listed.allTextContents()).join() === 'QW3RT5YU8P', '못 찾은 번호가 [입고하기] 목록에 안 올라왔어요');
+        await pp.getByRole('button', { name: '비우기', exact: true }).click();
+        await listed.first().waitFor({ state: 'detached' });
       }
       // supplier_change_asks_when_costs_go(설치 전 점검 NEWEYE-5): 확인한 묶음의 거래처를 '입고가 나중에' 거래처로 바꾸면 저절로 들어간
       // 입고가가 지워져요. 몇 대인지 말하며 먼저 묻고, [아니요]면 거래처도 입고가도 그대로예요.
