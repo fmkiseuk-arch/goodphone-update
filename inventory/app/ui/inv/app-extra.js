@@ -260,7 +260,8 @@ const OLD_NUMBER = /^(?=.*\d)(?=.*[A-Z])[A-Z0-9]{11,15}$/i;
  */
 export function typedNumbers(text) {
   return [...new Set(text.split(/[\n;]|,(?!\d{3}(?!\d))/).flatMap((piece) => {
-    const words = piece.split(/[\s/·가-힣]+/).filter((w) => w.length > 6 && /\d/.test(w));
+    // '1,254,000' · '1254000원'은 쉼표와 '원'을 떼면 갤럭시 번호 꼴이라, 낱말로 나누기 전에 금액부터 빼요.
+    const words = piece.replace(/\d{1,3}(?:,\d{3})+|\d+\s*원/g, ' ').split(/[\s/·가-힣]+/).filter((w) => w.length > 6 && /\d/.test(w));
     const each = words.map((w) => oneNumber(w) || (OLD_NUMBER.test(w) ? w.toUpperCase() : null)).filter(Boolean);
     return each.length > 1 ? each : numbersIn(piece).map((n) => each.find((w) => n.includes(w)) || n);
   }))];
