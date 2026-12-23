@@ -1404,7 +1404,7 @@ fn put_blank(
             && row.cost.is_none_or(|cost| Some(cost) == there.cost);
         return Ok(Put::Kept(said && same));
     }
-    if model && !put_model(tx, finder, row, how, actor, now)? {
+    if model && !put_model(tx, finder, row, ask, how, actor, now)? {
         return Ok(Put::Clash);
     }
     fill_unit(tx, row.unit_id, put_carrier.cloned(), put_cost, actor, now)?;
@@ -1432,6 +1432,7 @@ fn put_model(
     tx: &Transaction,
     finder: &mut Finder,
     row: &Blank,
+    ask: Option<&Ask>,
     how: Option<&str>,
     actor: &Actor,
     now: i64,
@@ -1446,8 +1447,7 @@ fn put_model(
         None => false,
     };
     if let Some(model) = model.filter(|_| put) {
-        let asked = row.picked.as_ref().map(|u| ask_of(u, None));
-        name_by_text(tx, row.unit_id, &model, how.unwrap_or("text"), asked.as_ref(), actor, now)?;
+        name_by_text(tx, row.unit_id, &model, how.unwrap_or("text"), ask, actor, now)?;
     }
     tx.execute_batch(match put {
         true => "RELEASE new_model",
