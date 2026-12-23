@@ -3133,6 +3133,49 @@ test('confirm_waits_for_the_price_of_a_new_model', async () => {
   }
 });
 
+test('confirm_stops_when_the_price_of_a_new_model_was_not_saved', async () => {
+  // 새 모델에 친 출고가를 서버가 안 받았거나, 묶음을 다시 읽지 못해서 보내지도 못했으면 확인하지 않아요: 값을 쳤는데도 원가 대기가 돼요.
+  const { renderBatch } = await import('../view-batch.js');
+  const made = { ...MODEL_B, release_price: null };
+  const named = 'POST /units/1/model';
+  for (const [late, sent, said] of [
+    ['PATCH /model-names/4', [named, 'PATCH /model-names/4'], '출고가 1,300,000원을 못 넣었어요: 잠깐 뒤 다시 해 주세요'],
+    ['GET /batches/b-1', [named], '잠깐 뒤 다시 해 주세요'],
+  ]) {
+    const answer = heldAnswer();
+    let model = MODEL_A;
+    const route = liveBatch(() => pendingBatch([pendingUnit(1, model)]), () => {
+      model = made;
+      return { status: 200, data: { model_id: 8, applied_unit_ids: [1], same_text_unit_ids: [] } };
+    });
+    await withPage((method, path, body) => {
+      if (model === made && `${method} ${path}` === late) return answer.wait;
+      if (method === 'GET' && path === '/units/1/model') return { status: 200, data: { candidates: [], suggest: null, pet_name: null, warn: null } };
+      if (method === 'GET' && path.startsWith('/models?')) return { status: 200, data: { model_names: [] } };
+      return route(method, path, body);
+    }, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      await page.click(page.button('이름 바꾸기'));
+      const dlg = page.dialog();
+      await page.settle();
+      dlg.querySelector('#naming-new-name').value = 'SM-T002N';
+      dlg.querySelector('#naming-new-colour').value = '블랙';
+      dlg.querySelector('#naming-new-price').value = '1300000';
+      page.click(page.button('만들고 붙이기', dlg));
+      await page.settle();
+      const button = () => page.root.querySelector('.batch-bar').querySelector('button.primary');
+      page.click(button());
+      await page.settle();
+      assert.equal(button().textContent, '저장을 기다리는 중…', late);
+      answer.give(BUSY);
+      await page.settle();
+      assert.deepEqual(page.sends().map(c => `${c.method} ${c.path}`), sent, `${late}: 출고가를 못 넣었는데 [확인]했어요`);
+      assert.deepEqual(page.toasts(), ['1대에 이름을 붙였어요', said, '방금 고친 것이 저장되지 않아서 확인하지 않았어요. 고친 칸을 보고 다시 눌러 주세요']);
+      assert.deepEqual([button().textContent, button().disabled], ['확인', false], late);
+    });
+  }
+});
+
 test('confirm_stops_when_a_save_failed', async () => {
   // 앞의 저장이 실패했으면 확인하지 않아요. 까닭을 알리고, 다시 누르면 그대로 확인해요.
   const { renderBatch } = await import('../view-batch.js');

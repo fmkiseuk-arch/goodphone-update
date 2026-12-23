@@ -494,7 +494,10 @@ export async function renderBatch(root, ctx) {
     await reload();
     ctx.refreshTitle();
     // 다시 읽지 못했으면(까닭은 reload가 알렸어요) 화면에는 바꾸기 전 모델이 남아 있어요. 새 모델 출고가를 그 모델에 넣지 않게 멈춰요.
-    if (view === before) return;
+    if (view === before) {
+      if (price !== null && price !== undefined) failedSaves += 1; // 보내지도 못한 출고가라 [확인]도 멈춰요
+      return;
+    }
     const now = () => view.units.find(x => x.unit_id === u.unit_id) || null;
     const m = (now() || {}).model;
     const says = [];
@@ -504,6 +507,7 @@ export async function renderBatch(root, ctx) {
           await api('PATCH', `/model-names/${m.model_name_id}`, { release_price: price });
           says.push(`출고가 ${fmtWon(price)}을 넣었어요`);
         } catch (e) {
+          failedSaves += 1;
           says.push(`출고가 ${fmtWon(price)}을 못 넣었어요: ${e.message}`);
         }
         await reload();
