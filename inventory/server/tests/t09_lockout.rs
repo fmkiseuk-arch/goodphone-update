@@ -15,6 +15,7 @@ use goodphone_server::http::gate::client_ip;
 use goodphone_server::ids;
 use goodphone_server::jobs::HelloOutcome;
 use goodphone_server::testkit::{seed, Http, Opts, Resp, TestServer, DOOR_KEY, T0};
+use goodphone_server::work;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::net::SocketAddr;
@@ -996,9 +997,33 @@ fn me_does_not_cut_on_cached_answer() {
     assert_eq!(r.json()["work"]["source"], "live");
 }
 
+/// 입구가 안 되는 날: 10분 지난 '일하지 않음'을 입구에 물었다 실패하면 `/me`는 한 번 더 묻지 않아요(앱을 열 때의
+/// 기다림이 두 번 되지 않게요. 점검 FLOWALL-1).
+#[test]
+fn me_asks_a_dead_door_only_once() {
+    let ts = start_without_jobs();
+    let token = login_ok(&ts, INSTALL_A, "김시험", "0420");
+    assert_eq!(me(&ts, &token).json()["work"]["working"], false);
+    ts.settle_alerts();
+    ts.clock.add(11 * MIN);
+    ts.door.set_op_mode("today", FakeMode::NoAnswer);
+    // 한 번 묻기(기한 안 되풀이 포함)가 입구를 몇 번 부르는지 먼저 재요.
+    let c0 = ts.door.count("today");
+    ts.run(work::current(&ts.state, "김시험"));
+    let one = ts.door.count("today") - c0;
+    assert!(one >= 1);
+    let c1 = ts.door.count("today");
+    let r = me(&ts, &token);
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(r.json()["work"]["source"], "cached");
+    assert_eq!(ts.door.count("today") - c1, one);
+}
+
 #[test]
 fn me_does_not_cut_on_a_remembered_answer() {
     let ts = start_without_jobs();
+    // 출근한 사람이에요(일하는 사람의 답은 10분 기억해요. '일하지 않음'은 5초 뒤면 `/me`가 다시 물어요).
+    ts.work_today("김시험", "다산");
     let old = login_ok(&ts, INSTALL_A, "김시험", "0420");
     ts.door.set_pin("김시험", "9999");
     // 다른 폰의 로그인이 새 세대 값을 오늘 줄에 남겨요(그 폰은 승인을 기다려요).

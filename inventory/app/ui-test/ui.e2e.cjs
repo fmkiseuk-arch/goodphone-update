@@ -5389,6 +5389,7 @@ async function main() {
     await page.locator('#act-rows article.act-row').first().waitFor();
     const looks1 = (await calls()).filter((c) => c.name === 'inv_look');
     check(JSON.stringify(looks1.pop().args.units) === JSON.stringify(looks0.pop().args.units), '[다시 알아보기]가 다른 번호로 물어봐요');
+    check((await count('inv_me')) === 0, '못 닿았을 때의 [다시 알아보기]가 오늘 근무까지 물었어요');
     await page.locator('#act-rows button.act-do').click();
     await page.locator('#confirm-text').waitFor({ state: 'visible' });
     check((await page.locator('#confirm-text').textContent()) === '판매(개통) 2대를 처리할까요?', `못 닿을 때 확인 글: ${await page.locator('#confirm-text').textContent()}`);
@@ -5405,6 +5406,52 @@ async function main() {
     check((await page.locator('#act-rows button.act-do').textContent()) === '판매(개통)' && (await page.locator('#act-rows .act-result').textContent()) === '',
       '[다음 손님 찍기] 뒤 줄이 새로 그려지지 않았어요');
     await clean(step);
+
+    step = '21b. 출근을 찍은 뒤의 [다시 알아보기]는 오늘 근무를 먼저 새로 물어요(FLOWALL-1)';
+    {
+      // 서버의 알아보기는 저장된 오늘 근무만 봐요: 출근 전에 앱을 켠 사람은 출근을 찍고 [다시 알아보기]를 몇 번 눌러도 10분 동안 단추가 없었어요.
+      const CLOCK_IN = '출근을 찍었는지 확인해 주세요';
+      await open('act');
+      await visible('inv-home');
+      await page.evaluate((note) => {
+        const look = window.__fake.inv_look;
+        const me = window.__fake.inv_me;
+        let known = false;
+        window.__fake.inv_look = (a) => {
+          const v = look(a);
+          return known ? v : { ...v, place: null, note, rows: v.rows.map((r) => ({ ...r, buttons: [] })) };
+        };
+        // 첫 번째는 못 닿고, 두 번째는 시험이 놓아줄 때(__me) 답해요.
+        window.__fake.inv_me = () => {
+          window.__fake.inv_me = () => new Promise((ok) => { window.__me = () => { known = true; ok(me()); }; });
+          return Promise.reject({ code: 'offline', message: '서버에 닿지 않아요', retry_after_s: null });
+        };
+      }, CLOCK_IN);
+      await button('찍어서 처리').click();
+      await page.locator('#act-note').getByText(CLOCK_IN, { exact: true }).waitFor();
+      const doButtons = page.locator('#act-rows button.act-do');
+      const relook = page.locator('#btn-act-relook');
+      const asks = async (from) => (await names()).slice(from).filter((x) => x === 'inv_me' || x === 'inv_look').join(' ');
+      check((await doButtons.count()) === 0 && (await count('inv_me')) === 0, '출근 확인 글이 있는데 단추가 있거나, 화면을 열 때부터 근무를 물었어요');
+      // 근무를 못 물어도 전처럼 다시 알아봐요
+      let from = (await calls()).length;
+      await relook.click();
+      await page.waitForFunction((k) => window.__calls.slice(k).some((c) => c.name === 'inv_look') && document.getElementById('act-msg').hidden, from);
+      check((await asks(from)) === 'inv_me inv_look', `근무를 못 물었을 때의 [다시 알아보기]: ${await asks(from)}`);
+      check(await relook.isVisible() && (await page.locator('#act-note').textContent()) === CLOCK_IN, '근무를 못 물은 뒤 [다시 알아보기]나 출근 확인 글이 없어요');
+      // 근무를 묻는 동안에는 알아보는 중이라고 하고(또 누르지 못해요), 답이 오면 그 매장의 단추가 나와요
+      from = (await calls()).length;
+      await relook.click();
+      await page.waitForFunction(() => typeof window.__me === 'function');
+      check((await page.locator('#act-msg').textContent()) === '알아보는 중이에요…' && await relook.isHidden() && (await asks(from)) === 'inv_me',
+        `근무를 묻는 동안: ${await page.locator('#act-msg').textContent()} · ${await asks(from)}`);
+      await page.evaluate(() => window.__me());
+      await doButtons.first().waitFor();
+      check((await asks(from)) === 'inv_me inv_look', `[다시 알아보기]가 물은 차례: ${await asks(from)}`);
+      check((await page.locator('#act-head').textContent()) === '창동에서 처리해요' && await page.locator('#act-note').isHidden() && await relook.isHidden(),
+        `출근한 뒤 머리 글: ${await page.locator('#act-head').textContent()}`);
+      await clean(step);
+    }
 
     step = '22. 공용 폰';
     await open('act-shared');
@@ -5822,6 +5869,47 @@ async function main() {
       await page.locator('#moves-list article.move-row').first().waitFor();
       const own = (await calls()).filter((c) => c.name === 'inv_incoming' || c.name === 'inv_login');
       check(own.length === 1 && own[0].args && own[0].args.actionId === null && await personSheet.isHidden(), `개인 폰의 [받을 이동]: ${JSON.stringify(own)}`);
+      await clean(step);
+    }
+
+    step = '25c. 근무 매장을 모르면 [받을 이동]을 열 때 오늘 근무를 한 번 새로 물어요(FLOWALL-1)';
+    {
+      // 출근 전에 앱을 켠 사람: 서버의 받을 이동은 저장된 오늘 근무만 봐서, 출근을 찍은 뒤에도 10분 동안 비어 있었어요.
+      await open('moves');
+      await visible('inv-home');
+      await page.evaluate(() => {
+        const incoming = window.__fake.inv_incoming;
+        const me = window.__fake.inv_me;
+        const none = { place: null, note: '근무 매장을 몰라서 받을 이동을 못 찾았어요. 출근을 찍었는지 확인해 주세요', moves: [] };
+        let known = false;
+        window.__fake.inv_me = () => {
+          known = window.__clockedIn === true;
+          return me();
+        };
+        window.__fake.inv_incoming = (a) => (known ? incoming(a) : none);
+      });
+      const openIncoming = async (seen) => {
+        const from = (await calls()).length;
+        await page.locator('#btn-moves').click();
+        await seen.waitFor();
+        await page.waitForFunction(() => document.getElementById('moves-msg').hidden);
+        return (await names()).slice(from).filter((x) => x === 'inv_me' || x === 'inv_incoming').join(' ');
+      };
+      const goHome = async () => {
+        await page.locator('#inv-moves .back').click();
+        await visible('inv-home');
+      };
+      const noPlace = page.locator('#moves-note').getByText('근무 매장을 몰라서 받을 이동을 못 찾았어요. 출근을 찍었는지 확인해 주세요');
+      const row = page.locator('#moves-list article.move-row').first();
+      let asked = await openIncoming(noPlace);
+      check(asked === 'inv_incoming inv_me inv_incoming', `출근 전에 연 [받을 이동]이 물은 차례: ${asked}`);
+      await goHome();
+      await page.evaluate(() => { window.__clockedIn = true; });
+      asked = await openIncoming(row);
+      check(asked === 'inv_incoming inv_me inv_incoming' && await page.locator('#moves-note').isHidden(), `출근한 뒤 연 [받을 이동]이 물은 차례: ${asked}`);
+      await goHome();
+      asked = await openIncoming(row);
+      check(asked === 'inv_incoming', `근무 매장을 아는데 근무를 또 물었어요: ${asked}`);
       await clean(step);
     }
 

@@ -151,7 +151,9 @@ pub async fn me_json(st: &St, key: &Key) -> Result<Value, ApiError> {
     };
     let role = key::role_of(&st.settings, &person.name);
     let asked_from = st.clock.now_ms();
-    let now_work = work::current(st, &person.name).await;
+    // '일하지 않음'은 10분 기억만 믿지 않고 한 번 더 물어요: 출근 전에 앱을 켠 사람이 출근을 찍고 돌아오면 바로
+    // [찍어서 처리]와 [받을 이동]을 쓰게요(그 두 주소는 여기서 저장한 값만 봐요. 점검 FLOWALL-1).
+    let now_work = work::sure(st, &person.name).await;
     // 입구에 방금 물은 답이면 세대 값을 봐요(설계 4-4). 기억한 답(10분)·남겨 둔 답으로는 끊지 않아요.
     if let Some(seen) = now_work
         .seen

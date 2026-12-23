@@ -56,6 +56,11 @@ export async function openMoves() {
   let v;
   try {
     v = await call('inv_incoming', { actionId: id });
+    // 근무 매장을 모르면(출근 전에 앱을 켠 사람) 오늘 근무를 한 번 새로 묻고 다시 봐요: 서버의 이 답은 저장된 근무만 봐요(FLOWALL-1).
+    if (v.note && !id) {
+      await call('inv_me').catch(() => {});
+      v = await call('inv_incoming', { actionId: id });
+    }
   } catch (e) {
     say(msg, e.message);
     return;

@@ -182,9 +182,10 @@ async function reloadExpect(b) {
 
 /**
  * 초안의 번호로 다시 look해서 줄을 그려요. `since`는 이 다시 그리기가 시작된 차례예요(찍기처럼 앞에 한 일이 있으면 그 일이 시작된 때).
- * `note`(못 꺼낸 목록 · 못 찍은 까닭)는 서버 답을 기다리지 않고 바로 보이고, 답이 와도 남아요(LEFT-6).
+ * `note`(못 꺼낸 목록 · 못 찍은 까닭)는 서버 답을 기다리지 않고 바로 보이고, 답이 와도 남아요(LEFT-6). `askWork`면 오늘 근무를 먼저 새로
+ * 물어요: 서버의 look은 저장된 근무만 봐서, 출근 전에 앱을 켠 사람은 출근을 찍고 다시 알아봐도 단추가 없었어요(FLOWALL-1). 못 물어도 이어 가요.
  */
-async function refreshLook(since = ++tick, note = '') {
+async function refreshLook(since = ++tick, note = '', askWork = false) {
   drawn = since;
   const gen = ++lookGen;
   const msg = $('act-msg');
@@ -206,6 +207,10 @@ async function refreshLook(since = ++tick, note = '') {
   say(msg, noted('알아보는 중이에요…'), note ? 'error' : 'wait');
   const asked = draft.units.map(bare);
   let fresh;
+  if (askWork) {
+    await call('inv_me').catch(() => {});
+    if (gen !== lookGen) return;
+  }
   try {
     fresh = await call('inv_look', { units: asked, placeId: draft.place_id, actionId: null });
   } catch (e) {
@@ -721,6 +726,7 @@ export function initAct(a) {
   $('btn-act-more').addEventListener('click', () => more(scanRound));
   $('btn-act-paste').addEventListener('click', () => more(pasteRound));
   $('btn-act-place').addEventListener('click', choosePlace);
-  $('btn-act-relook').addEventListener('click', () => refreshLook());
+  // 출근 확인 글이 떠 있으면(직원) 오늘 근무부터 새로 물어요.
+  $('btn-act-relook').addEventListener('click', () => refreshLook(undefined, '', !!view && !view.shared && !!view.note));
   // [처음]·폰 뒤로 가기는 초안을 지우지 않아요(첫 화면 '하던 일'에 남아요, 화면 U4). 첫 화면으로 가는 일은 main.js가 해요.
 }

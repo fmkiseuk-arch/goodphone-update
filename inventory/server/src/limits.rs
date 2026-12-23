@@ -78,7 +78,7 @@ pub const ALERT_ADMIN_DAY: i64 = 5;
 
 /// 오늘 근무를 기억해 두는 시간 10분.
 pub const WORK_MEMORY_MS: i64 = 10 * MINUTE_MS;
-/// 접수처럼 '일하지 않음'으로 바로 막는 곳은 기억한 답이 이보다 오래됐으면 입구에 한 번 더 물어요(5초).
+/// 접수처럼 '일하지 않음'으로 바로 막는 곳과 앱을 열 때(`/me`)는 기억한 답이 이보다 오래됐으면 입구에 한 번 더 물어요(5초).
 pub const WORK_RECHECK_MS: i64 = 5_000;
 /// 받은 때가 [등록]보다 이만큼 넘게 늦으면 늦게 도착한 묶음이에요(30분).
 pub const LATE_MS: i64 = 30 * MINUTE_MS;

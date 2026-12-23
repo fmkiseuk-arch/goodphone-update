@@ -5,6 +5,7 @@ use goodphone_server::door::fake::FakeMode;
 use goodphone_server::slip::row::COLS;
 use goodphone_server::slip::{lock, names};
 use goodphone_server::testkit::{self, seed, Resp, TestServer, T0};
+use goodphone_server::work;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -574,9 +575,9 @@ fn dead_door_asks_once_per_slip() {
     assert_eq!((r.status, r.code().as_str()), (409, "not_working"));
     ts.advance(Duration::from_secs(11 * 60));
     ts.door.set_op_mode("today", FakeMode::NoAnswer);
-    // 한 번 묻기(기한 안 되풀이 포함)가 입구를 몇 번 부르는지는 `/me`(current 한 번)로 재요.
+    // 한 번 묻기(기한 안 되풀이 포함)가 입구를 몇 번 부르는지는 `current` 한 번으로 재요(`/me`도 `sure`예요).
     let c0 = ts.door.count("today");
-    get(&ts, &tok, "/api/v1/me");
+    ts.run(work::current(&ts.state, KIM.0));
     let one = ts.door.count("today") - c0;
     assert!(one >= 1);
     let c1 = ts.door.count("today");

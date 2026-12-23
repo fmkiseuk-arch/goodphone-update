@@ -4,6 +4,7 @@ use goodphone_server::action::look::REJECTED_ONLY_SQL;
 use goodphone_server::events::{Actor, Role};
 use goodphone_server::testkit::{seed, Resp, TestServer};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 const LOOK: &str = "/api/v1/look";
 const INSTALL_A: &str = "00000000-0000-4000-8000-00000000000a";
@@ -327,6 +328,57 @@ fn look_never_calls_door() {
     let v = look(&ts, &kim, &["0000001"], None);
     assert_eq!(ts.door.count("today"), before, "입구에 묻지 않아요");
     assert_eq!(row(&v, "0000001")["group"], "stock_here");
+}
+
+/// 출근 전에 앱을 켠 사람(점검 FLOWALL-1): 그때 받은 '일하지 않음'은 10분 기억돼요. 출근을 찍고 앱으로 돌아오면
+/// (`/me`) 입구에 한 번 더 물어서, [찍어서 처리]의 단추와 [받을 이동]이 10분을 기다리지 않고 나와요. 두 주소는
+/// 그대로 저장된 값만 봐요(입구에 묻지 않아요, 설계 4-2).
+#[test]
+fn clock_in_after_opening_the_app_shows_on_the_next_me() {
+    let ts = TestServer::start();
+    stock(&ts, "다산", "0000001");
+    stock(&ts, "창동", "0000002");
+    // 창동에서 다산으로 오는 이동 하나.
+    ts.work_today("이시험", "창동");
+    let lee = ts.login("이시험", "1357");
+    let to = seed::place_id(&ts, "다산");
+    let send = ts.action_body("send", &["0000002"], json!({ "to_place_id": to }));
+    let r = ts.http().with_token(&lee).post("/api/v1/actions", &send);
+    assert_eq!(r.status, 200, "{}", r.code());
+
+    // 출근 전에 앱을 켰어요.
+    let kim = ts.login("김시험", "0420");
+    let get = |path: &str| -> Value {
+        let r = ts.http().with_token(&kim).get(path);
+        assert_eq!(r.status, 200, "{path} {}", r.code());
+        r.json()
+    };
+    assert_eq!(get("/api/v1/me")["work"]["working"], false);
+    let v = look(&ts, &kim, &["0000001"], None);
+    assert_eq!(v["place"], Value::Null);
+    assert_eq!(row(&v, "0000001")["can"], json!([]));
+
+    // 1분 뒤에 다산으로 출근을 찍고, 30초 뒤에 앱으로 돌아왔어요.
+    ts.advance(Duration::from_secs(60));
+    ts.work_today("김시험", "다산");
+    ts.advance(Duration::from_secs(30));
+    let v = get("/api/v1/me");
+    assert_eq!(v["work"]["working"], true, "출근을 찍은 사람이에요");
+    assert_eq!(v["work"]["place_name"], "다산");
+
+    let before = ts.door.count("today");
+    let v = look(&ts, &kim, &["0000001"], None);
+    assert_eq!(v["place"], place(&ts, "다산"));
+    assert_eq!(
+        row(&v, "0000001")["can"],
+        json!(["sell", "customer_out", "send", "defect_on"])
+    );
+    let v = get("/api/v1/moves/incoming");
+    assert_eq!(v["place"], place(&ts, "다산"));
+    assert_eq!(v["moves"].as_array().unwrap().len(), 1);
+    // 일하는 사람의 답은 그대로 10분 기억해요.
+    assert_eq!(get("/api/v1/me")["work"]["working"], true);
+    assert_eq!(ts.door.count("today"), before, "입구에 묻지 않아요");
 }
 
 #[test]
