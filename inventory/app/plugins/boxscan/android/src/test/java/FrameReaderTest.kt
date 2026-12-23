@@ -112,10 +112,10 @@ class FrameReaderTest {
         for (step in listOf("조각 막대 1배", "조각 막대 2배")) {
             val begun = CountDownLatch(1)
             val parts = WorldParts(listOf(galaxy(needs = 3)[0], galaxy()[1])) {
-                if (it == "네모") begun.await() else if (it == step) { begun.countDown(); while (!idle()) Thread.sleep(1) }
+                if (it == "네모" || it == "조각 네모 1배") begun.await() else if (it == step) { begun.countDown(); while (!idle()) Thread.sleep(1) }
             }
             assertEquals(setOf(FakeLabel.DM), crewed(parts).frame().raws())
-            assertEquals("${parts.asked}", step, parts.asked.last { it.startsWith("조각") })
+            assertEquals("${parts.asked}", step, parts.asked.last { it.startsWith("조각 막대") })
             noThreadsLeft()
         }
     }
@@ -126,6 +126,28 @@ class FrameReaderTest {
             val reader = make(WorldParts(listOf(galaxy(needs = 2)[1])))
             repeat(3) { assertEquals(listOf(FakeLabel.DM), reader.frame().map { it.raw }) }
         }
+    }
+
+    // 영상 전체에서도 키운 그림에서도 안 읽히고, 가이드 네모를 자른 그대로 크기에서만 읽히는 네모 코드가 있어요(지어낸 먼 갤럭시 라벨 열에 둘).
+    // 예전 차례처럼 그것도 읽어요. 번호가 나오면 더 키울 것이 없어요.
+    @Test(timeout = 30_000) fun a_square_code_only_the_plain_crop_shows_is_read_too() {
+        val square = galaxy()[1].read
+        for (make in listOf(::crewed, ::alone)) {
+            val parts = WorldParts(listOf(Code(square, tight = true)))
+            val reader = make(parts)
+            repeat(2) {
+                val got = reader.frame().single()
+                assertEquals(square.raw, got.raw)
+                assertEquals("자리는 영상 좌표예요", square.box, got.box)
+            }
+            assertFalse("${parts.asked}", parts.asked.any { it.startsWith("조각 네모") && it.endsWith("2배") })
+            if (make == ::alone) assertFalse("혼자 읽는 폰은 키우기 전에 알아요: ${parts.asked}", parts.asked.any { it.endsWith("2배") })
+        }
+        // 키운 막대에서 먼저 번호가 나왔으면 네모 코드는 두 크기에서 다 봐요(그 영상에 보이는 것이 다 있어야 해요)
+        val enlarged = CountDownLatch(1)
+        val world = galaxy(needs = 2) + Code(labelBar(FakeLabel.galaxy("RFC4445556"), "DATA_MATRIX", 560f, 200f, len = 30f), tight = true)
+        val parts = WorldParts(world) { if (it == "조각 네모 1배") enlarged.await() else if (it == "조각 막대 2배") enlarged.countDown() }
+        assertEquals(world.map { it.read.raw }.toSet(), crewed(parts).frame().raws())
     }
 
     // 같은 바코드를 영상 전체에서도, 키운 그림에서도, 손본 그림에서도 읽지만 한 번만 넘겨요.
@@ -153,11 +175,12 @@ class FrameReaderTest {
 
     // 키워 읽기는 오래 걸려서, 번호가 없으면 걸린 만큼 쉬어요. 쉬는 동안의 영상은 영상 전체만 봐서 빨리 지나가요(옮겨 간 박스가 금방 읽혀요).
     @Test fun the_heavy_part_rests_only_as_long_as_it_took() {
-        val parts = WorldParts(emptyList()) { if (it.startsWith("조각 네모")) time += 150 else if (it.startsWith("조각 막대")) time += 25 }
+        fun plain(part: String) = part.startsWith("조각 네모") && part.endsWith("1배")
+        val parts = WorldParts(emptyList()) { if (it.startsWith("조각 네모") && !plain(it)) time += 150 else if (it.startsWith("조각 막대")) time += 25 }
         fun asked(reader: FrameReader): List<String> {
             parts.asked.clear()
             reader.frame()
-            return parts.asked.filter { it.startsWith("조각") && "뒤집힌" !in it }
+            return parts.asked.filter { it.startsWith("조각") && "뒤집힌" !in it && !plain(it) }
         }
         for ((make, squares) in listOf(::crewed to "조각 네모 2배", ::alone to "조각 네모 둘 다 2배")) {
             val all = listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배", squares)
@@ -201,7 +224,7 @@ class FrameReaderTest {
         val got = reader.frame()
         assertEquals("번호는 바로", setOf(FakeLabel.IPHONE_A), got.raws())
         assertEquals(faint[0].read.box, got.single().box)
-        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배"), parts.asked.filter { it.startsWith("조각") })
+        assertEquals(listOf("조각 막대 1배", "조각 막대 2배", "조각 또렷한 막대 2배"), parts.asked.filter { it.startsWith("조각") && "막대" in it })
         for (rotation in listOf(90, 270)) {
             val turned = WorldParts(faint)
             crewed(turned).also { it.read(TestFrame(rotation = rotation), 7, spot) }.release()
@@ -303,9 +326,13 @@ class FrameReaderTest {
         val random = Random(11)
         val all = iphone() + qr + galaxy() + Code(labelBar(FakeLabel.galaxy("RFC4445556"), "DATA_MATRIX", 560f, 200f, len = 30f)) + Code(labelBar(FakeLabel.A17B, "CODE_128", 200f, 420f))
         repeat(400) {
-            val world = all.filter { random.nextInt(3) > 0 }.map { Code(it.read, dark = it.square && random.nextInt(4) == 0, needs = 1 + random.nextInt(3)) }
-            val once = world.filter { it.needs == 1 }.map { it.read }
-            val before = if (hasPhoneNumber(once)) once else world.filter { it.needs <= 2 }.map { it.read }
+            val world = all.filter { random.nextInt(3) > 0 }.map {
+                val needs = 1 + random.nextInt(3)
+                Code(it.read, dark = it.square && random.nextInt(4) == 0, needs = needs, tight = it.square && needs == 1 && random.nextInt(3) == 0)
+            }
+            val once = world.filter { it.needs == 1 && !it.tight }.map { it.read }
+            val crop = world.filter { it.needs == 1 }.map { it.read }
+            val before = if (hasPhoneNumber(once)) once else if (hasPhoneNumber(crop)) crop else world.filter { it.needs <= 2 }.map { it.read }
             val used = before.raws()
             for (make in listOf(::crewed, ::alone)) {
                 val reader = make(WorldParts(world))

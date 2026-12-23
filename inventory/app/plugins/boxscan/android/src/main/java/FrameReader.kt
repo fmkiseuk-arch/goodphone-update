@@ -36,7 +36,7 @@ internal fun retouched(luma: Luma, upDown: Boolean): Sequence<Pair<String, Luma>
 /**
  * 카메라 영상 한 장에서 바코드를 읽는 차례(작업 스레드만 써요).
  * ① 영상 전체: 막대부터 읽고, 네모 코드와 뒤집힌 색은 돕는 스레드가 읽어요([ScanEngine.rest]).
- * ② 번호가 없으면 가이드 네모 안을 2배로 키워서(기울었으면 곧게 세우면서): 막대부터(안 읽히면 손본 그림에서도, [retouched]), 그다음 네모 코드.
+ * ② 번호가 없으면 가이드 네모 안을 그대로, 그래도 없으면 2배로 키워서(기울었으면 곧게 세우면서): 막대부터(안 읽히면 손본 그림에서도, [retouched]), 그다음 네모 코드.
  *    돕는 스레드가 있으면 ①의 네모 코드를 읽는 동안 ②를 시작하고, 네모 코드에서 번호가 나오면 거기서 그만둬요(그 번호를 늦추지 않게).
  *    ②는 그림을 재고 돌리느라 오래 걸려서, 네모 코드를 기다린 시간보다 더 걸린 만큼 쉬어요. 쉬는 동안의 영상은 빨리 지나가서 옮겨 간 박스가 금방 읽혀요.
  * 번호와 상품 바코드를 잇는 규칙([ModelLink])은 한 영상에서 보이는 것을 다 받아야 틀린 짝을 가려요. 그래서 네모 코드를 안 보고 넘기는 것은
@@ -44,6 +44,7 @@ internal fun retouched(luma: Luma, upDown: Boolean): Sequence<Pair<String, Luma>
  */
 internal class FrameReader(private val engine: ScanEngine, private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
     private var rest = RestRead.NONE
+    private var near = RestRead.NONE // 가이드 네모를 자른 그대로 크기의 네모 코드
     private val told = HashSet<String>() // 이미 넘긴 번호
     private val seenOnce = HashMap<String, Long>() // 손본 그림에서 나온, 번호가 아닌 값들과 마지막으로 나온 때
     private var squareNumber = false // 앞 영상의 번호가 네모 코드에서만 나왔어요: 이번에도 그럴 테니 미리 키워 읽지 않아요
@@ -88,8 +89,11 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         return tell(guide.addedTo(whole), fast)
     }
 
-    /** 돕는 스레드가 아직 읽는 중이면 끝날 때까지 기다려요. */
-    fun release() = rest.release()
+    /** 돕는 스레드가 아직 읽는 중이면 끝날 때까지 기다려요. 시작하지 않은 것은 하지 않아요. */
+    fun release() {
+        near.release()
+        rest.release()
+    }
 
     private fun tell(seen: List<RawRead>, fast: String): List<RawRead> {
         val found = withoutClashes(seen)
@@ -148,13 +152,17 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
         private val extraPasses = ArrayList<String>()
         private var squareNote = ""
 
-        /** [stop]이 참이 되면 다음 일을 시작하지 않고 그만둬요. */
-        fun bars(stop: () -> Boolean = { false }) {
+        /** 네모 코드에서 번호가 나오면 다음 일을 시작하지 않고 그만둬요: 영상 전체에서([found]) 나왔으면 바로, 이 조각에서 나왔으면 그대로 크기의 막대까지만. */
+        fun bars(found: () -> Boolean = { false }) {
             tried = true
             val plane = proxy.planes[0]
             val luma = packRegion(plane.buffer, plane.rowStride, spot.l, spot.t, spot.w, spot.h)
             if (luma.contrast() < MIN_CONTRAST) return
-            val read = readLabel(luma, maxUp = 2, all = false, shown = pictures, stop = stop) { if (stop()) emptyList() else engine.bars(it) }
+            val squares = engine.rest(luma).also { near = it }
+            fun stop() = found() || hasPhoneNumber(if (squares.shared) squares.soFar() else joinReads(squares.parts()))
+            val read = readLabel(luma, maxUp = 2, all = false, shown = pictures, stop = ::stop) {
+                if (if (pictures.isEmpty()) found() else stop()) emptyList() else engine.bars(it)
+            }
             label = read
             reads = inFrame(read.reads)
             if (hasPhoneNumber(reads) || stop()) return
@@ -172,13 +180,17 @@ internal class FrameReader(private val engine: ScanEngine, private val clock: ()
             reads = reads + inFrame(found).filter { x -> reads.none { it.raw == x.raw && sameSpot(it.box, x.box) } }
         }
 
-        /** 막대를 읽은 마지막 그림(가장 키운 것)에서 네모 코드도 찾아요. 그대로 크기에서 읽힐 네모 코드는 키운 그림에서도 읽혀요. */
+        /**
+         * 네모 코드도 막대를 읽은 두 크기에서 찾아요(키우면 오히려 안 읽히는 네모 코드가 있어요). 번호가 막대 없이 그대로 크기의 네모 코드에서 나왔으면
+         * 예전처럼 거기까지만 해요.
+         */
         fun squares() {
             val picture = pictures.lastOrNull() ?: return
             val t = clock()
-            val found = joinReads(engine.rest(picture.luma).parts()).map { it.moved(picture.back) }
+            val fromBars = hasPhoneNumber(reads)
+            add(joinReads(near.parts()))
+            if (pictures.size > 1 && (fromBars || !hasPhoneNumber(reads))) add(joinReads(engine.rest(picture.luma).parts()).map { it.moved(picture.back) })
             squareNote = "·네모 ${clock() - t}"
-            add(found)
             restUntil = clock() + max(MIN_REST_MS, ms - free + clock() - t)
         }
 

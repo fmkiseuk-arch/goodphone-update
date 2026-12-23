@@ -14,9 +14,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 지어낸 장면 속 바코드 하나: 바로 선 영상의 자리, 검은 바탕에 흰색인지([dark]), 몇 배로 키워야 읽히는지([needs]), 번져서 또렷하게 해야 읽히는지([faint]),
- * 두 줄에서만 나온 헛값인지([stray], 꼼꼼히 읽으면 안 나와요). 번호는 모두 가짜예요.
+ * 두 줄에서만 나온 헛값인지([stray], 꼼꼼히 읽으면 안 나와요), 가이드 네모를 자른 그대로 크기에서만 읽히는지([tight], 영상 전체에서도 키워도 안 읽혀요).
+ * 번호는 모두 가짜예요.
  */
-internal class Code(val read: RawRead, val dark: Boolean = false, val needs: Int = 1, val faint: Boolean = false, val stray: Boolean = false) {
+internal class Code(val read: RawRead, val dark: Boolean = false, val needs: Int = 1, val faint: Boolean = false, val stray: Boolean = false, val tight: Boolean = false) {
     val square: Boolean get() = read.format == "DATA_MATRIX" || read.format == "QR_CODE"
 }
 
@@ -69,7 +70,7 @@ internal class WorldParts(var world: List<Code>, var spot: GuideSpot = GuideSpot
         asked += name
         during(name)
         proxy.planes // 읽는 내내 영상이 열려 있어야 해요
-        return world.filter { it.needs == 1 && !it.faint && pick(it) && (it.dark == dark || what == "네모 둘 다") }.map { it.read.copy(tMs = tMs) }.sortedBy { it.box.t }
+        return world.filter { it.needs == 1 && !it.faint && !it.tight && pick(it) && (it.dark == dark || what == "네모 둘 다") }.map { it.read.copy(tMs = tMs) }.sortedBy { it.box.t }
     }
 
     private fun picture(what: String, luma: Luma, pick: (Code) -> Boolean): List<RawRead> {
@@ -79,7 +80,7 @@ internal class WorldParts(var world: List<Code>, var spot: GuideSpot = GuideSpot
         val name = "조각 ${if (dark) "뒤집힌 " else if (crisp) "또렷한 " else ""}$what ${k}배"
         asked += name
         during(name)
-        return world.filter { c -> c.needs <= k && (crisp || !c.faint) && pick(c) && (c.dark == dark || what == "네모 둘 다") && c.read.box.let { it.l >= spot.l && it.t >= spot.t && it.r <= spot.l + spot.w && it.b <= spot.t + spot.h } }
+        return world.filter { c -> c.needs <= k && (crisp || !c.faint) && (k == 1 || !c.tight) && pick(c) && (c.dark == dark || what == "네모 둘 다") && c.read.box.let { it.l >= spot.l && it.t >= spot.t && it.r <= spot.l + spot.w && it.b <= spot.t + spot.h } }
             .map { c -> c.read.moved { x, y -> Pair((x - spot.l) * k, (y - spot.t) * k) } }
     }
 
