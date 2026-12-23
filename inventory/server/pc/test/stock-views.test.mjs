@@ -1221,6 +1221,53 @@ test('batch_redraw_keeps_the_typing_box_with_its_model', async () => {
   });
 });
 
+test('batch_late_answer_never_hides_a_cost_saved_meanwhile', async () => {
+  // 묶음을 통째로 주는 답(다시 읽기 · 송장 저장)이 그 뒤에 넣은 입고가의 답보다 늦게 오면, 방금 저장한 입고가가 화면에서 사라졌어요(깃허브 화면
+  // 시험 8-1b가 가끔 떨어진 까닭). 사라진 것처럼 보여서 또 적거나, 빈 채로 [확인]한 줄 알아요. 이제 한 번 더 읽어서 그려요.
+  const { renderBatch } = await import('../view-batch.js');
+  for (const [what, answer] of [['송장 저장의 답', now => now], ['다시 읽기', () => ({ ok: true })]]) {
+    let cost = null;
+    const now = () => pendingBatch([pendingUnit(1, MODEL_A, { cost }), pendingUnit(2, MODEL_B)], { tracking_no: 'T-1' });
+    const late = heldAnswer();
+    let reads = 0;
+    const route = liveBatch(now, (method, path, sent) => {
+      if (path === '/units/1') {
+        cost = sent.cost;
+        return { status: 200, data: pendingUnit(1, MODEL_A, { cost }) };
+      }
+      return what === '다시 읽기' ? { status: 200, data: answer() } : late.wait;
+    });
+    await withPage((method, path, sent) => {
+      if (method === 'GET' && path === '/batches/b-1') {
+        reads += 1;
+        if (what === '다시 읽기' && reads === 2) return late.wait;
+      }
+      return route(method, path, sent);
+    }, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      const old = now(); // 입고가를 넣기 전에 서버가 읽어 둔 묶음이에요.
+      editTracking(page);
+      await page.settle();
+      const box = page.root.querySelector('#u1-cost');
+      box.focus();
+      page.type(box, '910000');
+      box.dispatchEvent({ type: 'change' });
+      await page.settle();
+      page.root.querySelector('#u2-cost').focus();
+      late.give({ status: 200, data: old });
+      await page.settle();
+      assert.equal(page.root.querySelector('#u1-cost').value, '910000', `${what}: 저장한 입고가 자리에 옛 값이 보여요`);
+      // 이어서 고치면 서버의 값을 보고 보내요(옛 값을 보내면 서버가 '그사이 다른 사람이 바꿨어요'라고 해요).
+      const again = page.root.querySelector('#u1-cost');
+      again.focus();
+      page.type(again, '920000');
+      again.dispatchEvent({ type: 'change' });
+      await page.settle();
+      assert.deepEqual(page.sends().filter(c => c.path === '/units/1').map(c => c.body.was.cost), [null, 910000], what);
+    });
+  }
+});
+
 test('batch_redraw_refused_value_goes_back_but_new_typing_stays', async () => {
   // 맨 아랫줄에서 Enter로 보낸 값이 거절되면(커서는 그 칸에 있어요) 저장된 값으로 돌아가고, 그사이 새로 친 값이면 그대로예요.
   const { renderBatch } = await import('../view-batch.js');

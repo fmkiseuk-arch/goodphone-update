@@ -189,13 +189,26 @@ export async function renderBatch(root, ctx) {
     return el && { el, text: el.value };
   }
 
+  let saves = 0; // 폰 한 대의 저장 답이 온 수.
+  /**
+   * 묶음을 다시 읽어요. 읽는 사이 폰의 저장 답이 왔으면 한 번 더 읽어요: 앞의 답은 저장하기 전의 묶음일 수 있어서, 그대로 그리면 방금 저장한
+   * 입고가가 화면에서 사라져요.
+   */
+  async function readAgain() {
+    for (;;) {
+      const before = saves;
+      const v = await api('GET', path);
+      if (saves === before) return v;
+    }
+  }
+
   /**
    * 묶음을 다시 읽어 그려요. 다시 읽기도 끊기면 마지막으로 아는 서버 값으로 그려요: 화면을 그대로 두면 안 들어간 값이 저장된 것처럼 남고,
    * 같은 글을 다시 쳐도 브라우저가 바뀐 것이 없다고 봐서 보내지 않아요(설치 전 점검 SEAMPC-1).
    */
   async function reload(sent) {
     try {
-      draw(await api('GET', path), sent);
+      draw(await readAgain(), sent);
     } catch (e) {
       toast(e.message);
       draw(view, sent);
@@ -219,10 +232,11 @@ export async function renderBatch(root, ctx) {
   const change = (...given) => track(sendChange(...given));
   async function sendChange(method, p, body, after, from) {
     const sent = sentBox(from);
+    const before = saves;
     try {
       const r = await api(method, p, body);
       if (after) after(r);
-      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id) draw(r, sent);
+      if (r && Array.isArray(r.units) && r.batch_id === view.batch_id && saves === before) draw(r, sent);
       else await reload(sent);
     } catch (e) {
       failedSaves += 1;
@@ -392,7 +406,9 @@ export async function renderBatch(root, ctx) {
       } else {
         try {
           laneOf(p.u.unit_id).mine.push(p.cost);
-          putUnit(await api('PATCH', `/units/${p.u.unit_id}`, { cost: p.cost, was: { cost: p.was, state: p.state } }));
+          const put = await api('PATCH', `/units/${p.u.unit_id}`, { cost: p.cost, was: { cost: p.was, state: p.state } });
+          saves += 1;
+          putUnit(put);
           r.done.push(p);
         } catch (e) {
           if (!['changed', 'bad_state', 'not_found'].includes(e.code)) {
@@ -448,7 +464,7 @@ export async function renderBatch(root, ctx) {
     });
     const not = why => ({ note: noteOf(`입고가를 넣지 못했어요: ${why}`, true, [], last.on), reread: true });
     try {
-      draw(await api('GET', path), sent);
+      draw(await readAgain(), sent);
     } catch (e) {
       return not(e.message);
     }
@@ -568,7 +584,7 @@ export async function renderBatch(root, ctx) {
         }
         const lost = { ...e, message: `${u.number}의 입고가를 넣지 못했어요: ${e.message}` };
         if (tries === 3) throw lost;
-        draw(await api('GET', path), sent);
+        draw(await readAgain(), sent);
         for (was = now(); !known(was.cost); was = now()) {
           if (root.isConnected === false) throw lost; // 다른 화면으로 갔으면 묻지 않고 두어요.
           if (lastOf(u, 'cost') !== cost) return was; // 그사이 또 고쳤어요. 그 값을 보낼 때 물어요.
@@ -597,6 +613,7 @@ export async function renderBatch(root, ctx) {
     let r;
     try {
       r = await answer;
+      saves += 1;
     } catch (e) {
       failedSaves += 1;
       toast(e.message);
