@@ -2,9 +2,9 @@
 
 - zxing-reader.js, zxing-share.js: npm zxing-wasm 3.1.7 (MIT License). 바꾼 곳은 두 파일의 머리에 적어 뒀어요.
 - zxing_reader.wasm: npm zxing-wasm 3.1.7 의 dist/reader/zxing_reader.wasm 그대로예요. 안에 ZXing-C++ (Apache License 2.0)와
-  거기에 딸린 글자 바꾸기 프로그램 libzueci (BSD 3-Clause License)가 들어 있어요.
+  거기에 딸린 글자 바꾸기 프로그램 libzueci (BSD 3-Clause License)가 들어 있고, libzueci에는 Bjoern Hoehrmann이 만든 UTF-8 표가 들어 있어요.
 
-아래는 세 저작권 글이에요. 화면 파일에는 바깥 주소를 두지 않아서, 둘째 글의 웹 주소는 앞 글자(프로토콜)만 뺐어요.
+아래는 네 저작권 글이에요. 화면 파일에는 바깥 주소를 두지 않아서, 둘째 글과 넷째 글의 웹 주소는 앞 글자(프로토콜)만 뺐어요.
 
 
 ===== 1. zxing-wasm =====
@@ -268,3 +268,19 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+
+===== 4. UTF-8 decoder (libzueci) =====
+
+Copyright (c) 2008-2009 Bjoern Hoehrmann <bjoern@hoehrmann.de>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without
+limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the
+Software, and to permit persons to whom the Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions
+of the Software.
+
+See bjoern.hoehrmann.de/utf-8/decoder/dfa/ for details.

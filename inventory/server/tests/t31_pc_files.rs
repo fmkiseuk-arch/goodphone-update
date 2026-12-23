@@ -216,10 +216,15 @@ fn barcode_engine_files_have_their_own_types() {
     let license = http.get("/pc/zxing-LICENSE.txt");
     assert_file_headers(&license, "text/plain; charset=utf-8");
     let text = String::from_utf8(license.body.clone()).unwrap();
-    // wasm 하나에 셋이 들어 있어요. 하나라도 글이 빠지면 나눠 줄 수 있는 조건을 어기게 돼요.
-    for (title, name) in [("1. zxing-wasm", "MIT License"), ("2. ZXing-C++", "Apache License"), ("3. libzueci", "BSD 3-Clause License")] {
+    // wasm 하나에 넷이 들어 있어요. 저작권 줄이나 허락 글이 하나라도 빠지면 나눠 줄 수 있는 조건을 어기게 돼요.
+    for (title, name, words) in [
+        ("1. zxing-wasm", "Copyright (c) 2023 Ze-Zheng Wu", "MIT License"),
+        ("2. ZXing-C++", "Version 2.0, January 2004", "Apache License"),
+        ("3. libzueci", "Copyright (C) 2022 gitlost", "BSD 3-Clause License"),
+        ("4. UTF-8 decoder", "Copyright (c) 2008-2009 Bjoern Hoehrmann", "Permission is hereby granted"),
+    ] {
         let own = text.split("\n===== ").find(|part| part.starts_with(title));
-        assert!(own.is_some_and(|part| part.contains(name)), "{title}");
+        assert!(own.is_some_and(|part| part.contains(name) && part.contains(words)), "{title}");
     }
     for lib in ["/pc/zxing-reader.js", "/pc/zxing-share.js"] {
         let r = http.get(lib);
