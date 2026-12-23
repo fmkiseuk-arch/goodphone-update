@@ -1446,7 +1446,8 @@ fn put_model(
         None => false,
     };
     if let Some(model) = model.filter(|_| put) {
-        name_by_text(tx, row.unit_id, model.model_id, how.unwrap_or("text"), actor, now)?;
+        let asked = row.picked.as_ref().map(|u| ask_of(u, None));
+        name_by_text(tx, row.unit_id, &model, how.unwrap_or("text"), asked.as_ref(), actor, now)?;
     }
     tx.execute_batch(match put {
         true => "RELEASE new_model",

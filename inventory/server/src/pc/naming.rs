@@ -30,6 +30,9 @@ const TEXT: &str = "text";
 /// `model_bound` 기록의 칸: 다른 폰에 이름을 붙일 때 글만 같아서 따라 바뀐 폰이면 그 다른 폰의 `unit_id`예요. 거래처를 바로잡아 저절로
 /// 바뀐 폰이면 제 `unit_id`예요. 이 칸이 있으면 사람이 그 폰에 붙인 이름이 아니에요.
 const SAME_AS: &str = "same_as";
+/// `model_bound` 기록의 칸: 확인 대기의 폰에 넣을 모델을 고른 줄의 열쇠 가운데 기억할 수 있는 것. 앱에서 글을 붙여 올린 폰처럼 제 글 · 바코드가 있는 폰에는
+/// 그 줄의 것이 안 적혀서, 반려할 때 여기서 찾아 잊어요(`forget_taught`).
+const ASKED: &str = "asked";
 
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
@@ -990,9 +993,27 @@ pub(super) fn follow_supplier(
     Ok(count)
 }
 
+/// 그 묶음의 폰마다 모델을 고른 줄의 열쇠들(`ASKED`).
+fn asked_in(
+    conn: &Connection,
+    batch_id: &str,
+) -> rusqlite::Result<HashMap<i64, Vec<(String, String)>>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT e.unit_id, json_extract(k.value, '$.kind'), json_extract(k.value, '$.key')
+         FROM events e, json_each(e.data, '$.{ASKED}') k
+         WHERE e.batch_id = ?1 AND e.kind = '{MODEL_BOUND}'"
+    ))?;
+    let mut rows = stmt.query([batch_id])?;
+    let mut asked: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        asked.entry(r.get(0)?).or_default().push((r.get(1)?, r.get(2)?));
+    }
+    Ok(asked)
+}
+
 /// 반려하거나 뺀 폰이 그 묶음에서 가르친 열쇠와 글을 잊어요: 모델을 잘못 골라 반려한 목록을 다시 붙였을 때 같은 모델이 저절로 들어가면
 /// 안 돼요. 그 묶음의 일(입고 · 이름 붙이기 · 확인)과 같은 때에 적은 것만이고, 묶음에 남은 폰이 같은 모델이면 그대로 둬요. 글로
-/// 채우지 않은 앱의 폰은 전부터의 약속대로 남겨요.
+/// 채우지 않은 앱의 폰은 전부터의 약속대로 남겨요. 모델을 고른 줄이 그 폰과 다른 글 · 바코드였으면 그것도 봐요(`ASKED`).
 pub(crate) fn forget_taught(
     tx: &Transaction,
     batch_id: &str,
@@ -1011,12 +1032,14 @@ pub(crate) fn forget_taught(
     )?;
     let times = stmt.query_map([batch_id], |r| r.get::<_, i64>(0))?;
     let times = times.collect::<rusqlite::Result<HashSet<i64>>>()?;
+    let mut asked = asked_in(tx, batch_id)?;
+    let mut told = |u: &Held| [u.unit_keys(), asked.remove(&u.unit_id).unwrap_or_default()].concat();
     let mut left = HashSet::new();
     for u in held_in(tx, batch_id)? {
-        let keys = u.unit_keys().into_iter();
+        let keys = told(&u).into_iter();
         left.extend(keys.map(|key| (key, u.model_id)));
     }
-    for key in gone.iter().flat_map(Held::unit_keys) {
+    for key in gone.iter().flat_map(told) {
         let sql = if key.0 == TEXT {
             "SELECT model_id, at FROM model_texts WHERE ?1 = 'text' AND key = ?2 AND deleted = 0"
         } else {
@@ -1529,20 +1552,31 @@ pub(super) fn found_again(
 
 /// 이름 없는 폰에 붙인 글의 모델을 붙여요([입고하기]의 '확인 대기에 넣기'). 그 폰만이고, 여기서는 기억하지 않아요(고른 것은 `remember_filled`,
 /// 나머지는 [확인]할 때). 새로 넣은 폰의 이름과 같아요: 글을 따라 붙었다고(`same_as`가 제 번호) 남겨서, 거래처를 바로잡거나 글이 같은 폰의 이름을
-/// 고치면 같이 바뀌고, [확인]하면 배우고 반려하면 잊어요.
+/// 고치면 같이 바뀌고, [확인]하면 배우고 반려하면 잊어요. `asked`는 모델을 고른 줄에서 물은 것이에요.
 pub(super) fn name_by_text(
     tx: &Transaction,
     unit_id: i64,
-    model_id: i64,
+    model: &ModelHit,
     how: &str,
+    asked: Option<&Ask>,
     actor: &Actor,
     now: i64,
 ) -> Result<(), ApiError> {
     let (batch_id, place_id): (String, i64) = tx.query_row(
         "UPDATE units SET model_id = ?2 WHERE unit_id = ?1 RETURNING batch_id, place_id",
-        params![unit_id, model_id],
+        params![unit_id, model.model_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    let mut data = json!({
+        "before": null,
+        "after": model.model_id,
+        "keys": [],
+        (SAME_AS): unit_id,
+        "name_how": how,
+    });
+    if let Some(ask) = asked {
+        data[ASKED] = keys_json(&asked_keys(ask, model));
+    }
     record(
         tx,
         MODEL_BOUND,
@@ -1551,16 +1585,18 @@ pub(super) fn name_by_text(
         Some(unit_id),
         Some(place_id),
         None,
-        &json!({
-            "before": null,
-            "after": model_id,
-            "keys": [],
-            (SAME_AS): unit_id,
-            "name_how": how,
-        }),
+        &data,
         now,
     )?;
     Ok(())
+}
+
+/// 고른 줄의 열쇠 가운데 그 모델로 기억할 수 있는 것. 기록은 지울 수 없어서, 사람 이름이나 동네가 든 글은 빼요.
+fn asked_keys(ask: &Ask, model: &ModelHit) -> Vec<(String, String)> {
+    let mut keys = Held::asked(ask).unit_keys();
+    let text = ask.name.is_some_and(|text| names::keeps(text, model));
+    keys.retain(|(kind, _)| kind != TEXT || text);
+    keys
 }
 
 /// 화면이 알던 것(`was`)과 폰이 달라요(409 `changed`): 지금 모델을 말하고 바꿀지 물어요. '예'면 `now`를 `was`로 다시 보내요.

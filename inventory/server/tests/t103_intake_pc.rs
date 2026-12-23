@@ -3772,6 +3772,54 @@ fn a_pick_for_a_waiting_phone_is_remembered_like_a_new_one() {
     assert_eq!(memory(&ts), known);
 }
 
+/// 매장이 앱에서 글을 붙여 올린 폰에는 제 글과 상품 바코드가 있어서, 다른 글 · 바코드로 고른 줄의 것은 그 폰에 안 적혀요. 그래도 그 줄에서 배운 것은
+/// 반려하거나 빼면 잊어요. 묶음에 남은 폰이 같은 말을 하는 동안은 기억해요.
+#[test]
+fn a_pick_for_a_waiting_phone_with_its_own_text_is_taken_back() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let (own, said) = ("S26 256 새벽빛", "S26 256 노을빛");
+    let shot = |n: i64| {
+        let unit = pasted(&(1_000_000 + n).to_string(), own);
+        with(with(unit, "brand", json!("samsung")), "carrier", json!("unknown"))
+    };
+    let batch = uploaded(&ts, vec![shot(1), shot(2), coded(shot(3), GTIN2), shot(4)]);
+    let office = ts.pc_office("박시험");
+    let pick = |n: i64, name: &str, model: i64| {
+        let cells = json!({"brand": "samsung", "picked": true, "model_id": model, "name": name});
+        blanks(&ts, &(1_000_000 + n).to_string(), cells)
+    };
+    let rows = [
+        pick(1, said, black),
+        pick(2, said, black),
+        coded(pick(3, "", white), GTIN),
+        pick(4, "S26 256 블랙 김가상", black),
+    ];
+    let sent = json!({"rows": rows, "rebind": ["text:S26256노을빛"]});
+    ts.advance(Duration::from_secs(60));
+    let r = office.post("/pc/api/intake/fill", &sent);
+    assert_eq!(r.json()["filled"].as_array().map(Vec::len), Some(4), "{}", r.json());
+    assert_eq!(cells(&ts, "1000003", "name_text, gtin"), [t(own), t(GTIN2)], "제 것은 그대로예요");
+    let learned = [kept(&format!("gtin:{GTIN}"), white), kept("text:S26256노을빛", black)];
+    assert_eq!(memory(&ts), learned);
+    // 기록은 지울 수 없어서, 기억하지 않는 글(사람 이름이 든 글)은 남기지 않아요
+    let asked = |number: &str| history(&ts, number, "'model_bound'").remove(0).2["asked"].clone();
+    assert_eq!(asked("1000001"), json!([{"kind": "text", "key": "S26256노을빛"}]));
+    assert_eq!(asked("1000004"), json!([]));
+
+    let remove = |number: &str| {
+        ts.advance(Duration::from_secs(60));
+        let path = format!("/pc/api/units/{}/remove", unit_id(&ts, number));
+        assert_eq!(office.post(&path, &json!({"reason": "잘못 왔어요"})).status, 200);
+        memory(&ts)
+    };
+    assert_eq!(remove("1000001"), learned, "남은 폰도 같은 글로 골랐어요");
+    assert_eq!(remove("1000003"), learned[1..]);
+    assert_eq!(reject(&office, &batch).status, 200);
+    assert_eq!(memory(&ts), []);
+    assert_eq!(found(&office, &galaxy("1000009", said)), (None, String::new()), "다시 물어요");
+}
+
 /// 넣은 이름도 [입고하기]로 새로 넣은 폰의 이름과 같아요: 묶음의 거래처를 바로잡으면 새 거래처의 이름으로 바뀌고, 한 대의 이름을 고치면
 /// 글이 같은 폰도 같이 고쳐요. 거래처로 정해지지 않은 이름(사람이 고른 것)은 그대로예요.
 #[test]
