@@ -1735,6 +1735,20 @@ test('exact: 서버는 딱 맞는 것이 없으면 비슷한 것 하나도 줘�
   ]) assert.equal(id(text, m), m.model_id, text);
 });
 
+test('exact: 용량 칸이 빈 모델도 이름에 적힌 용량을 봐요. 용량을 안 적었으면 고르게 하고, 적었으면 딱 맞는 것이에요', () => {
+  const model = (model_id, model_name, pet_name, colour = '블랙') => ({ model_id, model_name, pet_name, colour, capacity: null });
+  const [s256, s512] = [model(40, 'SM-S942N_256G', '갤럭시 S26'), model(41, 'SM-S942N_512G', '갤럭시 S26')];
+  const id = (text, ...list) => (L.exactModel(text, list) || {}).model_id ?? null;
+  for (const text of ['S26 블랙', '갤럭시 S26 블랙', 'SM-S942N 블랙', 'S26 512 블랙', 'S26 256']) assert.equal(id(text, s256), null, text);
+  for (const text of ['S26 256 블랙', 'S26 블랙 256GB', '갤럭시S26 256기가 블랙', 'SM-S942N_256G 블랙']) assert.equal(id(text, s256, s512), 40, text);
+  // 서버가 모델명에서 용량을 찾는 꼴과 사람이 적은 꼴이에요
+  for (const [text, bare, m] of [
+    ['탭 1테라 블랙', '탭 블랙', model(42, 'SM-X100N_1T', '탭')], ['가상 128 블랙', '가상 블랙', model(43, 'XX18-128-KR', '가상')], ['가상 512 블랙', '가상 블랙', model(44, 'XX18-512', '가상')],
+    ['아이폰 16 1TB 블랙', '아이폰 16 블랙', model(45, 'UIP16-1T (아이폰 16 1T)', '아이폰 16')], ['아이폰 16 128 블랙', '아이폰 16 블랙', model(46, 'UIP16-128', '아이폰 16')], ['울트라 512 블랙', '울트라 블랙', model(47, 'S26 울트라 512GB', '울트라')],
+  ]) assert.deepEqual([id(text, m), id(bare, m)], [m.model_id, null], text);
+  assert.equal(id('가상폴더5 블랙', model(48, 'AA-A999A', '가상폴더5')), 48, '이름에도 용량이 없으면 이름과 색으로 골라요');
+});
+
 test('modelLine: 펫네임 · 용량이 이름에 없으면 보여요. 용량만 다른 두 모델이 똑같아 보이면 못 골라요', () => {
   assert.equal(L.modelLine(SILVER), 'UIP17PR-256 (아이폰 17 프로 256G) · 실버');
   assert.equal(L.modelLine(S26), 'SM-S942N_256G · 갤럭시 S26 256G · 블랙');

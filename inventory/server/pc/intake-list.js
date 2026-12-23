@@ -481,9 +481,16 @@ export function modelLine(m) {
   return [m.model_name, pet, cap, m.colour].filter(Boolean).join(' · ');
 }
 
+/**
+ * 모델의 용량(견주는 꼴). 모델 표에 붙여 넣은 모델처럼 용량 칸이 비었으면 이름에서 찾아요: 서버가 모델명에서 찾는 꼴(plan.rs의 capacity_of: _256G ·
+ * _1T · -256 · -1T)과 사람이 적은 '256G'예요.
+ */
+const IN_NAME = [/(?:^|\D)((?:16|32|64|128|256|512)(?=\s?(?:G|기가))|[12]\s?T)/i, /-(16|32|64|128|256|512)(?=[ (-]|$)/];
+const capacityOf = m => modelKey(m.capacity || (IN_NAME.map(re => re.exec(m.model_name || '')).find(Boolean) || [])[1]);
+
 /** 이 모델을 다 적은 글들(이름 · 용량 · 색의 차례, 제조사 이름과 긴 색 이름의 앞말, 펫네임 대신 모델 코드는 사람마다 달라요). */
 function spellings(m) {
-  const cap = modelKey(m.capacity);
+  const cap = capacityOf(m);
   const [, code, inside] = /^([^(]+)\((.+)\)$/.exec(m.model_name || '') || [];
   const names = [m.pet_name, m.model_name, code, inside].map(modelKey).filter(Boolean);
   const colours = uniq([m.colour, String(m.colour ?? '').split(' ').at(-1)].map(modelKey));
