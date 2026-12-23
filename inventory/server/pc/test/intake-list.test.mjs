@@ -4619,6 +4619,22 @@ test('filled: 넣은 줄은 목록에서 빠지고, 안 들어간 까닭마다 �
   assert.deepEqual(L.takeAsk(list, ENV).body.rows.map(r => r.number), ['GPTEST0004']);
 });
 
+test('filled: 답이 오기 전에 줄이 없어졌거나 그 폰이 벌써 [확인]됐어도 넣은 대수에 세고, 안 넣은 것은 그대로 말해요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.addUnits(list, [APPLE1, APPLE2, APPLE3].map(number => ({ brand: 'apple', number, name: 'UIP17PR-256 실버', carrier: 'KT', cost: 950000, note: '박스 찍힘' })), 'paste', ENV);
+  look(list, r => ({ ...NAMED, ...waits([APPLE1, APPLE2, APPLE3].indexOf(r.number) + 1, ALL, { batch_id: r.number === APPLE3 ? 'b2' : 'b1' }) }));
+  const [{ puts: sent }] = L.startFill(list, ENV);
+  // 서버는 넣었는데 답이 늦으면, 그사이 다시 본 답은 '다 찼어요'라 [입고 완료]가 치우거나 '재고에 있어요'일 수 있어요
+  L.removeRow(list, row(list, APPLE1).id);
+  Object.assign(row(list, APPLE3), { look: 'wait', ask: 0 });
+  look(list, () => ({ verdict: 'blocked', message: '가상1호점 재고에 이미 있어요', where: { state: 'stock', place_name: '가상1호점', in_date: '2026-12-05' } }));
+  assert.equal(L.thereOf(row(list, APPLE3)), null);
+  const got = L.putFilled(list, sent, { filled: [1, 2, 3].map(unit_id => ({ unit_id, model: true, carrier: true, cost: true })), kept: [], same: [], clash: [], batches: ['b1', 'b2'] });
+  const note = (where, number) => `글에 적힌 것 가운데 안 넣은 것이 있어요${where}. 묶음에서 봐 주세요. 비고(박스 찍힘): ${number}`;
+  assert.deepEqual([got.done, got.todo, list.rows, list.tips.map(x => [x.batch, x.text])], [3, 2, [], [['b1', note('(가상1호점)', APPLE2)], ['b2', note('', APPLE3)]]]);
+});
+
 test('filled: 글의 불량 · 비고 · 운송장과 글과 다른 통신사는, 넣은 줄이 없어져도 어느 폰의 무엇인지 묶음마다 남아요', () => {
   const list = L.newList();
   L.defaults(list, ENV);

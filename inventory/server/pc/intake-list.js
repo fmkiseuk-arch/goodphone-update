@@ -2290,16 +2290,16 @@ export function startFill(list, env) {
     .map(some => ({ puts: some, body: { rows: some.map(x => x.body), ...again } }));
 }
 
-/** 넣은 줄(rows)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). */
+/** 넣은 줄(rows: [묶음, 줄]들)은 목록에서 없어져서, 묶음에서 볼 것이 남은 폰의 번호를 묶음마다 알림 하나로 남겨 둬요(batch: 그 묶음). */
 function noteAside(list, rows) {
-  for (const batch of uniq(rows.map(r => thereOf(r).batch_id))) {
-    const mine = rows.filter(r => thereOf(r).batch_id === batch);
+  for (const batch of uniq(rows.map(([id]) => id))) {
+    const mine = rows.filter(([id]) => id === batch).map(([, row]) => row);
     const what = new Map();
     for (const r of mine) {
       const odd = otherCarrier(r) && `통신사(글은 ${r.carrier})`;
       for (const x of [...aside(r), odd].filter(Boolean)) what.set(x, [...(what.get(x) || []), r.number]);
     }
-    const { place } = thereOf(mine[0]);
+    const { place } = mine.map(thereOf).find(Boolean) || {};
     const who = numbers => (numbers.length > 1 && numbers.length === mine.length ? `넣은 ${numbers.length}대 모두` : numbers.join(', '));
     const text = [...what].map(([x, numbers]) => `${x}: ${who(numbers)}`).join(' / ');
     if (text) tell(list, 'tips', { text: `글에 적힌 것 가운데 안 넣은 것이 있어요${place ? `(${place})` : ''}. 묶음에서 봐 주세요. ${text}`, batch });
@@ -2322,10 +2322,10 @@ export function putFilled(list, puts, { filled = [], same: had = [], clash = [],
     if (got || had.includes(unit_id)) {
       gone.push(id);
       left.push(cells);
-      rows.push(row);
+      if (row) rows.push([batch_id, row]);
       out.done += 1;
       if (got && (((put.model || put.new_model) && !got.model) || (put.carrier && !got.carrier) || (put.cost !== undefined && !got.cost))) out.part += 1;
-      if (aside(row).length || otherCarrier(row)) out.todo += 1;
+      if (row && (aside(row).length || otherCarrier(row))) out.todo += 1;
       if (!out.batches.includes(batch_id)) out.batches.push(batch_id);
     } else if (clash.includes(unit_id)) {
       out.clash += 1;
