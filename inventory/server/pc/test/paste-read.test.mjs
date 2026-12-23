@@ -1771,7 +1771,7 @@ test('N17 찍개가 앞뒤에 붙이는 것(탭 · 빈칸 · ]C1 · 별표 · �
   const g = ['samsung', S1, 'SMA175AA1234567Z'], m = ['samsung', S1, 'AXE1234567%'], a = ['apple', A1, `S${A1}`];
   for (const [text, want] of [
     [`${g[2]}\t`, g], [`${g[2]} `, g], [` ${g[2]}`, g], [`${g[2]}\t\r\n`, g], [`${m[2]}\t`, m], [`]C0${g[2]}`, g], [`]d1${m[2]}`, m], [`]C1${a[2]}`, a], [`*${a[2]}*`, a], [`\x02${a[2]}\x03`, a], [`${a[2]}\t`, a], [`\x1D${a[2]}`, a],
-    [`]E0${EAN}`, EAN], [`${EAN}\t`, EAN], [`${S1}\t`, ['samsung', S1, null]], [` ${A1} `, ['apple', A1, null]],
+    [`]E0${EAN}`, EAN], [`${EAN}\t`, EAN], [`]ㄸ0${EAN}`, EAN], [`]ㅊ0${S1}`, ['samsung', S1, null]], [']ㅇ2ㄴㅃㅉ3ㄲㅆ5ㅛㅕ8ㅖ', a], [`${S1}\t`, ['samsung', S1, null]], [` ${A1} `, ['apple', A1, null]],
     // 끝 검사 글자가 빈칸이라 잘려 나간 줄 바코드
     ['SMTQZ1357902', ['samsung', '1357902', 'SMTQZ1357902 ']], ['SMTQZ1357902 \t', ['samsung', '1357902', 'SMTQZ1357902 ']],
   ]) assert.deepEqual(hit(text), want, JSON.stringify(text));

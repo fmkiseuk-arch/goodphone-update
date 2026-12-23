@@ -216,6 +216,47 @@ export function toast(text) {
   setTimeout(() => el.remove(), 4000);
 }
 
+// 안 들어간 찍기를 알리는 소리. 찍는 사람은 상자를 봐서 화면의 글을 못 봐요. 잘 들어간 것은 조용해요.
+const BUZZ_KEY = 'gp.pc.buzz';
+let muted = null; // 브라우저 기억이 막힌 PC에서는 이 화면을 여는 동안만 기억해요
+let ear = null;
+/** 소리를 켜 뒀는지. 처음엔 켜져 있어요. */
+export function buzzOn() {
+  try {
+    return !(muted ?? localStorage.getItem(BUZZ_KEY) === 'off');
+  } catch {
+    return true;
+  }
+}
+/** 켜거나 꺼요(이 PC에 기억해요). */
+export function buzzSet(on) {
+  muted = !on;
+  try {
+    localStorage.setItem(BUZZ_KEY, on ? 'on' : 'off');
+    muted = null;
+  } catch {
+    // muted로 기억해요
+  }
+}
+/** 낮고 짧게(0.2초) 울려요. 소리를 못 내는 PC에서는 아무 일도 안 해요. */
+export function buzz() {
+  if (!buzzOn()) return;
+  try {
+    ear ||= new (window.AudioContext || window.webkitAudioContext)();
+    if (ear.state === 'suspended') ear.resume().catch(() => {});
+    const [tone, soft, now] = [ear.createOscillator(), ear.createGain(), ear.currentTime];
+    tone.type = 'square';
+    tone.frequency.value = 170;
+    soft.gain.setValueAtTime(0.15, now);
+    soft.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    tone.connect(soft).connect(ear.destination);
+    tone.start(now);
+    tone.stop(now + 0.2);
+  } catch {
+    // 소리 장치가 없거나 막힌 PC예요
+  }
+}
+
 /**
  * 표 한 줄의 '고친 칸' 표시: pairs는 [칸, 저장한 값과 다른지] 짝이에요. 칸이 바뀔 때마다 그 칸에 `changed`, 줄에 `dirty`를
  * 맞추고 거품 이벤트 `gp-dirty`를 보내요. 돌려주는 함수를 부르면 지금 값으로 다시 맞춰요.

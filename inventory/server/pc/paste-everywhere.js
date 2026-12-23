@@ -1,5 +1,5 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
-import { FAST_MS, REST_MS, keyMeter, readLong } from './intake-list.js';
+import { FAST_MS, HAND_MS, REST_MS, endKey, keyMeter, readLong, shotEnded } from './intake-list.js';
 import { SERIAL_WORD, inSerial, joinIds, serialCols } from './customer-split.js';
 import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
@@ -7,13 +7,36 @@ import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './pas
 
 /** 50ms 안에 이만큼 이어 친 글쇠는 사람 손이 아니에요: 여기서부터 붙잡아서 단추 · 바로 가기로 안 가게 해요. */
 const SURE_KEYS = 3;
-/** 끝의 Enter 뒤에 Enter나 Ctrl+J를 한 번 더 치는 찍개가 있어요. */
-const TRAIL_MS = 100;
-const SIGNS = { Space: ' ', Minus: '-', Period: '.', Slash: '/', NumpadSubtract: '-', NumpadDecimal: '.', NumpadDivide: '/', NumpadAdd: '+' };
-const SHIFTED = { Digit4: '$', Digit5: '%', Equal: '+' };
+const SIGNS = { Space: ' ', Minus: '-', Period: '.', Slash: '/', BracketRight: ']', NumpadSubtract: '-', NumpadDecimal: '.', NumpadDivide: '/', NumpadAdd: '+' };
+const SHIFTED = { Digit4: '$', Digit5: '%', Digit8: '*', Equal: '+' };
 
-/** 통째로 한 번 찍은 글인지. 숫자만 든 것도 하나로 봐요: 긴 바코드의 뒤 7자리만 떼면 갤럭시 번호처럼 보여요. */
-export const wholeScan = text => /^\d+$/.test(text) || Boolean(scan(text));
+/** 찍개가 친 글이 무엇인지(scan). 한글 자판에서 친 번호도 글쇠의 영어 글자로 봐요. */
+const kindOf = text => scan(text) || scan(unHangul(text));
+/**
+ * 통째로 한 번 찍은 글인지: 2 아는 바코드(번호 · 상품 바코드 · IMEI) · 1 숫자뿐이라 모르는 것 · 0 아니에요. 숫자만 든 것도 하나로 봐요: 긴
+ * 바코드의 뒤 7자리만 떼면 갤럭시 번호처럼 보여요.
+ */
+export function wholeScan(text) {
+  const got = kindOf(text);
+  if (got) return got.why === 'long' ? 1 : 2;
+  return /^\d+$/.test(text) ? 1 : 0;
+}
+
+/** 끝 글쇠가 안 온 찍기를 처음 살펴보는 때이자 가장 짧은 기다림이에요. */
+export const LOOK_MS = 120;
+/**
+ * 끝 글쇠가 안 온 글을 얼마나 조용할 때 넣을지(ms). 찍개는 바쁜 PC에서 가운데가 0.3초까지 멈칫해요. 끝의 검사 글자까지 온 갤럭시 원문은 잘린 것일
+ * 수 없어서 짧게, 나머지는 0.4초, 더 긴 바코드의 앞부분도 번호처럼 보이는 글(숫자 일곱 자리 · 애플 'S' + 아홉 자 · 갤럭시 원문의 앞)은 더 오래
+ * 기다려요. 끝 글쇠를 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요).
+ */
+export function restFor(text, pace, again = false) {
+  if (endKey.sends && !again) return 1_000;
+  const got = kindOf(text) || {};
+  // 앞뒤의 별표(Code 39)까지 온 것도 다 온 글이에요. 검사 글자가 빈칸이라 안 보이는 원문은 아직 안 온 것일 수도 있어요
+  if ((got.brand === 'samsung' && /[A-Z]\d{7}\S$/i.test(got.raw || '')) || /\*.+\*$/.test(text)) return Math.min(REST_MS, Math.max(LOOK_MS, pace * 4));
+  const bare = unHangul(text).toUpperCase().replace(/^\][A-Z]\d/, '');
+  return /^(?:\d{7}|S.{9}|SM[A-Z]\d.*)$/.test(bare) ? 600 : 400;
+}
 
 /** 글쇠의 글자. 한글 자판이면(자모나 'Process'로 와요) 눌린 자리의 영어 글자예요. 글자가 아니면 ''. */
 export function keyChar(ev) {
@@ -27,7 +50,7 @@ export function keyChar(ev) {
 
 /**
  * 글쇠를 하나씩 들어 찍개를 알아봐요. down(글쇠, cell, own)의 답: stop = 찍개가 친 것이라 막아요, text = 찍기가 끝났어요, cells = 그 글자가
- * 들어간 칸들이에요. 사람이 친 글쇠는 답이 늘 비어 있어요. up(글쇠)은 막은 글쇠를 뗄 때도 막을지예요(Space는 뗄 때 단추를 눌러요).
+ * 들어간 칸들, before = 바로 앞에 끝 글쇠 없이 찍은 것들 {text, cells}이에요. 사람이 친 글쇠는 답이 늘 비어 있어요. up(글쇠)은 막은 글쇠를 뗄 때도 막을지예요(Space는 뗄 때 단추를 눌러요).
  * cell은 번호를 적으면 안 되는 칸(입고가 · 사유)에 커서가 있을 때 그 글쇠를 누르기 전의 칸이에요: 사람이 친 금액일 수 있어서 글자는 못 막고,
  * 찍기로 끝나면 되돌리라고 돌려줘요. own은 스스로 듣는 글 칸에 커서가 있는지예요: 다른 데서 시작된 찍기(running)만 넘겨요.
  */
@@ -38,7 +61,6 @@ export function scanSpotter() {
   let cells = [];
   let last = -Infinity;
   let quick = 0;
-  let ended = -Infinity;
   let heard = -Infinity;
   const reset = () => {
     meter.reset();
@@ -46,31 +68,39 @@ export function scanSpotter() {
     cells = [];
     quick = 0;
   };
-  const whole = at => wholeScan(text.slice(at));
+  const whole = (at, end) => wholeScan(text.slice(at, end));
   const keyOf = ev => (ev.key === 'Process' ? ev.code : ev.key);
-  /** 찍기 끝에 덤으로 온 글쇠인지. 다음 번호의 글자가 이미 왔으면 그 번호의 끝이에요. */
-  const spare = ev => !text && ev.timeStamp - ended < TRAIL_MS && (['Enter', 'Tab'].includes(keyOf(ev)) || (ev.ctrlKey && ev.code === 'KeyJ'));
+  const isMod = ev => ['Shift', 'CapsLock', 'Control'].includes(ev.key);
+  /** 찍기 끝에 덤으로 온 글쇠인지(둘째 Enter · Tab · Ctrl+J 같은 안 보이는 글쇠). 다음 번호의 글자가 이미 왔으면 그 번호의 끝이에요. */
+  const spare = ev => !text && ev.timeStamp >= endKey.from && !isMod(ev)
+    && (ev.ctrlKey ? keyOf(ev) !== 'Enter' && ev.timeStamp - endKey.from < HAND_MS : ['Enter', 'Tab'].includes(keyOf(ev)) && ev.timeStamp < endKey.till);
+  const part = (from, to) => ({ text: text.slice(from, to), cells: cells.slice(from, to).filter(Boolean) });
   const shot = (time, ok = () => true) => {
     const at = meter.fast(time, whole) ? meter.at(whole) : -1;
-    return at < 0 || !ok(at) ? null : { text: text.slice(at), cells: cells.slice(at).filter(Boolean) };
+    if (at < 0 || !ok(at)) return null;
+    // 칸에 들어간 것은 넣을 것이 아니라 되돌릴 것이라, 앞에 이어 찍은 것까지 한꺼번에 줘요
+    if (cells[0]) return { ...part(at), cells: cells.slice(meter.head(at)).filter(Boolean) };
+    const before = meter.left(whole).map(([from, to]) => part(from, to));
+    return { ...part(at), ...(before.length ? { before } : {}) };
   };
 
   function finish(time) {
     const got = shot(time);
     const cut = !cells[0] && quick >= SURE_KEYS && time - last < FAST_MS;
+    if (got || cut) shotEnded(last, time, meter.pace());
     reset();
-    if (!got && !cut) return {};
-    ended = time;
-    return { stop: true, ...got };
+    return got || cut ? { stop: true, ...got } : {};
   }
 
   function judge(ev, cell, own) {
     const time = ev.timeStamp;
-    if (ev.key === 'Shift' || ev.key === 'CapsLock') return {};
+    if (isMod(ev)) return {};
     if (spare(ev)) return { stop: true };
     const plain = !ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.repeat;
     if (plain && ['Enter', 'Tab'].includes(keyOf(ev))) return finish(time);
-    if (time - last > REST_MS) reset();
+    // 찍는 가운데 섞여 오는 안 보이는 글자(GS · ETX)는 Ctrl+글쇠예요: 글에 안 넣고, 브라우저의 바로 가기로도 안 보내요
+    if (ev.ctrlKey && !ev.altKey && !ev.metaKey && keyOf(ev) !== 'Enter' && meter.going(time)) return { stop: true };
+    if (time - last > REST_MS && !(meter.seam(time) && Boolean(cell) === Boolean(cells[0]))) reset();
     const char = plain ? keyChar(ev) : '';
     // 찍은 글은 빈칸으로 시작하지 않아요: 쪽 넘기기 · 단추 누르기예요
     if (!char || (char === ' ' && !text)) {
@@ -89,7 +119,14 @@ export function scanSpotter() {
     return !inCell && (own || cell || more || quick >= SURE_KEYS) ? { stop: true } : {};
   }
 
+  /** 끝 글쇠가 안 온 글을 얼마나 더 기다릴지(ms). 치던 글이 없으면 null이에요. quiet: 다음 글쇠가 이미 와서 아는, 그동안 조용했던 시간이에요. */
+  const rest = (quiet = 0) => {
+    if (!text) return null;
+    const got = shot(last) || { text };
+    return restFor(got.text, meter.pace(), meter.left(whole).length > 0) - Math.max(performance.now() - heard, quiet);
+  };
   return {
+    rest,
     down(ev, cell = null, own = false) {
       const got = judge(ev, cell, own);
       if (got.stop) stopped.add(ev.code || ev.key);
@@ -101,17 +138,21 @@ export function scanSpotter() {
     pass(ev) {
       if (['Shift', 'CapsLock', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
       reset();
-      ended = -Infinity;
+      endKey.till = -1;
+      endKey.from = Infinity;
     },
     /** 이 글쇠가 찍기에 바로 이어지는지(끝에 덤으로 오는 Enter까지). 그사이 커서가 글 칸으로 옮겨졌어도 같은 찍기예요. */
     running: ev => (text !== '' && ev.timeStamp - last < FAST_MS) || spare(ev),
     /** 아직 치는 중일 수 있는지. */
     busy: () => text !== '' && performance.now() - heard <= REST_MS,
     /** 끝 글쇠가 안 온 찍기 {text, cells}를 꺼내요(없으면 null). 칸 안의 글은 통째로 번호일 때만이에요: 글을 대신 쳐 주는 프로그램도 있어요. */
-    late() {
-      if (performance.now() - heard < REST_MS) return null;
+    late(quiet = 0) {
+      if (rest(quiet) > 0) return null;
       const got = shot(last, at => !cells[0] || whole(at));
-      if (got) reset();
+      if (got) {
+        shotEnded(last, null);
+        reset();
+      }
       return got;
     },
   };
@@ -348,8 +389,8 @@ export const isPhotoFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|bm
 
 // ───────── 알림 한 줄(how: 'scan' 찍기 · 'paste' 붙이기 · 'photo' 사진 붙이기 · 'guest' 손님 글 붙이기) ─────────
 
-/** 끝 글쇠가 안 온 찍기예요. */
-export const NO_ENTER = '찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요';
+/** 끝 글쇠를 안 보내는 찍개예요(이 PC에서 하루 한 번만 말해요). */
+export const NO_ENTER = '끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요';
 
 /** 손님 글이라 [입고하기]로 안 옮겼어요. 거래처의 글일 수도 있으면 그때 할 일도 말해요. */
 export const guestStayText = text => `손님 정보가 든 글이라 [입고하기]로 안 가져왔어요. 접수의 손님 칸에 붙여 주세요${guestKind(text) === 'maybe' ? '. 거래처 글이면 [입고하기]를 열고 붙여 주세요' : ''}`;

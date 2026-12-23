@@ -1,13 +1,13 @@
 // 번호 찾기: 번호마다 그 번호의 모든 폰과 기록을 보여 줘요(입고가·결제·사진까지).
 import { api } from './api.js';
-import { h, toast } from './dom.js';
+import { buzz, h, toast } from './dom.js';
 import {
   splitNumbers, unitStateText, modelText, carrierText, supplierText, eventLine, costText,
 } from './logic.js';
 import { lostZero } from './intake-extra.js';
-import { REST_MS, keyMeter } from './intake-list.js';
-import { cutScan, letter } from './intake-pick.js';
-import { NO_ENTER, isGuest, isSerial, leftLines, notSerial, numbersOf, readScan, wholeScan } from './paste-everywhere.js';
+import { keyMeter, shotEnded } from './intake-list.js';
+import { cutScan, eachScan, hearLate, letter, wholeIn } from './intake-pick.js';
+import { isGuest, isSerial, leftLines, notSerial, numbersOf, readScan } from './paste-everywhere.js';
 import { intakeHand } from './view-intake.js';
 import { photoCell } from './view-batch.js';
 import { unitActionBar } from './unit-actions.js';
@@ -175,6 +175,7 @@ export async function renderLookup(root, ctx) {
     const { number, code, say } = readScan(shot);
     if (!number && !code) {
       toast(say);
+      buzz();
       return;
     }
     if (text.value === given && add([number || code])) return;
@@ -182,15 +183,20 @@ export async function renderLookup(root, ctx) {
     find();
   };
   const keys = keyMeter();
-  const whole = at => wholeScan(text.value.slice(at, text.selectionStart));
-  let ending = null;
-  /** 끝 글쇠를 안 보내는 찍개면 말하고, 다음에 찍는 번호가 뒤에 안 붙게 줄을 바꿔 둬요. */
-  const scanEnded = time => {
-    if (!keys.fast(time, whole) || !whole(keys.at(whole))) return;
+  const whole = wholeIn(text);
+  const shot = time => {
+    const [at, left] = [keys.at(whole), keys.left(whole)];
+    shotEnded(keys.last(), time, keys.pace());
     keys.reset();
-    text.setRangeText('\n', text.selectionStart, text.selectionEnd, 'end');
-    toast(NO_ENTER);
+    return () => eachScan(text, at, left, (_, from) => took(from));
   };
+  text.meter = keys;
+  hearLate(keys, text, whole, () => {
+    // 조합하던 한글이 있으면 칸에 들어온 뒤에 읽어요
+    text.blur();
+    text.focus({ preventScroll: true });
+    shot(null)();
+  });
   // Ctrl+Enter는 [찾기]예요. 사람이 친 Enter는 지금처럼 새 줄이고, 찍개가 끝에 치는 Enter(Tab)면 바로 찾아요.
   text.addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) {
@@ -201,16 +207,11 @@ export async function renderLookup(root, ctx) {
     } else if ((e.key === 'Tab' || e.key === 'Enter' || e.code === 'Enter') && !e.shiftKey) {
       if (!keys.fast(e.timeStamp, whole)) return;
       e.preventDefault();
-      const at = keys.at(whole);
-      keys.reset();
+      const run = shot(e.timeStamp);
       // 조합하던 한글은 칸에 들어온 뒤에 읽어요. 아니면 바로 읽어요: 미루면 이어 찍는 번호가 뒤에 붙어요
-      if (e.isComposing) setTimeout(() => took(at), 0);
-      else took(at);
-    } else if (letter(e)) {
-      keys.hit(e.timeStamp, text.selectionStart);
-      clearTimeout(ending);
-      ending = setTimeout(() => scanEnded(e.timeStamp), REST_MS + 20);
-    }
+      if (e.isComposing) setTimeout(run, 0);
+      else run();
+    } else if (letter(e)) keys.hit(e.timeStamp, text.selectionStart);
   });
   text.addEventListener('input', e => { if (e.inputType === 'insertFromPaste') find(true); });
   const findBtn = h('button', { type: 'button', class: 'primary', on: { click: () => find() } }, '찾기');

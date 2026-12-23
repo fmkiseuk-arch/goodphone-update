@@ -301,6 +301,8 @@ button.it-unpin { padding: 0 8px; border: none; background: none; color: inherit
 .fields .it-reason { max-width: 620px; }
 .it-reason .ask-choices { margin: 6px 0; }
 .it-note-box { grid-column: span 2; }
+.it-more .it-buzz { grid-column: 1 / -1; font-weight: 400; }
+.it-buzz input { width: auto; margin: 0 6px 0 0; vertical-align: -2px; }
 /* 거래처 칸 바로 밑의 노란 줄(지난번 거래처가 맞는지). 글만큼만 넓어요. */
 .fields .it-guess { justify-self: start; margin: 4px 0 0; padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }
 .it-next { margin: 6px 0 0; font-size: 14px; }

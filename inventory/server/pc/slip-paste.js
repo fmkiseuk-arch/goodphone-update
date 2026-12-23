@@ -1,7 +1,7 @@
 // 접수 칸에 붙이거나 찍은 글을 들어요(설계 2026-12-23 4-3 · 4-4). 셈은 paste-everywhere.js · customer-split.js, 접수 값은 view-slip.js에 있어요.
 // 손님 글은 어디에도 적어 두지 않아요(기록 · 저장소 · 오류 글), 서버로도 안 보내요.
 import { CUST_BOXES, GROWN_ASK, customerBack, customerNotice, customerPaste, customerPicked, customerSwitch, grownAsMinor } from './customer-split.js';
-import { askChoice, h, toast } from './dom.js';
+import { askChoice, buzz, h, toast } from './dom.js';
 import { kstDate } from './forms-print.js';
 import { keyMeter } from './intake-list.js';
 import { cutScan, onEnter } from './intake-pick.js';
@@ -38,8 +38,10 @@ export function hearSerial(input, say) {
   onEnter(input, keyMeter(), (fast, at) => {
     const shot = fast ? readScan(cutScan(input, at)) : null;
     if (shot) put(input, shot.number || shot.code || input.value);
-    if (shot && !shot.number && !shot.code) say(shot.say);
-    else check();
+    if (shot && !shot.number && !shot.code) {
+      say(shot.say);
+      buzz();
+    } else check();
   });
   input.addEventListener('paste', ev => {
     const text = ev.clipboardData.getData('text/plain');

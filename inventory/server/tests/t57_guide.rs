@@ -2653,14 +2653,18 @@ fn guides_teach_the_scanner() {
     let two = read(STAGE2_GUIDE);
     let scan = part_of(pc_intake(&two), "찍개");
     let mut m = Missing::default();
-    // ALT 모드는 글쇠마다 Alt를 같이 눌러서, 글 칸 밖에서는 찍은 글자로 안 봐요. 끝 글쇠가 없으면 화면이 말해요.
+    // ALT 모드는 글쇠마다 Alt를 같이 눌러서, 글 칸 밖에서는 찍은 글자로 안 봐요. 끝 글쇠가 없으면 조용해진 뒤에 저절로 넣고 하루 한 번 말해요.
     assert!(pc_has("!ev.ctrlKey && !ev.altKey && !ev.metaKey"));
-    assert!(pc_has("찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요"));
-    m.want("찍개 맞추기", line_in(scan, "'ALT 모드'"), &["**보통(키보드) 모드**", "**Enter**", "글 칸 밖에서 찍은 것을 못 알아봐요", "'찍개가 끝에 Enter를 안 보내요 …'"]);
-    m.want("잇기", scan, &["USB나 블루투스 찍개", "한글 자판이어도 읽어요"]);
+    assert!(pc_has("끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요"));
+    m.want("찍개 맞추기", line_in(scan, "'ALT 모드'"), &["**보통(키보드) 모드**", "글 칸 밖에서 찍은 것을 못 알아봐요"]);
+    m.want("끝 글쇠", line_in(scan, "**Enter**를 안 보내는"), &["그대로 써도 돼요", "1초 안에 저절로 들어가요", "'끝에 Enter를 안 보내는 찍개예요 …'", "하루에 한 번"]);
+    m.want("잇기", scan, &["USB나 블루투스 찍개", "한글 자판이어도 읽어요", "대문자 잠금"]);
     // [입고하기]: 큰 칸 밖에서 누른 글자는 큰 칸으로 가요. 창이 떠 있으면 안 들어요.
-    assert!(pc_has("if (!onScreen() || dialogOpen()) return;") && pc_has("넣었어요 · 모두 ${S.list.rows.length}대"));
+    assert!(pc_has("if (dialogOpen()) return;") && pc_has("넣었어요 · 모두 ${S.list.rows.length}대"));
     m.want("커서", line_in(scan, "커서가 어디 있든"), &["[입고하기]", "'○○ 넣었어요 · 모두 n대'", "창이 떠 있으면 닫고"]);
+    // 안 들어간 찍기만 소리로 알리고, [더 적기]에서 이 PC만 꺼요.
+    assert!(pc_has("'안 들어간 찍기는 소리로 알리기'") && pc_has("const BUZZ_KEY = 'gp.pc.buzz';"));
+    m.want("소리", line_in(scan, "**낮은 소리**"), &["안 들어간 찍기", "이미 있는 번호", "IMEI", "**[더 적기]**", "'안 들어간 찍기는 소리로 알리기'", "PC마다 따로"]);
     m.want("차례", line_in(scan, "**번호(S/N) → 상품 바코드**"), &["첫 상자부터 빠뜨리지 말고", "상자마다"]);
     assert!(pc_has("앞의 짝을 몰라요. 상자마다 어느 것을 먼저 찍었어요?"));
     assert!(pc_has("settle('번호를 먼저 찍어요', true, unit), settle('상품 바코드를 먼저 찍어요', false, ean)"));
@@ -3129,8 +3133,10 @@ fn paste_design_follows_the_code() {
 
     // 4-2 · 4-3: 안 옮기는 자리에서는 까닭을 말해요. 번호 칸마다 쓰는 것.
     let anywhere = part_of(&design, "4-2. ");
-    assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요"));
-    m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요\"", "주민번호가 든 글 같은 손님 글"]);
+    assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요"));
+    m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요\"", "주민번호가 든 글 같은 손님 글"]);
+    assert!(pc_has("export const LOOK_MS = 120;") && pc_has("const SLOW_MS = 90;") && pc_has("? 600 : 400;"));
+    m.want("4-2 찍개", anywhere, &["글쇠 사이 50ms 안", "90ms", "0.12초", "0.6초", "\"안 들어간 찍기는 소리로 알리기\""]);
     let boxes = part_of(&design, "4-3. ");
     assert!(pc_has("번호라서 [번호 찾기]에서 찾았어요") && pc_has("입고가인지 출고가인지 알 수 없어서 넣지 않았어요."));
     m.want("4-3", boxes, &["`cost-paste.js`", "\"번호라서 [번호 찾기]에서 찾았어요\"", "머리줄까지 같이 붙이라고"]);

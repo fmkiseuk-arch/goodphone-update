@@ -2,7 +2,7 @@
 // 직원은 왼쪽 메뉴 없이 위 줄에 [상담] 링크 하나예요. 틀을 그리면 메뉴 숫자·창 제목을 바로 한 번 고치고,
 // 그 뒤 30초마다 숫자·제목·알림 줄과 (조용할 때) 목록 탭을 새로 그려요.
 import { api } from './api.js';
-import { h, clear, askYes, toast } from './dom.js';
+import { h, clear, askYes, buzz, toast } from './dom.js';
 import {
   titleFor, menuFor, tabsFor, parseHash, defaultTab, headTitle, badgeText, noticeLevel, idleOver, pendingDevices,
   activityStep, idleLogoutOn, idleMs, sameUser, pingDue, expiryNotice, loggedOutNote, endsAtLocal, leaveAsk, outNoteWithUnsure,
@@ -21,8 +21,8 @@ import { manySending } from './lookup-many.js';
 import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft } from './view-intake.js';
 import { REST_MS } from './intake-list.js';
 import {
-  NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, scanSpotter, stayText, stockPart, stockPartText, toIntakeText, typeAhead,
-  wholeScan,
+  LOOK_MS, NO_ENTER, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
+  toIntakeText, typeAhead, wholeScan,
 } from './paste-everywhere.js';
 
 const REFRESH_MS = 30_000;
@@ -640,7 +640,10 @@ function holdHere() {
     || [...document.querySelectorAll(UNSENT)].some(el => el.value.trim() !== '');
 }
 
-const tellStay = how => toast(stayText(how, manySending() ? 'sending' : document.querySelector('dialog[open]') ? 'dialog' : slipOpen()));
+const tellStay = how => {
+  toast(stayText(how, manySending() ? 'sending' : document.querySelector('dialog[open]') ? 'dialog' : slipOpen()));
+  if (how === 'scan') buzz();
+};
 
 /** 접수의 손님 값을 적는 글 칸인지(메모처럼 긴 글 칸은 아니에요). */
 const slipText = el => el.tagName === 'INPUT' && el.type === 'text' && Boolean(el.closest('section.slip')) && !SLIP_SCAN.includes(el.id) && !el.matches(NO_SCAN);
@@ -678,6 +681,8 @@ function pickNow() {
   const p = picking;
   if (!p) return;
   clearTimeout(p.timer);
+  // 느린 찍개가 친 번호예요: 고를 말이 아니라, 끝 글쇠가 오거나 조용해지면 넣어요(scanEnded)
+  if (wholeScan(p.word) === 2) return;
   let at = p.el.selectedIndex;
   while (p.done < p.word.length) {
     p.done += 1;
@@ -708,15 +713,27 @@ function heldForPick(ev, stopped) {
 }
 
 window.addEventListener('keydown', ev => {
+  // 화면이 멈춰 있던 사이에 다음 번호를 찍으면 타이머보다 그 글쇠가 먼저 와요: 때가 지난 앞의 찍기부터 끝내야 둘이 한 줄로 안 붙어요
+  const quiet = ev.timeStamp - armed;
+  armed = ev.timeStamp;
+  if (due && quiet >= LOOK_MS) {
+    const look = due;
+    noWait();
+    look(quiet);
+  }
   const cell = noScanCell(ev.target);
   // 다른 글 칸과 [입고하기]는 스스로 들어요. 다른 데서 시작된 찍기만 끝까지 들어요
   const own = Boolean(frame) && !cell && (typingIn(ev.target) || intakeHears());
   if (!frame || (own && !spotter.running(ev))) {
-    spotter.pass(ev);
-    if (own && !spotter.busy()) {
-      clearTimeout(ending);
-      ending = setTimeout(() => boxEnded(ev.timeStamp), REST_MS + 20);
+    const { meter } = document.activeElement || {};
+    // 찍는 가운데 섞여 오는 안 보이는 글자(GS · ETX)가 브라우저의 바로 가기로 새지 않게요
+    if (own && ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key !== 'Control' && ev.key !== 'Enter' && meter && meter.going(ev.timeStamp)) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
     }
+    spotter.pass(ev);
+    if (own && !spotter.busy()) waitEnd(boxEnded);
     return;
   }
   const got = spotter.down(ev, cell, own);
@@ -724,32 +741,74 @@ window.addEventListener('keydown', ev => {
     ev.preventDefault();
     ev.stopImmediatePropagation();
   }
-  clearTimeout(ending);
+  noWait();
+  composed = ev.isComposing || ev.key === 'Process';
   if (got.text !== undefined) scanned(got, ev.isComposing);
-  else if (spotter.busy()) ending = setTimeout(scanEnded, REST_MS + 20);
+  else if (spotter.busy()) waitEnd(scanEnded);
 }, { capture: true });
 
-/** 끝 글쇠를 안 보내는 찍개예요. 말해 주지 않으면 칸 밖에서는 아무 일도 없고, 입고가 칸에는 번호가 남아요. */
-function scanEnded() {
-  const got = spotter.late();
-  if (!got) return;
-  putBack(got.cells);
-  toast(NO_ENTER);
+/** 마지막 글쇠를 한글로 조합하는 가운데 쳤는지. */
+let composed = false;
+/** 조용해지면 부를 것과, 마지막 글쇠의 때. */
+let due = null;
+let armed = 0;
+function noWait() {
+  clearTimeout(ending);
+  due = null;
+}
+function waitEnd(look, ms = LOOK_MS) {
+  clearTimeout(ending);
+  due = look;
+  // 올림해요: 셈의 소수점이 남으면 0ms로 여러 번 되풀이해요
+  ending = setTimeout(() => { due = null; look(); }, Math.ceil(ms));
 }
 
-/**
- * 스스로 듣는 번호 칸(meter는 intake-pick.js의 onEnter가 달아요)에 찍었는데 끝 글쇠가 안 왔을 때예요. [입고하기]의 큰 칸이면 다음에 찍는 번호가
- * 뒤에 안 붙게 줄도 바꿔 둬요. [번호 찾기]의 칸은 그 화면이 같은 일을 해요.
- */
-function boxEnded(time) {
-  const el = document.activeElement;
-  const keys = el && el.meter;
-  if (!keys) return;
-  const whole = at => wholeScan(el.value.slice(at, el.selectionStart));
-  if (!keys.fast(time, whole) || !whole(keys.at(whole))) return;
-  keys.reset();
-  if (el.tagName === 'TEXTAREA') el.setRangeText('\n', el.selectionStart, el.selectionEnd, 'end');
-  toast(NO_ENTER);
+/** 화면이 바빠서 아직 못 들은 글쇠가 있는지: 찍개가 아직 치는 중일 수 있어요. */
+const unheard = () => Boolean(navigator.scheduling && navigator.scheduling.isInputPending && navigator.scheduling.isInputPending());
+
+/** 끝 글쇠를 안 보내는 찍개예요: 조용해지면 끝 글쇠가 온 것과 똑같이 해요. quiet: 다음 글쇠가 이미 와서 아는, 그동안 조용했던 시간이에요. */
+function scanEnded(quiet = 0) {
+  // 찍는 사이에 로그아웃했어요
+  if (!frame) return;
+  const left = !quiet && unheard() ? LOOK_MS : spotter.rest(quiet);
+  if (left === null) return;
+  if (left > 0) {
+    waitEnd(scanEnded, left);
+    return;
+  }
+  const got = spotter.late(quiet);
+  if (!got) return;
+  scanned(got, composed);
+  tellNoEnter();
+}
+
+/** 스스로 듣는 번호 칸(meter는 intake-pick.js의 hearLate가 준비해요)에 찍었는데 끝 글쇠가 안 왔을 때예요. */
+function boxEnded(quiet = 0) {
+  const { meter } = document.activeElement || {};
+  const got = meter && meter.late ? meter.late() : null;
+  if (!got) return;
+  const left = !quiet && unheard() ? LOOK_MS : restFor(got.text, meter.pace(), got.again) - Math.max(meter.quiet(), quiet);
+  if (left > 0) {
+    waitEnd(boxEnded, left);
+    return;
+  }
+  meter.end();
+  tellNoEnter();
+}
+
+/** 끝 글쇠를 켜면 더 빠르다고 이 PC에서 하루 한 번만 말해요. */
+const NO_ENTER_KEY = 'gp.pc.noenter';
+let toldDay = '';
+function tellNoEnter() {
+  const day = new Date().toDateString();
+  try {
+    toldDay = localStorage.getItem(NO_ENTER_KEY);
+    localStorage.setItem(NO_ENTER_KEY, day);
+  } catch {
+    // 브라우저 기억이 막힌 PC예요: 이 화면을 여는 동안만 기억해요
+  }
+  if (toldDay !== day) toast(NO_ENTER);
+  toldDay = day;
 }
 
 window.addEventListener('keyup', ev => {
@@ -796,11 +855,13 @@ window.addEventListener('paste', ev => {
   }
 });
 
-function scanned({ text, cells }, composing) {
+function scanned({ text, cells, before = [] }, composing) {
+  for (const b of before) scanned(b, composing);
   if (cells.length) {
     putBack(cells, composing);
     const { el } = cells.at(-1);
     toast(slipText(el) ? stayText('scan', cellPlace(el)) : noScanText(cellPlace(el)));
+    buzz();
     return;
   }
   // 막 옮겨 온 [입고하기]예요: 옮기기 전에 시작된 찍기라 여기서 넘겨요
@@ -812,7 +873,10 @@ function scanned({ text, cells }, composing) {
   const ask = number || (frame.session.role !== 'staff' && code);
   if (holdHere()) tellStay('scan');
   else if (ask) carry({ text, how: 'scan', ask: [ask], all: [ask], left: 0, say });
-  else toast(say);
+  else {
+    toast(say);
+    buzz();
+  }
 }
 
 /** 붙이거나 찍은 것을 알맞은 화면으로 가져가요. 직원은 늘 [입고하기], 개통실 · 관리자는 서버에 다 있는 번호면 [번호 찾기]예요. */
@@ -851,6 +915,7 @@ async function carry(item) {
     if (trip !== mine) return;
     trip = null;
     toast(e.code === 'network' ? `서버에 닿지 않아요. 잠깐 뒤 다시 ${item.how === 'scan' ? '찍어' : '붙여'} 주세요` : e.message);
+    if (item.how === 'scan') buzz();
     return;
   } finally {
     clearTimeout(slow);
@@ -869,7 +934,7 @@ async function carry(item) {
   }
   // 번호인지 모르는 것을 찍었는데 서버에도 없어요
   const lost = x => x.say && !has.get(x.ask[0]);
-  mine.items.filter(lost).forEach(x => toast(x.say));
+  mine.items.filter(lost).forEach(x => { toast(x.say); buzz(); });
   const items = mine.items.filter(x => !lost(x));
   if (!items.length) return;
   const stay = frame.current.tab === 'lookup';

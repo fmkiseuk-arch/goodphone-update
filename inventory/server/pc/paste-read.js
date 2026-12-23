@@ -362,7 +362,7 @@ function unglue(w, names) {
 
 // ───────── 줄 하나 ─────────
 
-const AIM = /^\][A-Za-z]\d(?=.)/; // 찍개가 앞에 붙이는 바코드 종류(]C1 · ]d1). 사람은 줄을 ]로 시작하지 않아요
+const AIM = /^\][A-Za-zㄱ-ㅎ]\d(?=.)/; // 찍개가 앞에 붙이는 바코드 종류(]C1 · ]d1, 한글 자판이면 ]ㅊ1). 사람은 줄을 ]로 시작하지 않아요
 // 대화를 복사한 글의 머리(보낸 사람 · 날짜 · 시각). 카톡 PC · 폰 · 텔레그램마다, 판마다 차례와 기호가 달라요
 const CLOCK = '(?:(?:오전|오후|AM|PM)\\s?)?\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s?[AP]M)?';
 const MONTH = '(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]{0,6}\\.?', EN_DAY = `(?:${MONTH}\\s\\d{1,2}|\\d{1,2}\\s${MONTH}),?\\s20\\d{2}(?:,|\\sat)?\\s`; // December 23, 2026 at · 23 Dec 2026 at

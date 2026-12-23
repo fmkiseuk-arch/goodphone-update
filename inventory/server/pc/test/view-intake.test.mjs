@@ -338,6 +338,8 @@ async function withPage(route, work, opt = {}) {
     if (opt.open !== false) await page.open();
     await work(page);
   } finally {
+    // 창을 닫는 것과 같아요: 미뤄 둔 목록을 이 저장소에 적어요
+    window.dispatchEvent({ type: 'pagehide' });
     for (const k of names) { if (keep[k] === undefined) delete globalThis[k]; else globalThis[k] = keep[k]; }
   }
 }
@@ -6961,6 +6963,65 @@ test('hand: 다른 화면에서 붙인 그림도 넘겨받아 사진 읽기로 �
     await page.settle();
     assert.equal(got.length, 2);
   }, { view, open: false });
+});
+
+test('빠르기: 긴 목록은 줄을 먼저 보여 주고 나서 브라우저에 적어요. 창을 닫거나 새로 고치면 그 자리에서 적어요', async () => {
+  const view = await reloaded();
+  await withPage(server(), async page => {
+    await page.open();
+    const kept = () => JSON.parse(page.stores.session.getItem('gp.pc.intake') || '{"list":{"rows":[]}}').list.rows.map(r => r.number);
+    await page.paste('1234567\n7654321');
+    assert.deepEqual(kept(), ['1234567', '7654321'], '짧은 목록은 바로 적어요');
+    await page.paste(Array.from({ length: 300 }, (_, i) => String(3000000 + i * 3)).join('\n'));
+    await page.ring();
+    assert.equal(kept().length, 302);
+    page.box().focus();
+    page.scan('GPTEST0001');
+    await page.settle();
+    assert.deepEqual([page.rows().at(-1).number, kept().length], ['GPTEST0001', 302], '긴 목록을 찍을 때마다 바로 적었어요');
+    await page.ring();
+    assert.deepEqual([kept().length, kept().at(-1)], [303, 'GPTEST0001']);
+    page.scan('GPTEST0002');
+    window.dispatchEvent({ type: 'pagehide' });
+    assert.deepEqual([kept().length, kept().at(-1)], [304, 'GPTEST0002'], '새로 고치기 전에 안 적었어요');
+    await page.settle();
+    // 새로 고쳐도 다 있어요
+    await withPage(server(), async again => {
+      await again.open();
+      assert.deepEqual([again.rows().length, again.rows().at(-1).number], [304, 'GPTEST0002']);
+    }, { view: await reloaded(), stores: page.stores });
+    // 적기 전에 로그아웃하면 그 목록이 뒤늦게 다시 적히지 않아요
+    page.scan('GPTEST0003');
+    await page.settle();
+    view.intakeForget();
+    await page.ring();
+    assert.equal(page.stores.session.getItem('gp.pc.intake'), null, '로그아웃한 사람의 목록이 남았어요');
+  }, { view });
+});
+
+test('빠르기: 하나 더 찍을 때 안 바뀐 줄의 칸은 다시 안 건드려요. 잠기거나 못 넣는 줄이 되면 바꿔요', async () => {
+  const h1 = hold();
+  const route = async (method, path, body) => { if (`${method} ${path}` !== 'POST /intake') return server()(method, path, body); await h1.wait; return refuse(400, 'bad', '다시 해 주세요'); };
+  await withPage(route, async page => {
+    await page.open();
+    await page.choose(page.$('#intake-supplier'), '1');
+    await page.paste('SK 1234567\nSK 7654321');
+    const [first] = page.rows();
+    const sel = first.tr.querySelector('.it-carrier');
+    const wrote = [];
+    let now = sel.disabled;
+    Object.defineProperty(sel, 'disabled', { configurable: true, get: () => now, set: v => { now = v; wrote.push(v); } });
+    page.box().focus();
+    page.scan('GPTEST0001');
+    await page.settle();
+    assert.deepEqual([page.rows().length, wrote], [3, []], '안 바뀐 줄을 다시 그렸어요');
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual([wrote, page.rows()[0].locked], [[true], true], '보내는 줄을 안 잠갔어요');
+    h1.go();
+    await page.settle();
+    assert.deepEqual([wrote, page.rows()[0].locked], [[true, false], false], '못 보낸 줄을 안 풀었어요');
+  }, { view: await reloaded() });
 });
 
 test('wiring: 화면 틀이 로그아웃 · 사람 바뀜 때 [입고하기]를 비우고, 로그아웃 전에 물어요', () => {

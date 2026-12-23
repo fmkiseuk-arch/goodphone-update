@@ -1,7 +1,7 @@
 // 재고 현황: 모델(색상)마다 전체 · 불량 · 위치별 재고(확인 대기는 괄호) · 고객분출 · 이동중(설계 9장).
 // 숫자를 누르면 표 아래에 그 칸의 번호 목록이 나오고, 번호마다 [번호 찾기]로 가요. 서버 글은 모두 글자로만 넣어요.
 import { api } from './api.js';
-import { h, clear, toast } from './dom.js';
+import { h, buzz, clear, toast } from './dom.js';
 import {
   stockQuery, stockCellText, countCell, stockModelText, stockUnitsPath, unitStateText, modelText, lookupHash,
 } from './logic.js';
@@ -154,7 +154,10 @@ export async function renderStock(root, ctx) {
     }
     const { number, code, say } = readScan(cutScan(query, at));
     if (number || code) seek([number || code]);
-    else toast(say);
+    else {
+      toast(say);
+      buzz();
+    }
   });
   query.addEventListener('paste', ev => {
     if (byNumber(ev.clipboardData.getData('text/plain'))) ev.preventDefault();

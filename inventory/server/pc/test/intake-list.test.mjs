@@ -1963,6 +1963,12 @@ test('keyMeter: 찍는 도중에 칸이 바뀌면 센 것을 넘겨요. 사람�
   end = type(a, 5, 5, 9000, 0);
   now = end + 400;
   assert.equal(a.pass(b, 0), null, '치고 쉬고 있어요');
+  // 손으로 막 친 두 글자도 치던 칸에 그대로 둬요. 찍개의 두 글자는 넘겨요
+  for (const [gap, got] of [[80, null], [150, null], [5, 0]]) {
+    a.reset();
+    type(a, 2, gap, 20000 + gap * 100, 0);
+    assert.equal(a.pass(b, 0), got, `${gap}ms`);
+  }
 });
 
 test('scan: 번호 → 상품 바코드 차례면 앞의 번호들에, 상품 바코드 → 번호 차례면 뒤의 번호들에 붙어요', () => {

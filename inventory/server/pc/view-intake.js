@@ -2,7 +2,7 @@
 // 목록은 이 모듈의 S에 있어서 다른 화면에 다녀와도 남아요. 셈은 intake-list.js가 하고, 여기는 글쇠 · 붙이기 · 서버 · 그리기만 해요.
 // 서버와 사람이 준 글은 모두 h(=textContent)와 value로만 넣어요.
 import { api } from './api.js';
-import { h, clear, toast } from './dom.js';
+import { buzz, buzzOn, buzzSet, h, clear, toast } from './dom.js';
 import { receiveMethodText, shouldLogout } from './logic.js';
 import { REASONS } from './intake-extra.js';
 import { readStock, scan } from './paste-read.js';
@@ -110,6 +110,9 @@ const tab = () => sessionStorage;
 const pc = () => localStorage;
 /** 브라우저 기억이 막혔거나 꽉 찬 PC에서 대신 쓰는 자리. 새로 고치면 없어져요. */
 const held = new Map();
+/** 이보다 긴 글(백 대쯤)은 저장소에 적는 데 몇 ms씩 걸려요. */
+const LONG_SAVE = 100_000;
+let late = null;
 function recall(area, key) {
   if (held.has(key)) return held.get(key);
   try {
@@ -121,10 +124,15 @@ function recall(area, key) {
 /** 브라우저에 적었으면 참이에요. */
 function keep(area, key, value) {
   held.delete(key);
+  const put = () => (value === null ? area().removeItem(key) : area().setItem(key, value));
   try {
-    // 먼저 지워요: 꽉 차서 못 적었을 때 앞서 적은 옛 목록이 남지 않게요
-    area().removeItem(key);
-    if (value !== null) area().setItem(key, value);
+    try {
+      put();
+    } catch {
+      // 꽉 차서 못 적었으면 앞서 적은 옛 목록부터 지워요: 자리가 나면 적고, 안 나도 옛 목록이 남지 않게요
+      area().removeItem(key);
+      put();
+    }
     return true;
   } catch {
     if (value !== null) held.set(key, value);
@@ -137,6 +145,21 @@ function save() {
   const text = L.pack(S.list, S.who, S.waiting);
   if (text === S.saved) return;
   S.saved = text;
+  clearTimeout(late);
+  late = null;
+  if (text.length < LONG_SAVE) { write(text); return; }
+  // 긴 목록은 적는 데만 화면이 멈칫해요: 줄을 먼저 보여 주고 적어요. 그동안은 held에 있어요
+  held.set(LIST_KEY, text);
+  late = setTimeout(saveNow, 0);
+}
+/** 미뤄 둔 목록을 적어요. 새로 고치거나 창을 닫기 바로 앞에도 불러요. */
+function saveNow() {
+  clearTimeout(late);
+  const text = late === null ? undefined : held.get(LIST_KEY);
+  late = null;
+  if (text !== undefined) write(text);
+}
+function write(text) {
   if (keep(tab, LIST_KEY, text) || S.told || !(S.list.rows.length || S.waiting.length)) return;
   S.told = true;
   toast('이 브라우저에는 목록을 적어 둘 수 없어요. 새로 고치거나 창을 닫으면 없어지니 먼저 넣어 주세요');
@@ -229,9 +252,12 @@ function select(attrs, done) {
   return el;
 }
 
+const sigs = new WeakMap();
 /** 고르기 칸의 줄들 [값, 글, 보기만 하는 줄인지]을 바뀐 때만 다시 넣어요(열어 둔 칸이 닫히지 않게). */
 function options(sel, rows, value) {
-  const sig = JSON.stringify(rows);
+  // 목록의 줄마다 같은 것을 써서 글로 바꾸는 것은 한 번만 해요
+  if (!sigs.has(rows)) sigs.set(rows, JSON.stringify(rows));
+  const sig = sigs.get(rows);
   if (sel.sig !== sig) {
     sel.sig = sig;
     clear(sel).append(...rows.map(([v, text, idle]) => h('option', { value: v, disabled: idle }, text)));
@@ -255,7 +281,8 @@ function patch(el, sig, fill) {
 function keyed(box, items, keyOf, make, fill) {
   const have = new Map([...box.children].map(el => [el.dataset.key, el]));
   const want = items.map(it => String(keyOf(it)));
-  for (const [key, el] of have) if (!want.includes(key)) el.remove();
+  const stay = new Set(want);
+  for (const [key, el] of have) if (!stay.has(key)) el.remove();
   items.forEach((it, i) => {
     const el = have.get(want[i]) || make(it, want[i]);
     if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
@@ -339,7 +366,13 @@ function build(root, ctx) {
       draw();
       cur.box.focus();
     }))));
-  cur.moreBox = h('div', { class: 'fields it-more' }, field('운송장 번호', cur.tracking), field('비고', cur.note, 'it-note-box'));
+  const ring = h('input', { id: 'intake-buzz', type: 'checkbox', checked: buzzOn(), on: { change: () => {
+    buzzSet(ring.checked);
+    // 켜면 한 번 들려줘요: 이 PC에서 소리가 나는지 바로 알아요
+    if (ring.checked) buzz();
+    cur.box.focus();
+  } } });
+  cur.moreBox = h('div', { class: 'fields it-more' }, field('운송장 번호', cur.tracking), field('비고', cur.note, 'it-note-box'), h('label', { class: 'it-buzz' }, ring, '안 들어간 찍기는 소리로 알리기'));
   cur.ownHead = h('th', { class: 'it-own-head' });
   cur.table = h('table', { class: 'units it-table' },
     h('thead', {}, h('tr', {}, ['번호', '모델 · 색', '통신사'].map(t => h('th', {}, t)), cur.ownHead, ['알림', ''].map(t => h('th', {}, t)))), cur.rows);
@@ -619,6 +652,7 @@ function drawRows() {
   cur.ownHead.textContent = owns.map(o => OWN[o.key]).join(' · ');
   if (cur.open) cur.open.el.children[0].setAttribute('colspan', owns.length ? '6' : '5');
   cur.yellows = [];
+  const carriers = [['', '통신사'], ...e.carriers.map(c => [c, c]), ['unknown', '모름']];
   keyed(cur.rows, list.rows.flatMap(r => (cur.open && cur.open.row === r.id ? [r, cur.open] : [r])), r => r.key || r.id, (r, key) => (r.key ? r.el : makeRow(r, key)), (tr, row) => {
     if (row.key) return;
     const locked = locks(row);
@@ -626,12 +660,25 @@ function drawRows() {
     const wait = row.look === 'wait';
     // 확인 대기에 있는 폰이면 비어 있는 칸만 고를 수 있어요
     const edit = !locked && (can || L.lacks(row, 'model'));
+    const pick = !locked && (can || L.lacks(row, 'carrier'));
     const there = L.thereOf(row);
     const off = !can && !L.fillOf(list, row, of);
-    tr.classList.toggle('off', off);
-    tr.classList.toggle('wait', !locked && wait);
-    tr.classList.toggle('locked', locked);
-    const [, name, carrier, own, notes, act] = tr.children;
+    const [, name, carrier, own, notes, act] = tr.parts ||= [...tr.children];
+    // 칸의 모양은 바뀐 줄만 고쳐요: 목록이 길면 찍을 때마다 화면이 멈칫해요
+    const state = [off, can, pick, wait, locked, ...owns.map(o => o.key)].join(' ');
+    if (tr.state !== state) {
+      tr.state = state;
+      tr.classList.toggle('off', off);
+      tr.classList.toggle('wait', !locked && wait);
+      tr.classList.toggle('locked', locked);
+      own.hidden = !owns.length;
+      for (const el of own.children) {
+        el.hidden = !owns.some(o => o.key === el.dataset.own);
+        el.disabled = locked || !can;
+      }
+      carrier.firstChild.disabled = !pick;
+      act.children[0].disabled = locked;
+    }
     const m = L.modelOf(list, row);
     const model = m ? L.modelLine(m.model || m.new_model) : '';
     patch(name, [model, m && (m.from === 'pin' ? '고정' : m.new_model ? '새 모델' : ''), row.name, wait, edit], el => {
@@ -640,17 +687,8 @@ function drawRows() {
       if (m && (m.new_model || m.from === 'pin')) el.append(h('span', { class: 'tag' }, m.new_model ? '새 모델' : '고정'));
       if (!model && row.name && !wait && edit) el.append(h('span', { class: 'muted it-said' }, row.name));
     });
-    const sel = carrier.children[0];
-    options(sel, [['', '통신사'], ...e.carriers.map(c => [c, c]), ['unknown', '모름']], L.carrierOfRow(list, row, e, of));
-    sel.disabled = locked || !(can || L.lacks(row, 'carrier'));
-    own.hidden = !owns.length;
-    for (const el of own.children) {
-      const o = owns.find(x => x.key === el.dataset.own);
-      el.hidden = !o;
-      if (!o) continue;
-      options(el, o.rows, o.of(row));
-      el.disabled = locked || !can;
-    }
+    options(carrier.firstChild, carriers, L.carrierOfRow(list, row, e, of));
+    for (const o of owns) options([...own.children].find(el => el.dataset.own === o.key), o.rows, o.of(row));
     const said = L.notesOf(list, row, e, of);
     // 어디에도 안 넣는 폰의 노란 글은 빨간 까닭과 같이 줄에 있어요. 넣을 폰만 세요
     if (!off && said.some(n => n.tone === 'warn')) cur.yellows.push(row.id);
@@ -664,7 +702,6 @@ function drawRows() {
       if (row.look === 'fail' && !locked) el.append(button('다시', { class: 'link', 'data-act': 'again' }, () => { L.askAgain(S.list); changed(); }));
       if (there) el.append(h('a', { class: 'link', href: batchHref([there.batch_id]), 'data-act': 'batch', 'aria-label': `${row.number} 묶음 보기` }, '묶음 보기'));
     });
-    act.children[0].disabled = locked;
   });
 }
 
@@ -1526,13 +1563,14 @@ function readText(text, how) {
   const lines = text.split(/\r\n?|\n/).filter(x => x.trim());
   const hit = lines.length === 1 ? scan(lines[0]) : null;
   if (hit && hit.kind === 'skip') readSkip(hit, lines[0].trim(), how);
-  else if (hit && hit.kind === 'ean') readEan(hit.gtin);
+  else if (hit && hit.kind === 'ean') readEan(hit.gtin, how);
   else if (hit && how !== 'paste') readUnit(hit, how === 'scan' || hit.raw ? 'scan' : 'typed');
   else return readLines(text, how, lines);
   return null;
 }
 
 function readSkip(hit, digits, how) {
+  if (how === 'scan') buzz();
   // 택배 상자의 송장 바코드를 찍은 것일 수 있어요. 그것 말고는 번호 자리에 잘못 찍은 것이라, 이어 오는 상품 바코드가 다음 번호에 안 붙게 해요
   const waybill = /^\d{10,14}$/.test(digits);
   if (how !== 'paste' && !waybill) { L.scanOther(S.list); changed(); }
@@ -1578,6 +1616,7 @@ function movedText(ids) {
 
 function readUnit(hit, via) {
   const r = L.scanUnit(S.list, hit, via, env());
+  if (via === 'scan' && r.what !== 'new') buzz();
   if (r.what === 'full') {
     L.addBad(S.list, hit.number, 'full');
     say(`한 번에 ${L.LIST_MAX}대까지예요. 이것부터 넣은 다음에 이어서 찍어 주세요`);
@@ -1593,8 +1632,9 @@ function readUnit(hit, via) {
   if (r.what !== 'new') flash(r.id);
 }
 
-function readEan(gtin) {
+function readEan(gtin, how) {
   const r = L.scanEan(S.list, gtin);
+  if (how === 'scan' && !['hold', 'maybe', 'pair'].includes(r.what)) buzz();
   const who = r.ids.length === 1 ? rowOf(r.ids[0]).number : `앞의 ${r.ids.length}대`;
   const asks = pairAsks();
   const ask = r.what === 'doubt' ? asks.at(-1) : r.what === 'pair' && asks.find(a => a.ids && a.ids.includes(r.ids[0]));
@@ -1658,6 +1698,7 @@ function readLines(text, how, lines) {
     if (kept && read.rows.some(x => !x.supplier)) L.addTip(S.list, '앞에 붙인 글을 이어 읽었어요. 거래처가 맞는지 봐 주세요');
     return out;
   });
+  if (how === 'scan' && (r.bad || r.same.length || !(r.added.length || r.filled.length || read.tracking))) buzz();
   const bits = [];
   if (r.added.length) bits.push(`${r.added.length}대를 읽었어요`);
   if (r.filled.length) bits.push(`${r.filled.length}대는 빈 칸을 채웠어요`);
@@ -1898,7 +1939,10 @@ function readBox(fast = false, at = 0) {
 
 /** 큰 칸 밖에서 누른 글쇠: 글자면 큰 칸으로 옮겨요. 찍개의 글자가 고르기 칸의 값을 바꾸거나 Enter가 단추를 누르지 않게요. */
 function onKey(ev) {
-  if (!onScreen() || dialogOpen()) return;
+  if (!onScreen()) return;
+  // 큰 칸에 치는 글자는 여기서 할 일이 없어요: 글쇠마다 화면 전체에서 창을 찾으면 목록이 길 때 느려요
+  if (ev.target === cur.box && !ev.ctrlKey && !ev.metaKey) return;
+  if (dialogOpen()) return;
   if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
     ev.preventDefault();
     if (ev.repeat) return;
@@ -1914,7 +1958,7 @@ function onKey(ev) {
     if (!ev.repeat) undoOne();
     return;
   }
-  if (ev.defaultPrevented || ev.target === cur.box || typing(ev.target) || !letter(ev) || ev.key === ' ') return;
+  if (ev.defaultPrevented || typing(ev.target) || !letter(ev) || ev.key === ' ') return;
   const end = cur.box.value.length;
   cur.box.focus();
   cur.box.setSelectionRange(end, end);
@@ -1976,6 +2020,7 @@ function wire() {
   document.addEventListener('dragover', onDragOver);
   document.addEventListener('dragleave', onDragLeave);
   document.addEventListener('drop', onDrop);
+  window.addEventListener('pagehide', saveNow);
 }
 
 // ───────── 넣기 ─────────

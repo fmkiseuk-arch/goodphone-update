@@ -3,8 +3,8 @@
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import { listStep } from './consult-extra.js';
-import { FAST_MS, REST_MS, exactModel, keyMeter, modelLine, personal } from './intake-list.js';
-import { scan } from './paste-read.js';
+import { FAST_MS, REST_MS, exactModel, keyMeter, modelLine, personal, shotEnded } from './intake-list.js';
+import { wholeScan } from './paste-everywhere.js';
 
 const WAIT_MS = 120;
 const FIND_MS = 10_000;
@@ -20,6 +20,38 @@ export const button = (text, attrs, click) => h('button', { type: 'button', ...a
 /** 글자를 치는 글쇠인지. 한글을 조합하는 중에는 key가 'Process'로 와요. */
 export const letter = ev => (ev.key === 'Process' || ev.key.length === 1) && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
 
+/** 칸의 그 자리부터 커서(to)까지가 통째로 한 번 찍은 글인지(wholeScan). */
+export const wholeIn = el => (from, to = el.selectionStart) => wholeScan(el.value.slice(from, to));
+
+/** 끝 글쇠가 안 와도 넣게 해요: 조용해지면 app.js가 late()로 찍은 글을 보고(통째로 바코드가 아니면 null), 다 온 글이면 end()를 불러요. */
+export function hearLate(keys, el, whole, end) {
+  keys.late = () => {
+    const at = keys.fast(keys.last(), whole) ? keys.at(whole) : -1;
+    return at >= 0 && whole(at) ? { text: el.value.slice(at, el.selectionStart), again: keys.left(whole).length > 0 } : null;
+  };
+  keys.end = end;
+}
+
+/**
+ * 칸에 찍은 것(at부터 커서까지)을 done(true, 시작된 자리)로 넘겨요. 바로 앞에 끝 글쇠 없이 찍은 것들(left: [시작, 끝])이 붙어 있으면 그것부터 하나씩
+ * 따로 넘겨요: 한 줄로 붙은 번호는 못 읽고 말없이 없어져요.
+ */
+export function eachScan(el, at, left, done) {
+  const caret = to => el.setSelectionRange(to, to);
+  const end = el.selectionStart;
+  let moved = 0;
+  for (const [from, to] of left) {
+    const rest = el.value.slice(to + moved);
+    el.value = el.value.slice(0, to + moved);
+    caret(to + moved);
+    done(true, from + moved);
+    moved = el.value.length - to;
+    el.value += rest;
+  }
+  if (left.length) caret(end + moved);
+  done(true, at + moved);
+}
+
 /**
  * 글 칸의 Enter를 들어요: done(찍개로 친 것인지, 찍은 글이 시작된 자리). 끝에 Tab을 치는 찍개도 있어요. 한글을 조합하는 중의 Enter는
  * 조합이 끝난 뒤에 불러요. 그 뒤에 Enter가 한 번 더 오는 브라우저도 있고 안 오는 브라우저도 있어서, 먼저 온 쪽이 한 번만 불러요.
@@ -27,17 +59,23 @@ export const letter = ev => (ev.key === 'Process' || ev.key.length === 1) && !ev
 export function onEnter(el, keys, done) {
   el.meter = keys;
   let late = null;
-  // 숫자만 든 것은 통째로 하나로 봐요: 긴 바코드의 뒤 7자리만 떼면 갤럭시 번호처럼 보여요
-  const whole = start => {
-    const text = el.value.slice(start, el.selectionStart);
-    return /^\d+$/.test(text) || Boolean(scan(text));
-  };
-  const run = time => {
-    const [fast, at] = [keys.fast(time, whole), keys.at(whole)];
+  let composing = false;
+  const whole = wholeIn(el);
+  const run = (time, auto = false) => {
+    const [fast, at, left] = [keys.fast(time, whole), keys.at(whole), keys.left(whole)];
     late = null;
+    if (fast) shotEnded(keys.last(), auto ? null : time, keys.pace());
     keys.reset();
-    done(fast, at);
+    if (fast) eachScan(el, at, left, done);
+    else done(fast, at);
   };
+  hearLate(keys, el, whole, () => {
+    // 조합하던 글자까지 칸에 들어온 뒤에 읽어요. 안 그러면 읽고 비운 칸에 그 글자가 다시 들어와요
+    if (composing) { el.blur(); el.focus({ preventScroll: true }); }
+    run(keys.last(), true);
+  });
+  el.addEventListener('compositionstart', () => { composing = true; });
+  el.addEventListener('compositionend', () => { composing = false; });
   el.addEventListener('keydown', ev => {
     const enter = ev.key === 'Enter' || (ev.isComposing && ev.code === 'Enter');
     if (enter && (ev.shiftKey || ev.ctrlKey || ev.metaKey)) return;
@@ -64,13 +102,14 @@ export function onLetters(el, { pick, away }) {
   // text: 한 낱말로 이어 친 글자, held: 아직 안 고른 것
   let typed = null;
   let timer = null;
+  const rowOf = text => [...el.children].find(o => !o.disabled && o.textContent.toUpperCase().startsWith(text));
   const settle = (move = true) => {
     if (timer === null) return;
     clearTimeout(timer);
     timer = null;
     const { text, held } = typed;
     typed.held = [];
-    const hit = [...el.children].find(o => !o.disabled && o.textContent.toUpperCase().startsWith(text));
+    const hit = rowOf(text);
     if (!hit) {
       typed = null;
       away(held, move);
@@ -98,6 +137,8 @@ export function onLetters(el, { pick, away }) {
     clearTimeout(timer);
     // 찍개도 첫 글자 뒤에 이만큼은 멈칫해요
     timer = setTimeout(settle, REST_MS);
+    // 그 말로 시작하는 줄이 없으면 고르는 글이 아니에요: 느린 찍개의 나머지 글자가 큰 칸에 바로 이어지게 지금 넘겨요
+    if (typed.held.length > 1 && !rowOf(typed.text)) settle();
   });
   el.addEventListener('blur', () => settle(false));
 }

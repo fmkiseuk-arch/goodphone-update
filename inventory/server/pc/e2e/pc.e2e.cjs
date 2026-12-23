@@ -2185,15 +2185,14 @@ async function main() {
       check((await intakeRows.allTextContents()).join() === 'QW3RT5YU8P,0000002', `[입고하기]에 올라온 번호가 달라요(${await intakeRows.count()}줄)`);
       await page.getByRole('button', { name: '비우기', exact: true }).click();
       await intakeRows.first().waitFor({ state: 'detached' });
-      // no_enter_scan_splits: 끝에 Enter를 안 보내는 찍개로 이어 찍어도 번호가 한 줄로 붙지 않고, 무엇을 켜면 되는지 말해요.
-      await page.evaluate(() => document.activeElement.blur());
-      for (const number of ['GPTEST0001', 'GPTEST0002']) {
+      // no_enter_scan_splits: 끝에 Enter를 안 보내는 찍개로 이어 찍어도 Enter를 친 것처럼 한 대씩 바로 올라가고 큰 칸은 비어요. Enter를 켜면 빠르다고 말해요.
+      await page.evaluate(() => { document.activeElement.blur(); localStorage.removeItem('gp.pc.noenter'); });
+      for (const [i, number] of ['GPTEST0001', 'GPTEST0002'].entries()) {
         await scanKeys(page, number, false);
-        await page.waitForFunction(end => document.getElementById('intake-text').value.endsWith(end), `${number}\n`);
+        await intakeRows.nth(i).waitFor();
+        check((await page.locator('#intake-text').inputValue()) === '', `Enter 없이 찍은 ${number}이 큰 칸에 남았어요`);
       }
-      await page.locator('.toast', { hasText: '찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요' }).first().waitFor();
-      await page.locator('#intake-text').press('Enter');
-      await intakeRows.nth(1).waitFor();
+      await page.locator('.toast', { hasText: '끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요' }).first().waitFor();
       check((await intakeRows.allTextContents()).join() === 'GPTEST0001,GPTEST0002', `Enter 없이 이어 찍은 번호가 달라요(${(await intakeRows.allTextContents()).join()})`);
       // serials_at_the_bottom: 맨 아래에 일련번호만 모여 있고 한 번 눌러 모두 복사해요. 늘 보이는 아래 줄에도 같은 단추가 있어요
       check((await page.locator('#intake-serials').innerText()).startsWith('일련번호만 모음 2개') && (await page.locator('.it-numbers').textContent()) === 'GPTEST0001\nGPTEST0002',
