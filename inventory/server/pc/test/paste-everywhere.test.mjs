@@ -7,6 +7,7 @@ import * as E from '../paste-everywhere.js';
 import { endKey } from '../intake-list.js';
 import { badTexts, costPlan } from '../cost-paste.js';
 import * as M from '../lookup-many.js';
+import { readStock } from '../paste-read.js';
 import { fakePage } from './fake-page.mjs';
 
 const APPLE = 'QW3RT5YU8P';
@@ -436,6 +437,33 @@ test('손님 글: 앞자리와 뒷자리를 말로 나눠 적은 주민번호도
   assert.equal(E.stockPart(`김가상 900101 010-1234-5678\nS26 256 뒷번호 1234567\n아이폰 17 ${APPLE}`).cut, 1);
   assert.equal(E.stockPart(`김가상 900101 뒷번호 1234567\n아이폰 17 ${APPLE}`).cut, 0);
   assert.equal(E.stockPart(`김가상 뒷번호 1234567\n아이폰 17 ${APPLE}`).cut, 0);
+});
+
+test('손님 글: [입고하기]에 넣을 글에서 주민번호를 뺄 때 곁의 이름도 같이 빠져요. 비고에 안 남고, 칸의 수도 그대로예요', () => {
+  const S26 = 'S26 256 블랙';
+  const heads = '모델\t일련번호\t비고';
+  for (const [text, want] of [
+    [`김가상 900101-1234567 ${S26} 7654321`, [['7654321', S26, '']]],
+    [`김가상 9001011234567 ${S26} 일련번호 7654321 010-1234-5678`, [['7654321', S26, '']]],
+    [`김가상 90년 1월 1일생 1234567 ${S26} 일련번호 7654321`, [['7654321', S26, '']]],
+    [`김가상 900101-1****** ${S26} 일련번호 7654321`, [['7654321', S26, '']]],
+    [`김가상 주민번호 뒤 1234567 ${S26} 일련번호 7654321`, [['7654321', S26, '']]],
+    [`${S26} 7654321 김가상 900101-1234567 액정 기스`, [['7654321', S26, '액정 기스']]],
+    [`김가상 900101-1234567 아이폰 17 프로 256 ${APPLE}`, [[APPLE, '아이폰 17 프로 256', '']]],
+    [`김가상\n900101-1234567\n010-1234-5678\n${S26}\n일련번호 7654321`, [['7654321', S26, '']]],
+    [`${heads}\n${S26}\t7654321\t김가상 900101-1234567 개통`, [['7654321', S26, '개통']]],
+    [`${heads}\n${S26}\t7654321\t김가상 900101-1234567 개통\n${S26}\t7654322\t박스 찍힘\n${S26}\t7654323\t이가상 850505-2234567`, [['7654321', S26, '개통'], ['7654322', S26, '박스 찍힘'], ['7654323', S26, '']]],
+    [`모델\t일련번호\t이름\t주민번호\t비고\n${S26}\t7654321\t김가상\t900101-1234567\t개통`, [['7654321', S26, '개통']]],
+    [`김가상\t900101\t1234567\t${S26}\t일련번호 7654321`, [['7654321', S26, '']]],
+  ]) {
+    const part = E.stockPart(text).text;
+    const got = readStock(part);
+    assert.deepEqual(got.rows.map(r => [r.number, r.name, r.note || '']), want, text);
+    // 이름을 지우게 하려고 넣은 지어낸 번호도, 손님의 것도 목록이나 못 읽은 줄에 안 나와요
+    assert.doesNotMatch(JSON.stringify([got.rows, (got.bad || []).map(b => b.text)]), /김가상|이가상|900101|850505|1000000|1234567/, text);
+    assert.doesNotMatch(part, /1234567|850505/, text);
+    assert.deepEqual(part.split('\n').map(line => line.split('\t').length), text.split('\n').map(line => line.split('\t').length), text);
+  }
 });
 
 test('붙인 글: 이름 · 전화 · 주소처럼 두 가지가 넘으면 손님 글이에요. 거래처가 재고 글에 적은 제 연락처 · 계좌는 아니에요', () => {
@@ -2709,6 +2737,15 @@ test('붙이기: [입고하기]에 바로 붙인 글도 손님 글이면 확실�
       await page.settle();
       assert.deepEqual([listed(), tellings()], [want, says], `${role} ${text}`);
       assert.doesNotMatch(traces(), /900101|1234567|5678/, `${role} ${text}`);
+    }
+    // 주민번호 곁의 이름도 목록과 이 PC의 기억에 안 남아요
+    for (const text of ['이시험 900101-1234567 S26 256 블랙 일련번호 7654321 010-1234-5678', '모델\t일련번호\t비고\nS26 256 블랙\t7654321\t이시험 900101-1234567 개통']) {
+      await enter(role, '#intake', []);
+      await page.paste(text, away());
+      await page.settle();
+      assert.deepEqual([listed(), tellings()], [['7654321'], []], `${role} ${text}`);
+      assert.doesNotMatch(traces(), /900101|1234567|1000000|5678|이시험/, `${role} ${text}`);
+      assert.doesNotMatch(page.text('.view-body'), /900101|1000000|이시험/, `${role} ${text}`);
     }
   }
   // 거래처의 글처럼 이름과 전화뿐이면 지금처럼 다 넣어요. 다른 글 칸에 붙인 한 줄은 그 칸의 것이에요

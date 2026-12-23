@@ -284,13 +284,16 @@ function hasTail(line) {
   return tails.some(m => m[1] || (!m[2] && phones && !phones.has(m[3])) || byName(line, m));
 }
 
-/** 손님의 숫자(주민번호 · 생일)를 지운 글. 줄과 칸의 수는 그대로예요. */
-function hideIds(plain) {
+/** 읽개(readStock)가 곁의 이름과 같이 지우는 꼴의 지어낸 주민번호. */
+const SOME_RRN = '900101-1000000';
+
+/** 손님의 숫자(주민번호 · 생일)를 지운 글. 줄과 칸의 수는 그대로예요. 주민번호의 자리에는 as를 넣어요. */
+function hideIds(plain, as = '') {
   const now = new Date();
   const joined = joinIds(plain, now.getFullYear(), true);
   const cols = serialCols(joined);
-  return joined.replace(ID_NAMED, (...m) => (rrnLike(m, now) && !inSerial(joined, m[4], m[6] + m[0].length, cols) ? m[0].replace(/[^\t]/g, '') || ' ' : m[0]))
-    .replace(DATES, ' ').replace(TAIL, all => all.replace(/[^\t]/g, '') || ' ');
+  return joined.replace(ID_NAMED, (...m) => (rrnLike(m, now) && !inSerial(joined, m[4], m[6] + m[0].length, cols) ? as + m[0].replace(/[^\t]/g, '') || ' ' : m[0]))
+    .replace(DATES, ' ').replace(TAIL, (all, named) => (named ? as : '') + all.replace(/[^\t]/g, '') || ' ');
 }
 
 /** 주민번호가 든 글인지. */
@@ -366,7 +369,8 @@ export function readPaste(text) {
 export function stockPart(text) {
   if (guestKind(text) !== 'sure') return null;
   const sure = numbersOf(text, true);
-  const left = hideIds(tidy(text));
+  // 주민번호를 그냥 지우면 읽개가 곁의 이름을 못 알아봐서 비고에 남겨요
+  const left = hideIds(tidy(text), SOME_RRN);
   const other = numbersIn(left).filter(n => isSerial(n) && !sure.includes(n));
   // hideIds가 지운 '뒷번호 1234567'도 모델과 같이 적혀 있으면 폰의 것이었을 수 있어요
   const tails = line => [...line.matchAll(TAIL)].filter(m => !m[1] && withModel(line).has(m[3]));
