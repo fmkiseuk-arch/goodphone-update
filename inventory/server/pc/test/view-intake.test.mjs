@@ -4543,18 +4543,18 @@ test('send: 묻는 사이 저절로 온 말이 앞뒤에 붙어도, 보이는 �
   });
 });
 
-test('send: 시트의 비고 칸에 적힌 취소도 넣기 전에 물어요. 줄마다 적힌 교환 불가는 안 물어요', async () => {
+test('send: 시트의 비고 칸에 적힌 취소도 넣기 전에 물어요. 줄마다 적힌 교환 불가 · 반품X는 안 물어요', async () => {
   const sheet = note => `거래처\t모델명\t색상\t일련번호\t비고\n${Array.from({ length: 40 }, (_, i) => `가상거래처\tSM-S942N\t블랙\t${4100101 + i}\t${note(i)}`).join('\n')}`;
   await withPage(server({ see: byName }), async page => {
-    await page.paste(sheet(i => (i === 24 ? '취소' : '')));
-    assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요 · 노란 글 1대는 봐 주세요', '노란 글 1대 보기']);
+    await page.paste(sheet(i => ({ 24: '취소', 30: '개통취소건' }[i] || '')));
+    assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요 · 노란 글 2대는 봐 주세요', '노란 글 2대 보기']);
     await page.click(page.go());
-    assert.deepEqual([page.status(), sentNumbers(page), flashed(page)], [askSaid(1), [], ['4100125']]);
+    assert.deepEqual([page.status(), sentNumbers(page), flashed(page)], [askSaid(2), [], ['4100125']]);
     await page.click(page.button('빼고 넣기'));
-    assert.deepEqual(sentNumbers(page).map(x => [x.length, x.includes('4100125')]), [[39, false]]);
+    assert.deepEqual(sentNumbers(page).map(x => [x.length, x.includes('4100125') || x.includes('4100131')]), [[38, false]]);
   });
   await withPage(server({ see: byName }), async page => {
-    await page.paste(sheet(() => '교환 불가'));
+    await page.paste(sheet(i => (i % 2 ? '교환 불가' : '반품X')));
     assert.deepEqual([page.status(), yellow(page)], ['40대를 읽었어요', '']);
     await page.click(page.go());
     assert.deepEqual(sentNumbers(page).map(x => x.length), [40]);
