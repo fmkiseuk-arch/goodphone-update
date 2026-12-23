@@ -1,7 +1,8 @@
 //! 평소 통신사(붙여넣기 입고 설계 3-3): 그 거래처나 그 모델의 폰이 지금까지 늘 쓰던 통신사. 통신사는 거래처로 정해져요. 그래서
 //! 부르는 쪽은 거래처를 먼저 묻고, 거래처로 모를 때만 모델을 물어요.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use std::collections::HashMap;
 
 /// 그 거래처(`?1`)에서 들어와 한 번이라도 재고가 된 폰, 새로 확인한 것부터 30대(더 보면 바뀐 통신사를 오래 못 따라가요).
@@ -102,6 +103,57 @@ fn look(
             n if n == all => "all",
             _ => "most",
         },
+    }))
+}
+
+/// 그 묶음(`?1`)보다 뒤에 같은 거래처로 들어와 확인된 묶음(가장 새로 확인한 것). 먼저 들어온 것을 나중에 확인한 것은 더 새로운 소식이
+/// 아니라서 빼요.
+pub const NEWER_SQL: &str = "
+    SELECT n.batch_id FROM batches b JOIN batches n ON n.supplier_id = b.supplier_id
+    WHERE b.batch_id = ?1 AND n.confirmed_at > b.registered_at AND n.registered_at > b.registered_at
+      AND n.state = 'confirmed' AND n.test = 0 AND n.deleted = 0
+    ORDER BY n.confirmed_at DESC LIMIT 1";
+
+/// [입고하기]가 들고 있는 '지난번에 넣은 묶음'의 지금.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Last {
+    pub supplier_id: Option<i64>,
+    /// 폰들의 지금 통신사. 섞였거나 모르면 없어요.
+    pub carrier: Option<String>,
+    /// 짐작해 넣은 그대로이고 아직 확인 대기인지.
+    pub guess: bool,
+}
+
+/// 지난번에 넣은 묶음의 지금. 다음 묶음의 처음 통신사라서, 개통실이 고쳤으면 고친 것을, 그 뒤에 같은 거래처로 들어와 확인된 것이 있으면
+/// 그것을 따라요. 반려했거나 없는 묶음이면 없어요.
+pub fn last_now(
+    conn: &Connection,
+    batch_id: &str,
+    carriers: &[String],
+) -> rusqlite::Result<Option<Last>> {
+    let sql = "SELECT supplier_id, state = 'pending' FROM batches
+               WHERE batch_id = ?1 AND state <> 'rejected' AND deleted = 0";
+    let own = conn.query_row(sql, [batch_id], |r| Ok((r.get(0)?, r.get(1)?)));
+    let Some((supplier_id, pending)) = own.optional()? else {
+        return Ok(None);
+    };
+    let newer = conn.query_row(NEWER_SQL, [batch_id], |r| r.get::<_, String>(0));
+    let newer = newer.optional()?;
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT u.carrier, ?2 AND EXISTS (
+             SELECT 1 FROM events e WHERE e.unit_id = u.unit_id AND e.kind = 'batch_registered'
+             AND json_extract(e.data, '$.carrier_guess') = u.carrier)
+         FROM units u WHERE u.batch_id = ?1 AND u.state <> 'rejected' AND u.deleted = 0",
+    )?;
+    let ask = params![newer.as_deref().unwrap_or(batch_id), pending && newer.is_none()];
+    let rows = stmt.query_map(ask, |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let seen = rows.collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+    let one = seen.first().map(|(carrier, _)| carrier);
+    let one = one.filter(|one| carriers.contains(one) && seen.iter().all(|(c, _)| c == *one));
+    Ok(Some(Last {
+        supplier_id,
+        carrier: one.cloned(),
+        guess: seen.iter().any(|(_, guess)| *guess),
     }))
 }
 

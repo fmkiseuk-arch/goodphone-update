@@ -2,7 +2,8 @@
 
 use goodphone_server::ids;
 use goodphone_server::intake::usual::{
-    usual_carrier_of_model, usual_carrier_of_supplier, Often, Usual, LOOK_SQL, MODEL_SQL, SUPPLIER_SQL,
+    usual_carrier_of_model, usual_carrier_of_supplier, Often, Usual, LOOK_SQL, MODEL_SQL, NEWER_SQL,
+    SUPPLIER_SQL,
 };
 use goodphone_server::testkit::{body, forbidden_keys_in, seed, Http, Opts, Resp, TestServer};
 use rusqlite::params;
@@ -192,6 +193,12 @@ fn usual_carrier_queries_use_their_indexes() {
     let plan = ts.plan(MODEL_SQL);
     assert!(
         plan[0].contains("INDEX units_model (model_id=?"),
+        "{plan:?}"
+    );
+    let plan = ts.plan(NEWER_SQL);
+    assert_eq!(plan.len(), 2, "차례를 따로 세우지 않아요: {plan:?}");
+    assert!(
+        plan[1].contains("INDEX batches_supplier (supplier_id=? AND confirmed_at>?)"),
         "{plan:?}"
     );
     let plan = ts.plan(LOOK_SQL);
@@ -690,6 +697,140 @@ fn the_app_tells_a_guessed_carrier_too() {
     let r = app.post("/api/v1/batches", &body::batch(&ids::new_uuid_v4(), new, odd));
     let field = r.json()["error"]["field"].clone();
     assert_eq!((r.status, field), (400, json!("units[0].carrier_guess")));
+}
+
+/// [입고하기]가 들고 있는 '지난번에 넣은 묶음'의 지금(`last`). 화면은 넣은 순간만 알아서, 그 뒤에 개통실이 고쳤거나 반려했거나 같은 거래처로 새로
+/// 확인된 것이 있으면 여기서 알아요. 묻지 않았거나 이제 없는 묶음이면 `null`이에요.
+#[test]
+fn the_last_batch_comes_back_as_it_is_now() {
+    let ts = TestServer::start();
+    let [had, other] = ["가 거래처", "나 거래처"].map(|n| seed::supplier(&ts, n, None));
+    let staff = ts.pc_staff("김시험");
+    let h = ts.pc_office("박시험");
+    let ask = |h: &Http, id: Value| {
+        let row = json!({"brand": "apple", "number": "GPTEST0001"});
+        ok(&h.post("/pc/api/intake/read", &json!({"rows": [row], "last": id})))["last"].clone()
+    };
+    let last = |id: &str| ask(&staff, json!(id));
+    let is = |supplier: i64, carrier: Value| json!({"supplier_id": supplier, "carrier": carrier, "guess": false});
+    let model = pro(&ts).0;
+    let put = |state: &str, supplier: i64, carriers: &[&str]| {
+        let phones: Vec<_> = carriers.iter().map(|c| (Some(model), *c)).collect();
+        put(&ts, state, Some(supplier), &phones)
+    };
+    let set = |sql: &str, id: &str| {
+        ts.write(|tx| tx.execute(&format!("UPDATE batches SET {sql} WHERE batch_id = ?1"), [id]))
+            .unwrap();
+    };
+    came(&ts, Some(had), None, &[LGU; 30]);
+
+    // 확인 대기면 넣은 그대로, 개통실이 폰을 고치면 고친 것이에요. 확인해도 같아요
+    let (id, _) = put("pending", had, &["SKT", "SKT"]);
+    assert_eq!(last(&id), is(had, json!("SKT")));
+    let path = format!("/pc/api/batches/{id}");
+    let units = h.get(&path).json()["units"].clone();
+    for (n, want) in [(0, Value::Null), (1, json!(LGU))] {
+        let unit = format!("/pc/api/units/{}", units[n]["unit_id"]);
+        done(h.patch(&unit, &json!({ "carrier": LGU })));
+        assert_eq!(last(&id), is(had, want), "섞였으면 어느 것인지 몰라요");
+    }
+    done(h.post(&format!("{path}/confirm"), &json!({})));
+    assert_eq!(last(&id), is(had, json!(LGU)));
+    for h in everyone(&ts) {
+        assert_eq!(ask(&h, json!(id)), is(had, json!(LGU)));
+    }
+
+    // 뺀 폰은 안 세고, 모름 · 목록에 없는 통신사면 비워서 와요
+    let (id, numbers) = put("pending", had, &["SKT", "KT"]);
+    seed::set_unit(&ts, &numbers[0], "state = 'rejected'");
+    assert_eq!(last(&id), is(had, json!("KT")));
+    for odd in ["unknown", "없는 통신사"] {
+        seed::set_unit(&ts, &numbers[1], &format!("carrier = '{odd}'"));
+        assert_eq!(last(&id), is(had, Value::Null), "{odd}");
+    }
+
+    // 개통실이 거래처를 고치면 그 거래처의 것이에요
+    seed::set_unit(&ts, &numbers[1], "carrier = 'KT'");
+    done(h.patch(&format!("/pc/api/batches/{id}"), &json!({ "supplier_id": other })));
+    assert_eq!(last(&id), is(other, json!("KT")));
+
+    // 그 뒤에 같은 거래처로 들어와 확인된 것이 있으면 그것이에요. 확인 대기 · 시험 · 지운 묶음, 다른 거래처의 것은 아니에요
+    let (early, _) = put("pending", had, &["자급제"]);
+    let (id, _) = put("pending", had, &["SKT"]);
+    let (wait, _) = put("pending", had, &["KT"]);
+    let (test, _) = put("stock", had, &["KT"]);
+    set("test = 1", &test);
+    let (gone, _) = put("stock", had, &["KT"]);
+    set("deleted = 1", &gone);
+    put("stock", other, &["KT"]);
+    // 먼저 들어온 것을 나중에 확인해도 더 새로운 소식은 아니에요
+    ts.advance(Duration::from_secs(60));
+    done(h.post(&format!("/pc/api/batches/{early}/confirm"), &json!({})));
+    assert_eq!(last(&id), is(had, json!("SKT")));
+    done(h.post(&format!("/pc/api/batches/{wait}/confirm"), &json!({})));
+    assert_eq!(last(&id), is(had, json!("KT")));
+    put("stock", had, &[LGU; 3]);
+    assert_eq!(last(&id), is(had, json!(LGU)));
+    assert_eq!(last(&early), is(had, json!(LGU)));
+
+    // 반려했거나 지웠거나 없는 묶음이면 잊어요. 반려를 되돌리면 돌아와요
+    let (id, _) = put("pending", other, &["SKT"]);
+    let no = json!({ "reason": "통신사가 틀려요" });
+    done(h.post(&format!("/pc/api/batches/{id}/reject"), &no));
+    assert_eq!(last(&id), Value::Null);
+    done(ts.pc_admin().post(&format!("/pc/api/batches/{id}/undo-reject"), &no));
+    assert_eq!(last(&id), is(other, json!("SKT")));
+    set("deleted = 1", &id);
+    assert_eq!(last(&id), Value::Null);
+    for odd in [json!(ids::new_uuid_v4()), json!("없는 묶음"), json!(7), Value::Null] {
+        assert_eq!(ask(&staff, odd.clone()), Value::Null, "{odd}");
+    }
+    let row = json!({"rows": [{"brand": "apple", "number": "GPTEST0001"}]});
+    assert_eq!(ok(&staff.post("/pc/api/intake/read", &row))["last"], Value::Null);
+}
+
+/// 짐작한 채 넣은 묶음이면 그렇다고도 말해요(`guess`). 개통실이 통신사를 고치거나 확인하면 짐작이 아니에요. 새 거래처로 적은 이름이면 개통실이 거래처를
+/// 정한 뒤에 그 번호가 와요.
+#[test]
+fn the_last_batch_tells_whether_its_carrier_is_still_a_guess() {
+    let ts = TestServer::start();
+    let staff = ts.pc_staff("김시험");
+    ts.work_today("김시험", "창동");
+    let h = ts.pc_office("박시험");
+    let new = seed::supplier(&ts, "가 거래처", None);
+    pro(&ts);
+    let put = |numbers: [&str; 2], supplier: Value, name: Value| {
+        ts.advance(Duration::from_secs(60));
+        let units: Vec<_> = numbers
+            .iter()
+            .map(|n| json!({"brand": "apple", "number": n, "via": "paste", "name": "아이폰17프로 256 실버", "carrier": LGU, "carrier_guess": true}))
+            .collect();
+        let b = json!({"batch_id": ids::new_uuid_v4(), "supplier_id": supplier, "supplier_name": name, "receive_method": "parcel", "tracking_no": null, "note": null, "place_id": null, "place_reason": null, "units": units});
+        ok(&staff.post("/pc/api/intake", &b));
+        b["batch_id"].as_str().unwrap().to_string()
+    };
+    let last = |id: &str| {
+        let row = json!({"brand": "apple", "number": "GPTEST0001"});
+        ok(&staff.post("/pc/api/intake/read", &json!({"rows": [row], "last": id})))["last"].clone()
+    };
+    let is = |supplier: Value, carrier: Value, guess: bool| json!({"supplier_id": supplier, "carrier": carrier, "guess": guess});
+
+    let id = put(["GPTEST0011", "GPTEST0012"], json!(new), Value::Null);
+    assert_eq!(last(&id), is(json!(new), json!(LGU), true));
+    let path = format!("/pc/api/batches/{id}");
+    let units = h.get(&path).json()["units"].clone();
+    for unit in units.as_array().unwrap() {
+        done(h.patch(&format!("/pc/api/units/{}", unit["unit_id"]), &json!({ "carrier": "KT" })));
+    }
+    assert_eq!(last(&id), is(json!(new), json!("KT"), false));
+
+    let id = put(["GPTEST0013", "GPTEST0014"], Value::Null, json!("마루시험"));
+    assert_eq!(last(&id), is(Value::Null, json!(LGU), true));
+    let path = format!("/pc/api/batches/{id}");
+    done(h.patch(&path, &json!({ "supplier_id": new })));
+    assert_eq!(last(&id), is(json!(new), json!(LGU), true));
+    done(h.post(&format!("{path}/confirm"), &json!({})));
+    assert_eq!(last(&id), is(json!(new), json!(LGU), false));
 }
 
 /// 목록은 화면을 열 때마다, 읽기는 500줄까지 물어요. 폰 5만 대가 쌓여도 거래처 60곳 · 모델 500가지에 금방 답해야 해요.

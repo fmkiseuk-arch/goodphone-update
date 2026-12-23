@@ -79,6 +79,8 @@ const ownSupplier = (env, s) => {
   const { id, name } = (s && !s.id && supplierIn(env, s.name)) || s || {};
   return { ...((id && (env.suppliers || []).find(x => x.supplier_id === id)) || {}), key: id ? `#${id}` : squeeze(name) };
 };
+/** 지난번에 넣은 거래처(at)가 그 거래처(key)인지. 새 거래처로 적은 이름은, 개통실이 그 묶음을 목록의 거래처로 정한 뒤에도 같은 거래처예요. */
+const lastAt = (env, at, key) => Boolean(at && key) && [{ id: at.id }, { name: at.name }].some(s => ownSupplier(env, s).key === key);
 /** 이 줄의 모델이 늘 쓰던 통신사 {usual, how}. 모르면 usual이 ''예요. */
 const modelUsual = (list, row, env) => {
   const { usual_carrier, usual_how } = (modelOf(list, row) || {}).model || {};
@@ -117,7 +119,7 @@ export function carriersOf(list, env) {
       const set = carrierIn(env, own.default_carrier);
       if (set && !own.default_auto) return by(set, 'set');
       const last = carrierIn(env, row.guess);
-      if (last && own.key && own.key === ownSupplier(env, row.guessAt).key) return by(last, 'last');
+      if (last && lastAt(env, row.guessAt, own.key)) return by(last, 'last');
       if (set) return by(set, 'usual');
       const all = modelsOf(own.key);
       return all.size ? by(all.size === 1 ? modelUsual(list, row, env).usual : '', 'model') : by(last, 'guess');
@@ -174,7 +176,7 @@ const EMPTY = {
   place: (list, row, env) => placeOf(list, row, env) === null,
 };
 // 지난번 통신사와 그것을 넣은 거래처(짐작한 채 넣었으면 그 거래처의 것이라고 하지 않아요). 줄마다 들고 있어서, 앞서 보낸 묶음이 들어가 지난번 것이 바뀌어도 보고 있던 줄은 그대로예요.
-const lastTime = ({ last }) => ({ guess: (last && last.carrier) || null, guessAt: !last || last.guess ? null : last.supplier_id ? { id: last.supplier_id } : last.supplier_name ? { name: last.supplier_name } : null });
+const lastTime = ({ last }) => ({ guess: (last && last.carrier) || null, guessAt: !last || last.guess ? null : { id: last.whose || last.supplier_id || null, name: last.supplier_name || null } });
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 /** 정해진 거래처 · 매장인지. 직접 적기를 고르고 이름을 비워 둔 것은 아직 안 정한 것이에요. */
 const decided = v => v !== null && (v.name === undefined || v.name.trim() !== '');
@@ -1893,9 +1895,22 @@ function rest(list, was = null) {
  * guess: 통신사를 짐작한 채 넣었어요. 아무도 안 본 짐작이라, 다음 묶음에서 사람이 정한 것처럼 굳으면 안 돼요.
  */
 export function lastOf(send) {
-  const { supplier_id, supplier_name, receive_method, units } = send.body;
+  const { batch_id, supplier_id, supplier_name, receive_method, units } = send.body;
   const carriers = uniq(units.map(u => u.carrier));
-  return { supplier_id, ...(supplier_id ? {} : { supplier_name }), carrier: carriers.length === 1 && carriers[0] !== 'unknown' ? carriers[0] : null, ...(units.some(u => u.carrier_guess) ? { guess: true } : {}), method: receive_method };
+  return { batch_id, supplier_id, ...(supplier_id ? {} : { supplier_name }), carrier: carriers.length === 1 && carriers[0] !== 'unknown' ? carriers[0] : null, ...(units.some(u => u.carrier_guess) ? { guess: true } : {}), method: receive_method };
+}
+
+/**
+ * 지난번에 넣은 묶음(last)의 지금(now, 3-4)을 따라가요: 개통실이 고쳤거나 반려했거나(null) 그 뒤에 같은 거래처로 새로 확인된 것이 있어요. 그것으로
+ * 보이던 줄도 따라가요. whose: 그 통신사가 어느 거래처의 것인지(개통실이 고칠 수 있어요). 바뀐 것이 없으면 last 그대로예요.
+ */
+export function lastNow(list, last, now) {
+  const { supplier_id, carrier = null, guess = false } = now || {};
+  const next = { ...last, whose: supplier_id || last.whose, carrier, guess };
+  const [was, to] = [last, next].map(x => lastTime({ last: x }));
+  if (same(was, to)) return last;
+  for (const r of loose(list)) if (same({ guess: r.guess, guessAt: r.guessAt }, was)) Object.assign(r, to);
+  return next;
 }
 
 /**

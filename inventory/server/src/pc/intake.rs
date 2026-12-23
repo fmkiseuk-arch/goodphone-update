@@ -19,7 +19,7 @@ use crate::intake::judge::{self, Verdict};
 use crate::intake::names::{self, Ask, Finder, Found};
 use crate::intake::place::{decide_place, place_error, read_att, PlaceIn};
 use crate::intake::register::{self, NewBatch, Outcome, Registrant};
-use crate::intake::usual::Usual;
+use crate::intake::usual::{last_now, Usual};
 use crate::limits::{
     INTAKE_BARCODES_MAX, INTAKE_BODY_MAX, INTAKE_MODELS_MAX, INTAKE_PHOTOS_MAX, UNITS_MAX,
 };
@@ -146,6 +146,11 @@ fn model_names(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body) -> ApiResult {
     let (g, body) = pass(g, body).await?;
     let v = ApiJson::read_max(body, INTAKE_BODY_MAX).await?;
+    // `last`: 이 사람이 지난번에 넣은 묶음. 화면은 넣은 순간만 알아서, 그 묶음의 지금을 같이 줘요
+    let last = v["last"].as_str().unwrap_or_default().to_string();
+    let carriers = st.settings.carriers();
+    let last = st.db.read(move |c| Ok(last_now(c, &last, &carriers)?));
+    let last = last.await?;
     let units = rows_of(&v, "rows")?
         .iter()
         .enumerate()
@@ -162,7 +167,7 @@ pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body
     let (test, now) = (g.s.test, st.clock.now_ms());
     let mut usual = Usual::new(st.settings.carriers());
     let office = g.s.role != Role::Staff;
-    let v = st
+    let mut v = st
         .db
         .read(move |c| {
             let mut finder = Finder::new(now);
@@ -189,6 +194,7 @@ pub async fn read(g: Result<AnyRead, ApiError>, State(st): State<St>, body: Body
             Ok(v)
         })
         .await?;
+    v["last"] = json!(last);
     Ok(Out(v))
 }
 

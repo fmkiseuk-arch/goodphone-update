@@ -3422,6 +3422,142 @@ test('send: 모델로 짐작한 통신사 그대로 넣었으면 다음 묶음�
   }, { stores: st, view: await reloaded() });
 });
 
+/** 지난번에 넣은 묶음의 지금을 아는 서버. now는 답의 last(3-4)예요: 처음에는 넣은 그대로이고, 시험이 개통실 대신 바꿔요. */
+function officeSide(lists = USUAL_LISTS) {
+  const side = { now: null, lists };
+  side.route = server({
+    'GET /intake/lists': () => ({ status: 200, data: side.lists }),
+    'POST /intake/read': body => ({ status: 200, data: { rows: body.rows.map(r => seen(r, usually(r))), last: body.last === side.id ? side.now : null } }),
+    'POST /intake': body => {
+      const [u] = body.units;
+      Object.assign(side, { id: body.batch_id, now: { supplier_id: body.supplier_id, carrier: u.carrier, guess: u.carrier_guess === true } });
+      return { status: 200, data: okAnswer(body) };
+    },
+  });
+  return side;
+}
+const carriersSent = page => page.posts('/intake').map(c => c.body.units.map(u => u.carrier).join());
+const LINE_OF = (supplier, ...numbers) => `거래처: ${supplier}\n${numbers.map(n => `UIP17PR-256 오렌지 ${n}`).join('\n')}`;
+
+test('send: 한 번 틀리게 넣은 통신사를 개통실이 고쳤거나 반려했으면, 다음 묶음은 맞는 통신사로 채워져요', async () => {
+  for (const [what, fix, want] of [
+    ['고치고 확인', side => { side.now = { supplier_id: 1, carrier: 'LG U+', guess: false }; }, 'LG U+'],
+    ['반려', side => { side.now = null; }, 'LG U+'],
+    // 그 뒤에 다른 분들이 넣은 것이 확인됐어요
+    ['새로 확인됨', side => { side.now = { supplier_id: 1, carrier: 'KT', guess: false }; }, 'KT'],
+  ]) {
+    const side = officeSide();
+    const st = stores();
+    await withPage(side.route, async page => {
+      await page.paste(LINE_OF('가상거래처', APPLE1));
+      assert.equal(page.posts('/intake/read')[0].body.last, undefined, '넣은 것이 없는데 물었어요');
+      await page.choose(page.$('#intake-carrier'), 'SKT');
+      await page.click(page.go());
+      fix(side);
+      // 화면을 열어 둔 채로 둘째 · 셋째 묶음
+      for (const n of [APPLE2, APPLE3]) {
+        const { id } = side;
+        await page.paste(LINE_OF('가상거래처', n));
+        assert.equal(page.posts('/intake/read').at(-1).body.last, id);
+        assert.deepEqual(page.rows().map(r => r.carrier), [want], what);
+        page.key('Enter', { ctrlKey: true });
+        await page.settle();
+      }
+      assert.deepEqual(carriersSent(page), ['SKT', want, want], what);
+    }, { stores: st });
+    // 화면을 새로 열어도 같아요
+    await withPage(side.route, async page => {
+      await page.paste(LINE_OF('가상거래처', 'GPTEST0003'));
+      assert.deepEqual(page.rows().map(r => r.carrier), [want], what);
+    }, { stores: st, view: await reloaded() });
+  }
+});
+
+test('send: 새 거래처를 짐작한 통신사로 넣었는데 개통실이 고쳐 확인했으면, 다음 묶음부터 고친 통신사이고 짐작이 아니에요', async () => {
+  for (const reopen of [false, true]) {
+    const side = officeSide();
+    const st = stores();
+    const second = async page => {
+      await page.paste(LINE_OF('마루시험', APPLE2));
+      assert.deepEqual(page.rows().map(r => [r.carrier, r.note]), [['KT', '이 모델은 지금까지 늘 LG U+였어요']]);
+      page.key('Enter', { ctrlKey: true });
+      await page.settle();
+      assert.deepEqual(page.posts('/intake').at(-1).body.units.map(u => [u.carrier, u.carrier_guess]), [['KT', undefined]]);
+    };
+    await withPage(side.route, async page => {
+      await page.paste(LINE_OF('마루시험', APPLE1));
+      assert.deepEqual(page.rows().map(r => [r.carrier, r.note]), [['LG U+', GUESS]]);
+      await page.click(page.go());
+      // 개통실이 거래처를 만들고 통신사를 고쳐 확인했어요. 이 화면의 목록에는 그 거래처가 아직 없어요
+      side.now = { supplier_id: 9, carrier: 'KT', guess: false };
+      if (!reopen) await second(page);
+    }, { stores: st });
+    if (reopen) await withPage(side.route, second, { stores: st, view: await reloaded() });
+  }
+});
+
+test('send: 지난번 것이 바뀐 줄 모르고 붙이자마자 [입고 완료]를 누르면, 새로 정해진 통신사를 보여 주고 멈춰요. 찍던 목록의 것이 바뀌어도 말해요', async () => {
+  const side = officeSide();
+  await withPage(side.route, async page => {
+    await page.paste(LINE_OF('가상거래처', APPLE1));
+    await page.choose(page.$('#intake-carrier'), 'SKT');
+    await page.click(page.go());
+    side.now = { supplier_id: 1, carrier: 'LG U+', guess: false };
+    const { doc } = page;
+    page.fire(doc.activeElement, 'paste', { clipboardData: { getData: () => LINE_OF('가상거래처', APPLE2, APPLE3), files: [], items: [], types: ['text/plain'] } });
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual([carriersSent(page), page.status()], [['SKT'], '통신사가 새로 정해진 번호 2대가 있어서 아직 안 넣었어요. 목록을 보고 다시 눌러 주세요']);
+    page.key('Enter', { ctrlKey: true });
+    await page.settle();
+    assert.deepEqual(carriersSent(page), ['SKT', 'LG U+,LG U+']);
+    // 찍는 사이에 개통실이 방금 넣은 것을 고쳤어요
+    await page.choose(page.$('#intake-supplier'), '1');
+    page.scan('GPTEST0003');
+    await page.settle();
+    assert.deepEqual(page.rows().map(r => r.carrier), ['LG U+']);
+    side.now = { supplier_id: 1, carrier: 'KT', guess: false };
+    page.scan('GPTEST0004');
+    await page.settle();
+    assert.deepEqual([page.rows().map(r => r.carrier), page.status()], [['KT', 'KT'], '통신사도 KT(으)로 바뀌었어요']);
+  });
+});
+
+test('lists: 화면을 오래 열어 뒀으면 새로 넣기 시작할 때 목록을 조용히 다시 받아서, 그사이 확인된 거래처의 평소를 알아요', async () => {
+  const { now } = Date;
+  let time = now();
+  Date.now = () => time;
+  try {
+    const side = officeSide();
+    await withPage(side.route, async page => {
+      const asked = () => page.calls.filter(c => c.path === '/intake/lists').length;
+      time += 50_000;
+      await page.paste(LINE_OF('시험도매', APPLE1));
+      assert.deepEqual([asked(), page.rows().map(r => [r.carrier, r.note])], [1, [['LG U+', GUESS]]], '방금 받은 목록을 또 받았어요');
+      // 넣던 중에는 위 칸이 바뀌지 않게 다시 받지 않아요
+      time += 50_000;
+      side.lists = { ...USUAL_LISTS, suppliers: [USUAL_LISTS.suppliers[0], { ...USUAL_LISTS.suppliers[1], default_carrier: 'KT', default_auto: true, usual_carrier: 'KT' }] };
+      page.scan(APPLE2);
+      await page.settle();
+      assert.equal(asked(), 1);
+      await page.click(page.button('비우기'));
+      await page.paste(LINE_OF('시험도매', APPLE1));
+      assert.deepEqual([asked(), page.rows().map(r => [r.carrier, r.note])], [2, [['KT', '']]]);
+      // 못 받아도 앞에 받은 것으로 하고, 찍을 때마다 되풀이하지 않아요
+      await page.click(page.button('비우기'));
+      side.lists = null;
+      time += 70_000;
+      for (const n of [APPLE1, APPLE2]) {
+        await page.paste(LINE_OF('시험도매', n));
+        assert.deepEqual([asked(), page.rows().map(r => r.carrier), page.$('.it-lists').hidden], [3, ['KT'], true]);
+        await page.click(page.button('비우기'));
+      }
+    });
+  } finally {
+    Date.now = now;
+  }
+});
+
 test('send: 넣은 뒤에 거래처 목록을 다시 못 받아도, 앞에 받은 것으로 말없이 이어 가요. 보고 있던 통신사가 바뀌면 말해요', async () => {
   const answers = [() => ({ status: 200, data: USUAL_LISTS }), () => null, () => ({ status: 200, data: { ...USUAL_LISTS, suppliers: [USUAL_LISTS.suppliers[0], { ...USUAL_LISTS.suppliers[1], default_carrier: 'KT', default_auto: true, usual_carrier: 'KT' }] } })];
   const h1 = hold();

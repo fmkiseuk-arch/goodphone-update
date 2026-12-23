@@ -4941,6 +4941,14 @@ async function main() {
       await pasteAndGo(`거래처: 가상평소거래처\n${phone}\tGPTEST0004`);
       // 거래처를 안 적으면 지난번 거래처와 그 거래처의 통신사예요.
       await pasteAndGo(`${phone}\tGPTEST0005`);
+      // 방금 넣은 묶음의 통신사를 개통실이 고치면, 화면을 열어 둔 채 붙여도 고친 것으로 채워져요(넣은 순간의 것으로 굳지 않아요).
+      const lastOne = (await pendingOf('가상평소거래처')).find(b => b.units[0].number === 'GPTEST0005').units[0];
+      await call('PATCH', `/units/${lastOne.unit_id}`, { carrier: 'KT' });
+      await paste(quick, `${phone}\tGPTEST0008`);
+      await quick.locator('tr[data-row]:not(.wait)').waitFor();
+      const followed = await quick.locator('.it-carrier').evaluate(sel => sel.selectedOptions[0].textContent);
+      check(followed === 'KT', `개통실이 KT로 고친 다음 묶음의 통신사가 '${followed}'예요`);
+      await call('PATCH', `/units/${lastOne.unit_id}`, { carrier: 'LG U+' });
       await quick.close();
       await staff.context.clearPermissions();
       const quickly = await pendingOf('가상평소거래처');

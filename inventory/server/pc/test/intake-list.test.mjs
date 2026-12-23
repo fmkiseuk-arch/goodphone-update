@@ -718,7 +718,7 @@ test('carrier: 통신사를 KT로 고쳐 넣은 뒤에는 둘째 묶음도 KT예
   assert.deepEqual(put(list, `거래처: 마루시험\n아이폰17프로 256 실버 ${APPLE1}`, ENV).map(x => x[0]), ['LG U+']);
   L.setHead(list, 'carrier', 'KT', ENV);
   const [s] = L.startSends(list, ENV, uuid);
-  assert.deepEqual(L.lastOf(s), { supplier_id: null, supplier_name: '마루시험', carrier: 'KT', method: 'parcel' });
+  assert.deepEqual(L.lastOf(s), { batch_id: s.batch_id, supplier_id: null, supplier_name: '마루시험', carrier: 'KT', method: 'parcel' });
   const last = L.lastOf(s);
   L.doneSend(list, s.batch_id);
   // 바로 다음 묶음. 목록을 다시 받아 그 거래처가 생긴 뒤에도 같아요. 평소와 다른 것은 말해요
@@ -846,6 +846,68 @@ test('carrier: 모델로 짐작한 채 넣은 통신사는 다음 묶음에서�
   last = { ...last, carrier: 'LG U+', guess: true };
   known = [{ ...known[0], default_carrier: 'KT', default_auto: true, usual_carrier: 'KT', usual_how: 'few' }];
   assert.deepEqual(batch('GPTEST0007'), ['KT', undefined, '']);
+});
+
+test('carrier: 지난번에 넣은 묶음을 개통실이 고치거나 반려했으면 다음 묶음은 그것을 따라가요. 그것으로 보이던 번호도요', () => {
+  const env = { ...ENV, suppliers: [...ENV.suppliers, { supplier_id: 3, name: '가온시험', default_carrier: 'LG U+', default_auto: true, usual_carrier: 'LG U+', usual_how: 'all' }] };
+  const last = { batch_id: uuid(), supplier_id: 3, carrier: 'SKT', method: 'quick' };
+  const at = (list, now) => list.rows.map(r => L.carrierOfRow(list, r, { ...env, last: now }));
+  const start = (was = last, text = `거래처: 가온시험\nUIP17PR-256 ${APPLE1}`) => { const list = L.newList(); L.defaults(list, { ...env, last: was }); paste(list, text, { ...env, last: was }); return list; };
+  for (const [now, want, carrier] of [
+    [{ supplier_id: 3, carrier: 'LG U+', guess: false }, 'LG U+', 'LG U+'],
+    [{ supplier_id: 3, carrier: 'KT', guess: false }, 'KT', 'KT'],
+    // 반려했으면(null) 잊고 거래처의 평소로 가요. 통신사가 섞였어도요
+    [null, 'LG U+', null],
+    [{ supplier_id: 3, carrier: null, guess: false }, 'LG U+', null],
+  ]) {
+    const list = start();
+    assert.deepEqual(at(list, last), ['SKT']);
+    const next = L.lastNow(list, last, now);
+    assert.deepEqual([at(list, next), next.carrier, next.batch_id, next.supplier_id, next.method], [[want], carrier, last.batch_id, 3, 'quick'], JSON.stringify(now));
+    // 그 뒤에 붙인 번호도 같아요
+    paste(list, `거래처: 가온시험\nUIP17PR-256 ${APPLE2}`, { ...env, last: next });
+    assert.deepEqual(at(list, next), [want, want]);
+  }
+  // 그대로면 아무것도 안 바뀌어요
+  const same = start();
+  assert.equal(L.lastNow(same, last, { supplier_id: 3, carrier: 'SKT', guess: false }), last);
+  // 다른 묶음의 것으로 보이던 번호는 그대로예요
+  const mixed = start({ ...last, batch_id: uuid(), carrier: 'KT' });
+  assert.deepEqual(at(mixed, L.lastNow(mixed, last, null)), ['KT']);
+  // 글에 적혔거나 사람이 고른 것도요
+  const said = start(last, `거래처: 가온시험\nUIP17PR-256 ${APPLE1} SKT`);
+  assert.deepEqual(at(said, L.lastNow(said, last, null)), ['SKT']);
+  // 개통실이 묶음의 거래처를 고쳤으면 그 거래처의 것이에요. 위에 저절로 보이는 거래처는 이 사람이 쓰던 그대로예요
+  const moved = start(last, `거래처: 가온시험\nUIP17PR-256 ${APPLE1}\n거래처: 시험 도매\nUIP17PR-256 ${APPLE2}`);
+  const to = L.lastNow(moved, last, { supplier_id: 2, carrier: 'KT', guess: false });
+  assert.deepEqual([at(moved, to), to.supplier_id], [['LG U+', 'KT'], 3]);
+});
+
+test('carrier: 새 거래처로 적어 넣은 묶음은, 개통실이 거래처와 통신사를 정한 뒤에도 그 이름으로 이어져요. 목록에 아직 없어도, 다른 이름의 거래처로 정했어도요', () => {
+  const lg = { model: { ...SILVER, usual_carrier: 'LG U+' }, how: 'name' };
+  const last = { batch_id: uuid(), supplier_id: null, supplier_name: '마루시험', carrier: 'LG U+', guess: true, method: 'parcel' };
+  const now = { supplier_id: 9, carrier: 'KT', guess: false };
+  for (const [what, text, known] of [
+    ['목록에 아직 없어요', '마루시험', []],
+    ['목록에 생겼어요', '마루시험', [{ supplier_id: 9, name: '마루시험', default_carrier: null, usual_carrier: null }]],
+    ['있던 거래처로 정했어요', '마루시험', [{ supplier_id: 9, name: '마루시험상사', default_carrier: null, usual_carrier: null }]],
+    ['정한 거래처로 적어요', '마루시험상사', [{ supplier_id: 9, name: '마루시험상사', default_carrier: null, usual_carrier: null }]],
+  ]) {
+    const env = { ...ENV, suppliers: [...ENV.suppliers, ...known] };
+    const list = L.newList();
+    L.defaults(list, { ...env, last });
+    paste(list, `거래처: ${text}\nUIP17PR-256 실버 ${APPLE1}`, { ...env, last });
+    const next = L.lastNow(list, last, now);
+    look(list, () => lg);
+    assert.equal(L.carrierOfRow(list, list.rows[0], { ...env, last: next }), 'KT', what);
+    // 다른 거래처의 것은 아니에요
+    paste(list, `거래처: 나래시험\nUIP17PR-256 실버 ${APPLE2}`, { ...env, last: next });
+    look(list, () => lg);
+    assert.equal(L.carrierOfRow(list, list.rows[1], { ...env, last: next }), 'LG U+', what);
+  }
+  // 아직 아무도 안 봤으면 그대로 짐작이에요
+  const list = L.newList();
+  assert.equal(L.lastNow(list, last, { supplier_id: null, carrier: 'LG U+', guess: true }), last);
 });
 
 test('carrier: 지난번 통신사로 보이던 번호는, 앞서 보낸 묶음이 들어가서 지난번 것이 바뀌어도 그대로예요', () => {
@@ -3756,7 +3818,7 @@ test('after: 다 넣은 뒤에는 거래처 · 통신사 · 받은 방법을 지
   shoot(list, APPLE1); shoot(list, EAN2);
   look(list);
   const [s] = L.startSends(list, ENV, uuid);
-  assert.deepEqual(L.lastOf(s), { supplier_id: 2, carrier: 'KT', method: 'quick' });
+  assert.deepEqual(L.lastOf(s), { batch_id: s.batch_id, supplier_id: 2, carrier: 'KT', method: 'quick' });
   // '모름'이나 섞인 것은 남기지 않아요(다음 것이 말없이 모름이 되지 않게)
   for (const units of [[{ carrier: 'unknown' }], [{ carrier: 'KT' }, { carrier: 'SKT' }]]) assert.equal(L.lastOf({ body: { ...s.body, units } }).carrier, null);
   L.doneSend(list, s.batch_id);

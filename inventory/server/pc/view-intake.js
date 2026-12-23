@@ -11,6 +11,8 @@ import * as L from './intake-list.js';
 import { button, cutScan, findModels, letter, onEnter, onLetters, pickBox } from './intake-pick.js';
 
 const LISTS_MS = 15_000;
+/** 새로 넣기 시작할 때, 받은 지 이만큼 지난 목록은 다시 받아요. */
+const LISTS_OLD_MS = 60_000;
 const READ_MS = 20_000;
 /** 답을 이만큼 기다려도 안 오면 그만 기다리고 [다시 보내기]를 보여요(같은 batch_id라 두 번 들어가지 않아요). */
 const SEND_MS = 30_000;
@@ -61,7 +63,7 @@ const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], un
  * 화면이 바뀌어도 남는 상태. waiting: 거래처 · 통신사 목록을 받기 전에 붙이거나 찍은 것 [글, how, 저장소에 적어 둘 것](받은 뒤 차례대로 읽어요).
  * asked: 목록을 몇 번째 받는지. told: 목록을 적어 둘 수 없다고 말했는지. more: [더 적기]를
  * 손으로 열거나 닫았는지(null이면 적힌 것이 있을 때만 열어요). other: 직원이 [매장이 달라요]를 눌렀는지. results: 마지막에 넣은 결과들.
- * last: 이 PC의 이 사람이 지난번에 쓴 거래처 · 통신사 · 받은 방법. shots: 읽는 사진들, kept: 서버가 아직 못 본 사진의 바코드.
+ * last: 이 PC의 이 사람이 지난번에 쓴 거래처 · 통신사 · 받은 방법. listsAt: 목록을 마지막으로 물은 때. shots: 읽는 사진들, kept: 서버가 아직 못 본 사진의 바코드.
  * saved: 저장소에 적어 둔 글(같은 글을 또 적지 않아요). undos: 되돌릴 수 있는 일들 {what, back}(뒤의 것부터 하나씩 되돌려요).
  * wish: 번호를 보는 중에 누른 [입고 완료] {made: 그때의 목록, seen: 그때 보이던 알림}(다 보면 이어서 넣어요).
  * named: 손으로 적고 아직 [입고 완료]를 안 누른 거래처 이름(비슷한 거래처가 있으면 새로 만들기 전에 한 번 물어요).
@@ -69,7 +71,7 @@ const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], un
  * readTo: 이 번호표(list.seq)보다 뒤에 온 줄이 있으면 결과를 접어요. left: [빼고 넣기]로 빼서, 넣은 결과에 적을 번호들 {number, why}.
  */
 const blank = () => ({
-  who: null, list: L.newList(), lists: null, listsErr: '', loading: false, asked: 0, waiting: [], draining: false, looking: false, told: false,
+  who: null, list: L.newList(), lists: null, listsErr: '', listsAt: 0, loading: false, asked: 0, waiting: [], draining: false, looking: false, told: false,
   more: null, other: false, say: { text: '', acts: [] }, sending: false, results: [], last: null,
   shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, turn: null, readTo: 0, left: [],
 });
@@ -1251,6 +1253,7 @@ async function loadLists({ quiet = false } = {}) {
   // 앞에 부른 것의 늦은 답이나 실패가 새로 받은 목록을 덮지 않게, 마지막에 부른 것만 써요
   const n = S.asked += 1;
   const old = () => g !== gen || n !== S.asked;
+  S.listsAt = Date.now();
   S.loading = true;
   draw();
   try {
@@ -1269,6 +1272,23 @@ async function loadLists({ quiet = false } = {}) {
   changed();
 }
 
+/** 새로 넣기 시작하는데 화면을 열어 둔 지 오래됐으면, 그사이 확인된 것도 알게 목록을 다시 받아요. 넣던 중에는 위 칸의 처음 값이 바뀌지 않게 안 받아요. */
+function freshen() {
+  if (S.lists && !S.list.rows.length && Date.now() - S.listsAt > LISTS_OLD_MS) loadLists({ quiet: true });
+}
+
+/** 지난번에 넣은 묶음(last)의 지금을 서버가 말해 주면 따라가요: 개통실이 고쳤거나 반려했을 수 있어요. 보고 있던 통신사가 바뀌면 말해요. */
+function followLast(last, now) {
+  if (!last || !last.batch_id || now === undefined) return;
+  const next = L.lastNow(S.list, last, now);
+  if (next === last) return;
+  if (S.last === last) {
+    S.last = next;
+    keep(pc, LAST_KEY + S.who, JSON.stringify(next));
+  }
+  if (onScreen()) sayFollowed();
+}
+
 /** "넣었어요"라고 한 번호가 못 넣는 것으로 밝혀지면 바꿔 말하고, 그사이 다른 말을 했으면 뒤에 붙여요([되돌리기] 같은 단추는 그대로 둬요). */
 function sayOut(out) {
   if (!out.length) return;
@@ -1285,10 +1305,12 @@ async function look() {
   const job = L.takeAsk(S.list, env());
   if (!job) return;
   const g = gen;
+  const { last } = S;
   S.looking = true;
   try {
-    const got = await api('POST', '/intake/read', job.body, { timeoutMs: READ_MS });
+    const got = await api('POST', '/intake/read', last && last.batch_id ? { ...job.body, last: last.batch_id } : job.body, { timeoutMs: READ_MS });
     if (g !== gen) return;
+    followLast(last, got.last);
     sayOut(L.putSeen(S.list, job, got));
   } catch {
     if (g !== gen) return;
@@ -1304,6 +1326,7 @@ async function look() {
 
 /** 글 하나를 읽어요. how: 'paste' 붙임 · 'typed' 손으로 침 · 'scan' 찍개. 목록을 받기 전이면 받은 뒤에 차례대로 읽어요. */
 function take(text, how) {
+  freshen();
   const wait = !S.lists || S.draining;
   S.waiting.push([text, how, wait ? L.keepable(text, !office()) : null]);
   if (wait) save();
@@ -1501,6 +1524,7 @@ function takePhotos(files) {
     if (others.length) say(`사진 파일만 넣을 수 있어요: ${others.slice(0, 3).join(', ')}`);
     return;
   }
+  freshen();
   fromShots(S.shots, () => others.forEach(name => L.addTip(S.list, '사진 파일이 아니에요', name)));
   for (let i = 0; i < photos.length; i += PHOTO_MAX) S.shots.jobs.push({ files: photos.slice(i, i + PHOTO_MAX) });
   S.shots.total += photos.length;
