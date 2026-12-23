@@ -32,6 +32,10 @@ const MODEL_TEXT = 'SM-A175N_128G · <b>펫</b> A17 · 그레이';
 const APP_MODEL_TEXT = '앱이 읽은 이름: <b>굵게</b> 갤럭시 그레이 128GB';
 const PET = '<b>펫</b> A17';
 
+/** 진짜 서버의 답을 고쳐서 돌려줘요. 답을 만드는 사이에 길을 떼면(unroute) 그 물음에는 서버의 답이 그대로 가고, 늦은 답은 갈 곳이 없어서
+ *  'Route is already handled!'로 시험 전체가 멈춰요. 그때의 오류만 넘겨요. */
+const swap = (route, how) => route.fulfill(how).catch(e => { if (!/already handled/.test(e.message)) throw e; });
+
 /** 실패: 단계와 까닭만 가진 오류. */
 class StepError extends Error {}
 
@@ -786,7 +790,7 @@ async function main() {
         const response = await route.fetch();
         const json = await response.json();
         seen(json);
-        return route.fulfill({ response, json });
+        return swap(route, { response, json });
       };
       await page.route(`**${batchPath}`, onBatch);
       const applyPath = '/pc/api/cost-wait/apply';
@@ -1299,7 +1303,7 @@ async function main() {
         const response = await route.fetch();
         const json = await response.json();
         for (const g of json.groups) if (g.model) g.model.model_id += 990000;
-        return route.fulfill({ response, json });
+        return swap(route, { response, json });
       };
       const menu = page.getByRole('link', { name: '원가 대기', exact: true });
       const stale = page.locator('section.cost-group', { hasText: `${named.number} (` });
@@ -2297,7 +2301,7 @@ async function main() {
         const res = await r.fetch({ url: u.toString() });
         const j = await res.json();
         if (j.snap) j.snap.car.KT.devs.push(...j.snap.car.SKT.devs.filter(d => d[0].startsWith('SM-C')));
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       await cp.goto(`${base}/pc/#consult`);
       await cp.locator('#car').selectOption('SKT');
@@ -2576,7 +2580,7 @@ async function main() {
         const res = await r.fetch({ url: u.toString() });
         const j = await res.json();
         if (j.snap && j.snap.colors) delete j.snap.colors['SM-C512'];
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       await page.route('**/pc/api/sales/detail?*', async r => {
         const q = new URL(r.request().url()).searchParams;
@@ -3170,7 +3174,7 @@ async function main() {
         const res = await r.fetch();
         const j = await res.json();
         if (j.snap) j.snap.notes = [`${one}\n${codes}`, zero];
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       await nt.page.goto(`${base}/pc`);
       await nt.page.getByRole('button', { name: '관리자' }).click();
@@ -4214,7 +4218,7 @@ async function main() {
       const resp = await r.fetch();
       const j = await resp.json();
       for (const k of Object.keys(j.agencies || {})) if (Array.isArray(j.agencies[k])) j.agencies[k].push('새대리점시험');
-      await r.fulfill({ response: resp, json: j });
+      await swap(r, { response: resp, json: j });
     });
     await sp.route('**/pc/api/slips', r => (r.request().method() !== 'POST' ? r.continue()
       : r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: { code: 'bad_request', field: 'deal.agency', message: '대리점을 다시 골라 주세요' } }) })));
@@ -4565,7 +4569,7 @@ async function main() {
       const resp = await r.fetch();
       const j = await resp.json();
       j.rows[0].ledger = { ...j.rows[0].ledger, state: 'stuck', row: null };
-      await r.fulfill({ response: resp, json: j });
+      await swap(r, { response: resp, json: j });
     });
     await sp.locator('section.slips').getByRole('button', { name: '새로 보기' }).click();
     await myRows.first().filter({ hasText: '장부에 못 넣었어요. 개통실에 알려 주세요' }).waitFor();
@@ -4643,7 +4647,7 @@ async function main() {
     await page.route('**/pc/api/slips?days=31*', async r => {
       const resp = await r.fetch();
       const j = await resp.json();
-      await r.fulfill({ response: resp, json: { ...j, more: true } });
+      await swap(r, { response: resp, json: { ...j, more: true } });
     });
     await dayBox.getByRole('button', { name: '31일', exact: true }).click();
     await moreLine.waitFor();
@@ -4708,7 +4712,7 @@ async function main() {
         const j = await res.json();
         // 지어낸 줄은 '못 넣음'이라 관리자에게 [다시 넣기]가 보여요.
         if (upExtra && j.rows.length) j.rows.push({ ...j.rows[0], no: '가상접수-1', ledger: { state: 'stuck' } });
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       const upDays = up.locator('section.slips .choices');
       await upDays.getByRole('button', { name: '31일', exact: true }).click();
@@ -4879,7 +4883,7 @@ async function main() {
         const res = await r.fetch();
         const j = await res.json();
         j.rows[0].cust = { ...j.rows[0].cust, name: longName, phone: '010-2222-3333' };
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       await lp.goto(`${base}/pc/#slips`);
       const lpCell = lp.locator('table.slips tbody td', { hasText: longName });
@@ -5117,7 +5121,7 @@ async function main() {
       const res = await r.fetch();
       const j = await res.json();
       j.form.docs = [...j.form.docs, 'GONE_DOC'];
-      await r.fulfill({ response: res, json: j });
+      await swap(r, { response: res, json: j });
     });
     await rpBtn.click();
     const rpAsk = fp1.locator('dialog.ask', { hasText: '지금 위치표에 없는 서식 1개는 빠져요. 그래도 인쇄할까요?' });
@@ -5145,7 +5149,7 @@ async function main() {
       const res = await r.fetch();
       const j = await res.json();
       j.slip.usim_only = true;
-      await r.fulfill({ response: res, json: j });
+      await swap(r, { response: res, json: j });
     });
     await rpRow.locator('button.link').click();
     await rpDet.waitFor();
@@ -5541,7 +5545,7 @@ async function main() {
       const r = await route.fetch();
       const j = await r.json();
       j.bg.fetching = true;
-      await route.fulfill({ response: r, json: j });
+      await swap(route, { response: r, json: j });
     });
     await pa.page.goto(`${base}/pc`);
     await pa.page.getByRole('button', { name: '관리자' }).click();
@@ -5922,7 +5926,7 @@ async function main() {
         kit.docs.SKT_NEW.p[0][1].push([340, 500, 240, 13, '', 'seller']);
         j.kit_text = JSON.stringify(kit);
       }
-      await r.fulfill({ response: res, json: j });
+      await swap(r, { response: res, json: j });
     });
     await op.goto(`${base}/pc/#consult`);
     await op.evaluate(() => {
@@ -6436,7 +6440,7 @@ async function main() {
     const nh = await fpOpen();
     await nh.route('**/pc/api/forms/conf', async r => {
       const res = await r.fetch();
-      return r.fulfill({ response: res, json: { ...(await res.json()), here: null } });
+      return swap(r, { response: res, json: { ...(await res.json()), here: null } });
     });
     await pickQuote(nh);
     await nh.locator('section.slip').getByRole('button', { name: '견적서·안내장', exact: true }).click();
@@ -6762,7 +6766,7 @@ async function main() {
       const realBadge = await badge();
       await op.route('**/pc/api/batches?state=pending', async r => {
         const res = await r.fetch();
-        await r.fulfill({ response: res, json: { ...(await res.json()), pending_count: realCount + 5 } });
+        await swap(r, { response: res, json: { ...(await res.json()), pending_count: realCount + 5 } });
       });
       await op.clock.runFor(31_000);
       await badgeIs(String(realCount + 5));
@@ -6797,10 +6801,10 @@ async function main() {
       await op.route('**/pc/api/session', async r => {
         const res = await r.fetch();
         if (res.status() !== 200) {
-          await r.fulfill({ response: res });
+          await swap(r, { response: res });
           return;
         }
-        await r.fulfill({ response: res, json: { ...(await res.json()), server_version: '9.9.9' } });
+        await swap(r, { response: res, json: { ...(await res.json()), server_version: '9.9.9' } });
       });
       await op.clock.runFor(31_000);
       await op.evaluate(() => new Promise(ok => { requestAnimationFrame(() => ok()); }));
@@ -6850,12 +6854,12 @@ async function main() {
       await sp.route('**/pc/api/session', async r => {
         const res = await r.fetch();
         if (res.status() !== 200) {
-          await r.fulfill({ response: res });
+          await swap(r, { response: res });
           return;
         }
         const j = await res.json();
         j.expires_at = j.now + endsIn;
-        await r.fulfill({ response: res, json: j });
+        await swap(r, { response: res, json: j });
       });
       const staffIn = async () => {
         await sp.getByRole('button', { name: '직원', exact: true }).click();
@@ -8318,7 +8322,7 @@ async function main() {
         const j = await resp.json();
         j.summary['세종'] = j.summary['충청'];
         j.same_as = null;
-        return r.fulfill({ response: resp, json: j });
+        return swap(r, { response: resp, json: j });
       });
       await ap.locator('#pv-file').setInputFiles(file);
       await ap.locator('dialog[open]').getByRole('button', { name: '예' }).click();
@@ -8648,7 +8652,7 @@ async function main() {
           const res = await r.fetch();
           const j = await res.json();
           j.agencies = { ...j.agencies, SK: ['AB'] };
-          await r.fulfill({ response: res, json: j });
+          await swap(r, { response: res, json: j });
         });
         const agencyIs = want => pg.waitForFunction(w => {
           const a = document.getElementById('slip-deal-agency');
