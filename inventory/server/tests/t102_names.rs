@@ -2205,6 +2205,48 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     assert_eq!((f.how, f.code_warn), (Some("gtin"), None));
 }
 
+/// 그 바코드로 아는 모델이 모두 번호와 다른 회사나 기종이면 옆 상자의 상품 바코드예요. 모르는 바코드는 의심하지 않아요.
+#[test]
+fn a_barcode_known_as_another_model_is_of_the_next_box() {
+    let c = table(PHONES);
+    let next_box = |brand: &str, code: Option<&str>, doubt: bool| {
+        let keys = Keys {
+            gtin: Some(GTIN),
+            gtin_doubt: doubt,
+            code,
+            ..no_keys()
+        };
+        let mut finder = Finder::new(T0);
+        let first = finder.next_box(&c, brand, &keys).unwrap();
+        assert_eq!(finder.next_box(&c, brand, &keys).unwrap(), first);
+        first
+    };
+    let a175 = || next_box("samsung", Some("SMA175AA"), false);
+    let (fold, other) = ("SM-F971N_256G 라벤더", "SM-S942N_256G 블랙");
+    arrive(&c, 1, Some("UIP17PR-256 실버"), "gtin = NULL");
+    assert!(!a175(), "처음 보는 바코드");
+    // 90일 안에 들어온 폰으로만 알아도, 그 폰들의 모델이 서로 달라도 모두 다른 기종이면 옆 상자의 것이에요
+    let gtin = format!("gtin = '{GTIN}'");
+    arrive(&c, 100, Some(fold), &gtin);
+    assert!(!a175(), "오래된 폰");
+    arrive(&c, 2, Some(fold), &gtin);
+    assert!(a175());
+    arrive(&c, 2, Some(other), &gtin);
+    assert!(a175());
+    assert!(!next_box("samsung", Some("SMF971EV"), false));
+    // 기억한 것이 먼저예요
+    bind(&c, GTIN, fold);
+    assert!(a175());
+    assert!(next_box("samsung", Some("SMS942EK"), false));
+    for code in [None, Some("CT85M"), Some("SMF971EV")] {
+        assert!(!next_box("samsung", code, false), "{code:?}");
+    }
+    // 회사가 다른 것은 코드가 없어도 알아요
+    assert!(next_box("apple", None, false));
+    // 이미 의심인 것은 아무것도 말하지 않아요
+    assert!(!next_box("samsung", Some("SMA175AA"), true));
+}
+
 #[test]
 fn units_that_came_within_ninety_days_help() {
     let c = table(PHONES);

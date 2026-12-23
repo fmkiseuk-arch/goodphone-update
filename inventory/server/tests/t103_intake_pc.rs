@@ -3191,6 +3191,142 @@ fn a_barcode_of_the_next_box_is_never_taught() {
     assert_eq!(memory(&ts), [kept(&format!("gtin:{GTIN2}"), white)]);
 }
 
+/// 사진이나 찍개로 읽은 줄: 번호 바코드에 적힌 기종(`SMA175AA`)까지 와요.
+fn boxed(number: &str, code: &str, gtin: &str) -> Value {
+    let unit = coded(galaxy(number, ""), gtin);
+    let unit = with(unit, "raw", json!(checked(format!("{code}{number}"))));
+    with(unit, "code", json!(code))
+}
+
+/// `GTIN`이 F766의 것인 줄 아는 재고(F766, A175). `remembered`가 아니면 최근에 들어온 폰으로만 알아요.
+fn flip_and_a17(ts: &TestServer, remembered: bool) -> (i64, i64) {
+    let model = |name: &str, size: &str| seed::model(ts, name, "블루", Some(size), None);
+    let flip = model("SM-F766N_256G", "256G");
+    let a17 = model("SM-A175N_128G", "128G");
+    if remembered {
+        seed::model_key(ts, "gtin", GTIN, flip);
+    } else {
+        let recent = &[("samsung", "1000009", Some(flip))];
+        seed::batch(ts, "창동", "stock", recent, "2026-12-01");
+        seed::set_unit(ts, "1000009", &format!("gtin = '{GTIN}', gtin_doubt = 0"));
+    }
+    (flip, a17)
+}
+
+/// 기종이 달라서 물은 폰을 고르지 않고 넣고 [이름 붙이기]로 정해도 그 폰만 바뀌어요: 옆 상자의 상품 바코드로 그 상자까지 따라
+/// 바꾸거나, 그 바코드를 고른 모델의 것으로 기억하면 안 돼요.
+#[test]
+fn naming_a_phone_with_the_barcode_of_another_model_changes_only_that_phone() {
+    for remembered in [true, false] {
+        let ts = TestServer::start();
+        let (flip, a17) = flip_and_a17(&ts, remembered);
+        let before = memory(&ts);
+        ts.work_today("김시험", "창동");
+        let staff = ts.pc_staff("김시험");
+        let office = ts.pc_office("박시험");
+        let b = parcel(
+            &ts,
+            vec![
+                boxed("1000001", "SMF766NZ", GTIN),
+                boxed("1000002", "SMA175AA", GTIN),
+            ],
+        );
+        ok(&put(&staff, &b));
+        assert_eq!(model_of(&ts, "1000001"), Some(flip));
+        assert_eq!(model_of(&ts, "1000002"), None);
+
+        let v = ok(&name_unit(&ts, &office, "1000002", a17, false));
+        let only = json!([unit_id(&ts, "1000002")]);
+        assert_eq!(v["applied_unit_ids"], only, "기억 {remembered}");
+        assert_eq!(model_of(&ts, "1000001"), Some(flip), "기억 {remembered}");
+        assert_eq!(model_of(&ts, "1000002"), Some(a17));
+        assert_eq!(memory(&ts), before, "기억 {remembered}");
+        // [확인]은 되고, 그 바코드는 여전히 F766의 것이에요
+        assert_eq!(confirm(&office, &b).status, 200);
+        assert_eq!(memory(&ts), [kept(&format!("gtin:{GTIN}"), flip)]);
+        let next = coded(galaxy("1000004", ""), GTIN);
+        assert_eq!(found(&staff, &next), (Some(flip), "gtin".into()));
+    }
+}
+
+/// 넣을 때 바로 골랐어도 같아요: 최근 폰으로만 아는 바코드의 다음 상자가 두 모델을 말하면 안 돼요.
+#[test]
+fn picking_another_model_leaves_the_barcode_to_its_own() {
+    let ts = TestServer::start();
+    let (flip, a17) = flip_and_a17(&ts, false);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let next = boxed("1000003", "SMF766NZ", GTIN);
+    assert_eq!(found(&staff, &next), (Some(flip), "recent".into()));
+    let a175 = |number: &str| boxed(number, "SMA175AA", GTIN);
+    ok(&put(
+        &office,
+        &desk(&ts, vec![chosen(a175("1000001"), a17)]),
+    ));
+    assert_eq!(found(&staff, &next), (Some(flip), "recent".into()));
+    // 직원이 고르고 개통실이 [확인]해도, 이 번호만 고쳐서 넣어도 같아요
+    let b = parcel(&ts, vec![with(a175("1000002"), "model_id", json!(a17))]);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    let alone = with(a175("1000005"), "model_id", json!(a17));
+    ok(&put(&office, &desk(&ts, vec![alone])));
+    for number in ["1000001", "1000002", "1000005"] {
+        assert_eq!(model_of(&ts, number), Some(a17));
+    }
+    assert_eq!(memory(&ts), []);
+    assert_eq!(found(&staff, &next), (Some(flip), "recent".into()));
+}
+
+/// 글이 번호와 맞아도 옆 상자의 바코드는 그 폰의 것이 아니에요: 그 바코드로 묶거나 가르치지 않아요. 회사가 다른 상자의 것도 같아요.
+#[test]
+fn a_text_that_fits_the_number_does_not_vouch_for_the_barcode() {
+    let ts = TestServer::start();
+    let (flip, a17) = flip_and_a17(&ts, false);
+    let (silver, _) = pro(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let said = |unit: Value, text: &str| with(unit, "name", json!(text));
+    // 최근 폰으로만 아는 바코드: 글로 모델을 찾았지만 [확인]해도 그 바코드를 A175의 것으로 기억하지 않아요
+    let a175 = said(boxed("1000001", "SMA175AA", GTIN), "SM-A175N 128 블루");
+    let v = ask(&staff, &a175);
+    assert_eq!(v["model"]["model_id"], a17);
+    assert_eq!(v["group"], "text:SMA175N128블루");
+    let b = parcel(&ts, vec![a175]);
+    ok(&put(&staff, &b));
+    assert_eq!(confirm(&office, &b).status, 200);
+    assert_eq!(memory(&ts), [kept("text:SMA175N128블루", a17)]);
+    // 기억한 바코드: 글과 어긋나서 물어도, 고르면 같은 글만 바뀌고 F766은 그대로예요
+    seed::model_key(&ts, "gtin", GTIN, flip);
+    let v = read(
+        &office,
+        vec![
+            boxed("1000002", "SMF766NZ", GTIN),
+            said(boxed("1000003", "SMA175AA", GTIN), "SM-A175N 128 블루"),
+            said(
+                coded(line("GPTEST0001", ""), GTIN),
+                "아이폰 17 프로 256 실버",
+            ),
+        ],
+    );
+    assert_eq!(v[0]["model"]["model_id"], flip);
+    assert_eq!(v[0]["group"], format!("gtin:{GTIN}"));
+    for (i, group) in [(1, "text:SMA175N128블루"), (2, "text:아이폰17프로256실버")] {
+        assert_eq!(v[i]["model"], Value::Null);
+        assert_eq!(v[i]["group"], group);
+    }
+    // 고르지 않고 넣고 이름을 붙여도 아이폰 하나만이에요
+    let phones = vec![
+        coded(line("GPTEST0002", ""), GTIN),
+        boxed("1000004", "SMF766NZ", GTIN),
+    ];
+    ok(&put(&staff, &parcel(&ts, phones)));
+    let v = ok(&name_unit(&ts, &office, "GPTEST0002", silver, false));
+    assert_eq!(v["applied_unit_ids"], json!([unit_id(&ts, "GPTEST0002")]));
+    assert_eq!(model_of(&ts, "1000004"), Some(flip));
+}
+
 #[test]
 fn confirm_remembers_phones_already_sold() {
     let ts = TestServer::start();

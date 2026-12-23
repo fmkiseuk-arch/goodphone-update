@@ -3058,6 +3058,8 @@ pub struct Finder {
     came: HashMap<String, Rc<Vec<usize>>>,
     /// 세지 않을 묶음.
     apart: String,
+    /// `next_box`가 이미 찾은 상품 바코드 → 그것으로 아는 모델들.
+    owners: HashMap<String, Vec<ModelHit>>,
 }
 
 /// 누구의 폰을 셀지.
@@ -3085,6 +3087,7 @@ impl Finder {
             said: HashMap::new(),
             came: HashMap::new(),
             apart: String::new(),
+            owners: HashMap::new(),
         }
     }
 
@@ -3582,6 +3585,43 @@ impl Finder {
             found.suggest = new;
         }
         Ok(found)
+    }
+
+    /// 상품 바코드가 옆 상자의 것으로 보이는지: 그 바코드로 아는 모델이 모두 번호와 다른 회사나 기종이에요. 글은 안 봐요: 글을 잘못
+    /// 적었다고 제 바코드를 의심하거나, 글이 번호와 맞는다고 옆 상자의 바코드를 믿으면 안 돼요.
+    pub fn next_box(&mut self, conn: &Connection, brand: &str, k: &Keys) -> rusqlite::Result<bool> {
+        let Some(gtin) = k.gtin.filter(|_| !k.gtin_doubt) else {
+            return Ok(false);
+        };
+        if !self.owners.contains_key(gtin) {
+            let known = self.owners_of(conn, gtin)?;
+            self.owners.insert(gtin.to_string(), known);
+        }
+        let other = |m: &ModelHit| {
+            other_kind(m, brand) || k.code.is_some_and(|code| other_code(m, code).is_some())
+        };
+        let known = &self.owners[gtin];
+        Ok(!known.is_empty() && known.iter().all(other))
+    }
+
+    /// 그 상품 바코드로 아는 모델: 기억한 것, 없으면 90일 안에 그 바코드로 들어온 폰들의 것.
+    fn owners_of(&mut self, conn: &Connection, gtin: &str) -> rusqlite::Result<Vec<ModelHit>> {
+        let only = Keys {
+            gtin: Some(gtin),
+            gtin_doubt: false,
+            label_key: None,
+            code: None,
+            code_one_colour: false,
+        };
+        if let Some(hit) = models::find_by_keys(conn, &only)? {
+            return Ok(vec![hit]);
+        }
+        let table = self.table(conn)?;
+        let recent = self.recent(conn)?;
+        let since = recent.since("gtin", gtin, self.now_ms - RECENT_MS);
+        let came = recent_of(conn, "u.gtin = ?1 AND u.gtin_doubt = 0", gtin, since)?;
+        let came = came.iter().filter_map(|one| table.shade(one.model_id));
+        Ok(came.map(|(row, shade)| row.hit(shade, "recent")).collect())
     }
 
     /// `came`에 들어온 폰이 온 뒤에 그 열쇠를 잊었는지. 그 폰은 잊은 모델로 들어온 것일 수 있어요.

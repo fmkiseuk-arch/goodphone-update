@@ -301,11 +301,16 @@ fn told(
         .name_text
         .as_deref()
         .filter(|_| judged.verdict != Verdict::Invalid);
-    // 갈래나 기종이 다른 폰을 같은 글 · 바코드의 다른 폰들과 묶으면 하나를 고를 때 모두 바뀌어요
+    // 갈래나 기종이 다른 폰을 같은 글 · 바코드의 다른 폰들과 묶으면 하나를 고를 때 모두 바뀌어요. 옆 상자의 바코드로도 안 묶어요
+    let next_box = finder.next_box(conn, &u.brand, &u.keys())?;
+    let keys = Keys {
+        gtin_doubt: u.gtin_doubt || next_box,
+        ..u.keys()
+    };
     let group = match judged.verdict {
         Verdict::Invalid => None,
         _ if found.kind_warn || found.code_warn.is_some() => None,
-        _ => names::group_of(&u.keys(), name),
+        _ => names::group_of(&keys, name),
     };
     let asks = office && found.model.is_none();
     let hits = &found.candidates;
@@ -924,6 +929,14 @@ fn put_in(
             (None, None) => found.model,
         });
     }
+    // 옆 상자의 상품 바코드는 의심으로 적어요: 나중에 [이름 붙이기]나 [확인]이 그 바코드까지 이 폰의 모델에 붙이면 그 상자의
+    // 폰이 따라 바뀌고, 다음 상자도 틀려요
+    let mut batch = order.batch.clone();
+    for u in &mut batch.units {
+        let next_box = finder.next_box(tx, &u.brand, &u.keys())?;
+        u.gtin_doubt |= next_box;
+    }
+    let b = &batch;
     let new = NewBatch {
         b,
         raw_body: &order.raw,
