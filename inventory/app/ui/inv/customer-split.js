@@ -29,6 +29,7 @@ const AGENT_KEYS = ['agent', 'agent_rel', 'agent_phone', 'agent_rrn'];
 const BANK_KEYS = ['bank', 'account', 'holder'];
 /** 못 넣은 글은 이만큼 보여요. */
 const LOST_LONG = 300;
+const clip = left => (left.length > LOST_LONG ? `${left.slice(0, LOST_LONG)}…` : left);
 
 /** 폰의 번호라고 적은 말. */
 export const SERIAL_WORD = /(?:일련|제조|제품|단말기?|기기|고유)\s?(?:번호|넘버|NO)|일련|시리얼|SERIAL|(?<![A-Za-z0-9])S[./]?N(?![A-Za-z])|갤럭시|GALAXY/i;
@@ -105,6 +106,12 @@ function swapped(guest, now) {
   return keys.length && keys.every(key => far(key, guest[key], now[key])) ? keys[0] : '';
 }
 
+/** 글을 붙일 때의 손님(guest)이 하나도 안 적혀 있는지: 칸을 비우고 다음 손님을 받는 중이에요. 손님을 모르던 글이면 아니에요. */
+function gone(guest, now) {
+  const known = WHO.filter(key => bare(guest[key]));
+  return known.length > 0 && !known.some(key => bare(now[key]));
+}
+
 // ── 누구의 글인지 ──
 // 빈칸과 기호는 몇 개까지만 봐요({0,9} · {0,20}): 시트의 빈 칸 수천 개가 이어진 글에서 화면이 멈추지 않게요.
 // 이름표의 낱말은 글자 사이를 띄어 적기도 해요(법 인 등 록 번 호).
@@ -148,9 +155,12 @@ const EITHER = new RegExp([
 /** 회사 이름의 이름표인데 splitCustomer가 모르거나 사람 이름으로 읽는 것들. */
 const FIRM_NAMES = '단 ?체 ?명|상 ?호 ?명|회 ?사 ?명|기 ?업 ?명';
 const FIRM = new RegExp(`(?<![가-힣])(?:${FIRM_NAMES}|(?:법 ?인 ?명|업 ?체 ?명|상 ?호)(?= ?\\( ?(?:${FIRM_NAMES}|명 ?칭|법 ?인 ?명|업 ?체 ?명|상 ?호)))(?: ?\\([가-힣 ]{2,8}\\))?(?![가-힣])`, 'g');
-const FIRM_ADDR = /(?<![가-힣])(?:(?:사 ?업 ?장|본 ?점|본 ?사) ?(?:소 ?재 ?지|주 ?소)|소 ?재 ?지)(?![가-힣])/g;
-/** 그 이름표를 앞의 말(직장 소재지)과 뒤의 쌍점까지. */
-const FIRM_ADDR_TO = new RegExp(`(?:(?<![가-힣])(?:직장|매장|회사|가게|점포|공장|지점|사무실) )?${FIRM_ADDR.source}[^\\S\\n\\t]{0,9}[:=]?[^\\S\\n\\t]{0,9}`, 'g');
+/** 회사의 주소. 대리점 · 매장의 것은 우리 매장일 수 있어서 여기 없어요. */
+const FIRM_ADDR = /(?<![가-힣])(?:(?:사 ?업 ?장|본 ?점|본 ?사|직장|회사|가게|점포|공장|사무실) ?(?:소 ?재 ?지|주 ?소 ?지?)|소 ?재 ?지)(?![가-힣])/g;
+/** 손님의 것이 아닌 주소: splitCustomer가 매장 주소처럼 그 값까지 못 넣은 글로 남겨요. 사람은 이렇게 안 적어요. */
+const NOT_HOME = '지점 주소지';
+const OFF_ADDR = new RegExp(`(?:(?<![가-힣])매장 ?)?${FIRM_ADDR.source}`, 'g');
+const BLANK_ADDR = new RegExp(`^${OFF_ADDR.source}[\\s:=]*$`);
 /** 회사 이름만 적은 줄((주)가상상사 · 가상상사 주식회사). */
 const FIRM_LINE = /(?:^|\n)[^\S\n]{0,9}(?:(?:\((?:주|유)\)|주식회사|유한회사)[^\n]{1,30}|[^\n]{1,30}(?:\((?:주|유)\)|주식회사|유한회사))[^\S\n]{0,9}(?=\n|$)/;
 /** 회사의 대표번호(대표번호: 02-…). 앞에 다른 말이 있으면(가상대리점 대표번호) 손님 회사의 것인지 몰라요. */
@@ -192,6 +202,13 @@ function sureCorp(plain) {
   })).join('\t')).join('\n');
 }
 
+/** 그 줄에서 j 뒤의 첫 빈칸이 아닌 칸(없으면 줄의 끝). */
+function nextCell(row, j) {
+  let k = j + 1;
+  while (k < row.length && !row[k].trim()) k += 1;
+  return k;
+}
+
 /**
  * 시트의 '관계 ⇥ 보호자'가 이름표와 값이면 한 칸으로 합쳐요. 머리글 둘이 나란한 것이면 그대로 둬요(합치면 칸이 밀려요): 아래 칸이 '모'이거나, 칸이
  * 셋이 넘는 줄인데 그 줄까지 번호를 적은 칸이 없을 때예요.
@@ -205,14 +222,24 @@ function tieCells(plain) {
     const under = rows[i + 1] || [];
     const cells = [];
     for (let j = 0; j < row.length; j += 1) {
-      let to = j;
-      if (TIE_LABEL.test(row[j]) && !TIE_UNDER.test(under[j] || '')) do to += 1; while (to < row.length - 1 && !row[to].trim());
+      const to = TIE_LABEL.test(row[j]) && !TIE_UNDER.test(under[j] || '') ? nextCell(row, j) : j;
       const tie = to > j && TIE_VALUE.test(row[to] || '');
       cells.push(tie ? `${row[j].trim()}: ${row[to].trim()}` : row[j]);
       if (tie) j = to;
     }
     return cells.join('\t');
   }).join('\n');
+}
+
+/**
+ * 법인번호가 없는 글에 적은 회사 이름이 손님이 아닌지. job은 그것을 모르는 이름표로, guest는 손님의 상호로 둔 글이에요. 이름이 따로 있으면 다니는
+ * 회사고, 어른의 주민번호를 같이 적었으면 개인사업자라 대표가 손님이고, 미성년자의 글이면 부모의 회사예요. 그 회사가 손님으로 적혀 있으면 손님이에요.
+ */
+function isJob(job, guest, now) {
+  const own = splitCustomer(job).values;
+  const ids = [own.rrn, own.agent_rrn].filter(Boolean);
+  const solo = ids.some(id => grown(id, now.today)) && !ids.some(id => CORP_HEAD.test(id));
+  return (own.name !== undefined || solo || now.kind === '미성년자') && !(bare(now.name) && agrees('name', splitCustomer(guest).values, now));
 }
 
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
@@ -222,19 +249,14 @@ function ready(text, at, now) {
     .replace(/((?:법정\s?)?대리인|보호자|친권자)[^\S\n]{0,9}\(?(모친?|부친?|엄마|아빠|어머[니님]|아버[지님])\)?(?=[^\S\n]{0,9}:?[^\S\n]{0,9}\d)/g, '관계: $2\n$1');
   plain = sureCorp(plain);
   const firm = now.kind === '법인' || corpNumbers(plain).length > 0;
-  // 회사 이름이라고 적은 것은 법인의 글이거나 이름이 따로 없을 때만 손님이에요(다니는 회사일 수 있어요). 어른의 주민번호를 같이 적었으면
-  // 개인사업자라 대표가 손님이고, 미성년자의 글이면 부모의 회사예요
-  if (plain.search(FIRM) >= 0) {
-    const job = plain.replace(FIRM, word => (/^회 ?사 ?명$/.test(word) ? word : '회사 이름'));
-    const own = splitCustomer(job).values;
-    const ids = [own.rrn, own.agent_rrn].filter(Boolean);
-    const person = own.name !== undefined || now.kind === '미성년자' || (ids.some(id => grown(id, now.today)) && !ids.some(id => CORP_HEAD.test(id)));
-    plain = !firm && person ? job : plain.replace(FIRM, '상호');
-  }
-  // 회사의 주소도 같아요: 집 주소가 따로 있으면 모르는 이름표(사업장주소:)로 둬요. 그러면 그 값이 못 넣은 글에 남아요
+  // 집 주소가 따로 있으면 회사의 주소는 손님의 주소가 아니에요
   if (plain.search(FIRM_ADDR) >= 0) {
-    const off = plain.replace(FIRM_ADDR_TO, word => `${word.replace(/[\s:=]/g, '')}: `);
+    const off = plain.replace(OFF_ADDR, NOT_HOME);
     plain = !firm && splitCustomer(off).values.addr !== undefined ? off : plain.replace(FIRM_ADDR, '주소');
+  }
+  if (plain.search(FIRM) >= 0) {
+    const [guest, job] = [plain.replace(FIRM, '상호'), plain.replace(FIRM, word => (/^회 ?사 ?명$/.test(word) ? word : '회사 이름'))];
+    plain = !firm && isJob(job, guest, now) ? job : guest;
   }
   if (now.kind === '미성년자') {
     plain = plain.replace(/(?<![가-힣])학부[모형]님?(?!회|모임)/g, '보호자').replace(PUPIL, '자녀');
@@ -324,15 +346,18 @@ function readCustomer(text, at, now) {
     }
   }
   if (kind !== '법인' && corp.length) {
-    // 넣을 칸이 없는 번호예요. 빼고 읽어서 주민번호가 따로 있으면 그것을 써요
-    const cut = splitCustomer(corp.reduce((left, number) => left.split(number).join(''), plain));
+    // 넣을 칸이 없는 번호예요. 빼고 읽어서 주민번호가 따로 있으면 그것을 써요. 줄의 첫 칸이 비면 뒤의 칸이 밀려 읽혀서, 거기에는 '-'를 남겨요
+    const first = number => new RegExp(`^([^\\S\\n\\t]{0,9})${quote(number)}(?=[^\\S\\n\\t]{0,9}\\t)`, 'gm');
+    const cut = splitCustomer(corp.reduce((left, number) => left.replace(first(number), '$1-').split(number).join(''), plain));
     if (cut.values.rrn !== undefined || cut.values.agent_rrn !== undefined) read = cut;
     for (const key of ['rrn', 'agent_rrn']) if (ofCorp(read.values[key])) delete read.values[key];
     lost.push(...corp.map(number => `법인번호 ${number}`));
     missing.add('법인번호');
   }
   let { values, rest } = read;
-  rest = rest.map(line => line.replace(/고객 (?=법인)/g, '').replace(/(사업장|본[점사]|[가-힣]{2,3})(?=소재지: )|(사업장|본[점사])(?=주소: )/g, '$& '));
+  const labels = (plain.includes(NOT_HOME) && tidy(text).match(OFF_ADDR)) || [];
+  rest = rest.map(line => line.replace(/고객 (?=법인)/g, '').replace(new RegExp(NOT_HOME, 'g'), () => labels.shift() || '주소'))
+    .filter(line => !BLANK_ADDR.test(line) && !/^(?:법인(?:번호)?|등록번호): -$/.test(line));
   const told = () => ['agent', 'agent_phone', 'agent_rrn'].some(key => values[key] !== undefined);
   const drop = key => {
     const value = values[key];
@@ -461,8 +486,7 @@ function plan(read, at, now, room, over = false, keep = []) {
     else puts.push([key, values[key]]);
   }
   const put = list(puts.map(([key]) => key));
-  const all = [...lost, ...rest].join(', ');
-  const no = all.length > LOST_LONG ? `${all.slice(0, LOST_LONG)}…` : all;
+  const no = clip([...lost, ...rest].join(', '));
   const none = [...missing].join(' · ');
   return {
     puts,
@@ -502,8 +526,9 @@ export function customerUndo(puts, now, old = {}) {
 
 // ── 화면이 부르는 셋: 붙였을 때 · 구분을 바꾸고 넣는 단추 · [되돌리기] ──
 // 셋 다 {kind: 바꿀 구분(그대로면 ''), cells: 쓸 [칸, 값]들, split: 화면이 들고 있을 알림}을 줘요. 화면은 구분부터 바꾸고 칸을 써요(구분마다
-// 칸이 달라요). split은 {at: 붙인 칸, lines, none, from: none을 말한 구분, offer, undo}예요. 붙인 글은 단추(offer)가 있을 때만 거기 있고,
-// 알림과 같이 없어져요. 구분을 손으로 골랐는데 customerPicked면, 화면은 단추를 누른 것처럼 customerSwitch를 불러요.
+// 칸이 달라요). split은 {at: 붙인 칸, lines, none, from: none을 말한 구분, offer, undo}예요. 붙인 글은 단추(offer)가 있을 때만 거기 있고, 알림과
+// 같이 없어져요. offer.before는 같은 손님의 앞에 붙인 글이고, 누르면 같이 넣어요. 구분을 손으로 골랐는데 customerPicked면, 화면은 단추를 누른
+// 것처럼 customerSwitch를 불러요.
 
 /** 구분을 바꾸고 넣는 단추. need: 이 칸에 넣을 것이 있을 때만 보여요. */
 const SWITCH = {
@@ -538,31 +563,54 @@ function asKid(text, at, now, mine) {
 /** 앞에 붙인 글의 단추(offer)를 새 글을 붙인 뒤(now)에도 둘지: 그 글의 손님이 아직 적혀 있을 때만이에요. 새 글보다 앞의 것이라고 표시해요. */
 function keepOffer(last, now) {
   const { offer } = last || {};
-  if (!offer || now.kind !== '개인' || swapped(offer.guest, now)) return null;
-  const known = WHO.filter(key => bare(offer.guest[key]));
-  return known.length && !known.some(key => bare(now[key])) ? null : { ...offer, line: SWITCH[offer.kind].line, earlier: true };
+  if (!offer || now.kind !== '개인' || swapped(offer.guest, now) || gone(offer.guest, now)) return null;
+  return { ...offer, line: SWITCH[offer.kind].line, earlier: true };
+}
+
+/** 단추가 들고 있는 글들, 먼저 붙인 것부터. */
+const heldTexts = offer => (offer ? [...heldTexts(offer.before), offer] : []);
+
+/**
+ * 같은 손님의 두 글을 읽은 것을 하나로 이어요. 같은 칸은 앞의 글 것이고, 뒤의 글이 다르게 적은 것은 못 넣은 글로 가요(다른 사람의 대리인 · 계좌면
+ * 통째로요. 섞이면 안 돼요).
+ */
+function joinReads(first, more, kind) {
+  const [values, lost] = [{ ...first.values }, [...first.lost, ...more.lost]];
+  const off = [AGENT_KEYS, BANK_KEYS].filter(keys => keys.some(key => differs(key, more.values, first.values))).flat();
+  for (const [key, value] of Object.entries(more.values)) {
+    if (first.values[key] === undefined && !off.includes(key)) values[key] = value;
+    else if (!agrees(key, more.values, first.values)) lost.push(`${custNames(kind)[key]} ${value}`);
+  }
+  const once = list => [...new Set(list)];
+  return {
+    ...first, values, lost: once(lost), rest: once([...first.rest, ...more.rest]), missing: new Set([...first.missing, ...more.missing]),
+    note: first.note || more.note, rel: first.rel || (off.includes('agent') ? '' : more.rel),
+  };
 }
 
 /** at 칸에 글을 붙였어요. 앞의 넷은 customerPlan과 같고, last는 지금 보이는 알림(split)이에요: 앞에 넣은 것을 되돌리거나 단추를 마저 누를 수 있어요. */
 export function customerPaste(text, at, now, room, over, last) {
   const mine = readCustomer(text, at, now);
   const kid = mine.sign ? null : asKid(text, at, now, mine);
-  const sign = kid ? '미성년자' : mine.sign;
   const got = planFor(kid || mine, at, now, room, over);
   if (!got) return null;
   const { puts, lines, none, no, other } = got;
   const old = over ? { [at]: now[at] } : {};
   const after = { ...now, ...Object.fromEntries(puts) };
+  const held = keepOffer(last, after);
+  // 앞의 단추가 바꿀 구분으로도 읽어 봐요: 대표만 적은 글에는 법인번호가 없고, 개인이면 대표가 손님으로 읽혀요
+  const sign = kid ? '미성년자' : mine.sign || (held ? held.kind : '');
+  const before = held && held.kind === sign ? held : null;
   const next = { ...now, kind: sign };
   const then = sign && !other && planFor(kid || readCustomer(text, at, next), at, next, roomIn(room), over);
   const guest = Object.fromEntries(WHO.map(key => [key, after[key]]));
-  const offer = then && then.puts.some(([key]) => SWITCH[sign].need.includes(key)) ? { at, kind: sign, line: SWITCH[sign].line, text, puts, old, no, guest } : null;
-  const kept = offer ? null : keepOffer(last, after);
+  const offer = then && then.puts.some(([key]) => SWITCH[sign].need.includes(key) || (before && AGENT_KEYS.includes(key))) ? { at, kind: sign, line: SWITCH[sign].line, text, puts, old, no, guest, before } : null;
+  const kept = offer ? null : held;
   return {
     kind: '', cells: puts,
     split: {
       at, from: now.kind, offer: offer || kept, undo: puts.length ? { puts, old } : last ? last.undo : null,
-      ...(kept ? { lines: [...lines, none].filter(Boolean), none: last.none } : { lines, none }),
+      ...(kept ? { lines: [...lines, none].filter(Boolean), none: last.none } : { lines, none: none || (offer && before ? last.none : '') }),
     },
   };
 }
@@ -571,19 +619,33 @@ export function customerPaste(text, at, now, room, over, last) {
 export const customerPicked = (split, kind) => Boolean(split && split.offer) && split.offer.kind === kind;
 
 /**
- * 구분을 바꾸고 넣는 단추를 눌렀거나, 손으로 그 구분을 골랐어요(now.kind): 방금 넣은 것을 거두고 같은 글을 처음부터 다시 나눠요. 그 뒤에 손으로
- * 고친 칸은 그대로 두고, 다른 손님의 것으로 고쳤으면 하나도 안 바꿔요.
+ * 구분을 바꾸고 넣는 단추를 눌렀거나, 손으로 그 구분을 골랐어요(now.kind): 들고 있는 글들이 넣은 것을 거두고 처음부터 다시 나눠요. 구분부터 고르고
+ * 차례로 붙인 것과 같아요. 그 뒤에 손으로 고친 칸은 그대로 두고, 다른 손님의 것으로 고쳤으면 하나도 안 바꿔요.
  */
 export function customerSwitch(split, now, room) {
   const { offer } = split;
-  const { at, kind, text, puts, old, guest } = offer;
+  const { at, kind, guest } = offer;
   const picked = now.kind === kind;
-  const back = backTo(puts, now, old);
-  const before = { ...now, ...Object.fromEntries(back) };
-  const keep = puts.map(([key]) => key).filter(key => !back.some(([k]) => k === key) && bare(now[key]));
-  const over = at in old && before[at] === old[at];
-  const next = { ...before, ...Object.fromEntries(keep.map(key => [key, ''])), kind };
-  const got = planFor(readCustomer(text, at, next), at, next, roomIn(room), over, keep);
+  // 칸을 비우고 구분을 고른 것은 다음 손님을 받는 거예요. 앞 손님을 되살리지 않고 그 글을 버려요
+  if (picked && gone(guest, now)) return { kind: '', cells: [], split: { ...split, offer: null } };
+  const texts = heldTexts(offer);
+  let before = now;
+  const keep = [];
+  for (const { puts, old } of [...texts].reverse()) {
+    const back = backTo(puts, before, old);
+    for (const [key] of puts) if (!back.some(([k]) => k === key) && bare(before[key])) keep.push(key);
+    before = { ...before, ...Object.fromEntries(back) };
+  }
+  const blank = keys => Object.fromEntries(keys.map(key => [key, '']));
+  const next = { ...before, ...blank(keep), kind };
+  const read = texts.reduce((all, one) => {
+    const filled = all ? Object.fromEntries(Object.entries(all.values).filter(([key]) => !bare(next[key]))) : {};
+    const more = readCustomer(one.text, one.at, { ...next, ...filled });
+    return all ? joinReads(all, more, kind) : more;
+  }, null);
+  // 덮어 붙인 칸은 이번에도 덮어써요
+  const over = texts.filter(one => one.at in one.old && before[one.at] === one.old[one.at] && read.values[one.at] !== undefined).map(one => one.at);
+  const got = planFor(read, at, { ...next, ...blank(over.filter(key => key !== at)) }, roomIn(room), over.includes(at), keep);
   const other = swapped(guest, now) || got.other;
   if (other) {
     const name = custNames(now.kind)[other];
@@ -591,11 +653,11 @@ export function customerSwitch(split, now, room) {
     return { kind: '', cells: [], split: picked ? { ...split, none: `${why} 새 손님이면 칸을 비우고 다시 붙여 주세요`, from: kind }
       : { ...split, offer: { ...offer, line: `${why} 같은 손님이면 ${name} 칸을 비우고 [${SWITCH[kind].button}]를 다시 눌러 주세요` } } };
   }
-  const cells = Object.entries({ ...Object.fromEntries(back), ...Object.fromEntries(got.puts) }).filter(([key, value]) => now[key] !== value);
+  const cells = Object.entries({ ...before, ...Object.fromEntries(got.puts) }).filter(([key, value]) => now[key] !== value);
   const was = picked ? null : { kind, cells: Object.fromEntries([...AGENT_KEYS, ...SWITCH[kind].need].map(key => [key, before[key]])) };
   return {
     kind: picked ? '' : kind, cells,
-    split: { at, lines: [picked ? '' : SWITCH[kind].done, ...got.lines].filter(Boolean), none: got.none, from: kind, offer: null, undo: { puts: got.puts, old: over ? old : {}, was } },
+    split: { at, lines: [picked ? '' : SWITCH[kind].done, ...got.lines].filter(Boolean), none: got.none, from: kind, offer: null, undo: { puts: got.puts, old: Object.fromEntries(over.map(key => [key, before[key]])), was } },
   };
 }
 
@@ -610,8 +672,10 @@ export function customerBack({ at, none, from, offer, undo: { puts, old, was } }
   const wrote = switched && Object.entries(was.cells).some(([key, value]) => bare(left[key]) && left[key] !== value);
   const kindLine = wrote ? '구분은 그 뒤에 적은 칸이 있어서 그대로 뒀어요' : '구분을 개인으로 되돌렸어요';
   const lines = [customerUndo(puts, now, old).line, ...(switched ? [kindLine] : [])];
-  // 뒤에 붙인 글만 되돌렸으면 앞에 붙인 글의 단추는 남아요
-  const kept = offer && offer.puts !== puts ? { none, offer } : { none: '', offer: null };
+  // 뒤에 붙인 글만 되돌렸으면 앞에 붙인 글의 단추는 남아요. 되돌린 글보다 뒤의 것은 그 글을 보고 읽은 것이라 같이 버려요
+  const undone = heldTexts(offer).find(one => one.puts === puts);
+  const rest = undone ? undone.before : offer;
+  const kept = rest ? { none, offer: { ...rest, earlier: true } } : { none: '', offer: null };
   return { kind: switched && !wrote ? '개인' : '', cells, all: cells.length === puts.length && !wrote, split: { at, lines, from, ...kept, undo: null } };
 }
 
@@ -619,9 +683,11 @@ export function customerBack({ at, none, from, offer, undo: { puts, old, was } }
 export function customerNotice({ at, lines, none, from, offer }, kind) {
   const on = Boolean(offer) && kind === '개인';
   const miss = none && from !== kind ? '구분을 바꿨어요. 같은 글을 다시 붙여 주세요' : none;
+  const said = offer && !offer.earlier ? offer.no : ''; // 방금 붙인 글의 것은 lines에 있어요
+  const left = clip([...new Set(heldTexts(offer).map(one => one.no))].filter(no => no && no !== said).join(', '));
   return {
     at: at.startsWith('agent') && kind === '개인' ? 'name' : at, // 개인이면 대리인 칸이 없어요
-    lines: [...lines, offer && offer.earlier && `앞에 붙인 글은 못 넣었어요: ${offer.no}`, on ? offer.line : miss].filter(Boolean),
+    lines: [...lines, left && `앞에 붙인 글은 못 넣었어요: ${left}`, on ? offer.line : miss].filter(Boolean),
     button: on ? SWITCH[offer.kind].button : '',
   };
 }

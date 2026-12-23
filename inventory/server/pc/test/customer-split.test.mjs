@@ -260,6 +260,14 @@ test('corp_sheet: 구분 칸이 번호 칸 바로 앞인 가로 시트에서도 
     sheetOf(['이름', '주민번호', '구분'], ['김가상', '900101-1234567', '법인']), sheetOf(['구분', '주민번호', '이름'], ['법인', '900101-1234567', '김가상']),
     sheetOf(['이름', '김가상', '주민번호', '900101-1234567', '법인번호', '']), sheetOf(['이름', '김가상'], ['주민번호', '900101-1234567', '법인번호']),
   ]) assert.deepEqual([form().paste(text).cells, form().paste(text).button], [{ kind: '개인', name: '김가상', rrn: '900101-1234567' }, ''], text);
+  // 법인번호가 첫 칸이어도, 개인이라 그 번호를 빼고 읽을 때 뒤의 칸이 안 밀려요
+  for (const head of ['법인번호', '등록번호(법인)']) for (const id of ['110111-3123456', '110111-0123456']) {
+    const text = sheetOf([head, '대표자 주민번호', '연락처', '사업자번호', '업체명', '대표자'], [id, '800101-2234567', '010-2222-3333', '123-45-67890', '가상상사', '김가상']);
+    const f = form().paste(text);
+    assert.deepEqual([f.cells, f.button], [{ kind: '개인', name: '가상상사', phone: '010-2222-3333' }, '법인으로 바꾸고 넣기'], text);
+    assert.equal(f.lines[1], `이 글은 못 넣었어요: 법인번호 ${id}, 대리인 김가상, 대리인 주민번호 800101-2234567, 사업자번호: 123-45-67890`, text);
+    assert.deepEqual(f.press().cells, { kind: '법인', name: '가상상사', phone: '010-2222-3333', rrn: id, agent: '김가상', agent_rel: '대표', agent_rrn: '800101-2234567' }, text);
+  }
 });
 
 test('tie_heads: 가로 시트의 머리줄에 관계 · 보호자가 나란히 있어도 이름표와 값으로 안 합쳐요', () => {
@@ -338,27 +346,40 @@ test('solo_owner: 개인사업자의 글은 회사 이름을 적었어도 대표
     assert.deepEqual([f.now.name, f.button], ['가상상사', '법인으로 바꾸고 넣기'], text);
     assert.deepEqual(f.press().cells, { kind: '법인', name: '가상상사', rrn: id, agent: '김가상', agent_rel: '대표', agent_rrn: '800101-1234567' }, text);
   }
+  // 사람의 것이 하나도 없으면 회사가 손님이에요(소재지 같은 이름표를 사람의 이름으로 안 봐요)
+  for (const label of ['회사명', '상호명']) for (const place of ['소재지', '사업장 소재지', '본사 주소']) for (const text of [sheetOf([label, '가상상사'], [place, '가상시 회사로 2']), `${label}: 가상상사\n${place}: 가상시 회사로 2`]) {
+    assert.deepEqual(form().paste(text).cells, { kind: '개인', name: '가상상사', addr: '가상시 회사로 2' }, text);
+  }
+  // 그 회사가 이미 손님으로 적혀 있으면 회사가 손님이에요. 다른 손님의 글이라고 하지 않아요
+  const known = form({ name: '가상상사' }).paste('회사명: (주)가상상사\n대표자: 김가상\n주민번호: 800101-1234567');
+  assert.deepEqual([known.now.name, known.lines.slice(0, 2)], ['가상상사', ['이름은 이미 적혀 있어서 그대로 뒀어요', '이 글은 못 넣었어요: 대리인 김가상, 대리인 주민번호 800101-1234567']]);
   // 구분이 미성년자면 부모의 회사예요
   assert.equal(form({ kind: '미성년자' }).paste('학생: 이가상 200101-3234567\n엄마 김가상 010-1234-5678\n회사명: 가상분식').now.name, '이가상');
 });
 
 test('home_addr: 개인의 글에 주소가 따로 있으면 사업장 주소 · 소재지는 손님의 주소가 아니에요', () => {
   const [work, home] = ['가상시 회사로 2', '가상시 집로 1'];
-  for (const label of ['사업장 주소', '사업장 소재지', '본점 소재지', '소재지', '직장 소재지', '매장 소재지']) for (const text of [
+  for (const label of ['사업장 주소', '사업장 주소지', '사업장 소재지', '본점 소재지', '소재지', '직장 소재지', '매장 소재지', '회사 주소']) for (const text of [
     sheetOf(['이름', '주민번호', label, '주소', '연락처'], ['김가상', '900101-1234567', work, home, '010-1234-5678']), sheetOf(['이름', '김가상'], [label, work], ['주소', home], ['주민번호', '900101-1234567'], ['연락처', '010-1234-5678']),
-    `이름: 김가상\n${label}: ${work}\n주소: ${home}\n주민번호: 900101-1234567\n연락처: 010-1234-5678`, `이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678\n집주소: ${home}\n${label} ${work}`,
+    sheetOf(['이름', '김가상', label, work], ['주민번호', '900101-1234567', '주소', home], ['연락처', '010-1234-5678', '', '']),
+    `이름: 김가상\n${label}: ${work}\n주소: ${home}\n주민번호: 900101-1234567\n연락처: 010-1234-5678`, `${label}: ${work}\n김가상 900101-1234567 010-1234-5678\n${home}`,
   ]) {
     const f = form().paste(text);
     assert.deepEqual(f.cells, { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '900101-1234567', addr: home }, text);
     assert.equal(f.lines[1], `이 글은 못 넣었어요: ${label}: ${work}`, text);
   }
-  // 그 주소뿐이거나 회사의 글이면 손님의 주소예요
-  for (const line of [`사업장 주소: ${work}`, `사업장 소재지 ${work}`, `소재지\t${work}`]) {
-    const f = form().paste(`이름: 김가상\n연락처: 010-1234-5678\n${line}`);
-    assert.deepEqual([f.now.addr, f.lines], [work, ['이름 · 전화 · 주소를 나눠 넣었어요']], line);
+  assert.equal(form().paste(`이름: 김가상\n연락처: 010-1234-5678\n집주소: ${home}\n사업장 주소 ${work}`).lines[1], `이 글은 못 넣었어요: 사업장 주소 ${work}`);
+  // 비워 둔 칸은 못 넣은 글이 아니에요
+  for (const line of ['사업장 주소:', '회사 주소 :', '본점 소재지\t']) assert.deepEqual(form().paste(`이름: 김가상\n${line}\n주소: ${home}`).lines, ['이름 · 주소를 나눠 넣었어요'], line);
+  // 그 주소뿐이거나 회사의 글이면 손님의 주소예요. 이름표는 이름이 아니고요
+  for (const line of [`사업장 주소: ${work}`, `사업장 소재지 ${work}`, `소재지\t${work}`, `회사 주소\t${work}`]) for (const [who, name] of [['이름: 김가상\n연락처: 010-1234-5678', '김가상'], ['연락처: 010-1234-5678', '']]) {
+    const f = form().paste(`${who}\n${line}`);
+    assert.deepEqual([f.now.name, f.now.addr, f.lines.length], [name, work, 1], line);
   }
   assert.equal(form({ kind: '법인' }).paste(`상호: 가상상사\n본점 소재지: ${work}\n택배 주소: ${home}`).now.addr, work);
   assert.equal(form().paste(`상호: 가상상사\n법인번호: 110111-1234567\n본점 소재지: ${work}\n택배 주소: ${home}`).press().now.addr, work);
+  const boss = form().paste(`소재지\t${work}\n대표 김가상 010-1234-5678 800101-1234567`);
+  assert.deepEqual(boss.cells, { kind: '개인', name: '김가상', phone: '010-1234-5678', rrn: '800101-1234567', addr: work });
 });
 
 test('corp_main_line: 회사의 대표번호는 대표의 전화가 아니에요. 휴대폰이면 대표의 것이에요', () => {
@@ -480,6 +501,29 @@ test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단�
   assert.equal(g.pick('개인').button, '미성년자로 바꾸고 넣기', '구분을 돌리면 단추가 다시 보여요');
 });
 
+/** 두 손님의 글: 앞 손님(FIRST)을 넣다 말고 다른 손님(SECOND)을 받아요. */
+const [FIRST, SECOND] = ['이가상 200101-3234567\n엄마 김가상 010-1234-5678', '박시험 210101-4234567\n엄마 최가상 010-2222-3333'];
+const SECOND_CELLS = { kind: '미성년자', name: '박시험', rrn: '210101-4234567', agent: '최가상', agent_rel: '엄마', agent_phone: '010-2222-3333' };
+
+test('switch_cleared: 앞 손님의 칸을 비우고 구분을 손으로 고르면 구분만 바뀌어요. 새 손님의 글을 다시 붙이면 다 들어가요', () => {
+  const f = form().paste(FIRST).paste(SECOND, 'phone');
+  Object.assign(f.now, { name: '', rrn: '' });
+  f.pick('미성년자');
+  assert.deepEqual([f.cells, f.button], [{ kind: '미성년자' }, '']);
+  assert.deepEqual(f.lines, ['적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요', '구분을 바꿨어요. 같은 글을 다시 붙여 주세요']);
+  assert.equal(JSON.stringify(f.split).includes('김가상'), false, '앞 손님의 글을 들고 있어요');
+  assert.deepEqual(f.paste(SECOND, 'phone').cells, SECOND_CELLS);
+  // 구분을 돌려도 앞 글의 단추가 되살아나지 않아요
+  const g = form().paste(FIRST);
+  Object.assign(g.now, { name: '', rrn: '' });
+  assert.equal(g.pick('미성년자').pick('개인').button, '');
+  // 하나라도 남았거나 손님 칸에 넣은 것이 없던 글이면 단추를 누른 것과 같아요
+  const h = form().paste(FIRST);
+  h.now.name = '';
+  assert.deepEqual([h.pick('미성년자').now.name, h.now.agent], ['이가상', '김가상']);
+  assert.equal(form().paste('법인번호: 110111-1234567\n대표자: 김가상').pick('법인').now.rrn, '110111-1234567');
+});
+
 test('kind_changed: 붙인 뒤에 구분을 바꿨으면, 바꾸라고 하지 않고 같은 글을 다시 붙이라고 해요', () => {
   const again = '구분을 바꿨어요. 같은 글을 다시 붙여 주세요';
   const f = form().paste('이름: 김가상\n주민번호: 900101-1234567\n대리인: 이가상(모) 010-9876-5432');
@@ -573,6 +617,55 @@ test('switch_second_paste: 단추를 누르기 전에 계좌 같은 글을 더 �
   const held = form().paste(KID);
   held.now.kind = '법인';
   assert.equal(held.paste(bank, 'account').split.offer, null);
+});
+
+test('switch_two_texts: 단추를 누르기 전에 같은 손님의 글을 더 붙이면, 누를 때 둘을 같이 넣어요', () => {
+  const more = '엄마 김가상 800101-2234567';
+  const all = { kind: '미성년자', name: '이가상', rrn: '200101-3234567', agent: '김가상', agent_rel: '엄마', agent_phone: '010-1234-5678', agent_rrn: '800101-2234567' };
+  const left = '앞에 붙인 글은 못 넣었어요: 대리인 김가상, 관계 엄마, 대리인 연락처 010-1234-5678';
+  const f = form().paste(FIRST).paste(more);
+  assert.deepEqual([f.lines, f.button], [['이 글은 못 넣었어요: 대리인 김가상, 관계 엄마, 대리인 주민번호 800101-2234567', left, '손님이 미성년자예요'], '미성년자로 바꾸고 넣기']);
+  assert.deepEqual([f.press().cells, f.lines], [all, ['구분을 미성년자로 바꿨어요', '이름 · 주민번호 · 대리인 · 관계 · 대리인 연락처 · 대리인 주민번호를 나눠 넣었어요']]);
+  assert.deepEqual(f.undo().cells, { kind: '개인' });
+  // 구분을 손으로 골라도, 사이에 계좌를 붙여도, 같은 글을 두 번 붙여도 같아요. 구분부터 고르고 차례로 붙인 것과도요
+  assert.deepEqual(form().paste(FIRST).paste(more).pick('미성년자').cells, all);
+  assert.deepEqual(form().paste(FIRST).paste('가상은행 110-222-3334 김가상', 'account').paste(more).press().cells, { ...all, bank: '가상은행', account: '110-222-3334', holder: '김가상' });
+  const twice = form().paste(FIRST).paste(FIRST).paste(more);
+  assert.equal(twice.lines.join().split('010-1234-5678').length, 2, '같은 글을 두 번 말해요');
+  assert.deepEqual([twice.press().cells, twice.lines.length], [all, 2]);
+  assert.deepEqual(form({ kind: '미성년자' }).paste(FIRST).paste(more).cells, all);
+  // 법인도요. 뒤의 글에 법인번호가 없고 대표만 있어도 같이 넣어요
+  const firm = form().paste('상호: 가상상사\n법인번호: 110111-1234567\n대표자: 김가상 010-1234-5678').paste('상호: 가상상사\n대표자: 김가상 800101-1234567');
+  assert.deepEqual([firm.lines, firm.button], [['이름은 이미 적혀 있어서 그대로 뒀어요', '이 글은 못 넣었어요: 대리인 김가상, 대리인 주민번호 800101-1234567', '앞에 붙인 글은 못 넣었어요: 법인번호 110111-1234567, 대리인 김가상, 대리인 연락처 010-1234-5678', '법인번호가 있어요'], '법인으로 바꾸고 넣기']);
+  assert.deepEqual(firm.press().cells, { kind: '법인', name: '가상상사', rrn: '110111-1234567', agent: '김가상', agent_rel: '대표', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' });
+  const [corp, boss] = ['110111-1234567', { agent: '김가상', agent_rel: '대표', agent_phone: '010-1234-5678', agent_rrn: '800101-1234567' }];
+  for (const [first, second, name] of [
+    [`상호: 가상상사\n법인번호: ${corp}`, '회사명: 가상상사\n대표자: 김가상\n대표자 연락처: 010-1234-5678\n대표자 주민번호: 800101-1234567', { name: '가상상사' }],
+    // 개인으로는 다 들어가서 대표가 손님 칸에 적힌 글도, 누르면 대리인 칸으로 가요
+    [`법인번호: ${corp}\n대표자: 김가상 800101-1234567`, '사업장 주소: 가상시 회사로 2\n대표자: 김가상 010-1234-5678', { addr: '가상시 회사로 2' }],
+  ]) assert.deepEqual(form().paste(first).paste(second).press().cells, { kind: '법인', rrn: corp, ...name, ...boss }, second);
+  // 다 들어간 글이 사이에 있어도 못 넣은 것만 말해요
+  const three = form().paste(`법인번호: ${corp}\n대표자: 김가상 800101-1234567`).paste('사업장 주소: 가상시 회사로 2\n대표자: 김가상 010-1234-5678').paste('대표자: 김가상 010-1234-5678\n가상 메모예요');
+  assert.deepEqual(three.lines.slice(1), ['이 글은 못 넣었어요: 가상 메모예요', `앞에 붙인 글은 못 넣었어요: 법인번호 ${corp}, 대리인 김가상, 대리인 주민번호 800101-1234567`, '법인번호가 있어요']);
+  // 뒤의 글의 대표가 앞의 글의 대리인과 다른 사람이면, 그 대리인을 대표라고 하지 않아요
+  const two = form().paste(`상호: 가상상사\n법인번호: ${corp}\n대리인: 이시험 010-2222-3333`).paste('상호: 가상상사\n대표자: 김가상 010-1234-5678').press();
+  assert.deepEqual(two.cells, { kind: '법인', name: '가상상사', rrn: corp, agent: '이시험', agent_phone: '010-2222-3333' });
+  assert.deepEqual(two.lines.slice(2), ['이 글은 못 넣었어요: 대리인 김가상, 대리인 연락처 010-1234-5678', '관계를 적어 주세요']);
+  // 뒤에 붙인 것만 되돌리면 앞의 글이 남고, 앞의 것까지 되돌리면 그 글은 버려요
+  const back = form().paste(FIRST).paste(`이가상 010-5555-6666\n${more}`);
+  assert.equal(back.now.phone, '010-5555-6666');
+  assert.deepEqual([back.undo().cells, back.lines, back.button], [{ kind: '개인', name: '이가상', rrn: '200101-3234567' }, ['넣은 칸을 비웠어요', left, '손님이 미성년자예요'], '미성년자로 바꾸고 넣기']);
+  const { agent_rrn, ...first } = all;
+  assert.deepEqual(back.press().cells, first);
+  assert.equal(JSON.stringify(form().paste(FIRST).paste(more).undo().split).includes('010-1234-5678'), false, '되돌린 글을 들고 있어요');
+  // 뒤의 글이 다른 보호자의 것이면 섞지 않고, 못 넣었다고 말해요
+  const dad = form().paste(FIRST).paste('아빠 박시험 010-9876-5432').press();
+  assert.deepEqual(dad.cells, first);
+  assert.equal(dad.lines[2], '이 글은 못 넣었어요: 대리인 박시험, 관계 아빠, 대리인 연락처 010-9876-5432');
+  // 손으로 고친 칸은 두 글을 넣어도 그대로예요
+  const fixed = form().paste(FIRST).paste(more);
+  fixed.now.name = '이가산';
+  assert.deepEqual(fixed.press().cells, { ...all, name: '이가산' });
 });
 
 test('switch_undo: 되돌리기는 구분까지 되돌려요. 그 뒤에 그 구분의 칸을 적었거나 구분을 바꿨으면 구분은 그대로예요', () => {
@@ -833,6 +926,29 @@ for (const side of ['PC', '앱']) {
     assert.deepEqual(shown(), CHILD_CELLS, '칸을 비우면 같은 글을 다시 넣어요');
   });
 
+  test(`${side} 접수: 앞 손님의 칸을 비우고 구분을 고르면 앞 손님의 것이 되살아나지 않아요. 새 손님의 글을 다시 붙이면 다 들어가요`, async () => {
+    await open(side);
+    await pasteIn(side, 'name', FIRST);
+    await pasteIn(side, 'phone', SECOND);
+    assert.deepEqual([shown(), told()[0]], [{ kind: '개인', name: '이가상', rrn: '200101-3234567' }, '적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요']);
+    for (const key of ['name', 'rrn']) await page.write(box(key), '');
+    await page.choose(box('kind'), '미성년자');
+    assert.deepEqual([shown(), told()[1]], [{ kind: '미성년자' }, '구분을 바꿨어요. 같은 글을 다시 붙여 주세요']);
+    await pasteIn(side, 'phone', SECOND);
+    assert.deepEqual([shown(), told()], [SECOND_CELLS, ['이름 · 주민번호 · 대리인 · 관계 · 대리인 연락처를 나눠 넣었어요']]);
+  });
+
+  test(`${side} 접수: 단추를 누르기 전에 부모의 글을 더 붙여도 앞 글의 연락처까지 다 들어가요`, async () => {
+    await open(side);
+    await pasteIn(side, 'name', FIRST);
+    await pasteIn(side, 'name', '엄마 김가상 800101-2234567');
+    assert.equal(told()[1], '앞에 붙인 글은 못 넣었어요: 대리인 김가상, 관계 엄마, 대리인 연락처 010-1234-5678');
+    await press('미성년자로 바꾸고 넣기');
+    assert.deepEqual(shown(), { kind: '미성년자', name: '이가상', rrn: '200101-3234567', agent: '김가상', agent_rel: '엄마', agent_phone: '010-1234-5678', agent_rrn: '800101-2234567' });
+    await press('되돌리기');
+    assert.deepEqual(shown(), { kind: '개인' });
+  });
+
   test(`${side} 접수: 대리인 칸에 붙인 글의 알림은 구분을 개인으로 바꾸면 이름 칸 아래로 가요`, async () => {
     await open(side);
     await page.choose(box('kind'), '미성년자');
@@ -1085,6 +1201,12 @@ const BOTH = [
   ['법인번호: 없음', 'name', '이름: 김가상\n연락처: 010-1234-5678\n법인번호: 없음'],
   ['주민번호(법인번호)', 'name', '이름: 김가상\n주민번호(법인번호): 900101-1234567'],
   ['어른의 대리인', 'name', '이름: 김가상\n주민번호: 900101-1234567\n대리인: 이가상(모) 010-9876-5432'],
+  ['구분 칸이 번호 칸 앞인 시트', 'name', '구분\t법인번호\t상호\t대표자\t연락처\n법인\t110111-1234567\t가상상사\t김가상\t010-1234-5678'],
+  ['뒷자리가 0인 법인번호', 'name', '(주)가상상사\n110111-0123456\n대표 김가상\n010-1234-5678'],
+  ['주민번호(개인/법인)인 아이의 글', 'name', '고객명: 남가상\n주민번호(개인/법인): 120305-3123456\n법정대리인: 김가상(모) 010-1234-5678'],
+  ['개인사업자의 글', 'name', '회사명: 가상분식\n대표자: 김가상\n주민번호: 800101-1234567\n연락처: 010-1234-5678'],
+  ['집과 사업장의 주소', 'addr', '이름\t주민번호\t사업장 주소\t주소\n김가상\t900101-1234567\t가상시 회사로 2\t가상시 집로 1'],
+  ['할머니 명의의 전화', 'name', '이가상 200101-3234567\n할머니 명의로 010-1234-5678', { kind: '미성년자' }],
   ['택배를 받는 사람', 'addr', '받는 사람: 이가상\n010-9876-5432\n가상시 가상구 가상로 12', { typed: { name: '김가상' } }],
   ['남는 글이 긴 글', 'name', `김가상 010-1234-5678\n${'가상 메모예요 '.repeat(60)}`],
 ];
