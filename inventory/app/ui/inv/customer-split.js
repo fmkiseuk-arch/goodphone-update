@@ -524,8 +524,13 @@ function ready(text, at, now) {
     const [guest, job] = [plain.replace(FIRM, '상호'), plain.replace(FIRM, word => (/^회 ?사 ?명$/.test(word) ? word : '회사 이름'))];
     plain = !firm && isJob(job, guest, now) ? job : guest;
   }
-  // 부모와 같이 적은 아이 · 학생은 구분을 바꾸기 전에도 손님이에요
-  if (now.kind === '미성년자' || (now.kind === '개인' && (PARENT.test(plain) || /(?:^|[\n\t,/|]|\s{2})\s?[모부]\s?[:\s]\s?[가-힣]{2,4}(?![가-힣])/.test(plain)))) plain = plain.replace(PUPIL, '자녀');
+  // 부모와 같이 적은 아이 · 학생은 구분을 바꾸기 전에도 손님이에요. 어른 손님이 따로 적혀 있으면 그 사람의 식구예요
+  const pupil = plain.replace(PUPIL, '자녀');
+  if (now.kind === '미성년자') plain = pupil;
+  else if (now.kind === '개인' && pupil !== plain && (PARENT.test(plain) || /(?:^|[\n\t,/|]|\s{2})\s?[모부]\s?[:\s]\s?[가-힣]{2,4}(?![가-힣])/.test(plain))) {
+    const { name, rrn = '' } = splitCustomer(plain).values;
+    if (name === undefined && !grown(rrn, now.today)) plain = pupil;
+  }
   if (now.kind === '미성년자') {
     const grand = !PARENT.test(plain) && plain.match(GRAND);
     if (grand) plain = `${plain.replace(GRAND, '보호자')}\n관계: ${grand[0]}`;
@@ -710,9 +715,11 @@ function readCustomer(text, at, now) {
   const chief = new RegExp(`대표(?:자|이사)?님?(?:\\s?(?:성함|성명|이름|명))?[^가-힣\\d]{0,9}${quote(values.agent || '-')}|${quote(values.agent || '-')}[^\\S\\n]{0,3}\\(\\s?대표`).test(plain);
   const rel = kind === '법인' && values.agent !== undefined && values.agent_rel === undefined && (boss || chief) ? '대표' : '';
   if (rel) rest = rest.filter(line => !/^\(?대표(?:자|이사)?님?\)?$/.test(bare(line)));
-  // 부모와 아이를 같이 적었는데 손님의 주민번호가 어른의 것이면, 번호를 이름보다 먼저 적은 글이라 두 사람의 것이 바뀌어 읽혔어요
-  if (kind !== '법인' && !corp.length && grown(values.rrn, today) && (values.agent !== undefined || PARENT.test(plain)) && (plain.match(new RegExp(ID13, 'g')) || []).some(rrn => young(rrn, today))) {
-    return { values: {}, lost: [], rest: [], missing: new Set(), note, boss: false, rel: '', sign: '', twin: true };
+  // 대리인의 주민번호가 아이의 것이면, 번호를 이름보다 먼저 적은 글이라 두 사람의 것이 바뀌어 읽혔어요. 손님의 이름보다 먼저 적은 부모의 번호도요
+  if (kind !== '법인' && !corp.length && grown(values.rrn, today)) {
+    const ids = [...plain.matchAll(new RegExp(ID13, 'g'))], from = (ids.find(m => bare(m[0]) === bare(values.rrn)) || { index: plain.length }).index;
+    const early = values.name !== undefined && PARENT.test(plain.slice(from, Math.max(from, plain.indexOf(values.name)))) && ids.some(m => young(m[0], today));
+    if (early || young(values.agent_rrn, today)) return { values: {}, lost: [], rest: [], missing: new Set(), note, boss: false, rel: '', sign: '', twin: true };
   }
   // 구분이 '개인'은 아닌 뚜렷한 증거: 법인번호가 있고 손님의 주민번호는 없거나, 어린 손님에게 대리인이 있어요
   let sign = '';

@@ -683,6 +683,19 @@ test('birth_twice: 읽개가 못 알아본 두 글자 손님이 예금주로 한
   ]) assert.equal(form().paste(text).cells.rrn, undefined, text);
 });
 
+test('family_three: 어른 손님의 글에 식구(엄마 · 아이)를 같이 적어도 손님은 그 어른이에요', () => {
+  const mom = '엄마 이가온 600606-2234567', kid = '아이 김새봄 200101-4234567';
+  for (const name of ['김가상', '최윤']) for (const sep of ['\n', ' / ', '\t']) for (const own of [[`이름 ${name}`, '주민번호 850505-1234567', '연락처 010-1234-5678'], ['850505-1234567', '김가상', '010-1234-5678']]) {
+    for (const text of [[...own, mom, kid], [...own, kid, mom], [...own, '엄마 이가온', kid]].map(list => list.join(sep))) {
+      const { cells } = form().paste(text);
+      assert.notEqual(cells.name, '김새봄', text);
+      assert.notEqual(cells.rrn, '200101-4234567', text);
+    }
+  }
+  const { cells } = form().paste(`이름: 김가상\n주민번호: 850505-1234567\n연락처: 010-1234-5678\n${mom}\n${kid}`);
+  assert.deepEqual([cells.name, cells.rrn, cells.phone], ['김가상', '850505-1234567', '010-1234-5678']);
+});
+
 test('swapped_pair: 번호를 이름보다 먼저 적어 부모와 아이의 번호가 바뀌어 읽힌 글은 넣지 않고 한 사람씩 붙이라고 말해요', () => {
   const twin = '두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요';
   for (const [text, kind] of [
@@ -694,8 +707,14 @@ test('swapped_pair: 번호를 이름보다 먼저 적어 부모와 아이의 번
     assert.deepEqual([f.cells.phone, f.cells.rrn, f.cells.agent_phone, f.cells.agent_rrn], [undefined, undefined, undefined, undefined], text);
     assert.deepEqual(f.lines, [twin], text);
   }
-  // 어른 손님의 글에 아이의 번호가 같이 있어도 부모라는 말이 없으면 손님의 것이에요
-  assert.equal(form().paste('이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678\n결합가족 김새봄 200101-4234567').cells.rrn, '900101-1234567');
+  // 어른 손님의 글에 결합할 식구의 번호를 같이 적은 것은 손님의 것 그대로예요
+  for (const family of ['결합가족 김새봄 200101-4234567', '가족결합\n아이 김새봄 200101-4234567\n엄마 이가온 600606-2234567', '서울시 가상구 가상로 12 부모님댁\n자녀 김새봄 200101-4234567 결합', '대리인 이가온 010-3333-4444\n자녀 김새봄 200101-4234567']) {
+    const { cells } = form().paste(`이름: 김가상\n주민번호: 900101-1234567\n연락처: 010-1234-5678\n${family}`);
+    assert.deepEqual([cells.name, cells.rrn, cells.phone], ['김가상', '900101-1234567', '010-1234-5678'], family);
+  }
+  // 손님의 이름보다 먼저 적은 부모의 주민번호가 손님 칸에 가지도 않아요
+  const late = form().paste('주민번호:800101-2234567 / HP:010-3333-4444 / 어머니 이준 모 / 확인 부탁드려요\n생년월일:200101-4234567 / 연락처:010-1111-2222 / 성명:남궁솔');
+  assert.notEqual(late.cells.rrn, '800101-2234567');
   // 바르게 읽은 글은 그대로예요
   const ok = form({ kind: '미성년자' }).paste('이름: 김새봄\n주민번호: 200101-4234567\n연락처: 010-1111-2222\n엄마 이가온\n주민번호: 800101-2234567\n연락처: 010-3333-4444').cells;
   assert.deepEqual([ok.rrn, ok.phone, ok.agent_rrn, ok.agent_phone], ['200101-4234567', '010-1111-2222', '800101-2234567', '010-3333-4444']);
