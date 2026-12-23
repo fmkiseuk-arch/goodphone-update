@@ -142,7 +142,7 @@ impl Draft {
     }
 
     /// 스캔 결과를 붙여요. 이미 있는 폰은 건너뛰어요(먼저 찍은 라운드의 통신사가 남아요). 다만 그 폰에 라벨 사진이 없으면(손으로 넣은 번호를
-    /// 고쳤을 때, 오래돼 지워졌을 때) 이번 라운드의 사진만 붙여요. 붙여 넣은 번호를 박스에서 찍었으면 찍은 것이 더 확실해서 읽은 것을 바꿔요.
+    /// 고쳤을 때, 오래돼 지워졌을 때) 이번 라운드의 사진만 붙여요. [붙여넣기]로 넣은 번호(창에서 친 것도)를 박스에서 찍었으면 찍은 것이 더 확실해서 읽은 것을 바꿔요.
     /// 더한 대수를 돌려줘요.
     pub fn attach(&mut self, scan: &ScanResult, carriers: &[String]) -> usize {
         let jageup = carriers.iter().any(|c| c == "자급제");
@@ -157,10 +157,13 @@ impl Draft {
                 if !has_photo && p.photo.is_some() {
                     old.phone.photo = p.photo.clone();
                 }
-                if old.phone.source == PASTED && matches!(read_code(&p.source), Some("auto" | "photo")) {
+                // [붙여넣기] 창에서 손으로 친 번호는 source가 '직접'이고 `pasted`가 있어요.
+                let from_paste = old.phone.source == PASTED || (old.phone.pasted.is_some() && read_code(&old.phone.source) == Some("manual"));
+                if from_paste && matches!(read_code(&p.source), Some("auto" | "photo")) {
                     let was = std::mem::take(&mut old.phone);
                     let pasted = was.pasted.map(|t| Pasted { doubts: Vec::new(), ..t });
                     old.phone = ScanPhone { photo: was.photo, gtin: p.gtin.clone().or(was.gtin), pasted, ..p.clone() };
+                    old.retyped = None;
                     if p.self_dist == Some(true) && jageup && old.carrier_is_loose() {
                         old.carrier = "자급제".into();
                         old.carrier_by = Some("label".into());

@@ -2599,6 +2599,14 @@ async function main() {
       await button('2/3으로').click();
       await visible('inv-intake2');
       check((await picks()) === '', `1/3에 다녀온 뒤 고른 폰: '${await picks()}'`);
+      // 창에서 친 번호도 그 박스를 뒤에 찍으면 찍은 것이에요: 한 번 더 치는 칸과 노란 글이 없어져요. 안 찍은 번호는 그대로예요.
+      const typedCard = page.locator('#intake-phones article.card').filter({ hasText: '1234567' });
+      await typedCard.locator('.retype-box').fill('12345');
+      await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '1234567', raw: 'SMS942NK1234567A', code: 'SMS942NK' }]; });
+      await button('더 찍기').click();
+      await page.waitForFunction(() => window.__fakeState.nextScan === null && document.querySelector('#check-line').textContent === '새로 들어옴 5대');
+      check((await sources()) === '1234567/자동 7654321/붙임 0000005/직접 3456789/붙임 0000006/붙임', `친 번호의 박스를 찍은 뒤: ${await sources()}`);
+      check((await typedCard.locator('.title').textContent()).endsWith('자동으로 읽음') && (await typedCard.locator('.retype-box, .doubt').count()) === 0 && (await page.locator('#intake-phones .retype-box').count()) === 1, `찍은 번호를 아직 한 번 더 치라고 해요: ${await typedCard.innerText()}`);
       await clean(step);
 
       // 폰이 많으면 확인할 줄이 화면 밖이에요: 몇 줄인지 말하고, 누르면 그 첫 줄로 가요.

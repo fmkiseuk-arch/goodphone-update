@@ -160,8 +160,10 @@
     const d = state.draft || draft();
     for (const p of s.phones || []) {
       const old = d.phones.find((q) => q.phone.number === p.number);
-      // Rust attach처럼: 붙인 번호를 박스에서 찍었으면 찍은 것으로 바꾸고 붙인 글은 남겨요.
-      if (old && old.phone.source === '붙임' && ['자동', '사진'].includes(p.source)) old.phone = { ...clone(p), pasted: { ...old.phone.pasted, doubts: [] } };
+      // Rust attach처럼: [붙여넣기]로 넣은 번호(창에서 친 것도)를 박스에서 찍었으면 찍은 것으로 바꾸고 붙인 글은 남겨요.
+      if (old && old.phone.pasted && ['붙임', '직접'].includes(old.phone.source) && ['자동', '사진'].includes(p.source)) {
+        Object.assign(old, { phone: { ...clone(p), pasted: { ...old.phone.pasted, doubts: [] } }, retyped: null });
+      }
       if (old) continue;
       const own = p.self_dist === true && lists.carriers.includes('자급제');
       d.phones.push({ phone: clone(p), carrier: own ? '자급제' : d.carrier || 'unknown', carrier_by: own ? 'label' : d.carrier_by || null, defect: false, retyped: null, shown: null });

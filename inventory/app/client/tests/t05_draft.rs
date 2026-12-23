@@ -249,6 +249,32 @@ fn scanning_a_pasted_phone_upgrades_what_was_read() {
     assert_eq!(d.phones[1].phone.source, "붙임");
 }
 
+/// 창에서 손으로 친 번호도 뒤에 박스를 찍으면 찍은 것이 돼요: 한 번 더 치기와 라벨 사진 없이 등록돼요. 카메라의 [직접 넣기]로 다시 넣은 것은 그대로예요.
+#[test]
+fn scanning_a_number_typed_in_the_paste_window_makes_it_scanned() {
+    let typed = |number: &str| {
+        json!({"brand":"갤럭시","number":number,"source":"직접","pasted":{"name_text":"갤럭시 S26 256 블랙","note":"급함","doubts":["typed"]}})
+    };
+    let mut d = Draft::new("0b6f6f0e-3c1a-4d5e-9a7b-2f1e8c9d0a11".into(), T0);
+    d.begin_scan("KT");
+    d.attach(&scan(vec![typed("1234567"), typed("7654321")]), &carriers());
+    for p in &mut d.phones {
+        p.retyped = Some(p.phone.number.clone());
+    }
+    d.begin_scan("SKT");
+    let mut again = galaxy("7654321");
+    again["source"] = json!("직접");
+    assert_eq!(d.attach(&scan(vec![galaxy("1234567"), again]), &carriers()), 0);
+    let p = &d.phones[0];
+    assert_eq!((p.phone.source.as_str(), p.retyped.as_deref(), p.carrier.as_str()), ("자동", None, "KT"));
+    let left = p.phone.pasted.clone().unwrap();
+    assert_eq!((left.name_text.as_deref(), left.note.as_deref(), left.doubts.len()), (Some("갤럭시 S26 256 블랙"), Some("급함"), 0));
+    let u = unit_of(p, vec![]);
+    assert_eq!((&u["read"], &u["raw"]), (&json!("auto"), &json!(galaxy_raw("1234567"))));
+    let q = &d.phones[1];
+    assert_eq!((q.phone.source.as_str(), q.retyped.as_deref()), ("직접", Some("7654321")));
+}
+
 /// 붙인 폰의 박스가 자가유통이면: 통신사를 저절로 채운 폰만 자급제가 돼요(글로 채운 위 칸의 통신사 `guess`도 저절로 채운 것이에요, PA-통신사).
 #[test]
 fn self_distributed_box_wins_only_over_auto_filled_carriers() {
