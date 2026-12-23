@@ -1,4 +1,5 @@
-// 사진 읽기를 부르는 쪽(barcode.js): 차례로 읽기 · 20장까지 · 한 장 20초 · Worker가 죽거나 못 뜰 때 · 안 쓰면 끄기 · 그만두기.
+// 사진 읽기를 부르는 쪽(barcode.js): 차례로 읽기 · 20장까지 · 한 장 20초 · Worker가 죽거나 못 뜰 때 · 안 쓰면 끄기 · 그만두기 · 여러 Worker로
+// 함께 읽기.
 // Worker는 가짜예요(진짜는 pc/e2e/barcode.e2e.cjs). 값은 모두 지어낸 것이에요.
 import { beforeEach, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,9 +40,15 @@ const watch = promise => {
   return w;
 };
 
+/** 코어 수와 메모리(GB)를 정해요. Worker 수가 여기서 나와요. */
+const computer = (cores, memory) => {
+  for (const [name, value] of [['hardwareConcurrency', cores], ['deviceMemory', memory]]) Object.defineProperty(navigator, name, { value, configurable: true });
+};
+
 beforeEach(() => {
   made = [];
   globalThis.Worker = FakeWorker;
+  computer(2); // 코어가 둘이면 Worker는 하나예요. 여럿일 때는 맨 아래에서 따로 봐요.
   mock.timers.reset();
   mock.timers.enable({ apis: ['setTimeout'] });
 });
@@ -400,4 +407,170 @@ test('처음부터 그만둔 것이면 아무것도 안 읽고, 다 읽은 뒤�
   await flush();
   assert.equal(made[0].off, false);
   assert.deepEqual(got.value, { photos: [code('3')], names: ['3'], failed: [], unsure: [] });
+});
+
+// ───────── 여러 Worker로 함께 읽기 ─────────
+
+const names = w => w.got.map(m => m.file.name);
+
+test('사진이 여러 장이면 Worker를 여럿 띄워 함께 읽고, 먼저 끝난 Worker가 다음 사진을 맡아요. 답은 넣은 차례 그대로예요', async () => {
+  computer(8);
+  const readPhotos = await fresh();
+  const steps = [];
+  const files = 'abcdefg'.split('').map(n => photo(`${n}.jpg`));
+  const got = watch(readPhotos(files, { onProgress: (done, total) => steps.push([done, total]) }));
+  await flush();
+  assert.equal(made.length, 4, '많아야 넷이에요');
+  // 늦게 뜬 것을 기다리지 않아요.
+  made[2].say({ ready: true });
+  await flush();
+  assert.deepEqual(made.map(names), [[], [], ['a.jpg'], []]);
+  for (const k of [0, 1, 3]) made[k].say({ ready: true });
+  await flush();
+  assert.deepEqual(made.map(names), [['b.jpg'], ['c.jpg'], ['a.jpg'], ['d.jpg']]);
+  // 거꾸로 끝나도 차례는 그대로예요.
+  made[3].answer({ codes: code('D'), unsure: 0 });
+  made[1].answer({ codes: code('C'), unsure: 0 });
+  await flush();
+  assert.deepEqual([names(made[3]), names(made[1])], [['d.jpg', 'e.jpg'], ['c.jpg', 'f.jpg']]);
+  made[1].answer({ codes: code('F'), unsure: 2 });
+  made[0].answer({ codes: code('B'), unsure: 0 });
+  made[3].answer({ codes: code('E'), unsure: 0 });
+  await flush();
+  assert.deepEqual(names(made[1]).at(-1), 'g.jpg');
+  made[1].answer({ codes: code('G'), unsure: 0 });
+  await flush();
+  assert.equal(got.done, false, '아직 한 장 남았어요');
+  made[2].answer({ codes: code('A'), unsure: 0 });
+  await flush();
+  assert.deepEqual(got.value.photos.map(list => list[0].raw), ['A', 'B', 'C', 'D', 'E', 'F', 'G']);
+  assert.deepEqual(got.value.names, files.map(f => f.name));
+  assert.deepEqual([got.value.failed, got.value.unsure], [[], [{ name: 'f.jpg', count: 2 }]]);
+  assert.deepEqual(steps, Array.from({ length: 8 }, (_, i) => [i, 7]));
+  assert.equal(made.length, 4);
+});
+
+test('Worker 수는 코어 수에서 하나를 빼고 넷까지예요. 메모리가 적은 PC는 둘까지, 사진이 한 장이면 하나만 떠요', async () => {
+  for (const [cores, memory, photos, want] of [[1, 8, 5, 1], [2, 8, 5, 1], [3, 8, 5, 2], [4, undefined, 5, 3], [16, 8, 20, 4], [16, 4, 20, 2], [8, 2, 9, 2], [16, 8, 1, 1], [16, 8, 2, 2], [undefined, undefined, 5, 1]]) {
+    computer(cores, memory);
+    made = [];
+    const readPhotos = await fresh();
+    const stop = new AbortController();
+    const got = watch(readPhotos(Array.from({ length: photos }, () => photo()), { signal: stop.signal }));
+    await flush();
+    assert.equal(made.length, want, `코어 ${cores} 메모리 ${memory} 사진 ${photos}장`);
+    stop.abort();
+    await flush();
+    assert.equal(got.done, true);
+  }
+});
+
+test('여럿 중 하나가 읽다가 죽거나 20초를 넘겨도 그 사진만 까닭을 말하고, 나머지는 모두 끝나요', async () => {
+  computer(4);
+  const readPhotos = await fresh();
+  const got = watch(readPhotos('abcde'.split('').map(n => photo(n))));
+  await flush();
+  assert.equal(made.length, 3);
+  for (const w of made) w.say({ ready: true });
+  await flush();
+  made[1].onerror();
+  await flush();
+  assert.equal(made[1].off, true);
+  assert.deepEqual([made[0].off, made[2].off], [false, false], '남의 Worker는 그대로예요');
+  assert.equal(made.length, 4, '남은 사진이 있어서 새로 띄워요');
+  made[3].say({ ready: true });
+  await flush();
+  assert.deepEqual(names(made[3]), ['d']);
+  made[0].answer({ codes: code('A'), unsure: 0 });
+  await flush();
+  assert.deepEqual(names(made[0]), ['a', 'e']);
+  made[0].answer({ codes: code('E'), unsure: 0 });
+  mock.timers.tick(20_000);
+  await flush();
+  assert.deepEqual(got.value.photos.map(list => list[0].raw), ['A', 'E']);
+  assert.deepEqual(got.value.failed.map(f => [f.name, /멈췄어요/.test(f.why), /20초/.test(f.why)]), [['b', true, false], ['c', false, true], ['d', false, true]]);
+  assert.equal(made.length, 4, '할 일이 없으면 더 안 띄워요');
+});
+
+test('여럿 중 하나가 못 떠도 뜬 Worker로 다 읽고, 못 뜬 것을 되풀이해 띄우지 않아요', async () => {
+  computer(4);
+  const readPhotos = await fresh();
+  const got = watch(readPhotos('abcde'.split('').map(n => photo(n))));
+  await flush();
+  assert.equal(made.length, 3);
+  made[0].say({ ready: false });
+  made[1].onerror();
+  await flush();
+  assert.deepEqual([got.done, made.length], [false, 3], '하나 남은 것을 기다려요');
+  made[2].say({ ready: true });
+  for (const want of 'abcde') {
+    await flush();
+    assert.equal(names(made[2]).at(-1), want);
+    made[2].answer({ codes: code(want), unsure: 0 });
+  }
+  await flush();
+  assert.deepEqual(got.value.names, [...'abcde']);
+  assert.equal(made.length, 3);
+  // 다 꺼진 뒤에는 다시 여럿 띄워 봐요. 모두 못 뜨면 까닭을 말하고 끝나요.
+  mock.timers.tick(60_000);
+  assert.equal(made[2].off, true);
+  const again = watch(readPhotos([photo('x'), photo('y')]));
+  await flush();
+  assert.equal(made.length, 5);
+  made[3].say({ ready: false });
+  await flush();
+  assert.equal(again.done, false);
+  made[4].say({ ready: false });
+  await flush();
+  assert.deepEqual(again.value.failed.map(f => [f.name, /서버/.test(f.why)]), [['x', true], ['y', true]]);
+  assert.equal(made.length, 5);
+});
+
+test('여럿이 읽는 중에 그만두면 그만둔 사진을 읽던 Worker만 꺼요. 다른 데서 부른 사진은 그대로 읽어요', async () => {
+  computer(4);
+  const readPhotos = await fresh();
+  const quit = new AbortController();
+  const mine = watch(readPhotos(['a', 'b', 'c'].map(n => photo(n)), { signal: quit.signal }));
+  const other = watch(readPhotos(['x', 'y'].map(n => photo(n))));
+  await flush();
+  for (const w of made) w.say({ ready: true });
+  await flush();
+  made[0].answer({ codes: code('A'), unsure: 0 }); // 비운 자리에는 줄의 다음 사진(x)이 와요
+  await flush();
+  assert.deepEqual(made.map(names), [['a', 'x'], ['b'], ['c']]);
+  quit.abort();
+  await flush();
+  assert.deepEqual(made.slice(0, 3).map(w => w.off), [false, true, true]);
+  assert.deepEqual([mine.value.names, mine.value.failed.map(f => f.name)], [['a'], ['b', 'c']]);
+  assert.equal(made.length, 4, '남은 사진 한 장의 Worker만 새로 떠요');
+  made[3].say({ ready: true });
+  await flush();
+  assert.deepEqual(names(made[3]), ['y']);
+  made[3].answer({ codes: code('Y'), unsure: 0 });
+  made[0].answer({ codes: code('X'), unsure: 0 });
+  await flush();
+  assert.deepEqual(other.value.photos.map(list => list[0].raw), ['X', 'Y']);
+});
+
+test('여럿이 떠 있어도 마지막 사진을 읽고 1분이 지나면 모두 꺼져요. 그 사이에 넣은 사진은 떠 있는 것이 바로 읽어요', async () => {
+  computer(4);
+  const readPhotos = await fresh();
+  const first = watch(readPhotos([photo('a'), photo('b')]));
+  await flush();
+  for (const w of made) w.say({ ready: true });
+  await flush();
+  for (const w of made) w.answer({ codes: [], unsure: 0 });
+  await flush();
+  assert.equal(first.done, true);
+  mock.timers.tick(59_000);
+  const next = watch(readPhotos([photo('c')]));
+  await flush();
+  assert.deepEqual([made.length, made.map(names)], [2, [['a', 'c'], ['b']]]);
+  made[0].answer({ codes: code('C'), unsure: 0 });
+  await flush();
+  assert.equal(next.value.photos.length, 1);
+  mock.timers.tick(59_000);
+  assert.equal(made[0].off, false);
+  mock.timers.tick(1_000);
+  assert.deepEqual(made.map(w => w.off), [true, true]);
 });
