@@ -111,7 +111,7 @@ const DIGITS = /^\d+$/;
 
 const CAP = '(?:32|64|128|256|512|1024|1T|2T|1TB|2TB)';
 const TINT = 'BLACK|WHITE|SILVER|GOLD|GR[AE]Y|BLUE|NAVY|GREEN|PINK|PURPLE|VIOLET|MINT|RED|ORANGE|BLK|WHT|SVR|GLD|GRY|BLU|NVY|GRN|PNK|BK|WH|SV|GD|GY|BL|NV|GN|PK';
-const HUES = 'SILVER|BLACK|WHITE|GOLD|GR[AE]Y|GRAPHITE|BLUE|NAVY|PURPLE|VIOLET|PINK|GREEN|MINT|RED|ORANGE|YELLOW|CREAM|BEIGE|LAVENDER|TITANIUM|ULTRAMARINE|SAGE|TEAL|STARLIGHT|MIDNIGHT|NATURAL|DESERT|COBALT|BRONZE|SHADOW|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE|CORAL|ICE|PEACH|LIME|IVORY|KHAKI|BROWN|BURGUNDY|WINE|INDIGO|LILAC|CHARCOAL|CHAMPAGNE|COPPER|MOONLIGHT|PACIFIC|SIERRA|ALPINE|CRAFTED|SAND(?:STONE)?|MYSTIC|AURA|PRISM|ONYX|MARBLE|AMBER|JADE|SAPPHIRE';
+const HUES = 'SILVER|BLACK|WHITE|GOLD|GR[AE]Y|GRAPHITE|BLUE|NAVY|PURPLE|VIOLET|PINK|GREEN|MINT|RED|ORANGE|YELLOW|CREAM|BEIGE|LAVENDER|TITANIUM|ULTRAMARINE|SAGE|TEAL|STARLIGHT|MIDNIGHT|NATURAL|DESERT|COBALT|BRONZE|SHADOW|DEEP|SKY|SPACE|CLOUD|COSMIC|MIST|ICY|JET|LIGHT|AWESOME|PHANTOM|ROSE|CORAL|ICE|PEACH|LIME|IVORY|KHAKI|BROWN|BURGUNDY|WINE|INDIGO|LILAC|CHARCOAL|CHAMPAGNE|COPPER|OLIVE|LEMON|MOONLIGHT|PACIFIC|SIERRA|ALPINE|CRAFTED|SAND(?:STONE)?|MYSTIC|AURA|PRISM|ONYX|MARBLE|AMBER|JADE|SAPPHIRE';
 // 붙여 쓴 모델명 뒤에 더 붙는 것: 용량과 영어 색(어느 쪽이 먼저든). 용량 뒤의 색 줄임말(OR · CV)은 사람마다 달라서 어떤 글자든 봐요
 const TAIL = `(?:${CAP}?(?:GB|G)?(?:${TINT}|(?:${HUES})+)?|(?:${TINT}|(?:${HUES})+)${CAP}(?:GB|G)?|${CAP}(?:GB|G)?(?!(?:SKT?|KT|LGU?)$)[A-Z]{1,5})$`;
 // 붙여 쓰면 일련번호처럼 보이는 모델명(UIP17PR256 · 17PROMAX256 · S26ULTRA256 · ZFOLD7256G · SMS948NK256)과 색 · 용량(BLACK256GB). 이 모양은 번호로 세지 않아요.
@@ -155,7 +155,7 @@ const SAMSUNGISH = /(?:^|[^A-Z])SM-?[A-Z]\d|(?:^|[^A-Z0-9])(?:[A-Z]{0,2}-?[SAZFM
 
 // 낱말의 갈래: 색 → C, 용량·짧은 숫자·한 글자 계열(S · Z) → D, 모델 이름의 한 부분 → M, 숫자 섞인 모르는 말 → W, 나머지 → O.
 // 한글은 낱말이 통째로 모델 · 색 말일 때만이에요('골드번호' · '블루투스' · '프로모션' · '가상플러스'는 모르는 말이에요)
-const COLOURS = '울트라마린|실버|블랙|화이트|골드|그레이|그래파이트|그라파이트|블루|네이비|퍼플|바이올렛|핑크|그린|민트|레드(?!미)|오렌지|옐로우?|크림|베이지|라벤더|티타늄|티타니움|내추럴|데저트|코발트|미드나이트|미드나잇|스타라이트|세이지|라임|브론즈|코랄|아이보리|카키|브라운|버건디|섀도우|쉐도우|문라이트|인디고|딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드(?:스톤)?|피치|와인|차콜|샴페인|코퍼|카퍼|라일락|미스틱|아우라|프리즘|글로우|오닉스|마블|앰버|제이드|사파이어|(?:하늘|검정|검은|흰|회|은|금|파란|노란|빨간|보라|분홍|초록|연두|주황|남)색|검정|파랑|노랑|빨강|보라|분홍|초록|연두|주황';
+const COLOURS = '울트라마린|실버|블랙|화이트|골드|그레이|그래파이트|그라파이트|블루|네이비|퍼플|바이올렛|핑크|그린|민트|레드(?!미)|오렌지|옐로우?|크림|베이지|라벤더|티타늄|티타니움|내추럴|데저트|코발트|미드나이트|미드나잇|스타라이트|세이지|라임|브론즈|코랄|아이보리|카키|브라운|버건디|섀도우|쉐도우|문라이트|인디고|딥|틸|로즈|스카이|스페이스|클라우드|코스믹|미스트|아이시|아이스|제트|라이트|어썸|팬텀|퍼시픽|시에라|알파인|크래프티드|샌드(?:스톤)?|피치|와인|차콜|샴페인|코퍼|카퍼|라일락|올리브|레몬|미스틱|아우라|프리즘|글로우|오닉스|마블|앰버|제이드|사파이어|(?:하늘|검정|검은|흰|회|은|금|파란|노란|빨간|보라|분홍|초록|연두|주황|남)색|검정|파랑|노랑|빨강|보라|분홍|초록|연두|주황';
 const COLOUR_EN = new RegExp(`^(?:(?:${HUES})[-_]?)+$|^(?:${TINT})$`, 'i');
 const HUE_CAP = new RegExp(`^(?:((?:${HUES})+|${TINT})(${CAP}(?:GB|G)?)|(${CAP}(?:GB|G)?)((?:${HUES})+|${TINT}))$`, 'i'); // BLACK256GB · 256GBK
 const SIZE = /^(?:\d{1,4}(?:GB?|기가)?|[12](?:TB?|테라))$/i;
