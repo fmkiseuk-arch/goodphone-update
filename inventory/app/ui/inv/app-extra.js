@@ -236,12 +236,14 @@ export function roParticle(word) {
 
 /**
  * 입고 [← 1/3으로] 뒤 1/3 통신사를 `before` → `now`로 바꿨을 때 따라 바꿀 폰과 물음(점검 MFLOWAPP-2).
- * 따라가는 폰: 그 통신사(`before`)로 찍은 폰. 상자가 자급제라 자급제가 된 폰과 2/3에서 따로 고친 폰은 그대로예요.
+ * 따라가는 폰: 그 통신사(`before`)로 찍은 폰과, 모델로 짐작해 채운 폰(사람이 고른 것이 짐작보다 먼저예요. 모름으로 바꿀 때는 짐작을 둬요).
+ * 상자가 자급제라 자급제가 된 폰과 2/3에서 따로 고친 폰은 그대로예요.
  * 바꿀 폰이 없으면 null. 받은 배열·폰은 바꾸지 않아요.
  */
 export function carrierFollow(phones, before, now) {
   if (!Array.isArray(phones) || !now || before === now) return null;
-  const follow = phones.filter((dp) => dp && dp.carrier === before && !(dp.carrier === '자급제' && dp.phone && dp.phone.self_dist === true));
+  const guess = (dp) => now !== 'unknown' && dp.carrier_by === 'model' && dp.carrier !== now;
+  const follow = phones.filter((dp) => dp && (dp.carrier === before || guess(dp)) && !(dp.carrier === '자급제' && dp.phone && dp.phone.self_dist === true));
   if (!follow.length) return null;
   const name = now === 'unknown' ? '모름' : now;
   return { phones: follow, question: `찍은 폰 ${follow.length}대의 통신사도 ${name}${roParticle(name)} 바꿀까요?` };

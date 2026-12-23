@@ -218,6 +218,7 @@
       <p id="register-warning" class="notice" hidden></p>
       <button id="btn-register-outbox" class="big" hidden>보내기 대기 열기</button>
       <button id="btn-kakao" class="big">카톡으로 보내기</button>
+      <button id="btn-serials" class="big" hidden>일련번호 복사</button>
       <p id="kakao-msg" class="small muted" hidden></p>
       <button id="btn-done-home" class="big">첫 화면으로</button>
     </div>
@@ -387,7 +388,13 @@
       <div id="paste-list">
         <div id="paste-bad"></div>
         <ol id="paste-rows"></ol>
+        <section id="paste-serials" hidden>
+          <p id="paste-serials-title"></p>
+          <pre id="paste-numbers"></pre>
+        </section>
       </div>
+      <button id="btn-paste-copy" hidden>일련번호 복사</button>
+      <p id="paste-copied" class="small" role="status"></p>
     </div>
   </div>
 

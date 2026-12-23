@@ -22,10 +22,11 @@ const DOUBT_TEXT = {
   money: '금액일 수도 있어요. 번호가 맞나요?',
   above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
   rrn: '주민번호일 수도 있어요. 폰 번호가 맞나요?',
-  ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요',
+  ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요',
 };
 /** 못 읽은 줄의 까닭(readStock의 why). */
-const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', tracking: '송장 번호가 하나 더 있어요. 첫 번호만 넣어요', rrn: '주민번호처럼 보여서 뺐어요' };
+const BAD_TEXT = { length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', tracking: '송장 번호가 하나 더 있어요. 첫 번호만 넣어요', rrn: '주민번호처럼 보여서 뺐어요',
+  ship: '못 읽었어요. 송장 칸에 직접 적어 주세요', cell: '엑셀이 번호를 줄여 놨어요. 송장 칸에 직접 적어 주세요' };
 
 /** 이름 견주기: 빈칸 · 기호 · 대소문자는 안 봐요(PC와 같아요). */
 const squeeze = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9\uAC00-\uD7A3+]/g, '');
@@ -48,6 +49,50 @@ const titleOf = (n, none = '폰 번호가 없어요') => (n ? `${n}대를 읽었
 const cutWarns = (text) => (text.length >= PASTE_MAX ? ['글이 길어서 뒤가 잘렸을 수 있어요. 나눠서 붙여 주세요'] : []);
 /** 이미 있어 건너뛰는 번호의 알림. */
 const skipInfos = (skipped, all) => (skipped ? [skipped === all ? '모두 이미 목록에 있어요' : `이미 목록에 있는 ${skipped}대는 건너뛰어요`] : []);
+
+/** 찍은 폰에 글로 더하는 것의 이름(이 차례로 말해요). */
+const ADDS = { name: '모델 이름', carrier: '통신사', note: '비고', defect: '불량' };
+/** 글의 통신사로 바꿔도 되는 폰: 모르거나 저절로 채운 것, 그리고 이 입고에서 고른 통신사를 그대로 따라간 것이에요. 상자가 자급제인 것 · 그 폰만 따로 고른 것 · 앞의 글에 적혔던 것은 아니에요. */
+const opensCarrier = (dp, d) => looseCarrier(dp) || (dp.carrier_by === 'hand' && d.carrier_by === 'hand' && dp.carrier === d.carrier);
+
+/**
+ * 이미 목록에 있는 폰(찍었거나 앞에서 붙인 폰)에 글이 더해 주는 것: 비어 있던 모델 이름 · 비고, 불량, 통신사. 붙이고 나서 찍은 것과 찍고 나서 붙인 것이 같게요.
+ * `marks` `[{key, number, set: 바뀔 칸, adds: 더하는 것의 이름들}]`과, 통신사가 글과 달라도 그대로 두는 폰 `kept` `[[번호, 글의 통신사]]`를 돌려줘요.
+ */
+function marksOf(rows, d, lists, lines) {
+  const own = new Map(d.phones.map((dp) => [keyOf(dp), dp]));
+  const pairs = rows.map((r) => [r, own.get(`${BRAND[r.brand]}|${r.number}`)]).filter(([, dp]) => dp);
+  const said = pairs.map(([r, dp]) => { const c = carrierIn(lists, r.carrier); return c && c !== dp.carrier ? c : null; });
+  const open = pairs.map(([r, dp], i) => {
+    const had = dp.phone.pasted || {};
+    return (r.name && !had.name_text) || (r.note && !had.note) || (r.defect && !dp.defect) || (said[i] && opensCarrier(dp, d));
+  });
+  const { texts, guest, price } = cleanTexts(pairs.filter((_, i) => open[i]).map(([r]) => r), lines);
+  const marks = [];
+  const kept = [];
+  let at = 0;
+  pairs.forEach(([r, dp], i) => {
+    if (said[i] && !opensCarrier(dp, d)) kept.push([dp.phone.number, said[i]]);
+    if (!open[i]) return;
+    const text = texts[at++];
+    const had = { name_text: null, note: null, doubts: [], ...dp.phone.pasted };
+    const name = had.name_text ? null : clean(text.name, NAME_MAX);
+    const note = had.note ? null : clean(text.note, TEXT_MAX);
+    const adds = { name, carrier: opensCarrier(dp, d) && said[i], note: note && `비고 ${note}`, defect: r.defect && !dp.defect && '불량' };
+    const set = {};
+    if (name || note) set.pasted = { ...had, name_text: had.name_text || name, note: had.note || note };
+    if (adds.carrier) Object.assign(set, { carrier: adds.carrier, carrier_by: 'text' });
+    if (adds.defect) set.defect = true;
+    if (Object.keys(set).length) marks.push({ key: keyOf(dp), number: dp.phone.number, set, adds });
+  });
+  return { marks, kept, guest: guest && marks.length > 0, price: price && marks.length > 0 };
+}
+/** 이미 목록에 있는 폰 이야기: 더하는 것이 있으면 몇 대에 무엇을 더하는지, 나머지는 건너뛴다는 말. */
+function oldInfos(marks, skipped, all) {
+  if (!marks.length) return skipInfos(skipped, all);
+  const what = Object.keys(ADDS).filter((k) => marks.some((m) => m.adds[k])).map((k) => ADDS[k]).join(' · ');
+  return [`이미 목록에 있는 ${marks.length}대에 글의 내용을 더해요(${what})`, ...skipInfos(skipped - marks.length, all)];
+}
 
 /** 이름 뒤의 '였어요'/'이었어요'. */
 const was = (word) => ((word.charCodeAt(word.length - 1) - 0xac00) % 28 > 0 && /[가-힣]$/.test(word) ? '이었어요' : '였어요');
@@ -559,7 +604,7 @@ const perCarrier = (list) => uniq(list).map((c) => `${c} ${list.filter((x) => x 
  * `pasted`: `text` 가운데 붙인 글(나머지는 창에서 손으로 친 글이에요).
  * 돌려줘요: `title`(창의 제목), `phones`(넣을 폰, 초안의 모양), `fills`(같이 채울 칸), `warns`(노란 글: 확인할 것 · 안 넣는 것), `infos`(그냥 알림),
  * `bad`(못 읽은 줄 `[{text, why}]`), `skipped`(이미 있어 건너뛰는 대수), `left`(500대가 넘어 못 넣는 대수)와 `next`(그 폰들이 시작하는 자리) · `limit`(몇 대까지인지),
- * `supplier`(목록에 없는 거래처 이름), `found`(번호를 읽었나요), `canPut`(넣을 것이 있나요).
+ * `supplier`(목록에 없는 거래처 이름), `found`(번호를 읽었나요), `canPut`(넣을 것이 있나요), `marks`(이미 있는 폰에 더하는 것, marksOf).
  */
 export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   const got = String(text ?? '');
@@ -594,7 +639,8 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
     warns.push(`${limit} ${next ? '뒤의 ' : ''}${left}대는 안 들어가요. 이 입고를 등록한 다음에 ${next ? `${next} ` : ''}붙여 주세요`);
   }
   warns.push(...cutWarns(got));
-  infos.push(...skipInfos(skipped, read.rows.length));
+  const old = marksOf(read.rows, d, lists, lines);
+  infos.push(...oldInfos(old.marks, skipped, read.rows.length));
   if (read.dup) infos.push(`같은 번호가 ${read.dup}번 더 있어서 한 번만 넣어요`);
 
   // 거래처
@@ -610,6 +656,7 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
     const s = supplierPlan(d, from, lists);
     if (s.id != null) fills.supplier_id = s.id;
     if (s.warn) warns.push(s.warn);
+    else if (s.id == null && d.supplier_id == null && read.rows.some((r) => r.stranger)) warns.push('보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 골라 주세요');
     supplier = s.unknown || null;
   }
 
@@ -626,8 +673,12 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
     }
     if (head.carrier !== (d.carrier || 'unknown') || !same(head.carrier_by, d.carrier_by)) Object.assign(fills, head);
   } else if (d.carrier_by === 'hand') {
-    const others = told.filter((c) => c && c !== head.carrier);
+    const others = [...told, ...old.marks.map((m) => m.set.carrier)].filter((c) => c && c !== head.carrier);
     if (others.length) warns.push(`글에 적힌 통신사로 넣는 폰이 있어요: ${perCarrier(others)}(고른 통신사는 ${carrierText(head.carrier)})`);
+  }
+  if (old.kept.length) {
+    const some = old.kept.slice(0, 3).map(([n, c]) => `${n}(글에는 ${c})`).join(' · ');
+    warns.push(`통신사가 글과 다른 폰이 ${old.kept.length}대 있어요. 그대로 뒀어요: ${some}${old.kept.length > 3 ? ' …' : ''}`);
   }
   if (lists) for (const c of saidCarriers.filter((x) => !carrierIn(lists, x))) warns.push(`통신사 '${c}'는 설정에 없어서 안 넣었어요`);
 
@@ -655,8 +706,8 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   if (place) warns.push(place);
   if (put.some((r) => r.cost != null)) infos.push('입고가는 개통실이 PC에서 넣어요. 빼고 읽었어요');
   const { texts, guest, price, asks } = cleanTexts(put, lines);
-  if (guest || odd) infos.push('손님 정보로 보이는 글은 빼고 넣어요');
-  if (price) infos.push('글에 적힌 금액은 빼고 넣어요');
+  if (guest || odd || old.guest) infos.push('손님 정보로 보이는 글은 빼고 넣어요');
+  if (price || old.price) infos.push('글에 적힌 금액은 빼고 넣어요');
   for (const what of uniq(asks.map(([w]) => w))) {
     const ns = asks.filter(([w]) => w === what).map(([, n]) => n);
     warns.push(`${what} 있는 것 같아요(${ns.slice(0, 3).join(' · ')}${ns.length > 3 ? ' …' : ''}). [글 고치기]로 지워 주세요`);
@@ -674,23 +725,28 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
   }));
   return {
     title: titleOf(read.rows.length, tracking ? '송장 번호를 읽었어요' : undefined),
-    phones, fills, warns, infos, skipped, supplier, left, next, limit,
+    phones, fills, warns, infos, skipped, supplier, left, next, limit, marks: old.marks,
+    serials: read.rows.map((r) => r.number),
     bad: withSpaced(read.bad, lines, read.rows).map((b) => badLine(b.text, BAD_TEXT[b.why] || b.why)),
     found: read.rows.length > 0 || !!tracking,
-    canPut: phones.length > 0 || Object.keys(fills).length > 0,
+    canPut: phones.length > 0 || Object.keys(fills).length > 0 || old.marks.length > 0,
   };
 }
+
+/** 일련번호만 모아 복사한 뒤의 말. 시트는 0으로 시작하는 숫자의 앞 0을 지워요. */
+export const copiedText = (numbers) => `일련번호 ${numbers.length}개를 복사했어요${numbers.some((n) => /^0\d+$/.test(n)) ? '. 0으로 시작하는 번호는 시트에 붙이면 앞의 0이 빠져요' : ''}`;
 
 /** 그 폰의 노란 글(없으면 ''). 창과 2/3 카드가 같이 써요. */
 export const doubtText = (p) => ((p.pasted && p.pasted.doubts) || []).map((k) => DOUBT_TEXT[k]).filter(Boolean).join(' · ');
 
 /** 창에 보일 폰 줄들 `[{number, text, warn}]`: 모델 글 · 글에 적힌 통신사 · 불량 · 비고와 노란 글. */
-export function planRows({ phones }) {
+export function planRows({ phones, marks = [] }) {
+  const old = marks.map(({ number, adds }) => ({ number, text: ['목록에 있는 폰', ...Object.keys(ADDS).map((k) => adds[k])].filter(Boolean).join(' · '), warn: '' }));
   return phones.map(({ phone: p, carrier, carrier_by: by, defect }) => ({
     number: p.number,
     text: [p.pasted.name_text || (p.gtin && `상품 바코드 ${p.gtin}`) || '모델 모름', by === 'text' && carrier, defect && '불량', p.pasted.note && `비고 ${p.pasted.note}`].filter(Boolean).join(' · '),
     warn: doubtText(p),
-  }));
+  })).concat(old);
 }
 
 /** 폰과 같이 채우는 칸을 말하는 글(없으면 ''). 통신사는 글에 안 적힌 폰이 있으면 위 칸이 그대로여도 말해요: 무엇으로 들어가는지 모르고 넣지 않게요. */
@@ -711,9 +767,33 @@ export function fillsText({ fills, phones }, lists, head = '같이 넣어요') {
 export function applyPaste(d, plan, now) {
   const before = Object.fromEntries(Object.keys(plan.fills).map((k) => [k, d[k] ?? null]));
   if (plan.phones.length && !d.phones.length) d.created_at = now; // 첫 폰을 넣는 날이 이 입고를 시작한 날이에요(찍기와 같아요)
+  const own = new Map(d.phones.map((dp) => [keyOf(dp), dp]));
+  const marks = [];
+  for (const { key, set } of plan.marks || []) {
+    const dp = own.get(key);
+    if (!dp) continue;
+    marks.push({ key, before: markNow(dp, set), after: set });
+    putMark(dp, set);
+  }
   d.phones.push(...plan.phones);
   Object.assign(d, plan.fills);
-  return { batch: d.batch_id, keys: plan.phones.map(keyOf), before, after: { ...plan.fills } };
+  return { batch: d.batch_id, keys: plan.phones.map(keyOf), marks, before, after: { ...plan.fills } };
+}
+
+/** 글을 더한 폰의 지금 값(`set`에 있는 칸만). 붙인 글(`pasted`)은 폰의 것이고 나머지는 초안 줄의 것이에요. */
+const markNow = (dp, set) => Object.fromEntries(Object.keys(set).map((k) => [k, k === 'pasted' ? dp.phone.pasted : dp[k]]));
+function putMark(dp, set) {
+  for (const [k, v] of Object.entries(set)) {
+    if (k !== 'pasted') dp[k] = v;
+    else if (v) dp.phone.pasted = v;
+    else delete dp.phone.pasted;
+  }
+}
+
+/** 이 붙이기로 글을 더한 폰 가운데 더한 그대로인 것(그 뒤에 고치거나 빼지 않은 것). */
+export function marksLeft(d, undo) {
+  const own = new Map(d.phones.map((dp) => [keyOf(dp), dp]));
+  return ((undo && undo.batch === d.batch_id && undo.marks) || []).filter(({ key, after }) => own.has(key) && JSON.stringify(markNow(own.get(key), after)) === JSON.stringify(after));
 }
 
 /** 이 붙이기로 들어온 폰 가운데 아직 그대로인 것(박스를 찍은 폰은 붙인 것만이 아니라서 남겨요. 창에서 친 번호는 라벨 사진이 생기면 찍은 것이에요). */
@@ -725,7 +805,7 @@ export function pastedLeft(d, undo) {
 /** 폰이 없는 글(송장 번호만)을 이어 붙였으면 앞의 되돌리기에 채운 칸만 더해요: 덮으면 방금 붙인 폰을 되돌릴 수 없어요. */
 export function joinUndo(last, undo) {
   if (undo.keys.length || !last || last.batch !== undo.batch) return undo;
-  return { ...last, before: { ...undo.before, ...last.before }, after: { ...last.after, ...undo.after } };
+  return { ...last, marks: [...(last.marks || []), ...(undo.marks || [])], before: { ...undo.before, ...last.before }, after: { ...last.after, ...undo.after } };
 }
 
 /** 찍은 폰과 섞여 있으면 붙이기만 하고 박스를 안 찍은 번호를 말해요: 글에 잘못 적힌 번호는 진짜 박스를 찍어도 그대로 남아요. 없으면 ''. */
@@ -741,6 +821,8 @@ export function unscannedText(phones) {
  * `all`은 저장이 안 돼 붙인 것을 없던 일로 할 때예요(모두 돌려요).
  */
 export function undoPaste(d, undo, all = false) {
+  const own = new Map(d.phones.map((dp) => [keyOf(dp), dp]));
+  for (const { key, before: was } of marksLeft(d, undo).reverse()) putMark(own.get(key), was);
   const gone = new Set(pastedLeft(d, undo));
   d.phones = d.phones.filter((dp) => !gone.has(dp));
   const { before, after } = undo;
@@ -841,6 +923,7 @@ export function pastedUnits(text, had, pasted = text, max = LINE_MAX) {
     rows: put.map((n) => ({ number: n, text: brandOf(n), warn: [...(typed(n) ? ['typed'] : said.get(n) || ['look']), ...(maybe.has(n) ? ['rrn'] : [])].map((k) => UNIT_DOUBT[k]).filter(Boolean).join(' · ') })),
     bad: [...bad.map((t) => badLine(t, '번호 모양이 아니에요')), ...spaced.map((t) => badLine(t, SPACED_WHY))],
     phones: put.map((n) => ({ brand: brandOf(n), number: n, source: PASTED })),
+    serials: sure,
     fills: {}, skipped, left, next, limit, found: sure.length > 0, canPut: put.length > 0,
   };
 }
@@ -868,9 +951,12 @@ export function askNumbers(text) {
 }
 
 /** 넣은 뒤의 글: 몇 대를 넣었고, 무엇이 왜 안 들어갔는지. */
-export function pastedText({ phones, skipped, left, next, limit, bad, fills }) {
-  const parts = [phones.length ? `${phones.length}대를 넣었어요` : fills.tracking_no ? '송장 번호를 넣었어요' : '비어 있던 칸을 채웠어요'];
-  if (skipped) parts.push(`이미 있던 ${skipped}대는 건너뛰었어요`);
+export function pastedText({ phones, skipped, left, next, limit, bad, fills, marks = [] }) {
+  const parts = [];
+  if (phones.length) parts.push(`${phones.length}대를 넣었어요`);
+  if (marks.length) parts.push(`이미 있던 ${marks.length}대에 글의 내용을 더했어요`);
+  if (!phones.length && (!marks.length || Object.keys(fills).length)) parts.push(fills.tracking_no ? '송장 번호를 넣었어요' : '비어 있던 칸을 채웠어요');
+  if (skipped > marks.length) parts.push(`이미 있던 ${skipped - marks.length}대는 건너뛰었어요`);
   if (left) parts.push(`${limit} ${left}대는 못 넣었어요${next ? `(${next})` : ''}`);
   if (bad.length) {
     const some = bad.slice(0, 3).map((b) => `${b.text.slice(0, 40)}(${b.why})`).join(', ');

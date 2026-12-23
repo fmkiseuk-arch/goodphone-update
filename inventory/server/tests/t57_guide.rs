@@ -2352,7 +2352,8 @@ fn guides_follow_the_late_app_fixes() {
 
     // [번호 찾기]: 한 줄에 여럿 적어도 되고, 열 때마다 비워져요.
     let find = section(&app, "\n## 5. ");
-    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "askNumbers($('lookup-text').value);\n    find(numbers, dropped);"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "const { numbers, dropped } = askNumbers(text);"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "find(numbers, leftOut(dropped, won, rrn));"));
     assert!(repo_has(&format!("{UI}/inv/lookup.js"), "$('lookup-text').value = '';\n  say($('lookup-msg'), '');\n  fill($('lookup-results'));"));
     m.want("번호 여럿", line_in(find, "쉼표나 빈칸으로"), &["하나씩 따로 찾아요"]);
     m.want("번호 찾기 비우기", line_in(find, "열 때마다"), &["앞에서 찾던 번호와 답은 비워져"]);
@@ -2632,6 +2633,10 @@ fn guides_teach_paste_intake() {
     m.want("거래처 없이 먼저 넣은 번호", line_in(part, "'앞에 넣은 2대도 ○○ 것으로 넣어요'"), &["'거래처' 칸이 비어 있을 때 먼저 넣은 폰", "지난번 거래처가 들어 있었으면 따라가지 않아요", "다른 거래처", "'앞의 2대는 비워 두기'", "위 칸에서"]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("한 번에 ${L.LIST_MAX}대까지예요"));
     m.want("이어 붙이기", line_in(part, "한 번에 1000대까지"), &["목록에 쌓여요", "같은 번호는 한 번만"]);
+    // 일련번호만 모아 복사하기: 목록 맨 아래 · 늘 보이는 아래 줄 · 넣은 뒤의 결과 줄
+    assert!(pc_has("`일련번호만 모음 ${n}개`") && pc_has("`일련번호 ${n}개 복사`") && pc_has("button('일련번호 복사', { class: 'link'"));
+    m.want("일련번호 모음", line_in(part, "'일련번호만 모음'"), &["맨 아래", "한 줄에 하나씩", "**[일련번호 n개 복사]**", "한 대여도"]);
+    m.want("넣은 뒤 일련번호", line_in(part, "**[일련번호 복사]**"), &["[입고 완료]를 누른 뒤", "결과 줄"]);
     assert!(pc_has("button('매장이 달라요'") && pc_has("입고가는 개통실이 넣어요. 빼고 읽었어요"));
     m.want("직원", line_in(part, "- **직원**은"), &["오늘 출근을 찍은 매장", "**[매장이 달라요]**", "사유", "입고가는 빼고 읽어요"]);
 
@@ -2795,7 +2800,7 @@ fn guides_explain_red_and_yellow_notes() {
         ("다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?", &["모델 이름을 눌러", "통신사 칸도"]),
         ("위 줄의 모델을 못 읽었어요. 모델을 골라 주세요", &["보고 골라요"]),
         ("직접 친 번호예요. 한 번 더 봐 주세요", &["같은지"]),
-        ("원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요", &["**[빼기]**", "비어 있으면 골라요"]),
+        ("원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요", &["**[빼기]**", "비어 있으면 골라요"]),
         ("어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요", &["상자를 보고"]),
     ] {
         assert!(pc_has(&format!("'{what}'")), "{what}");
@@ -2890,10 +2895,10 @@ fn guides_teach_paste_anywhere() {
     );
     assert!(pc_has("return `창을 닫은 뒤 ${"));
     m.want("안 바뀔 때", line_in(any, "'창을 닫은 뒤 붙여 주세요'"), &["창이 떠 있거나", "상담 · 접수를 적는 중", "저장 안 한 것"]);
-    assert!(pc_has("const MANY_MAX = 500;") && pc_has("}, '표 복사')"));
+    assert!(pc_has("const MANY_MAX = 500;") && pc_has("copier('표', ") && pc_has("copier('일련번호', ") && pc_has("`${what} 복사`"));
     m.want("번호 찾기", line_in(any, "- **[번호 찾기]**:"), &["여러 줄을", "바로 찾아", "표로"]);
     m.want("여러 대", any, &["[불량으로] · [위치 고치기]", "한꺼번에 500대까지"]);
-    m.want("표 복사", line_in(any, "**[표 복사]**"), &["시트"]);
+    m.want("표 복사", line_in(any, "**[표 복사]**"), &["시트", "**[일련번호 복사]**"]);
     assert!(pc_has("머리줄(일련번호 · 입고가)까지 복사해 주세요"));
     m.want("원가 대기", line_in(any, "- **[원가 대기]**:"), &["일련번호와 입고가", "미리", "**[넣기]**"]);
     assert!(pc_has("괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 ") && pc_has("입고가가 맞으면 그 말을 빼고 붙여 주세요"));
@@ -2925,9 +2930,14 @@ fn app_guide_teaches_paste() {
     m.want("공유", line_in(paste, "**[공유]**"), &["카톡", &format!("**[{share}]**"), "로그인한 뒤", "30분"]);
     assert!(repo_has(&format!("{UI}/inv/paste-rules.js"), "head = '같이 넣어요'"));
     m.want("같이 넣는 것", line_in(paste, "'같이 넣어요: …'"), &["거래처", "통신사", "송장 번호", "바로 2/3으로", "1/3"]);
+    assert!(repo_has(&format!("{UI}/inv/paste.js"), "`일련번호 ${serials.length}개 복사`") && repo_has(&format!("{UI}/inv/intake.js"), "`일련번호 ${doneNumbers.length}개 복사`"));
+    m.want("일련번호 모음", line_in(paste, "**[일련번호 n개 복사]**"), &["맨 아래", "한 줄에 하나씩", "한 대여도", "3/3"]);
     assert!(repo_has(&format!("{UI}/inv/paste.js"), "`확인할 줄 ${doubts}개 보기`") && repo_has(&html, "class=\"link\">글 고치기</button>"));
     m.want("볼 줄", line_in(paste, "**[확인할 줄 n개 보기]**"), &["노란 글", "**[글 고치기]**", "**[취소]**"]);
     assert!(repo_has(&format!("{UI}/inv/intake.js"), "`방금 붙인 ${n}대 되돌리기`"));
+    // 박스를 먼저 찍고 글을 나중에 붙였을 때
+    assert!(repo_has(&format!("{UI}/inv/paste-rules.js"), "대에 글의 내용을 더해요("));
+    m.want("찍은 폰에 붙이기", line_in(paste, "'이미 목록에 있는 n대에 글의 내용을 더해요'"), &["모델 이름 · 통신사 · 비고"]);
     assert!(repo_has(&html, "이번에 온 대수") && repo_has(&format!("{UI}/inv/paste-rules.js"), "pair[0] === 'declared_count'"));
     m.want("되돌리기", line_in(paste, "**[방금 붙인 n대 되돌리기]**"), &["껐다 켠 뒤", "**[이 폰 빼기]**", "온 대수가 비어요", "**이번에 온 대수**"]);
     m.want("손으로 친 번호", line_in(paste, "손으로 친 번호"), &["라벨 사진이 없어도", "한 번 더", "그 박스를 찍으면"]);
@@ -3069,7 +3079,7 @@ fn paste_design_follows_the_code() {
     let intake = part_of(&design, "4-1. ");
     assert!(pc_has("button('사진으로 입고', ") && pc_has("button('모델 고정', ") && pc_has("button('비우기', ") && pc_has("button('고치기', "));
     m.want("4-1", intake, &["[사진으로 입고] · [모델 고정] · [비우기]", "[고치기] · [지우기]"]);
-    let ask = "원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요";
+    let ask = "원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요";
     assert!(pc_has(&format!("ask: '{ask}',")) && repo_has("inventory/app/ui/inv/paste-rules.js", &format!("ask: '{ask}',")));
     m.want("4-1", intake, &[&format!("물어볼 것(`ask`) \"{ask}\"")]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("export const MAX_UNITS = LINE_MAX;") && pc_has("export const LINE_MAX = 500;"));

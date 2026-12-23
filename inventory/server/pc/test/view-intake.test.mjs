@@ -968,7 +968,7 @@ test('paste: 카톡 보낸 사람 이름에 (주)가 빠졌어도 그 거래처�
 
 test('paste: 우리 직원이 다른 거래처를 지나가며 말해도 보낸 사람의 거래처로 넣고, 이 폰들의 것이라는 말이면 노란 글로 물어요', async () => {
   const net = '이 거래처의 기본은 SKT예요';
-  for (const [said, note] of [['시험도매 도착했어요', net], ['시험도매 물건이에요', `원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요${net}`]]) {
+  for (const [said, note] of [['시험도매 도착했어요', net], ['시험도매 물건이에요', `원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요${net}`]]) {
     await withPage(server({ see: byName }), async page => {
       await page.paste(`${TALKS.PC('이가상', said)}\n${TALKS.PC('가상거래처 김과장', `UIP17PR-256 실버 ${APPLE1} KT`)}`);
       assert.deepEqual([page.$('#intake-supplier').value, page.rows().map(r => r.note)], ['1', [note]], said);
@@ -3210,6 +3210,54 @@ test('send: 넣으면 무엇이 어디로 들어갔는지 말하고, 목록이 �
   });
 });
 
+// ───────── 일련번호만 모아 복사하기 ─────────
+
+/** 복사한 글을 받아 두는 클립보드. no면 브라우저가 복사를 막아요. */
+async function withClipboard(work, no = false) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const got = [];
+  const clipboard = { writeText: async t => { if (no) throw new Error('막혔어요'); got.push(t); } };
+  Object.defineProperty(globalThis, 'navigator', { value: { clipboard }, configurable: true, writable: true });
+  try { await work(got); } finally { Object.defineProperty(globalThis, 'navigator', had); }
+}
+
+test('serials: 글을 붙이면 맨 아래에 일련번호만 모아 보여 주고, 한 번 눌러 모두 복사해요. 한 대여도 같아요', async () => {
+  await withClipboard(got => withPage(server({ see: byName }), async page => {
+    const box = () => page.$('#intake-serials');
+    assert.ok(box().hidden && page.$('#intake-copy').hidden, '넣을 폰이 없는데 일련번호 칸이 보여요');
+    await page.paste(`가상거래처 입고\nUIP17PR-256 실버 ${APPLE1} KT\n010-1234-5678 김가상`);
+    assert.deepEqual([box().hidden, box().querySelector('h3').textContent, box().querySelector('pre').textContent], [false, '일련번호만 모음 1개', APPLE1]);
+    assert.equal(page.$('#intake-copy').textContent, '일련번호 1개 복사');
+    // 여러 대면 한 줄에 하나씩, 목록의 차례예요
+    await page.paste(`UIP17PR-256 딥블루 ${APPLE2} 95만\nS26 256 블랙 0001234`);
+    const all = `${APPLE1}\n${APPLE2}\n0001234`;
+    assert.deepEqual([box().querySelector('h3').textContent, box().querySelector('pre').textContent], ['일련번호만 모음 3개', all]);
+    await page.click(page.$('#intake-copy'));
+    await page.click(box().querySelector('button'));
+    assert.deepEqual(got, [all, all]);
+    // 앞의 0은 시트에서 지워져서 미리 말해요. 다음 찍기가 단추를 누르지 않게 커서는 큰 칸으로 와요
+    assert.ok(page.$$('.toast').some(t => t.textContent === "일련번호 3개를 복사했어요. 0으로 시작하는 번호가 있어요: 시트 칸을 '일반 텍스트'로 바꾸고 붙여야 0이 안 빠져요"));
+    assert.equal(page.active(), page.box());
+  }));
+});
+
+test('serials: 넣은 뒤에도 그 묶음의 결과 줄에서 일련번호를 복사해요. 복사가 막히면 골라서 복사할 글을 보여 줘요', async () => {
+  await withClipboard(got => withPage(server({ see: byName }), async page => {
+    await page.paste(`가상거래처\nUIP17PR-256 실버 KT\n${APPLE1}\n${APPLE2}`);
+    await page.click(page.go());
+    assert.ok(page.$('#intake-serials').hidden, '목록이 비었는데 일련번호 칸이 남았어요');
+    await page.click(page.button('일련번호 복사'));
+    assert.deepEqual(got, [`${APPLE1}\n${APPLE2}`]);
+    assert.equal(page.active(), page.box());
+  }));
+  await withClipboard(() => withPage(server({ see: byName }), async page => {
+    await page.paste(`UIP17PR-256 실버 ${APPLE1} KT`);
+    await page.click(page.$('#intake-copy'));
+    const area = page.$('#intake-serials').querySelector('textarea');
+    assert.deepEqual([area.value, page.$('#intake-serials').querySelector('.error').textContent], [APPLE1, '복사가 안 됐어요. 아래 일련번호를 직접 골라 주세요']);
+  }), true);
+});
+
 test('send: 내가 넣은 묶음이라 확인을 못 하면 누가 하는지 말하고, 누르면 [묶음 보기]예요', async () => {
   const mine = ' 내가 넣은 묶음이라 다른 개통실 분이나 관리자가 [확인]해요';
   const ADMIN = { role: 'admin', name: null, display: '관리자' };
@@ -3225,7 +3273,7 @@ test('send: 내가 넣은 묶음이라 확인을 못 하면 누가 하는지 말
       await page.paste(TWO);
       await page.click(page.go());
       const a = page.$('#intake-result').querySelector('a');
-      assert.deepEqual([page.text('#intake-result'), a && a.textContent], [`가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요.${tail} ${link || ''}`, link]);
+      assert.deepEqual([page.text('#intake-result'), a && a.textContent], [`가상거래처 1대 · 가상1호점 — 확인 대기에 들어갔어요.${tail} ${link ? `${link} ` : ''}일련번호 복사`, link]);
     }, { session });
   }
 });
@@ -3249,7 +3297,7 @@ test('send: 답이 끊겨 다시 보낸 묶음이 그사이 확인되거나 반�
       await page.click(page.go());
       const a = page.$('#intake-result').querySelector('a');
       const said = [page.text('#intake-result'), a && a.textContent, page.status(), page.rows().length];
-      assert.deepEqual(said, [`가상거래처 1대 · 가상1호점 — ${text} ${link || ''}`, link, status, 0], `${session.role} ${state}`);
+      assert.deepEqual(said, [`가상거래처 1대 · 가상1호점 — ${text} ${link ? `${link} ` : ''}일련번호 복사`, link, status, 0], `${session.role} ${state}`);
       assert.equal(kept() !== before, state === 'confirmed', '반려된 통신사를 지난번 것으로 기억했어요');
     }, { session, stores: st });
   }

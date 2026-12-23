@@ -2181,6 +2181,13 @@ async function main() {
       await page.locator('#intake-text').press('Enter');
       await intakeRows.nth(1).waitFor();
       check((await intakeRows.allTextContents()).join() === 'GPTEST0001,GPTEST0002', `Enter 없이 이어 찍은 번호가 달라요(${(await intakeRows.allTextContents()).join()})`);
+      // serials_at_the_bottom: 맨 아래에 일련번호만 모여 있고 한 번 눌러 모두 복사해요. 늘 보이는 아래 줄에도 같은 단추가 있어요
+      check((await page.locator('#intake-serials').innerText()).startsWith('일련번호만 모음 2개') && (await page.locator('.it-numbers').textContent()) === 'GPTEST0001\nGPTEST0002',
+        `일련번호 모음이 달라요(${await page.locator('.it-numbers').textContent()})`);
+      await page.evaluate(() => navigator.clipboard.writeText('앞의 글'));
+      await page.getByRole('button', { name: '일련번호 2개 복사', exact: true }).click();
+      check((await clipAfter(page, '앞의 글')) === 'GPTEST0001\nGPTEST0002', '일련번호를 복사한 글이 달라요');
+      check(await page.evaluate(() => document.activeElement.id) === 'intake-text', '복사한 뒤에 커서가 큰 칸으로 안 왔어요');
       await page.getByRole('button', { name: '비우기', exact: true }).click();
       await intakeRows.first().waitFor({ state: 'detached' });
       // guest_digits_never_listed(설계 2026-12-23 4-4): 손님 글을 [입고하기]에 바로 붙여도 폰만 올라가고, 손님의 숫자는 화면에도 이 PC의 기억에도 없어요.

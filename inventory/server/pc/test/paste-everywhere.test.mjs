@@ -3089,6 +3089,9 @@ test('[번호 찾기] 여러 대: [표 복사]는 시트에 붙는 글을 복사
   await many('office', ['0000001', APPLE]);
   await page.click(page.button('표 복사'));
   assert.deepEqual([page.copied.splice(0)[0].slice(0, 8), tellings().at(-1)], ['0000001\t', "표 2줄을 복사했어요. 0으로 시작하는 번호가 있어요: 시트 칸을 '일반 텍스트'로 바꾸고 붙여야 0이 안 빠져요"]);
+  // 일련번호만 한 줄에 하나씩: 못 찾은 번호도 같이예요
+  await page.click(page.button('일련번호 복사'));
+  assert.deepEqual([page.copied.splice(0), tellings().at(-1)], [[`0000001\n${APPLE}`], "일련번호 2개를 복사했어요. 0으로 시작하는 번호가 있어요: 시트 칸을 '일반 텍스트'로 바꾸고 붙여야 0이 안 빠져요"]);
   // 글자가 섞인 번호의 0은 시트가 안 지워요
   await many('office', ['0ABC123DEF', APPLE]);
   await page.click(page.button('표 복사'));

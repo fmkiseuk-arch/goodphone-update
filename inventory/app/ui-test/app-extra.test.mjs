@@ -10,7 +10,7 @@ import {
 } from '../ui/inv/app-extra.js';
 import { choose, confirmOnce, dismissAsk } from '../ui/inv/dom.js';
 import {
-  applyPaste, askNumbers, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastedPiece, pastedText, pastedUnits, pastePlan, planRows, undoPaste, unscannedText, usualText,
+  applyPaste, askNumbers, carrierFills, copiedText, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, marksLeft, pastedLeft, pastedPiece, pastedText, pastedUnits, pastePlan, planRows, undoPaste, unscannedText, usualText,
 } from '../ui/inv/paste-rules.js';
 import { customerBack, customerNotice, customerPaste, customerSwitch } from '../ui/inv/customer-split.js';
 import { SLIP_FIELDS } from '../ui/inv/slip-fields.js';
@@ -381,6 +381,14 @@ test('carrierFollow: 1/3 통신사를 바꾸면 그 통신사로 찍은 폰만 �
   assert.equal(carrierFollow(phones, 'KT', 'SKT'), null);
   assert.equal(carrierFollow([], 'SKT', 'KT'), null);
   assert.equal(carrierFollow(null, 'SKT', 'KT'), null);
+  // 모델로 짐작해 채운 폰은 사람이 고른 것을 따라가요(마지막 확인 LASTAPP-2). 글에 적혔거나 따로 고른 것은 그대로예요. 모름으로 바꿀 때는 짐작이 남아요.
+  const by = (dp0, carrier_by) => ({ ...dp0, carrier_by });
+  const guessed = [by(dp('0000011', 'KT'), 'model'), dp('0000012', 'unknown'), by(dp('0000013', 'KT'), 'hand'), by(dp('0000014', 'KT'), 'text'), by(dp('0000015', 'SKT'), 'model')];
+  const picked = carrierFollow(guessed, 'unknown', 'SKT');
+  assert.deepEqual(picked.phones.map((p) => p.phone.number), ['0000011', '0000012']);
+  assert.equal(picked.question, '찍은 폰 2대의 통신사도 SKT로 바꿀까요?');
+  assert.deepEqual(carrierFollow(guessed.slice(0, 1), 'unknown', 'SKT').phones.length, 1);
+  assert.equal(carrierFollow(guessed.slice(0, 1), 'SKT', 'unknown'), null);
   // 1/3을 자급제로 찍었으면 손으로 자급제가 된 폰은 따라가고, 상자가 자급제인 폰은 그대로예요.
   const all = [dp('0000005', '자급제'), dp('0000006', '자급제', true)];
   const back = carrierFollow(all, '자급제', 'SKT');
@@ -677,6 +685,73 @@ test('pastePlan: 이미 목록에 있는 번호는 건너뛰고 몇 대인지 �
   assert.deepEqual([none.canPut, none.phones.length, none.infos[0]], [false, 0, '모두 이미 목록에 있어요']);
 });
 
+// 박스를 먼저 찍고 거래처의 카톡 글을 뒤에 붙이면, 글에 적힌 통신사 · 모델 · 비고가 말없이 버려지고 [넣기]도 안 나왔어요(마지막 확인 LASTAPP-1).
+test('pastePlan: 이미 찍은 폰에도 글에 적힌 통신사 · 모델 이름 · 비고 · 불량을 더해요. 붙이고 나서 찍은 것과 같아요', () => {
+  const box = (number, o = {}) => ({ phone: { brand: '갤럭시', number, source: '자동' }, carrier: 'SKT', carrier_by: 'supplier', defect: false, ...o });
+  const TALK = 'S26 256 블랙\n1234567 KT\n7654321 KT\n0000005 박스 찌그러짐';
+  const d = emptyDraft({ supplier_id: 4, carrier: 'SKT', carrier_by: 'supplier', declared_count: 3, phones: ['1234567', '7654321', '0000005'].map((n) => box(n)) });
+  const was = JSON.stringify(d);
+  const p = plan(TALK, d);
+  assert.deepEqual([p.title, p.phones, p.skipped, p.canPut, p.warns], ['3대를 읽었어요', [], 3, true, []]);
+  assert.deepEqual(p.infos, ['이미 목록에 있는 3대에 글의 내용을 더해요(모델 이름 · 통신사 · 비고)']);
+  assert.deepEqual(planRows(p), [
+    { number: '1234567', text: '목록에 있는 폰 · S26 256 블랙 · KT', warn: '' },
+    { number: '7654321', text: '목록에 있는 폰 · S26 256 블랙 · KT', warn: '' },
+    { number: '0000005', text: '목록에 있는 폰 · S26 256 블랙 · 비고 박스 찌그러짐', warn: '' },
+  ]);
+  assert.equal(JSON.stringify(d), was, '[넣기]를 누르기 전에는 초안을 안 바꿔요');
+  const undo = applyPaste(d, p, 9);
+  assert.equal(pastedText(p), '이미 있던 3대에 글의 내용을 더했어요');
+  assert.deepEqual(d.phones.map((dp) => [dp.carrier, dp.carrier_by, dp.phone.source, dp.phone.pasted]), [
+    ['KT', 'text', '자동', { name_text: 'S26 256 블랙', note: null, doubts: [] }],
+    ['KT', 'text', '자동', { name_text: 'S26 256 블랙', note: null, doubts: [] }],
+    ['SKT', 'supplier', '자동', { name_text: 'S26 256 블랙', note: '박스 찌그러짐', doubts: [] }],
+  ]);
+  assert.deepEqual([d.declared_count, d.created_at], [3, 1]);
+  // 같은 글을 또 붙이면 더할 것이 없어요
+  const again = plan(TALK, d);
+  assert.deepEqual([again.canPut, again.infos, planRows(again)], [false, ['모두 이미 목록에 있어요'], []]);
+  // 되돌리면 찍은 폰은 남고 더한 글만 빠져요. 그 뒤에 사람이 고친 통신사는 그대로예요
+  assert.deepEqual([pastedLeft(d, undo).length, marksLeft(d, undo).length], [0, 3]);
+  Object.assign(d.phones[1], { carrier: 'LG U+', carrier_by: 'hand' });
+  assert.equal(marksLeft(d, undo).length, 2);
+  assert.deepEqual(undoPaste(d, undo), { gone: 0, kept: {} });
+  assert.deepEqual(d.phones.map((dp) => [dp.carrier, dp.carrier_by, !!dp.phone.pasted]), [['SKT', 'supplier', false], ['LG U+', 'hand', true], ['SKT', 'supplier', false]]);
+});
+
+test('pastePlan: 찍은 폰의 통신사는 저절로 채운 것과 이 입고를 따라간 것만 글대로 바꿔요. 상자가 자급제이거나 따로 고른 폰은 두고 말해요', () => {
+  const box = (number, carrier, carrier_by, o = {}) => ({ phone: { brand: '갤럭시', number, source: '자동', ...o }, carrier, carrier_by, defect: false });
+  const at = (phones, head = {}) => plan(phones.map((dp) => `${dp.phone.number} KT`).join('\n'), emptyDraft({ supplier_id: 5, declared_count: 9, phones, ...head }));
+  const set = (p) => p.marks.map((m) => [m.number, m.set.carrier]);
+  // 모름 · 모델로 짐작 · 거래처의 것
+  const loose = at([box('1234567', 'unknown', null), box('7654321', 'SKT', 'model'), box('0000005', 'SKT', 'supplier'), box('0000006', 'KT', 'supplier')]);
+  assert.deepEqual([set(loose), loose.warns], [[['1234567', 'KT'], ['7654321', 'KT'], ['0000005', 'KT']], []]);
+  // 이 입고의 통신사로 SKT를 골라 찍은 폰은 글에 적힌 것으로 바꾸고 말해요(글을 먼저 붙인 때와 같아요)
+  const head = at([box('1234567', 'SKT', 'hand')], { carrier: 'SKT', carrier_by: 'hand' });
+  assert.deepEqual([set(head), head.warns], [[['1234567', 'KT']], ['글에 적힌 통신사로 넣는 폰이 있어요: KT 1대(고른 통신사는 SKT)']]);
+  // 상자가 자급제 · 그 폰만 따로 고른 것 · 앞의 글에 적혔던 것
+  const kept = at([box('1234567', '자급제', 'label', { self_dist: true }), box('7654321', 'LG U+', 'hand'), box('0000005', 'SKT', 'text'), box('0000006', 'KT', 'hand')], { carrier: 'SKT', carrier_by: 'hand' });
+  assert.deepEqual([set(kept), kept.canPut, kept.infos], [[], false, ['모두 이미 목록에 있어요']]);
+  assert.deepEqual(kept.warns, ['통신사가 글과 다른 폰이 3대 있어요. 그대로 뒀어요: 1234567(글에는 KT) · 7654321(글에는 KT) · 0000005(글에는 KT)']);
+});
+
+test('pastePlan: 새 폰과 찍은 폰이 섞인 글이면 둘 다 넣고, 되돌리면 둘 다 처음으로 돌아가요. 적혀 있던 모델 글 · 비고는 안 덮어요', () => {
+  const first = { phone: { brand: '갤럭시', number: '1234567', source: '붙임', pasted: { name_text: 'S26 256 블랙', note: null, doubts: ['above'] } }, carrier: 'SKT', carrier_by: 'supplier', defect: false };
+  const d = emptyDraft({ supplier_id: 4, carrier: 'SKT', carrier_by: 'supplier', declared_count: 1, count_auto: true, phones: [structuredClone(first)] });
+  const p = plan('일련번호\t모델\t상태\t비고\n1234567\tS26 울트라 256\t불량\t화면 줄\n7654321\tS26 256 블랙\t\t', d);
+  assert.deepEqual(p.infos, ['이미 목록에 있는 1대에 글의 내용을 더해요(비고 · 불량)']);
+  assert.equal(pastedText(p), '1대를 넣었어요 · 이미 있던 1대에 글의 내용을 더했어요');
+  const undo = applyPaste(d, p, 9);
+  assert.deepEqual([d.phones[0].phone.pasted, d.phones[0].defect], [{ name_text: 'S26 256 블랙', note: '화면 줄', doubts: ['above'] }, true]);
+  assert.equal(undoPaste(d, undo).gone, 1);
+  assert.deepEqual(d.phones, [first]);
+  // 이어 붙인 글이 찍은 폰에 더하기만 했으면 [되돌리기] 하나로 앞의 것까지 같이 돌려요
+  const e = emptyDraft({ phones: [{ phone: { brand: '갤럭시', number: '0000005', source: '자동' }, carrier: 'unknown', carrier_by: null, defect: false }] });
+  const one = applyPaste(e, plan('7654321', e), 1);
+  const both = joinUndo(one, applyPaste(e, plan('0000005 S26 256 블랙', e), 2));
+  assert.deepEqual([both.keys.length, both.marks.length, undoPaste(e, both).gone, e.phones.length, e.phones[0].phone.pasted], [1, 1, 1, 1, undefined]);
+});
+
 test('pastePlan: 거래처는 비어 있고 글에 하나뿐이고 목록에 있을 때만 채워요', () => {
   const row = (supplier, number) => `${supplier}\tSM-S942N_256G\t${number}`;
   const sheet = (...rows) => ['거래처\t모델\t일련번호', ...rows].join('\n');
@@ -906,6 +981,15 @@ test('pastePlan: 저절로 채운 온 대수에는 글을 더 붙인 만큼만 �
   assert.deepEqual(came('0000005\n0000006\n0000007', auto(5, three)), [8, []]);
 });
 
+test('pastePlan: 못 읽은 송장과 엑셀이 줄인 송장 칸은 무엇을 하면 되는지까지 말해요. 보낸 사람으로 거래처를 못 찾았으면 고르라고 해요', () => {
+  const bad = (text) => plan(text).bad.map((b) => [b.text, b.why]);
+  assert.deepEqual(bad('1234567\n로젠 123-4567-8901, 8902'), [['운송장 번호', '못 읽었어요. 송장 칸에 직접 적어 주세요']]);
+  assert.deepEqual(bad('일련번호\t송장번호\n1234567\t1.23457E+11'), [['송장번호 칸', '엑셀이 번호를 줄여 놨어요. 송장 칸에 직접 적어 주세요']]);
+  const from = (who, o) => plan(`[${who}] [오후 3:12] S26 256 블랙 1234567`, emptyDraft(o)).warns;
+  assert.deepEqual(from('이가상'), ['보낸 사람 이름으로 거래처를 못 찾았어요. 거래처를 골라 주세요']);
+  assert.deepEqual([from('이가상', { supplier_id: 4 }), from('가상부가1 김과장')], [[], []]);
+});
+
 test('unscannedText: 찍은 폰과 섞여 있으면 붙이기만 하고 박스를 안 찍은 번호를 말해요', () => {
   const dp = (number, source) => ({ phone: { number, source } });
   const pasted = ['1234576', '7654321', '3456789', '0000005'].map((n) => dp(n, '붙임'));
@@ -1053,6 +1137,17 @@ test('pastedUnits: 재고조사 · 찍어서 처리에 줄을 통째로 붙여�
   // 손님 줄을 잘못 붙여도 주민번호는 창에 안 보여요(못 읽은 글이 있다는 것만 알려요).
   assert.deepEqual(pastedUnits('900101-1234567', []).bad, [{ text: '손님 정보로 보이는 글', why: '번호 모양이 아니에요' }]);
   assert.ok(pastedUnits(`1234567\n${'가'.repeat(40_000)}`, []).warns.some((t) => t.includes('뒤가 잘렸을 수 있어요')));
+});
+
+test('serials: 붙인 글의 일련번호만 글의 차례로 모아요. 한 대여도, 이미 목록에 있는 폰이어도 같아요', () => {
+  const had = [{ phone: { brand: '갤럭시', number: '1234567', source: '자동' }, carrier: 'KT' }];
+  const text = 'S26 울트라 256 블랙 7654321\nUIP17PR-256 실버 QW3RT5YU8P KT\n1234567\n7654321\n010-1234-5678 김가상';
+  const all = ['7654321', 'QW3RT5YU8P', '1234567'];
+  assert.deepEqual([plan(text, emptyDraft({ phones: had })).serials, plan(text, emptyDraft()).serials], [all, all]);
+  assert.deepEqual([plan('1234567', emptyDraft({ phones: had })).serials, plan('안녕하세요', emptyDraft()).serials], [['1234567'], []]);
+  assert.deepEqual(pastedUnits('7654321\nQW3RT5YU8P\n1234567', [{ brand: 'samsung', number: '1234567' }]).serials, all);
+  assert.deepEqual([copiedText(['QW3RT5YU8P']), copiedText(['1234567', '0234567'])],
+    ['일련번호 1개를 복사했어요', '일련번호 2개를 복사했어요. 0으로 시작하는 번호는 시트에 붙이면 앞의 0이 빠져요']);
 });
 
 test('pastedUnits: 금액은 번호로 안 넣고, 나간 폰 · 확실하지 않은 번호는 노란 글로 물어봐요', () => {
@@ -1289,5 +1384,5 @@ test('planRows · doubtText: 창에 보일 줄은 번호 · 모델 글 · 글에
   assert.deepEqual(planRows(broken).map((r) => r.text), ['SM-S942N_256G 블랙 · 불량', 'SM-S942N_256G 블랙']);
   assert.deepEqual(planRows(plan('1234567')).map((r) => [r.text, r.warn]), [['모델 모름', '']]);
   assert.deepEqual([doubtText({ pasted: { doubts: ['money', 'ask'] } }), doubtText({ pasted: null }), doubtText({}), doubtText({ pasted: { doubts: ['처음 보는 것'] } })],
-    ['금액일 수도 있어요. 번호가 맞나요? · 원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요', '', '', '']);
+    ['금액일 수도 있어요. 번호가 맞나요? · 원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요', '', '', '']);
 });

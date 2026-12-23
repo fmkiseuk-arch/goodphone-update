@@ -28,6 +28,23 @@ export function fill(el, ...children) {
   return append(el, children);
 }
 
+/**
+ * 글을 복사해요(못 하면 던져요). 앱 속 웹뷰는 navigator.clipboard의 쓰기를 막는 판이 있어서, 어디서나 되는 옛 방법이 먼저예요.
+ * 눌렀던 단추에 커서를 돌려놔요.
+ */
+export async function copyText(text) {
+  const from = document.activeElement;
+  const area = h('textarea', { readonly: true, class: 'copy-from', 'aria-hidden': 'true' });
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* 아래의 새 방법으로 해요 */ }
+  area.remove();
+  if (from && from.focus) from.focus({ preventScroll: true });
+  if (!ok) await navigator.clipboard.writeText(text);
+}
+
 /** 알림 줄: 글이 없으면 숨겨요. kind = 'error' · 'wait' · ''. */
 export function say(el, text, kind = 'error') {
   el.textContent = text || '';

@@ -2143,8 +2143,20 @@ async function main() {
       check(listed.length === 3 && listed[0].includes('1234567') && listed[0].includes('SM-S942N_256G 블랙') && listed[2].includes('QW3RT5YU8P 아이폰17 256 실버'), `읽은 폰 목록: ${JSON.stringify(listed)}`);
       check((await nowDraft()).phones.length === 0, '[넣기]를 누르지 않았는데 넣었어요');
       await shot('paste-sheet');
+      // serials_at_the_bottom: 맨 아래에 일련번호만 한 줄에 하나씩 모아 있고, 한 번 눌러 모두 복사해요
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+      const clip = () => page.evaluate(() => navigator.clipboard.readText());
+      const serials = page.locator('#paste-numbers');
+      const copyAll = page.locator('#btn-paste-copy');
+      check((await sheetText('paste-serials-title')) === '일련번호만 모음 3개' && (await serials.textContent()) === '1234567\n0000001\nQW3RT5YU8P', `일련번호 모음: ${await sheetText('paste-serials-title')} · ${await serials.textContent()}`);
+      check((await copyAll.textContent()) === '일련번호 3개 복사' && await page.evaluate(() => document.getElementById('paste-list').getBoundingClientRect().bottom <= document.getElementById('btn-paste-copy').getBoundingClientRect().top), '복사 단추가 목록 아래에 없어요');
+      await copyAll.click();
+      await page.locator('#paste-copied').getByText('일련번호 3개를 복사했어요').waitFor();
+      check((await clip()) === '1234567\n0000001\nQW3RT5YU8P', `복사한 글: ${JSON.stringify(await clip())}`);
+      check((await sheetText('paste-copied')).endsWith('0으로 시작하는 번호는 시트에 붙이면 앞의 0이 빠져요') && await page.evaluate(() => document.activeElement.id) === 'btn-paste-copy', '앞의 0을 안 말했거나 커서가 딴 데로 갔어요');
       await page.locator('#btn-paste-ok').click();
       await visible('inv-intake2');
+      check((await serials.textContent()) === '' && await copyAll.isHidden(), '창을 닫았는데 모은 번호가 남아 있어요');
       check(await page.locator('#paste-sheet').isHidden(), '[넣기] 뒤에도 창이 떠 있어요');
       await page.waitForFunction(() => document.querySelector('#check-line').textContent === '새로 들어옴 3대');
       const cards = page.locator('#intake-phones article.card');
@@ -2169,6 +2181,15 @@ async function main() {
       await page.locator('#btn-paste-again').click();
       await page.waitForFunction(() => document.querySelector('#paste-title').textContent === '2대를 읽었어요');
       check((await sheetText('paste-infos')).includes('이미 목록에 있는 1대는 건너뛰어요'), `건너뛴 수: ${await sheetText('paste-infos')}`);
+      // 웹뷰가 옛 복사를 막아도 새 방법으로 복사하고, 둘 다 막히면 길게 눌러 복사하라고 해요. 이미 있던 번호도 같이예요
+      await page.evaluate(() => { window.__old = document.execCommand; document.execCommand = () => false; });
+      await copyAll.click();
+      await page.locator('#paste-copied').getByText('일련번호 2개를 복사했어요').waitFor();
+      check((await clip()) === '1234567\n7654321', `새 방법으로 복사한 글: ${JSON.stringify(await clip())}`);
+      await page.evaluate(() => { window.__new = navigator.clipboard.writeText; navigator.clipboard.writeText = async () => { throw new Error('막혔어요'); }; });
+      await copyAll.click();
+      await page.locator('#paste-copied').getByText('복사가 안 됐어요. 위의 번호를 길게 눌러 복사해 주세요').waitFor();
+      await page.evaluate(() => { document.execCommand = window.__old; navigator.clipboard.writeText = window.__new; });
       await page.locator('#btn-paste-ok').click();
       await page.waitForFunction(() => document.querySelectorAll('#intake-phones article.card').length === 4);
       check((await page.locator('#intake2-msg').textContent()) === '1대를 넣었어요 · 이미 있던 1대는 건너뛰었어요', `두 번째로 넣은 뒤 글: ${await page.locator('#intake2-msg').textContent()}`);
@@ -2195,6 +2216,10 @@ async function main() {
       await page.getByText('등록했어요 · 확인 대기 5대').waitFor();
       const sent = (await calls()).filter((c) => c.name === 'inv_register').pop();
       check(JSON.stringify(sent.args.retyped) === '{}', `붙인 폰을 다시 친 번호로 보냈어요: ${JSON.stringify(sent.args)}`);
+      // 등록한 뒤에도 방금 넣은 번호를 한 번에 복사해요
+      await button('일련번호 5개 복사').click();
+      await page.locator('#kakao-msg').getByText('일련번호 5개를 복사했어요').waitFor();
+      check((await clip()).split('\n').sort().join() === '0000001,0000005,1234567,7654321,QW3RT5YU8P', `등록한 뒤에 복사한 글: ${JSON.stringify(await clip())}`);
       check((await reads()) === 3, `클립보드를 누른 수(3)와 다르게 ${await reads()}번 읽었어요`);
       await clean(step);
     }
@@ -3162,6 +3187,58 @@ async function main() {
       check((await infos()).includes('같이 넣어요: 통신사 LG U+'), `2/3의 칸을 바꾼 뒤 창의 통신사: ${await infos()}`);
       await put(6);
       check((await saved()) === `${kept} 0000008/LG U+/hand`, `2/3의 칸을 바꾸고 붙인 뒤: ${await saved()}`);
+      await clean(step);
+
+      // 박스를 먼저 찍고 거래처의 글을 뒤에 붙여도 글에 적힌 통신사 · 모델 · 비고가 찍은 폰에 들어가요. 되돌리면 찍은 그대로예요(마지막 확인 LASTAPP-1).
+      await start();
+      await page.locator('#in-supplier').selectOption('4');
+      await page.locator('#in-declared').fill('3');
+      await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '1234567' }, { number: '7654321' }, { number: '0000005' }]; });
+      await page.locator('#btn-scan').click();
+      await visible('inv-intake2');
+      await checked(3);
+      const SCANNED = '1234567/SKT/supplier 7654321/SKT/supplier 0000005/SKT/supplier';
+      check((await saved()) === SCANNED, `찍은 폰의 통신사: ${await saved()}`);
+      await openPaste('#btn-paste2', 'S26 256 블랙\n1234567 KT\n7654321 KT\n0000005 박스 찌그러짐');
+      check((await infos()) === '이미 목록에 있는 3대에 글의 내용을 더해요(모델 이름 · 통신사 · 비고)', `찍은 폰에 더하는 것을 안 말했어요: ${await infos()}`);
+      check((await page.locator('#paste-rows li').allInnerTexts()).join(' | ') === '1234567 목록에 있는 폰 · S26 256 블랙 · KT | 7654321 목록에 있는 폰 · S26 256 블랙 · KT | 0000005 목록에 있는 폰 · S26 256 블랙 · 비고 박스 찌그러짐', `더할 폰의 줄: ${await page.locator('#paste-rows li').allInnerTexts()}`);
+      await put(3);
+      await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · KT 2대 · SKT 1대');
+      check((await saved()) === '1234567/KT/text 7654321/KT/text 0000005/SKT/supplier', `글을 더한 뒤 통신사: ${await saved()}`);
+      check((await page.locator('#intake-phones article.card').filter({ hasText: '0000005' }).innerText()).includes('박스 찌그러짐'), '더한 비고가 카드에 없어요');
+      check((await page.locator('#intake2-msg').innerText()).startsWith('이미 있던 3대에 글의 내용을 더했어요'), `넣은 뒤의 말: ${await page.locator('#intake2-msg').innerText()}`);
+      check((await page.locator('#btn-paste-undo2').innerText()) === '방금 3대에 더한 글 되돌리기', `되돌리기 단추: ${await page.locator('#btn-paste-undo2').innerText()}`);
+      await page.locator('#btn-paste-undo2').click();
+      await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · SKT 3대');
+      check((await saved()) === SCANNED && !(await page.evaluate(() => window.__fakeState.draft.phones.some((x) => x.phone.pasted))), `되돌린 뒤: ${await saved()}`);
+      check((await page.locator('#intake2-msg').innerText()).startsWith('3대에 더한 글을 뺐어요') && await page.locator('#btn-paste-undo2').isHidden(), `되돌린 뒤의 말: ${await page.locator('#intake2-msg').innerText()}`);
+      await clean(step);
+
+      // 다시 연 2/3에서 검사 답이 통신사 목록보다 먼저 와도, 목록이 오면 그 모델이 늘 쓰던 통신사로 채워요(LASTAPP-3).
+      await start();
+      await page.locator('#in-supplier').selectOption('5');
+      await page.locator('#in-declared').fill('1');
+      await page.evaluate(() => { window.__fakeState.nextScan = [{ number: '1234567' }]; });
+      await page.locator('#btn-scan').click();
+      await visible('inv-intake2');
+      await checked(1);
+      check((await saved()) === '1234567/unknown/null', `통신사를 모르는 폰: ${await saved()}`);
+      const draft = await page.evaluate(() => window.__fakeState.draft);
+      await open('intake');
+      await visible('inv-home');
+      await page.evaluate((d) => {
+        window.__fakeState.draft = d;
+        const lists = window.__fake.inv_lists();
+        window.__fake.inv_lists = () => new Promise((ok) => { window.__giveLists = () => ok(lists); });
+        window.__fake.inv_check = () => ({ units: [{ brand: 'samsung', number: '1234567', verdict: 'new', model: { model_id: 1, name: 'S26 256 블랙' }, usual_carrier: 'KT' }], counts: { new: 1 } });
+      }, draft);
+      await button('입고').click();
+      await visible('inv-intake2');
+      await checked(1);
+      check((await page.locator('#carrier-line').textContent()) === '통신사별 · 모름 1대', `목록이 오기 전: ${await page.locator('#carrier-line').textContent()}`);
+      await page.evaluate(() => window.__giveLists());
+      await page.waitForFunction(() => document.querySelector('#carrier-line').textContent === '통신사별 · KT 1대');
+      check((await saved()) === '1234567/KT/model', `목록이 온 뒤 저장된 통신사: ${await saved()}`);
       await clean(step);
 
       // 이 입고의 폰을 모두 골라 바꿨으면 이 입고의 통신사예요: 칸이 그대로고, 뒤에 찍거나 붙이는 폰도 그 통신사예요(찍은 폰만 있어도 같아요).
@@ -4596,8 +4673,26 @@ async function main() {
     step = '20. 찍어서 처리';
     await open('act');
     await visible('inv-home');
+    // 처음 찍은 것이 초안에 들어가는 사이에 [더 찍기]가 눌려도, 빈 초안이 그것을 덮거나 카메라를 또 열지 않아요(마지막 확인 LASTAPP-4)
+    await page.evaluate(() => {
+      const real = window.__fake.inv_act_attach;
+      window.__fake.inv_act_attach = async (x) => {
+        window.__fake.inv_act_attach = real;
+        await new Promise((ok) => { window.__giveAct = ok; });
+        return real(x);
+      };
+    });
     await button('찍어서 처리').click();
     await visible('inv-act');
+    await page.waitForFunction(() => window.__giveAct);
+    const early = await page.evaluate(() => {
+      const more = document.querySelector('#btn-act-more');
+      more.click();
+      const { disabled } = more;
+      window.__giveAct();
+      return disabled;
+    });
+    check(early, '처음 찍은 것을 넣는 사이에 [더 찍기]가 눌려요');
     const actRows = page.locator('#act-rows article.act-row');
     await actRows.nth(10).waitFor();
     n = await names();
@@ -4606,6 +4701,7 @@ async function main() {
     const a3 = n.indexOf('inv_act_attach');
     const a4 = n.indexOf('inv_look');
     check(a1 !== -1 && a1 < a2 && a2 < a3 && a3 < a4 && n.includes('plugin:boxscan|ack_result'), `찍기 부름 차례가 달라요: ${n}`);
+    check(n.filter((x) => x === 'plugin:boxscan|scan_live').length === 1 && !(await page.locator('#btn-act-more').isDisabled()), `카메라를 또 열었거나 [더 찍기]가 잠긴 채예요: ${n}`);
     const actTitles = await page.locator('#act-rows article.act-row .act-title').allTextContents();
     const wantTitles = [
       '우리 매장 재고 1대', `우리 매장으로 오는 중 1대(${BAD}왕십리에서)`, '우리 매장에서 보낸 박스 1대(→다산)', '고객분출 1대', '확인 대기 1대',

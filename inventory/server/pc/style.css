@@ -361,12 +361,18 @@ button.link.it-model.need { color: var(--primary); font-weight: 600; }
 .it-bad ul { margin: 4px 0 0; padding-left: 20px; }
 .it-bad li { margin: 2px 0; overflow-wrap: anywhere; }
 .it-line { margin-right: 8px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+/* 일련번호만 모음: 한 번 누르면 모두 골라져요 */
+.it-serials { margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.it-serials .row { margin: 0; }
+.it-serials h3 { margin: 0; font-size: 15px; }
+.it-numbers { max-height: 160px; margin: 6px 0 0; overflow: auto; font: 14px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; -webkit-user-select: all; user-select: all; }
 .it-bar { position: sticky; bottom: 0; z-index: 4; margin: 10px -12px 0; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--bg); }
 .it-bar .row, .it-bad .row { margin: 0; }
 .it-bar .notice { margin: 0 0 8px; padding: 7px 12px; }
 .it-result { max-height: 40vh; overflow: auto; }
 .it-result .notice a { color: inherit; font-weight: 700; }
 .it-result .notice.info { border-left-color: var(--field); background: #fff; color: var(--ink); }
+#intake-copy { margin-left: auto; }
 #intake-go { min-width: 200px; padding: 9px 18px; font-size: 16px; }
 .it-out { color: var(--muted); }
 .it-yellow { padding: 1px 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; }

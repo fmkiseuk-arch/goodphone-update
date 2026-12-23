@@ -5,7 +5,7 @@ import { h, askYes, once, toast } from './dom.js';
 import { supplierText, unitButtons, unitErrText, unitStateText } from './logic.js';
 import { josa } from './paste-everywhere.js';
 import { askUnitAction, unitPath } from './unit-actions.js';
-import { copyOut } from './view-batch.js';
+import { copyOut, zeroNote } from './view-batch.js';
 
 /** 한꺼번에 바꾸는 대수. */
 const MANY_MAX = 500;
@@ -180,9 +180,8 @@ export function manyPanel(rows, ctx, { host, off, said: told, jump, done }) {
       : [h('span', { class: 'muted' }, noActs(units))]));
   }
 
-  /** 시트는 앞의 0을 지워요: 그런 번호가 있으면 붙이기 전에 말해요. */
-  const copied = n => `표 ${n}줄을 복사했어요${rows.some(r => /^0\d*$/.test(r.number))
-    ? ". 0으로 시작하는 번호가 있어요: 시트 칸을 '일반 텍스트'로 바꾸고 붙여야 0이 안 빠져요" : ''}`;
+  /** what을 복사하는 단추. */
+  const copier = (what, text, area, told, cls) => h('button', { type: 'button', class: cls, on: { click: () => copyOut(text, area, what, n => told(n) + zeroNote(text)) } }, `${what} 복사`);
   const kinds = new Map();
   for (const { unit } of found) kinds.set(kindOf(unit), (kinds.get(kindOf(unit)) || 0) + 1);
   sync();
@@ -190,7 +189,8 @@ export function manyPanel(rows, ctx, { host, off, said: told, jump, done }) {
     h('div', { class: 'lm-bar' },
       told,
       h('div', { class: 'row' }, found.length ? [count, acts] : null,
-        h('button', { type: 'button', class: 'lm-copy', on: { click: () => copyOut(manyText(rows), area, '표', copied) } }, '표 복사')),
+        copier('표', manyText(rows), area, n => `표 ${n}줄을 복사했어요`, 'lm-copy'),
+        copier('일련번호', rows.map(r => r.number).join('\n'), area, n => `일련번호 ${n}개를 복사했어요`)),
       kinds.size > 1 ? h('div', { class: 'row lm-kinds' }, h('span', { class: 'muted' }, '이것만 고르기'),
         [...kinds].map(([kind, n]) => h('button', { type: 'button', class: 'chip', on: { click: () => pick(r => kindOf(r.unit) === kind) } }, `${kind} ${n}대`))) : null,
       found.length > MANY_MAX ? h('p', { class: 'muted lm-max' }, `한꺼번에는 ${MANY_MAX}대까지예요. 앞의 ${MANY_MAX}대만 골라 뒀어요`) : null,

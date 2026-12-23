@@ -9,6 +9,7 @@ import { readStock, scan } from './paste-read.js';
 import { readPhotos } from './barcode.js';
 import * as L from './intake-list.js';
 import { button, cutScan, findModels, letter, onEnter, onLetters, pickBox } from './intake-pick.js';
+import { copyOut, zeroNote } from './view-batch.js';
 
 const LISTS_MS = 15_000;
 /** 새로 넣기 시작할 때, 받은 지 이만큼 지난 목록은 다시 받아요. */
@@ -308,6 +309,11 @@ function build(root, ctx) {
     open: null, pinBox: null, choosing: null,
     bad: h('section', { id: 'intake-bad', class: 'it-bad', 'aria-label': '못 읽은 줄' }),
     result: h('div', { id: 'intake-result', class: 'it-result', role: 'status' }),
+    serials: h('section', { id: 'intake-serials', class: 'it-serials', 'aria-label': '일련번호만 모음' }),
+    serialText: h('pre', { class: 'it-numbers' }),
+    // 복사가 막혔을 때 글을 골라 복사하는 칸(copyOut)
+    copyArea: h('div', {}),
+    copy: button('일련번호 복사', { id: 'intake-copy' }, () => copySerials(serialsOf(S.list.rows))),
     out: h('span', { class: 'it-out' }),
     badGo: button('', { class: 'link it-bad-go' }, () => { cur.bad.scrollIntoView({ block: 'center' }); cur.bad.querySelector('ul').querySelector('button').focus(); }),
     parts: h('p', { class: 'it-parts' }),
@@ -344,7 +350,7 @@ function build(root, ctx) {
     h('div', { class: 'it-tools' }, cur.photo, cur.file, button('모델 고정', {}, () => openPin('', null)), button('비우기', {}, clearList)));
   cur.yellowText = h('span', {});
   cur.yellow = h('span', { class: 'it-yellow' }, cur.yellowText, ' ', button('보기', { class: 'link', 'data-act': 'yellow' }, nextYellow));
-  cur.bar = h('div', { class: 'it-bar' }, cur.result, h('div', { class: 'row' }, cur.go, cur.out, cur.yellow, cur.badGo, h('span', { class: 'muted it-keyhint' }, 'Ctrl+Enter')), cur.parts);
+  cur.bar = h('div', { class: 'it-bar' }, cur.result, h('div', { class: 'row' }, cur.go, cur.out, cur.yellow, cur.badGo, h('span', { class: 'muted it-keyhint' }, 'Ctrl+Enter'), cur.copy), cur.parts);
   root.append(
     cur.lists,
     cur.in,
@@ -355,8 +361,12 @@ function build(root, ctx) {
       field('통신사', cur.carrier), field('받은 방법', cur.method),
       h('div', { class: 'it-place' }, h('label', { for: 'intake-place' }, '매장'), cur.today, cur.place),
       h('div', { class: 'it-more-slot' }, cur.more), cur.guess, cur.reasonBox, cur.next),
-    cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad, cur.bar,
+    cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad, cur.serials, cur.bar,
   );
+  cur.serialHead = h('h3', {});
+  cur.serials.append(
+    h('div', { class: 'row' }, cur.serialHead, button('복사', {}, () => copySerials(serialsOf(S.list.rows))), h('span', { class: 'muted' }, '한 줄에 하나씩이에요. 번호를 누르면 모두 골라져요')),
+    cur.serialText, cur.copyArea);
 }
 
 // ───────── 알림 한 줄 ─────────
@@ -1069,6 +1079,30 @@ function drawBad() {
   });
 }
 
+// ───────── 일련번호만 모음 ─────────
+
+/** 그 줄들의 일련번호만, 한 줄에 하나씩: 폰클 · 시트 · 카톡에 그대로 붙여요. */
+const serialsOf = rows => rows.map(r => r.number).join('\n');
+
+/** 일련번호를 복사하고 말해요. 다음에 찍는 것이 누른 단추로 가지 않게 커서는 큰 칸으로 돌려요(복사가 막혀 글을 골라 둔 때는 그대로). */
+async function copySerials(text) {
+  // 넣은 뒤라 모음 칸이 없으면 결과 칸 아래에 보여요
+  (cur.serials.hidden ? cur.result : cur.serials).append(cur.copyArea);
+  await copyOut(text, cur.copyArea, '일련번호', n => `일련번호 ${n}개를 복사했어요${zeroNote(text)}`);
+  if (onScreen() && !cur.copyArea.children.length) cur.box.focus();
+}
+
+function drawSerials() {
+  const n = S.list.rows.length;
+  const text = serialsOf(S.list.rows);
+  cur.serials.hidden = cur.copy.hidden = !n;
+  if (cur.serialText.textContent === text) return;
+  cur.serialText.textContent = text;
+  cur.serialHead.textContent = `일련번호만 모음 ${n}개`;
+  cur.copy.textContent = `일련번호 ${n}개 복사`;
+  clear(cur.copyArea);
+}
+
 // ───────── 아래 줄 ─────────
 
 const unsureSends = () => S.list.sends.filter(s => s.state === 'unsure');
@@ -1127,6 +1161,7 @@ function drawBar() {
     for (const r of lines) {
       el.append(h('p', { class: `notice ${r.tone}` }, r.open ? r.all : r.text, ' ',
         r.batch && office() ? h('a', { href: `#batch/${r.batch}` }, r.can ? '묶음 보고 확인하기' : '묶음 보기') : null,
+        r.serials ? [office() ? ' ' : null, button('일련번호 복사', { class: 'link', 'data-act': `copy${r.batch}` }, () => copySerials(r.serials))] : null,
         r.fold ? button('자세히', { class: 'link', 'data-act': 'unfold' }, () => { S.readTo = S.list.seq; draw(); }) : null,
         r.all && !r.open ? button('모두 보기', { class: 'link', 'data-act': 'all' }, () => { r.open = true; draw(); }) : null,
         r.again && sum.send ? button(`나머지 ${sum.send}대 넣기`, { 'data-act': 'rest' }, go) : null,
@@ -1160,6 +1195,7 @@ function draw() {
   drawGroups();
   drawRows();
   drawBad();
+  drawSerials();
   drawBar();
   // 커서가 있던 단추나 칸이 없어지거나 잠기거나 숨었으면 큰 칸으로 와요
   const at = document.activeElement;
@@ -1972,7 +2008,7 @@ async function send(sends) {
       L.doneSend(S.list, s.batch_id);
       const place = r.place && r.place.name ? r.place.name : s.placeName;
       stale ||= place !== s.placeName;
-      S.results.push({ tone: no ? 'bad' : 'ok', batch: s.batch_id, can: r.can_confirm === true, count: s.count, text: `${sendText({ ...s, placeName: place })} — ${stateText(r)}` });
+      S.results.push({ tone: no ? 'bad' : 'ok', batch: s.batch_id, can: r.can_confirm === true, count: s.count, serials: s.body.units.map(u => u.number).join('\n'), text: `${sendText({ ...s, placeName: place })} — ${stateText(r)}` });
     } catch (e) {
       if (g !== gen) return;
       if (L.unsureError(e, s.tries - 1)) {

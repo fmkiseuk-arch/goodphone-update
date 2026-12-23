@@ -1,12 +1,13 @@
 // 입고 1/3(거래처·받은 방식·송장·대수·위치·비고·통신사) → [찍기] → 2/3(폰 목록·판정·통신사·불량·다시 치기) → 3/3([등록]).
 // 2/3의 폰 목록은 0단계 결과 화면의 카드·모델 이름·[이름 고치기]를 그대로 써요(gp0.renderPhones, 컨트롤러 결정 a).
 import { call, lostScan, scanner } from './api.js';
-import { $, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
+import { $, copyText, brandCode, carrierName, choose, confirmOnce, confirmTwice, fill, h, say, show, showing, when } from './dom.js';
 import { askPerson } from './login.js';
 import { carrierFollow, fixFirst, intakeBar, roParticle } from './app-extra.js';
 import { pasteBusy, pasteSheet, redrawPaste } from './paste.js';
 import {
-  applyPaste, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
+  copiedText,
+  applyPaste, carrierFills, doubtText, fillsText, GUESS_CARRIER, joinUndo, looseCarrier, marksLeft, pastedLeft, pastedText, pastePlan, planRows, undoPaste, unscannedText, usualText,
 } from './paste-rules.js';
 
 /** 미리 검사 판정의 화면 글(약속 1-7). */
@@ -613,7 +614,14 @@ async function listsAt2(note) {
   // 이 답은 못 받았어도 1/3이 물은 목록이 와 있으면 그것으로 채워요.
   if (gotLists()) {
     fillCarriers(sel, sel.value);
+    // 검사 답이 목록보다 먼저 왔으면 그때는 통신사 목록이 없어서 못 채웠어요(마지막 확인 LASTAPP-3)
+    const filled = fillByCheck();
     decorate(); // 이 거래처가 늘 쓰던 통신사를 이제 알아요
+    if (filled) {
+      counts();
+      await save();
+      if (showing() !== 'inv-intake2' || !draft || draft.batch_id !== id) return;
+    }
   }
   if (msg.hidden || msg.textContent === LISTS_WAIT) say(msg, gotLists() ? '' : err);
   else if (note && msg.textContent === note && !gotLists()) say(msg, `${note} · ${err}`); // 아직 보이는 알림을 가리지 않게
@@ -855,12 +863,13 @@ export async function pasteShared(text) {
 /** 폰은 있는데 온 대수가 비었으면 넣으라는 글(아니면 ''). */
 const countNeed = () => (draft.phones.length && !draft.declared_count ? NEED_COUNT : '');
 
-/** 되돌리기 단추: 마지막에 붙인 폰이 붙인 그대로 남아 있을 때만 보여요. */
+/** 되돌리기 단추: 마지막에 붙인 폰이나 글을 더한 폰이 그대로 남아 있을 때만 보여요. */
 function drawUndo() {
   const n = pastedLeft(draft, lastPaste).length;
+  const m = marksLeft(draft, lastPaste).length;
   for (const id of ['btn-paste-undo1', 'btn-paste-undo2']) {
-    $(id).hidden = !n;
-    $(id).textContent = `방금 붙인 ${n}대 되돌리기`;
+    $(id).hidden = !n && !m;
+    $(id).textContent = n ? `방금 붙인 ${n}대 되돌리기` : `방금 ${m}대에 더한 글 되돌리기`;
   }
 }
 
@@ -872,8 +881,9 @@ async function undoLast() {
   const left = pastedLeft(draft, lastPaste);
   const gone = new Set(left.map((dp) => dp.phone.number));
   for (const dp of left) picked.delete(keyOf(dp));
+  const m = marksLeft(draft, lastPaste).length;
   const { gone: n, kept } = undoPaste(draft, lastPaste);
-  const note = [`방금 붙인 ${n}대를 뺐어요`, countNeed(), fillsText({ fills: kept, phones: [] }, ls(), '글로 채운 칸은 그대로예요')].filter(Boolean).join(' · ');
+  const note = [n && `방금 붙인 ${n}대를 뺐어요`, m && `${m}대에 더한 글을 뺐어요`, countNeed(), fillsText({ fills: kept, phones: [] }, ls(), '글로 채운 칸은 그대로예요')].filter(Boolean).join(' · ');
   const marks = draft.label_marks || { dropped: [], rejected: [] };
   draft.label_marks = { dropped: marks.dropped.filter((n) => !gone.has(n)), rejected: marks.rejected.filter((n) => !gone.has(n)) };
   lastPaste = null;
@@ -966,11 +976,15 @@ function doneText(row) {
   return `보내기 대기에 넣었어요. 연결되면 저절로 보내요${lost}`;
 }
 
+/** 방금 등록한 폰들의 일련번호: 등록한 뒤에도 한 번에 복사해요. */
+let doneNumbers = [];
+
 /**
  * [등록]의 답: 그 묶음의 화면이 그대로면 3/3에 결과를 그려요. 답이 늦는 사이에 첫 화면으로 갔거나 다음 입고를 시작했으면
  * 그 화면·그 초안은 그대로 두고, 첫 화면이면 한 줄로 알려요(APPSTOCK-2).
  */
 function registered(row) {
+  doneNumbers = draft && draft.batch_id === row.batch_id ? draft.phones.map((dp) => dp.phone.number) : [];
   const sent = row.state === 'received';
   const fixing = row.state === 'needs_fix';
   const same = !!draft && draft.batch_id === row.batch_id;
@@ -1001,6 +1015,8 @@ function registered(row) {
   fill($('register-numbers'), fixUnits.map((u) => h('li', {}, [u.number, u.message].filter(Boolean).join(' · '))));
   $('btn-register-outbox').hidden = !fixing;
   $('btn-kakao').hidden = !sent;
+  $('btn-serials').hidden = !doneNumbers.length;
+  $('btn-serials').textContent = `일련번호 ${doneNumbers.length}개 복사`;
   $('btn-kakao').dataset.batch = row.batch_id;
   say($('kakao-msg'), '', '');
   say($('register-warning'), '', '');
@@ -1054,6 +1070,15 @@ async function register() {
     }
   }
   return undefined;
+}
+
+async function copySerials() {
+  try {
+    await copyText(doneNumbers.join('\n'));
+    say($('kakao-msg'), copiedText(doneNumbers), '');
+  } catch {
+    say($('kakao-msg'), '복사가 안 됐어요. [카톡으로 보내기]를 눌러 주세요');
+  }
 }
 
 async function kakao() {
@@ -1274,6 +1299,7 @@ export function initIntake(a) {
   $('btn-back-2').addEventListener('click', () => openStep2());
   $('btn-register').addEventListener('click', register);
   $('btn-kakao').addEventListener('click', kakao);
+  $('btn-serials').addEventListener('click', copySerials);
   $('btn-done-home').addEventListener('click', () => app.goHome());
   $('btn-register-outbox').addEventListener('click', () => app.outbox());
 }

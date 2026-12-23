@@ -2,8 +2,8 @@
 // 입고 · 재고조사 · 찍어서 처리가 같이 써요: 글을 어떻게 읽는지는 부른 쪽의 look이 정해요.
 // 붙인 글은 이 창이 떠 있는 동안 창에만 있어요. 닫으면 지우고, 저장소 · 기록 · 오류 글에 남기지 않아요(손님 글을 잘못 붙일 수 있어요).
 import { scanner } from './api.js';
-import { $, fill, h, sheetStep, showing } from './dom.js';
-import { pastedPiece } from './paste-rules.js';
+import { $, copyText, fill, h, sheetStep, showing } from './dom.js';
+import { copiedText, pastedPiece } from './paste-rules.js';
 
 const NONE = '복사한 글이 없어요. 카톡이나 시트에서 먼저 복사한 다음 [다시 붙여넣기]를 누르거나, 아래 칸에 붙여 주세요';
 const FAILED = '복사한 글을 못 읽었어요. 아래 칸을 길게 눌러 붙여 주세요';
@@ -54,6 +54,25 @@ function draw() {
   const doubts = rows.filter((r) => r.warn).length;
   $('btn-paste-check').hidden = !doubts;
   $('btn-paste-check').textContent = `확인할 줄 ${doubts}개 보기`;
+  drawSerials(got ? got.serials : []);
+}
+
+/** 맨 아래: 글의 일련번호만 한 줄에 하나씩. 이미 목록에 있는 폰도 같이예요. */
+function drawSerials(serials) {
+  $('paste-serials').hidden = $('btn-paste-copy').hidden = !serials.length;
+  const text = serials.join('\n');
+  if ($('paste-numbers').textContent === text) return;
+  $('paste-numbers').textContent = text;
+  $('paste-serials-title').textContent = `일련번호만 모음 ${serials.length}개`;
+  $('btn-paste-copy').textContent = `일련번호 ${serials.length}개 복사`;
+  $('paste-copied').textContent = '';
+}
+
+async function copySerials() {
+  const { serials } = now.shown;
+  let told = copiedText(serials);
+  try { await copyText(serials.join('\n')); } catch { told = '복사가 안 됐어요. 위의 번호를 길게 눌러 복사해 주세요'; }
+  if (now) $('paste-copied').textContent = told;
 }
 
 /** 붙이는 칸을 보여요. 글이 있으면 골라 둬서, 새로 붙이면 앞의 글과 바뀌어요. */
@@ -82,6 +101,7 @@ function close(v) {
   $('paste-sheet').hidden = true;
   $('in-paste').value = '';
   for (const id of ['paste-title', 'paste-warns', 'paste-infos', 'paste-bad', 'paste-rows']) fill($(id));
+  drawSerials([]);
   done(v);
 }
 
@@ -95,7 +115,7 @@ export function redrawPaste() {
 }
 
 /**
- * [붙여넣기] 창. `look(글, 붙인 글)`은 보여 줄 것이에요: { title, warns, infos, bad: [{text, why}], rows: [{number, text, warn}], found(번호를 읽었나요), canPut }.
+ * [붙여넣기] 창. `look(글, 붙인 글)`은 보여 줄 것이에요: { title, warns, infos, bad: [{text, why}], rows: [{number, text, warn}], serials(글의 일련번호 모두), found(번호를 읽었나요), canPut }.
  * [넣기]를 누르면 그때 보이던 look의 답을, 닫으면 null을 돌려줘요. `given`(다른 앱이 [공유]로 준 글)이 있으면 클립보드를 읽지 않아요.
  */
 export async function pasteSheet(look, given = null) {
@@ -118,6 +138,7 @@ export function initPaste() {
   $('btn-paste-ok').addEventListener('click', () => close(now && now.shown));
   $('btn-paste-cancel').addEventListener('click', () => close(null));
   $('btn-paste-edit').addEventListener('click', () => showBox(true));
+  $('btn-paste-copy').addEventListener('click', copySerials);
   $('btn-paste-check').addEventListener('click', () => $('paste-rows').querySelector('.notice').parentElement.scrollIntoView({ block: 'nearest' }));
   $('btn-paste-again').addEventListener('click', async () => {
     if (reading) return;

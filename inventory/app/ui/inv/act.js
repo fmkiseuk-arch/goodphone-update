@@ -650,6 +650,8 @@ export async function openAct({ scan = false, units = null, expect = null, note 
   fill($('act-rows'));
   const since = ++tick;
   let err = null;
+  // 처음 찍은 것이 초안에 들어가기 전에 [더 찍기]가 눌리면 빈 초안이 그것을 덮어요(마지막 확인 LASTAPP-4)
+  $('btn-act-more').disabled = true;
   try {
     if (units) {
       draft = { ...emptyDraft(), units: units.map(bare) };
@@ -664,6 +666,8 @@ export async function openAct({ scan = false, units = null, expect = null, note 
     if (!scan) await dropHeld(since);
   } catch (e) {
     err = e;
+  } finally {
+    $('btn-act-more').disabled = false;
   }
   await refreshLook(since, [note, err && err.message].filter(Boolean).join(' · '));
 }
