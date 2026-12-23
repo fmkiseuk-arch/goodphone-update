@@ -1565,6 +1565,7 @@ export function putSeen(list, ask, answer) {
     const { model: old = null, late = false, group: was } = row.seen || {};
     row.look = 'ok';
     row.seen = {
+      code_warn: a.code_warn || null,
       verdict: a.verdict || 'new', state: stateOf(a), message: a.message || null, group: a.group || null, model: a.model || null, how: a.how || null,
       candidates: a.model && a.how !== 'supplier' ? [] : a.candidates || [], suggest: a.suggest || null, split: a.split || null, kind_warn: Boolean(a.kind_warn),
       by_supplier: Boolean(a.by_supplier), told_by: a.told_by || null, supplier_id: ask.body.rows[i].supplier_id,
@@ -1641,12 +1642,23 @@ export function pickGroup(list, key, choice, bind = true) {
 }
 /** 이 글 · 바코드로 고르면 바뀌는 줄들. */
 const members = (list, g) => live(list).filter(r => groupOf(r) === g || (r.held === g && !Object.hasOwn(list.picks, groupOf(r))));
+/** 번호 바코드(`SMA175AA`)나 모델 이름(`SM-F766N_256G`)에 적힌 갤럭시 기종(A175). 모르면 ''. */
+const seriesOf = text => (/(?:^|[^A-Z])SM-?([A-Z]\d{3})(?!\d)/i.exec(text || '') || ['', ''])[1].toUpperCase();
+/** 고르거나 고정한 모델이 번호 바코드에 적힌 기종과 다르면 그 까닭, 같으면 '', 견줄 수 없으면 null. 저절로 찾은 모델은 서버가 견줬어요. */
+function otherSeries(row, m) {
+  if (!byHand(m) && !(m && m.from === 'pin')) return null;
+  const [own, mine] = [row.code, choiceModel(m).model_name].map(seriesOf);
+  if (!own || !mine) return null;
+  return own === mine ? '' : `번호 바코드는 SM-${own}인데 고른 모델은 달라요(SM-${mine}). 모델을 확인해 주세요`;
+}
 /** 고른 모델이 맞는지 다시 볼 까닭. 없으면 ''. */
 export function oddPick(list, row) {
   const m = modelOf(list, row);
   if (m && m.from === 'kept' && row.seen.model && !agrees(m, row.seen)) return `다시 찾은 모델은 달라요(${modelLine(row.seen.model)}). 지금 모델이 맞나요?`;
   if (!byHand(m)) return '';
   if (row.seen && row.seen.late && !agrees(m, row.seen)) return `바코드로 찾은 모델은 달라요(${modelLine(row.seen.model)}). 고른 모델이 맞나요?`;
+  const series = otherSeries(row, m);
+  if (series) return series;
   return m.held && row.gtin && list.rows.some(r => r.held === row.held && r.gtin && r.gtin !== row.gtin) ? '같은 글인데 상품 바코드가 서로 달라요. 고른 모델이 맞나요?' : '';
 }
 
@@ -1751,6 +1763,9 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   const kind = kindOf(choiceModel(m));
   const other = row.brand === 'apple' ? 'samsung' : 'apple';
   if (row.unpinned && !m) warn.push(`고정한 모델은 ${KIND_TEXT[other][0]}에 붙이고 있어서 안 붙였어요. 모델을 골라 주세요`);
+  // 고른 모델은 아래 oddPick이 견줘요. 서버가 모델을 비워 둔 까닭은 고르기 전에만 보여요: 고정한 모델의 기종이 맞으면 다 된 일이에요
+  const apart = hand ? '' : otherSeries(row, m) ?? (row.seen && row.seen.code_warn);
+  if (apart) warn.push(apart);
   if (m && (m.from === 'auto' ? row.seen.kind_warn : kind === other)) warn.push(`번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`);
   // 위 줄의 모델을 끝내 못 읽었으면 '그 모델로 봤다'가 아니라 골라 달라고 해요
   const lost = d => d === 'above' && !m && !row.name;

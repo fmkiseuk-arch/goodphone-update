@@ -2145,6 +2145,9 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     let c = table(PHONES);
     let (fold, black) = ("SM-F971N_256G 라벤더", "SM-S942N_256G 블랙");
     bind(&c, GTIN, fold);
+    // 최근에 들어온 A17은 그레이예요
+    arrive(&c, 3, Some("SM-A175N_128G 그레이"), "brand = 'samsung'");
+    let a175 = ["그레이", "라이트 블루", "블랙"].map(|colour| format!("SM-A175N_128G {colour}"));
     let mut finder = Finder::new(T0);
     let mut ask = |code: Option<&str>, one_colour: bool, gtin: Option<&str>, text: Option<&str>| {
         let keys = Keys {
@@ -2163,7 +2166,8 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     let gtin = Some(GTIN);
     let warned = |f: Found, codes: [&str; 2], model: &str| {
         assert_eq!(what(&f), (None, None));
-        assert_eq!(cands(&f), [model]);
+        // 번호에 적힌 기종의 모델이 먼저이고, 틀린 모델은 맨 뒤예요
+        assert_eq!(cands(&f), [&a175[..], &[model.to_string()]].concat());
         assert_eq!(f.code_warn, Some(codes.map(str::to_string)));
         assert!(!f.kind_warn && f.suggest.is_none());
     };
@@ -2177,6 +2181,18 @@ fn code_warn_when_the_number_barcode_names_another_model() {
     warned(f, ["A175", "F971"], fold);
     let f = ask(Some("SMA175AA"), false, None, Some("SM-S942N 256 블랙"));
     warned(f, ["A175", "S942"], black);
+    // 글은 번호와 맞는데 상품 바코드만 달라도 물어요. 그때도 번호와 같은 기종이 먼저예요
+    let f = ask(Some("SMA175AA"), false, gtin, Some("A17 128 블랙"));
+    assert_eq!((what(&f), &f.code_warn), ((None, None), &None));
+    assert_eq!(cands(&f), [a175[2].as_str(), fold]);
+    // 그 기종의 모델이 많아도 여덟까지이고 틀린 모델도 들어 있어요. 표에 그 기종이 없으면 틀린 모델뿐이에요
+    let f = ask(Some("SMS942EK"), false, gtin, None);
+    let mut all = cands(&f);
+    assert_eq!(all.len(), CANDIDATES_MAX);
+    assert_eq!(all.pop().as_deref(), Some(fold));
+    assert!(all.iter().all(|m| m.starts_with("SM-S942N_")), "{all:?}");
+    let f = ask(Some("SMA366NK"), false, gtin, None);
+    assert_eq!(cands(&f), [fold]);
     // 사람이 그 코드에 붙인 모델은 그 사람의 말을 들어요
     c.execute(
         "INSERT INTO model_keys(kind, key, model_id, at) VALUES ('code', 'SMA175AB', ?1, 1000)",

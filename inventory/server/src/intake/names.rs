@@ -2343,6 +2343,16 @@ impl Table {
         Some((&self.rows[row], &self.rows[row].shades[shade]))
     }
 
+    /// 그 갤럭시 기종(`A175`)의 모델들. 최근에 들어온 것부터예요.
+    fn series(&self, four: &str, news: &Recent) -> Vec<ModelHit> {
+        let same = |row: &&Row| row.four.as_deref() == Some(four);
+        let rows = self.rows.iter().filter(same);
+        let hits = rows.flat_map(|row| row.shades.iter().map(|shade| row.hit(shade, "model_id")));
+        let mut hits: Vec<ModelHit> = hits.collect();
+        hits.sort_by_key(|m| news.order(m.model_id));
+        hits
+    }
+
     /// 글로 찾아요.
     fn read(&self, said: &Said, brand: Option<Maker>, news: &Recent) -> Reading {
         let whole = Gist::of(&said.words);
@@ -2817,7 +2827,7 @@ pub struct Found {
     /// 글이나 모델 이름의 갈래(아이폰 · 갤럭시)가 번호와 달라요. 그러면 고르지 않고 물어요.
     pub kind_warn: bool,
     /// 번호 바코드에 적힌 기종과 찾은 모델의 기종(`A175` · `F766`). 서로 다를 때만 있고, 그러면 고르지 않고 물어요: 옆 박스의
-    /// 상품 바코드가 붙었거나 글을 잘못 적은 거예요.
+    /// 상품 바코드가 붙었거나 글을 잘못 적은 거예요. 찾은 모델은 후보의 맨 뒤예요.
     pub code_warn: Option<[String; 2]>,
     /// 폰클 이름이 여럿인 폰이라 거래처가 바뀌면 다시 찾아야 하는지.
     pub by_supplier: bool,
@@ -3052,14 +3062,14 @@ pub struct Finder {
     table: Option<Rc<Table>>,
     recent: Option<Rc<Recent>>,
     done: HashMap<String, Found>,
-    /// `fights`가 이미 읽은 글((brand, 글) → 읽은 것).
-    said: HashMap<(String, String), Reading>,
     /// 거래처나 통신사마다 재고가 된 폰들의 모델명 줄(새것부터).
     came: HashMap<String, Rc<Vec<usize>>>,
     /// 세지 않을 묶음.
     apart: String,
     /// `next_box`가 이미 찾은 상품 바코드 → 그것으로 아는 모델들.
     owners: HashMap<String, Vec<ModelHit>>,
+    /// `fights`가 이미 읽은 글((brand, 글) → 읽은 것).
+    said: HashMap<(String, String), Reading>,
 }
 
 /// 누구의 폰을 셀지.
@@ -3084,10 +3094,10 @@ impl Finder {
             table: None,
             recent: None,
             done: HashMap::new(),
-            said: HashMap::new(),
             came: HashMap::new(),
             apart: String::new(),
             owners: HashMap::new(),
+            said: HashMap::new(),
         }
     }
 
@@ -3250,6 +3260,16 @@ impl Finder {
                 matched_kind: "model_id",
                 ..hit
             }];
+        }
+        if let Some([number, _]) = &found.code_warn {
+            let recent = self.recent(conn)?;
+            let own = self.table(conn)?.series(number, &recent).into_iter();
+            found.candidates.extend(own.take(CANDIDATES_MAX - 1));
+        }
+        // 번호에 적힌 기종의 모델이 먼저예요: 틀린 모델이 맨 앞이나 혼자 있으면 그것을 누르기 쉬워요
+        if let Some(code) = k.code {
+            let other = |m: &ModelHit| other_code(m, code).is_some();
+            found.candidates.sort_by_key(other);
         }
         self.done.insert(same, found.clone());
         Ok(found)

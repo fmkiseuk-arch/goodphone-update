@@ -727,7 +727,8 @@ fn a_mismatched_maker_is_told_in_the_message() {
     assert_eq!(told["units"][0]["message"], Value::Null);
 }
 
-/// 옆 상자의 상품 바코드가 붙었어도 번호 바코드에 적힌 기종과 다르면 알아봐요. 모델을 비우고 까닭을 말해요.
+/// 옆 상자의 상품 바코드가 붙었어도 번호 바코드에 적힌 기종과 다르면 알아봐요. 모델을 비우고 까닭을 말해요. 까닭은 모델을 고르면 달라져서
+/// `message`와 다른 칸(`code_warn`)이에요.
 #[test]
 fn another_model_than_the_number_barcode_says_is_asked() {
     let ts = TestServer::start();
@@ -737,6 +738,8 @@ fn another_model_than_the_number_barcode_says_is_asked() {
     let gone = &[("samsung", "1000002", Some(flip))];
     seed::batch(&ts, "창동", "stock", gone, "2026-12-01");
     seed::mark_out(&ts, "1000002", "sale", true);
+    let here = &[("samsung", "1000007", Some(flip))];
+    seed::batch(&ts, "창동", "stock", here, "2026-12-01");
     // 사진이나 찍개로 읽은 줄: 번호 바코드의 기종은 A175예요
     let photo = |number: &str, gtin: &str| {
         let unit = coded(galaxy(number, ""), gtin);
@@ -746,19 +749,37 @@ fn another_model_than_the_number_barcode_says_is_asked() {
     let why = "번호 바코드는 SM-A175인데 같이 온 모델은 달라요(SM-F766). 모델을 확인해 주세요";
     ts.work_today("김시험", "창동");
     for (_, h) in everyone(&ts) {
-        let v = read(&h, vec![photo("1000001", GTIN), photo("1000002", GTIN)]);
+        let same = with(photo("1000008", GTIN), "code", json!("SMF766NZ"));
+        let v = read(
+            &h,
+            vec![
+                photo("1000001", GTIN),
+                photo("1000002", GTIN),
+                photo("1000007", GTIN),
+                same,
+            ],
+        );
         for (i, verdict) in [(0, "new"), (1, "out_before")] {
             assert_eq!(v[i]["verdict"], verdict);
             for cell in ["model", "how", "group", "suggest"] {
                 assert_eq!(v[i][cell], Value::Null, "{cell}");
             }
-            assert_eq!(v[i]["candidates"][0]["model_id"], flip);
+            // 번호에 적힌 기종의 모델이 먼저예요: 틀린 모델 하나만 있으면 그것을 누르기 쉬워요
+            assert_eq!(v[i]["candidates"][0]["model_id"], a17);
+            assert_eq!(v[i]["candidates"][1]["model_id"], flip);
             assert_eq!(v[i]["kind_warn"], false, "회사는 같아요");
+            assert_eq!(v[i]["code_warn"], why);
         }
-        assert_eq!(v[0]["message"], why);
+        assert_eq!(v[0]["message"], Value::Null);
         let told = v[1]["message"].as_str().unwrap();
         assert!(told.starts_with("예전에 나감: "), "{told}");
-        assert!(told.ends_with(&format!(" · {why}")), "{told}");
+        assert!(!told.contains("번호 바코드"), "{told}");
+        // 못 넣는 번호는 못 넣는 까닭만, 기종이 같은 번호는 할 말이 없어요
+        assert_eq!(v[2]["message"], "창동 재고에 이미 있어요(12/1 입고)");
+        assert_eq!(v[3]["model"]["model_id"], flip);
+        for i in [2, 3] {
+            assert_eq!(v[i].get("code_warn"), None);
+        }
     }
     // 고르지 않고 넣으면 모델 없이 들어가고, 고른 모델에 그 상품 바코드를 붙이지 않아요
     let office = ts.pc_office("박시험");
@@ -776,15 +797,22 @@ fn another_model_than_the_number_barcode_says_is_asked() {
     seed::batch(&ts, "창동", "stock", recent, "2026-12-01");
     seed::set_unit(&ts, "1000005", &format!("gtin = '{GTIN2}', gtin_doubt = 0"));
     let v = ask(&office, &photo("1000006", GTIN2));
-    assert_eq!(v["message"], why);
-    // 그래서 '다음부터도'도 묻지 않아요
-    assert_eq!(v["candidates"][0]["model_id"], flip);
-    assert_eq!(v["candidates"][0]["keeps"], Value::Null);
+    assert_eq!(v["code_warn"], why);
+    // 번호에 적힌 기종이 먼저예요. 기종이 달라서 물은 줄은 '다음부터도'를 묻지 않아요
+    for (i, id) in [a17, flip].into_iter().enumerate() {
+        assert_eq!(v["candidates"][i]["model_id"], id);
+        assert_eq!(v["candidates"][i]["keeps"], Value::Null);
+    }
     ok(&put(
         &office,
         &desk(&ts, vec![chosen(photo("1000006", GTIN2), a17)]),
     ));
     assert_eq!(model_of(&ts, "1000006"), Some(a17));
+    // 글이 다른 기종이라 물은 폰도 같아요: 글과 상자 가운데 무엇이 틀렸는지 몰라서 처음 보는 상품 바코드를 붙이지 않아요
+    let wrong = with(photo("1000009", GTIN3), "name", json!("SM-F766N 256 블루"));
+    assert_eq!(ask(&office, &wrong)["code_warn"], why);
+    ok(&put(&office, &desk(&ts, vec![chosen(wrong, a17)])));
+    assert_eq!(model_of(&ts, "1000009"), Some(a17));
     assert_eq!(memory(&ts), [flips]);
 }
 
@@ -3192,7 +3220,7 @@ fn a_barcode_of_the_next_box_is_never_taught() {
 }
 
 /// 사진이나 찍개로 읽은 줄: 번호 바코드에 적힌 기종(`SMA175AA`)까지 와요.
-fn boxed(number: &str, code: &str, gtin: &str) -> Value {
+fn labelled(number: &str, code: &str, gtin: &str) -> Value {
     let unit = coded(galaxy(number, ""), gtin);
     let unit = with(unit, "raw", json!(checked(format!("{code}{number}"))));
     with(unit, "code", json!(code))
@@ -3227,8 +3255,8 @@ fn naming_a_phone_with_the_barcode_of_another_model_changes_only_that_phone() {
         let b = parcel(
             &ts,
             vec![
-                boxed("1000001", "SMF766NZ", GTIN),
-                boxed("1000002", "SMA175AA", GTIN),
+                labelled("1000001", "SMF766NZ", GTIN),
+                labelled("1000002", "SMA175AA", GTIN),
             ],
         );
         ok(&put(&staff, &b));
@@ -3257,9 +3285,9 @@ fn picking_another_model_leaves_the_barcode_to_its_own() {
     ts.work_today("김시험", "창동");
     let staff = ts.pc_staff("김시험");
     let office = ts.pc_office("박시험");
-    let next = boxed("1000003", "SMF766NZ", GTIN);
+    let next = labelled("1000003", "SMF766NZ", GTIN);
     assert_eq!(found(&staff, &next), (Some(flip), "recent".into()));
-    let a175 = |number: &str| boxed(number, "SMA175AA", GTIN);
+    let a175 = |number: &str| labelled(number, "SMA175AA", GTIN);
     ok(&put(
         &office,
         &desk(&ts, vec![chosen(a175("1000001"), a17)]),
@@ -3289,7 +3317,7 @@ fn a_text_that_fits_the_number_does_not_vouch_for_the_barcode() {
     let office = ts.pc_office("박시험");
     let said = |unit: Value, text: &str| with(unit, "name", json!(text));
     // 최근 폰으로만 아는 바코드: 글로 모델을 찾았지만 [확인]해도 그 바코드를 A175의 것으로 기억하지 않아요
-    let a175 = said(boxed("1000001", "SMA175AA", GTIN), "SM-A175N 128 블루");
+    let a175 = said(labelled("1000001", "SMA175AA", GTIN), "SM-A175N 128 블루");
     let v = ask(&staff, &a175);
     assert_eq!(v["model"]["model_id"], a17);
     assert_eq!(v["group"], "text:SMA175N128블루");
@@ -3302,8 +3330,8 @@ fn a_text_that_fits_the_number_does_not_vouch_for_the_barcode() {
     let v = read(
         &office,
         vec![
-            boxed("1000002", "SMF766NZ", GTIN),
-            said(boxed("1000003", "SMA175AA", GTIN), "SM-A175N 128 블루"),
+            labelled("1000002", "SMF766NZ", GTIN),
+            said(labelled("1000003", "SMA175AA", GTIN), "SM-A175N 128 블루"),
             said(
                 coded(line("GPTEST0001", ""), GTIN),
                 "아이폰 17 프로 256 실버",
@@ -3319,7 +3347,7 @@ fn a_text_that_fits_the_number_does_not_vouch_for_the_barcode() {
     // 고르지 않고 넣고 이름을 붙여도 아이폰 하나만이에요
     let phones = vec![
         coded(line("GPTEST0002", ""), GTIN),
-        boxed("1000004", "SMF766NZ", GTIN),
+        labelled("1000004", "SMF766NZ", GTIN),
     ];
     ok(&put(&staff, &parcel(&ts, phones)));
     let v = ok(&name_unit(&ts, &office, "GPTEST0002", silver, false));

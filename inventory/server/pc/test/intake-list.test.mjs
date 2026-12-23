@@ -3123,6 +3123,55 @@ test('notes: 위 줄의 모델을 끝내 못 읽은 번호는, 그 모델로 봤
   assert.deepEqual(at(APPLE1), []);
 });
 
+test('notes: 고르거나 고정한 모델이 번호 바코드에 적힌 기종과 다르면 알리고, 같으면 서버가 말한 까닭도 없어져요', () => {
+  const A17 = { model_id: 41, model_name: 'SM-A175N_128G', pet_name: null, colour: '블루', capacity: '128G' };
+  const FLIP = { ...A17, model_id: 42, model_name: 'SM-F766N_256G', capacity: '256G' };
+  const NAMED = { new_model: { model_name: '갤럭시 A17', pet_name: null, capacity: '128G', colour: '블루', kind: '휴대폰' } };
+  const FOUND = '번호 바코드는 SM-A175인데 같이 온 모델은 달라요(SM-F766). 모델을 확인해 주세요';
+  const PICKED = '번호 바코드는 SM-A175인데 고른 모델은 달라요(SM-F766). 모델을 확인해 주세요';
+  const shot = (rows, pin = null) => {
+    const list = L.newList();
+    L.setPin(list, pin);
+    L.addUnits(list, rows.map(([number, code]) => ({ brand: 'samsung', number, code, gtin: EAN })), 'photo', ENV);
+    return list;
+  };
+  // 처음 보는 상품 바코드 하나에 두 기종: 한 번에 골라도 번호가 다른 기종인 폰은 알려요. 그 폰에서는 가르치지 않아요
+  const both = shot([['1000001', 'SMF766NZ'], ['1000002', 'SMA175AA'], ['1000003', null]]);
+  look(both);
+  L.pickGroup(both, `gtin:${EAN}`, { model: FLIP });
+  assert.deepEqual(['1000001', '1000002', '1000003'].map(x => texts(both, x)), ['', PICKED, '']);
+  assert.deepEqual(L.alarms(both, ENV).filter(([kind]) => kind === 'warn'), [['warn', row(both, '1000002').id, PICKED]]);
+  L.setHead(both, 'supplier', { id: 1 }, ENV);
+  assert.deepEqual(L.startSends(both, ENV, uuid)[0].body.units.map(u => [u.model_id, u.picked]), [[42, true], [42, false], [42, true]]);
+  // 서버가 물은 줄: 고르기 전에는 서버의 까닭, 맞는 모델을 고르면 없어지고 틀린 것을 고르면 고른 모델을 말해요. 다른 까닭은 그대로예요
+  const asked = shot([['1000002', 'SMA175AA']]);
+  look(asked, () => ({ verdict: 'out_before', message: '예전에 나감: 12/4 판매', group: null, code_warn: FOUND, candidates: [A17, FLIP] }));
+  const said = choice => {
+    if (choice) L.pickRow(asked, asked.rows[0].id, choice, 'row');
+    return L.notesOf(asked, asked.rows[0], ENV).map(t => [t.tone, t.text]);
+  };
+  const gone = ['warn', '예전에 나감: 12/4 판매'];
+  assert.deepEqual(said(null), [gone, ['warn', FOUND]]);
+  assert.deepEqual(said({ model: A17 }), [gone]);
+  assert.deepEqual(said({ model: FLIP }), [gone, ['warn', PICKED]]);
+  assert.deepEqual(said({ new_model: { ...NAMED.new_model, model_name: 'SM-F766N 512' } }), [gone, ['warn', PICKED]]);
+  assert.deepEqual(said(NAMED), [gone], '이름으로 기종을 모르면 고른 사람의 말을 들어요');
+  // 고정한 모델도 견줘요. 이름으로 기종을 모르면 사람이 이 번호를 보고 고른 것이 아니라서 서버의 까닭이 남아요
+  const pinned = (choice, more) => {
+    const list = shot([['1000002', 'SMA175AA']], choice);
+    look(list, () => more);
+    assert.equal(L.modelOf(list, list.rows[0]).from, 'pin');
+    return texts(list, '1000002');
+  };
+  assert.equal(pinned({ model: FLIP }, {}), PICKED);
+  assert.equal(pinned({ model: A17 }, { group: null, code_warn: FOUND }), '');
+  assert.equal(pinned(NAMED, { group: null, code_warn: FOUND }), FOUND);
+  // 서버가 저절로 찾은 것은 서버가 견줬어요: 사람이 그 코드에 붙인 모델이면 기종이 달라도 그 사람의 말이에요
+  const auto = shot([['1000002', 'SMA175AA']]);
+  look(auto, () => ({ model: FLIP, how: 'code' }));
+  assert.equal(texts(auto, '1000002'), '');
+});
+
 test('notes: 읽기 파일이 다는 표시마다 까닭이 있고, 모르는 표시도 빈 글로 안 나와요', () => {
   const at = d => {
     const list = L.newList();

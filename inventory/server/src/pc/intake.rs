@@ -289,13 +289,9 @@ fn told(
         judged.verdict,
         Verdict::New | Verdict::OutBefore | Verdict::RejectedBefore
     );
-    let why = match &found.code_warn {
-        Some(codes) => Some(code_text(codes)),
-        None => found.kind_warn.then(|| kind_text(&u.brand).to_string()),
-    };
-    if let Some(why) = why.filter(|_| open) {
+    if found.kind_warn && open {
         let before = judged.message.map(|m| format!("{m} · "));
-        judged.message = Some(before.unwrap_or_default() + &why);
+        judged.message = Some(before.unwrap_or_default() + kind_text(&u.brand));
     }
     let name = u
         .name_text
@@ -337,6 +333,10 @@ fn told(
     }
     if let (Some(line), Value::Object(judged)) = (line.as_object_mut(), judge::line(u, &judged)) {
         line.extend(judged);
+    }
+    // 사람이 모델을 고르면 없어지거나 달라지는 까닭이라 `message`와 따로 줘요
+    if let Some(codes) = found.code_warn.filter(|_| open) {
+        line["code_warn"] = json!(code_text(&codes));
     }
     Ok(line)
 }
@@ -912,7 +912,7 @@ fn put_in(
         // 기종이 달라서 비운 모델도 그 바코드가 말하는 모델이에요: 다른 것을 골랐다고 그 바코드가 고른 모델의 것은 아니에요
         let blanked = found
             .candidates
-            .first()
+            .last() // 비운 모델은 맨 뒤예요
             .filter(|_| found.code_warn.is_some());
         autos.push(found.model.as_ref().or(blanked).map(|m| m.model_id));
         models_in.push(match (line.model_id, &line.new_model) {
