@@ -28,7 +28,7 @@ const uniq = list => [...new Set(list)];
 
 export function newList() {
   return {
-    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, fresh: [], was: null,
+    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, papers: [], fresh: [], was: null,
     head: { supplier: null, supplierSure: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
   };
 }
@@ -96,6 +96,28 @@ const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 const decided = v => v !== null && (v.name === undefined || v.name.trim() !== '');
 const loose = list => list.rows.filter(r => !r.send);
 const live = list => loose(list).filter(canSend);
+
+/** 이 번호가 들어갈 묶음 {key, supplier, place}. row가 없으면 다음에 넣을 번호예요. */
+function homeOf(list, row, env) {
+  const at = row || { supplier: null, place: null };
+  const own = supplierOf(list, at);
+  // 직접 적은 이름이 목록에 있는 거래처면 그 거래처예요
+  const supplier = own && !own.id ? supplierIn(env, own.name) || own : own;
+  const place = placeOf(list, at, env);
+  return { key: JSON.stringify([supplier, place]), supplier, place };
+}
+const named = (home, env) => ({ ...home, supplierName: supplierName(env, home.supplier), placeName: placeName(env, home.place) });
+
+/** 넣을 번호를 거래처와 매장마다 나눈 것들(처음 나온 차례). */
+function groupsOf(list, env) {
+  const out = new Map();
+  for (const row of live(list)) {
+    const home = homeOf(list, row, env);
+    if (!out.has(home.key)) out.set(home.key, { ...named(home, env), rows: [] });
+    out.get(home.key).rows.push(row);
+  }
+  return [...out.values()];
+}
 
 /** 처음 값: 지난번 거래처 · 받은 방법, 기본 매장. 정해 둔 것은 바꾸지 않고, 서버 목록에서 없어진 것은 비워요. */
 export function defaults(list, env) {
@@ -188,6 +210,36 @@ export function renameSupplier(list, name, env) {
   Object.assign(list.head, { supplier: { name }, supplierSure: decided({ name }) });
 }
 
+/** 다음에 넣을 번호가 들어갈 묶음 {key, supplier, supplierName, place, placeName}. */
+export const nextOf = (list, env) => named(homeOf(list, null, env), env);
+/**
+ * 다음 번호가 들어갈 곳을 말해야 할 때 {...nextOf, text, others: 목록에 있는 다른 묶음들}. 위 칸에는 목록에 있는 번호들의 것이 보여서, 그것과 다를 때만이에요.
+ * 같으면 null.
+ */
+export function nextHome(list, env) {
+  const next = nextOf(list, env);
+  const groups = groupsOf(list, env);
+  const differ = key => groups.some(g => !same(g[key], next[key]));
+  const text = [differ('supplier') && (next.supplierName || '거래처 없음'), differ('place') && (next.placeName || '매장 없음')].filter(Boolean).join(' · ');
+  return text ? { ...next, text, others: groups.filter(g => g.key !== next.key) } : null;
+}
+/** 다음에 넣을 번호가 이 묶음으로 가게 해요. 목록에 있는 번호는 그대로이고, ids의 것만 같이 옮겨요. */
+export function nextTo(list, { supplier, place }, env, ids = []) {
+  const { head } = list;
+  const rows = loose(list);
+  const moved = rows.filter(r => ids.includes(r.id));
+  // 직원의 매장은 위 줄 하나뿐이에요
+  for (const [field, value] of Object.entries({ supplier, ...(env.role === 'staff' ? {} : { place }) })) {
+    if (decided(head[field])) for (const row of rows) row[field] ??= head[field];
+    for (const row of moved) row[field] = null;
+    Object.assign(head, { [field]: value, [`${field}Sure`]: decided(value) });
+  }
+  // 그 묶음에 따로 온 운송장은 두고 가요
+  const papers = list.papers.map(p => p.text);
+  for (const row of moved) row.tracking = tracksOf(row).filter(t => !papers.includes(t)).join(', ');
+  shareTracking(list, moved, env);
+}
+
 /** 한 줄의 거래처 · 통신사 · 매장만 바꿔요. */
 export function setRow(list, id, field, value) {
   putBack(list, field, [[id, value]]);
@@ -232,30 +284,118 @@ const fit = parts => parts.reduce(([kept, lost], t) => {
   const more = kept ? `${kept}, ${t}` : t;
   return more.length > TRACKING_MAX ? [kept, [...lost, t]] : [more, lost];
 }, ['', []]);
-const rowTrackings = rows => uniq(rows.flatMap(r => r.tracking.split(', ')).filter(Boolean));
-const trackingOf = rows => fit(rowTrackings(rows))[0];
-const words = text => text.split(/[\s,;/]+/).filter(Boolean);
+const tracksOf = row => row.tracking.split(', ').filter(Boolean);
+const rowTrackings = rows => uniq(rows.flatMap(tracksOf));
+const addTo = (row, text) => { row.tracking = uniq([...tracksOf(row), text]).join(', '); };
+/** 적은 글을 운송장마다 나눠요. 쉼표 · 빗금이 있으면 거기서만: 번호를 네 자리씩 빈칸으로 끊어 적기도 해요. */
+const words = text => (/[,;/]/.test(text) ? text.split(/[,;/]+/) : text.length > TRACKING_MAX ? text.split(' ') : [text]).map(x => x.trim()).filter(Boolean);
 /** 손으로 적은 운송장. 칸보다 길 때만 번호마다 나눠요. */
 function handTrackings(list) {
   const text = clean(list.head.tracking, TEXT_MAX);
   return text.length > TRACKING_MAX ? words(text) : text ? [text] : [];
 }
-/** 위 줄의 운송장: 손으로 적은 것, 없으면 넣을 번호들의 글에서 찾은 것. */
-export const trackingShown = list => (list.head.trackingHand ? list.head.tracking : trackingOf(live(list)));
+
+// 운송장은 셋이에요: 글에 있던 것은 그 글의 번호(row.tracking)에, 손으로 적은 것은 위 칸(head)에 있고 적을 때 있던 번호 모두의 것이에요. 글 없이 붙이거나
+// 찍은 것(papers {id, text, sure})은 다음 번호가 들어갈 거래처 · 매장의 번호에 붙이고, 그런 번호가 아직 없으면 뒤에 오는 번호에 붙여요.
+
+/** 위 칸에 보일, 손으로 적지 않은 운송장들. */
+const foundTrackings = list => fit(uniq([...rowTrackings(live(list)), ...list.papers.map(p => p.text)]))[0];
+/** 위 줄의 운송장: 손으로 적은 것, 없으면 넣을 번호들의 것과 따로 온 것. */
+export const trackingShown = list => (list.head.trackingHand ? list.head.tracking : foundTrackings(list));
 export function setTracking(list, text) {
-  Object.assign(list.head, { tracking: text, trackingHand: text !== trackingOf(live(list)) });
+  Object.assign(list.head, { tracking: text, trackingHand: text !== foundTrackings(list) });
 }
-/** 운송장 하나를 더해요: 앞의 것을 덮지 않아요. 모두 몇 개인지 돌려줘요. */
-export function addTracking(list, text) {
-  const had = list.head.trackingHand ? list.head.tracking.trim() : rowTrackings(live(list)).join(', ');
-  const all = had.includes(text) ? had : [had, text].filter(Boolean).join(', ');
-  if (all !== had) setTracking(list, all);
-  return words(all).length;
+/** 손으로 적은 운송장을 지금 있는 번호들(added는 빼고)의 것으로 옮겨 적어요. 번호가 없으면 다음 번호에 붙게 둬요. */
+function settleTracking(list, added = []) {
+  const { head } = list;
+  if (!head.trackingHand) return;
+  const own = words(clean(head.tracking, TEXT_MAX));
+  const late = new Set(added);
+  const rows = loose(list).filter(r => !late.has(r));
+  for (const r of rows) r.tracking = own.join(', ');
+  list.papers = rows.length ? [] : own.map(text => ({ id: list.seq += 1, text }));
+  Object.assign(head, { tracking: '', trackingHand: false });
 }
+/**
+ * 새로 넣은 번호(added)에 따로 온 운송장을 붙여요: 아직 아무 번호에도 안 붙은 것과, 같은 거래처 · 매장의 번호에 붙은 것이에요. 손으로 적은 운송장은 다른
+ * 거래처 · 매장의 번호가 오면 앞의 번호들의 것이에요.
+ */
+function shareTracking(list, added, env) {
+  if (!added.length || !(list.head.trackingHand || list.papers.length)) return;
+  const key = r => homeOf(list, r, env).key;
+  const late = new Set(added);
+  const before = loose(list).filter(r => !late.has(r));
+  if (list.head.trackingHand) {
+    const keys = new Set(before.map(key));
+    if (!before.length || added.every(r => keys.has(key(r)))) return;
+    settleTracking(list, added);
+  }
+  const homes = new Map(list.papers.map(p => [p.text, new Set(before.filter(r => tracksOf(r).includes(p.text)).map(key))]));
+  for (const r of added) {
+    const own = [...homes].filter(([, at]) => !at.size || at.has(key(r))).map(([text]) => text);
+    r.tracking = uniq([...own, ...tracksOf(r)]).join(', ');
+  }
+}
+/**
+ * 따로 온 운송장 하나를 더해요: 앞의 것을 덮지 않아요. 거래처나 매장이 섞였으면 다음 번호가 들어갈 묶음의 것이에요(거래처마다 제 운송장이 가게).
+ * {n: 그 묶음의 운송장이 모두 몇 개인지, at: 섞였을 때 그 묶음, others: 다른 묶음들}
+ */
+export function addTracking(list, text, env) {
+  settleTracking(list);
+  const groups = groupsOf(list, env);
+  const next = homeOf(list, null, env);
+  const last = live(list).at(-1);
+  // 거래처를 정한 적이 없으면(한 글에 여럿이 적혔어요) 마지막에 넣은 번호의 묶음이에요
+  const at = !list.head.supplierSure && last ? homeOf(list, last, env)
+    : groups.find(g => g.key === next.key) || groups.filter(g => same(g.supplier, next.supplier)).at(-1) || next;
+  const rows = loose(list).filter(r => homeOf(list, r, env).key === at.key);
+  for (const r of rows) addTo(r, text);
+  if (!list.papers.some(p => p.text === text)) list.papers.push({ id: list.seq += 1, text });
+  const others = groups.filter(g => g.key !== at.key);
+  return { n: (rows.length ? rowTrackings(rows) : waiting(list)).length, at: others.length ? named(at, env) : null, others };
+}
+/** 따로 왔는데 아직 아무 번호에도 안 붙은 운송장들. */
+const waiting = list => list.papers.map(p => p.text).filter(text => !loose(list).some(r => tracksOf(r).includes(text)));
+/** 운송장 하나를 그 묶음(key)의 것으로 정해요. */
+export function moveTracking(list, text, key, env) {
+  settleTracking(list);
+  for (const r of loose(list)) {
+    if (homeOf(list, r, env).key === key) addTo(r, text);
+    else r.tracking = tracksOf(r).filter(t => t !== text).join(', ');
+  }
+  for (const p of list.papers) if (p.text === text) p.sure = true;
+}
+/** 그 운송장이 든 묶음에 이것만 남겨요. */
+export function onlyTracking(list, text) {
+  if (list.head.trackingHand) { setTracking(list, text); return; }
+  const rows = loose(list).filter(r => tracksOf(r).includes(text));
+  const gone = rows.length ? rowTrackings(rows) : waiting(list);
+  for (const r of rows) r.tracking = text;
+  list.papers = list.papers.filter(p => p.text === text || !gone.includes(p.text));
+}
+/**
+ * 어느 묶음의 것인지 물을 운송장들 [{text, at: 지금 든 묶음, next: 바로 뒤에 넣은 번호의 묶음}]. 송장을 먼저 찍고 폰을 찍는 사람이면 뒤의 것이에요. 뒤의
+ * 번호에 제 운송장이 있으면 안 물어요.
+ */
+export function looseTrackings(list, env) {
+  if (list.head.trackingHand || !list.papers.length) return [];
+  const groups = groupsOf(list, env);
+  return list.papers.filter(p => !p.sure).flatMap(({ id, text }) => {
+    const after = live(list).find(r => r.id > id);
+    const next = after && !after.tracking && groups.find(g => g.rows.includes(after));
+    const own = groups.filter(g => g.rows.some(r => tracksOf(r).includes(text)));
+    return next && own.length === 1 && own[0] !== next ? [{ text, at: own[0], next }] : [];
+  });
+}
+/** 그 번호들과 함께 떠난 운송장은 잊어요. */
+const dropPapers = (list, rows) => {
+  const gone = new Set(rowTrackings(rows));
+  list.papers = list.papers.filter(p => !gone.has(p.text));
+};
 /** 칸에 다 못 담아서 빠지는 운송장들. 비고에 적힌 것은 빠지는 것이 아니에요. */
 export function trackingLost(list, env) {
   const { trackingHand, note } = list.head;
-  const all = trackingHand ? [handTrackings(list)] : batchesOf(list, env).map(b => rowTrackings(b.rows));
+  const all = trackingHand ? [handTrackings(list)] : [...batchesOf(list, env).map(b => rowTrackings(b.rows)), waiting(list)];
   return uniq(all.flatMap(parts => fit(parts)[1])).filter(t => !note.includes(t));
 }
 export function trackingToNote(list, env) {
@@ -447,7 +587,7 @@ function fill(list, row, u, via, env) {
     any = again = true;
   }
   if (!row.note && more.note) { row.note = more.note; any = true; }
-  if (more.tracking && !row.tracking.includes(more.tracking)) { row.tracking = [row.tracking, more.tracking].filter(Boolean).join(', '); any = true; }
+  if (more.tracking && !tracksOf(row).includes(more.tracking)) { addTo(row, more.tracking); any = true; }
   const next = { ...row.next };
   for (const key of Object.keys(CHANGED).filter(k => !blank(more[k]))) {
     const own = setValue(list, row, key);
@@ -478,6 +618,8 @@ export function addUnits(list, units, via, env) {
     }
     if (!out.over) out.last = u.number;
   }
+  const added = new Set(out.added);
+  shareTracking(list, list.rows.filter(r => added.has(r.id)), env);
   return out;
 }
 
@@ -518,8 +660,9 @@ export function addRead(list, read, via, env) {
       warn.push(`매장이 목록에 없어요: ${p}`);
     }
   }
-  // 손으로 적은 운송장은 줄의 것보다 먼저라서, 거기에 안 더하면 이 글의 운송장이 말없이 빠져요
-  const trackings = read.tracking && (list.head.trackingHand || !read.rows.length) ? addTracking(list, read.tracking) : 0;
+  // 손으로 적은 운송장은 줄의 것보다 먼저라서, 번호마다 옮겨 적지 않으면 이 글의 운송장이 말없이 빠져요
+  if (read.tracking && read.rows.length) settleTracking(list);
+  const trackings = read.tracking && !read.rows.length ? addTracking(list, read.tracking, env) : null;
   const out = addUnits(list, read.rows.map(r => ({ ...r, tracking: read.tracking || '' })), via, env);
   for (const { name } of likeSuppliers(list, env)) if (!known.has(name)) warn.push(`거래처 '${name}'은(는) 목록에 없어요`);
   if (env.role === 'staff' && out.added.length && read.rows.some(r => !blank(r.cost ?? null))) warn.push('입고가는 개통실이 넣어요. 빼고 읽었어요');
@@ -1170,7 +1313,7 @@ export function alarms(list, env) {
 }
 
 /** 사람이 정한 것들의 표: 달라졌으면 그사이 목록을 바꿨어요. 서버의 답으로 바뀌는 칸은 안 들어 있어요. */
-export const madeUp = list => JSON.stringify([list.head, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
+export const madeUp = list => JSON.stringify([list.head, list.papers, list.picks, list.pin, loose(list).map(r => [r.id, cellsOf(r), r.pick])]);
 
 /** 대수: 모두 · 넣을 것 · 보는 중 · 보낸 것과, 빼는 번호의 글. */
 export function tally(list) {
@@ -1188,18 +1331,8 @@ export function tally(list) {
 
 /** 넣을 번호를 거래처와 매장마다, 많으면 MAX_UNITS대씩 나눠요(처음 나온 차례). 이미 보낸 줄 · 막힌 번호는 빼요. */
 export function batchesOf(list, env) {
-  const out = new Map();
-  for (const row of live(list)) {
-    const own = supplierOf(list, row);
-    // 직접 적은 이름이 목록에 있는 거래처면 그 거래처예요
-    const supplier = own && !own.id ? supplierIn(env, own.name) || own : own;
-    const place = placeOf(list, row, env);
-    const key = JSON.stringify([supplier, place]);
-    if (!out.has(key)) out.set(key, { supplier, supplierName: supplierName(env, supplier), place, placeName: placeName(env, place), rows: [] });
-    out.get(key).rows.push(row);
-  }
   const cut = b => Array.from({ length: Math.ceil(b.rows.length / MAX_UNITS) }, (_, i) => ({ ...b, rows: b.rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS) }));
-  return [...out.values()].flatMap(cut).map(b => ({ ...b, count: b.rows.length, tracking: list.head.trackingHand ? fit(handTrackings(list))[0] : trackingOf(b.rows) }));
+  return groupsOf(list, env).flatMap(cut).map(b => ({ ...b, count: b.rows.length, tracking: fit(list.head.trackingHand ? handTrackings(list) : rowTrackings(b.rows))[0] }));
 }
 
 /** [입고 완료] 전에 비어 있는 칸 {at, text}. 다 찼으면 null. */
@@ -1259,6 +1392,7 @@ export function startSends(list, env, uuid) {
   list.sends.push(...made);
   if (!made.length) return made;
   Object.assign(list.head, { tracking: '', trackingHand: false, note: '' });
+  dropPapers(list, list.rows.filter(r => r.send));
   list.scans = carry(list);
   stamp(list);
   return made;
@@ -1325,6 +1459,7 @@ export function sweep(list) {
   if (list.rows.some(r => r.send || canSend(r))) return [];
   const gone = list.rows.filter(r => r.seen.verdict !== 'invalid');
   list.rows = list.rows.filter(r => r.seen.verdict === 'invalid');
+  dropPapers(list, gone);
   if (gone.length && !list.rows.length) rest(list, list.was);
   return gone.map(r => ({ number: r.number, why: r.seen.message || OUT_TEXT.stock }));
 }
@@ -1342,7 +1477,7 @@ function rest(list, was = null) {
   if (mine('place')) Object.assign(head, { place: null, placeSure: false });
   if (mine('tracking')) Object.assign(head, { tracking: '', trackingHand: false });
   for (const key of ['carrier', 'note', 'reason']) if (mine(key)) head[key] = '';
-  if (!was) Object.assign(list, { scans: [], way: null });
+  if (!was) Object.assign(list, { scans: [], way: null, papers: [] });
   else if (was.scans === JSON.stringify(list.scans)) list.scans = carry(list);
   Object.assign(list, { picks: {}, rebind: [], tips: was ? list.tips.filter(t => t.stay || t.id > was.seq) : [], was: null });
 }
@@ -1385,7 +1520,7 @@ export function removeRow(list, id) {
 /** 보낸 줄만 남기고 비워요. 직원의 매장은 위 줄 하나뿐이라, 보낸 줄이 있으면 그대로 둬요(안 들어가서 돌아오면 그 매장이어야 해요). */
 export function clearAll(list, env) {
   const { place, placeSure, reason } = list.head;
-  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, head: { ...list.head } };
+  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, papers: list.papers, head: { ...list.head } };
   const rows = lift(list, r => !r.send);
   Object.assign(list, { bad: [] });
   rest(list);
@@ -1406,15 +1541,16 @@ const cellsOf = row => copy(Object.fromEntries(CELLS.map(k => [k, row[k] ?? null
 /** run이 목록에서 바꾼 것을 적어 둬요: {out: run이 돌려준 것, token}. undo(list, token)이 그것만 되돌려요. 바뀐 것이 없으면 token은 null이에요. */
 export function track(list, run) {
   const rows = new Map(list.rows.map(r => [r.id, cellsOf(r)]));
-  const was = copy({ head: list.head, scans: list.scans });
+  const kept = () => copy({ head: list.head, scans: list.scans, papers: list.papers });
+  const was = kept();
   const notes = { bad: list.bad, tips: list.tips };
   const had = new Set([list.rows, list.bad, list.tips].flat().map(x => x.id));
   const out = run();
   const added = [list.rows, list.bad, list.tips].flat().map(x => x.id).filter(id => !had.has(id));
   const cells = list.rows.filter(r => rows.has(r.id)).map(r => [r.id, rows.get(r.id), cellsOf(r)]).filter(([, a, b]) => !same(a, b));
   const gone = Object.entries(notes).flatMap(([k, items]) => items.map((item, at) => [k, at, item]).filter(([, , item]) => !list[k].includes(item)));
-  const now = copy({ head: list.head, scans: list.scans });
-  const token = added.length || cells.length || gone.length || !same(was, now) ? { rows: [], added, cells, gone, head: [was.head, now.head], scans: [was.scans, now.scans] } : null;
+  const now = kept();
+  const token = added.length || cells.length || gone.length || !same(was, now) ? { rows: [], added, cells, gone, head: [was.head, now.head], scans: [was.scans, now.scans], papers: [was.papers, now.papers] } : null;
   return { out, token };
 }
 
@@ -1426,7 +1562,7 @@ function putCells(at, was, now) {
   return keys;
 }
 
-export function undo(list, { rows, keep, added = [], cells = [], head, scans, gone = [] }) {
+export function undo(list, { rows, keep, added = [], cells = [], head, scans, papers, gone = [] }) {
   const mine = new Set(added);
   list.rows = list.rows.filter(r => r.send || !mine.has(r.id));
   for (const [id, was, now] of cells) {
@@ -1435,6 +1571,11 @@ export function undo(list, { rows, keep, added = [], cells = [], head, scans, go
   }
   if (head) putCells(list.head, ...head);
   if (scans && same(list.scans, scans[1])) [list.scans] = scans;
+  if (papers) {
+    // 그 뒤에 온 운송장은 그대로 둬요
+    const ids = new Set(papers[1].map(p => p.id));
+    list.papers = [...papers[0], ...list.papers.filter(p => !ids.has(p.id))];
+  }
   for (const k of ['bad', 'tips']) list[k] = list[k].filter(x => !mine.has(x.id));
   for (const [k, at, item] of gone) if (!list[k].some(x => x.id === item.id)) list[k].splice(at, 0, item);
   for (const { at, row } of rows) {
@@ -1519,6 +1660,7 @@ export function unpack(text, who) {
   const okScan = x => x && (x.kind === 'ean' ? typeof x.gtin === 'string' : x.kind === 'unit' && typeof x.number === 'string');
   list.scans = Array.isArray(list.scans) && list.scans.every(okScan) ? list.scans : [];
   list.way = ['unit', 'ean'].includes(list.way) ? list.way : null;
+  list.papers = Array.isArray(list.papers) && list.papers.every(p => p && typeof p.text === 'string') ? list.papers : [];
   list.fresh = Array.isArray(list.fresh) ? list.fresh : [];
   return list;
 }

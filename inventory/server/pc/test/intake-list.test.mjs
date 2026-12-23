@@ -39,6 +39,8 @@ const look = (list, more = () => ({})) => {
   return ask;
 };
 const nums = list => list.rows.map(r => r.number);
+/** 거래처 이름을 적은 글: 운송장은 있을 때만요. */
+const from = (name, number, tracking) => `거래처: ${name}\nUIP17PR-256 실버 ${number} SKT${tracking ? `\n운송장 ${tracking}` : ''}`;
 const row = (list, number) => list.rows.find(r => r.number === number);
 const texts = (list, number, env = ENV) => L.notesOf(list, row(list, number), env).map(t => t.text).join(' / ');
 let n = 0;
@@ -302,6 +304,44 @@ test('supplier: 먼저 찍은 번호가 글에도 있으면, 지난번 것으로
   assert.deepEqual(at(mine), [[2, 1]]);
 });
 
+test('next: 목록에 있는 번호들과 다른 거래처 · 매장으로 들어갈 때는 다음 번호가 어디로 가는지 알고, 한 번에 바꿀 수 있어요', () => {
+  const where = (list, env = ENV) => list.rows.map(r => [L.supplierOf(list, r), L.placeOf(list, r, env)]);
+  const list = L.newList();
+  L.defaults(list, ENV);
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  assert.equal(L.nextHome(list, ENV), null);
+  shoot(list, APPLE1);
+  assert.equal(L.nextHome(list, ENV), null, '위 칸에 보이는 그대로예요');
+  paste(list, '거래처: 시험 도매\n매장: 가상2호점\nSM-S942N 블랙 1234567 KT\n운송장 1112223334');
+  const next = L.nextHome(list, ENV);
+  assert.deepEqual([next.text, next.others.map(g => g.supplierName)], ['시험 도매 · 가상2호점', ['가상거래처']]);
+  // 붙인 뒤에 찍은 것까지 앞의 거래처로 옮겨요. 글에 있던 번호와 앞의 번호는 그대로예요
+  L.addTracking(list, '2112223334', ENV);
+  shoot(list, APPLE2);
+  assert.deepEqual([where(list).at(-1), row(list, APPLE2).tracking], [[{ id: 2 }, 2], '2112223334']);
+  const { token } = L.track(list, () => L.nextTo(list, next.others[0], ENV, [row(list, APPLE2).id]));
+  shoot(list, APPLE3);
+  assert.deepEqual(where(list), [[{ id: 1 }, 1], [{ id: 2 }, 2], [{ id: 1 }, 1], [{ id: 1 }, 1]]);
+  assert.deepEqual(L.batchesOf(list, ENV).map(b => [b.count, b.tracking]), [[3, ''], [1, '1112223334, 2112223334']], '다른 거래처의 운송장이 따라왔어요');
+  assert.deepEqual([L.nextHome(list, ENV).text, L.nextHome(list, ENV).others.map(g => g.supplierName)], ['가상거래처 · 가상1호점', ['시험 도매']]);
+  L.undo(list, token);
+  assert.deepEqual([L.nextHome(list, ENV).text, where(list)[2]], ['시험 도매 · 가상2호점', [{ id: 2 }, 2]]);
+  // 앞으로 넣는 것만 바꿔서 목록의 것과 달라도요. 매장이 같으면 거래처만 말해요
+  const only = L.newList();
+  L.defaults(only, ENV);
+  paste(only, from('가상거래처', APPLE1, ''));
+  L.putBack(only, 'supplier', L.setHead(only, 'supplier', { id: 2 }, ENV).had);
+  assert.equal(L.nextHome(only, ENV).text, '시험 도매');
+  // 직원의 매장은 위 줄 하나뿐이라 안 바꿔요
+  const mine = L.newList();
+  L.defaults(mine, STAFF);
+  paste(mine, from('가상거래처', APPLE1, ''), STAFF);
+  paste(mine, from('시험 도매', APPLE2, ''), STAFF);
+  const { others } = L.nextHome(mine, STAFF);
+  L.nextTo(mine, others[0], STAFF);
+  assert.deepEqual([mine.head.supplier, mine.head.place, L.nextHome(mine, STAFF).text], [{ id: 1 }, null, '가상거래처']);
+});
+
 test('supplier: 목록에 없는 이름은 그 이름 그대로 두고 알 수 있어요', () => {
   const list = L.newList();
   paste(list, `거래처: 처음거래처\nUIP17PR-256 실버 ${APPLE1}`);
@@ -531,13 +571,172 @@ test('tracking: 칸(40자)에 다 안 들어가는 운송장은 말없이 빠지
 test('tracking: 운송장만 든 글이나 뒤에 붙인 글의 운송장은 앞의 것을 덮지 않고 더해요', () => {
   const list = L.newList();
   L.setHead(list, 'supplier', { id: 1 }, ENV);
-  assert.deepEqual(['1112223334', '2112223334', '1112223334'].map(t => L.addTracking(list, t)), [1, 2, 2]);
+  assert.deepEqual(['1112223334', '2112223334', '1112223334'].map(t => L.addTracking(list, t, ENV).n), [1, 2, 2]);
   assert.equal(L.trackingShown(list), '1112223334, 2112223334');
   // 손으로 적은 것이 있어도 글의 운송장이 말없이 빠지지 않아요
   paste(list, `${APPLE1}\n운송장 3112223334`);
   paste(list, `${APPLE2}\n운송장 3112223334`);
   assert.equal(L.trackingShown(list), '1112223334, 2112223334, 3112223334');
   assert.equal(L.batchesOf(list, ENV)[0].tracking, '1112223334, 2112223334, 3112223334');
+});
+
+/** 묶음마다 [거래처 이름, 운송장]. */
+const parcels = list => L.batchesOf(list, ENV).map(b => [b.supplierName, b.tracking]);
+const [T1, T2, T3] = ['1112223334', '2112223334', '3112223334'];
+
+test('tracking: 거래처마다 제 운송장이 있으면, 하나를 더 넣어도 다음 번호가 들어갈 거래처의 것에만 더해요', () => {
+  for (const how of ['글', '송장']) {
+    const list = L.newList();
+    paste(list, from('가상거래처', APPLE1, T1));
+    paste(list, from('시험 도매', APPLE2, T2));
+    const { out, token } = L.track(list, () => (how === '글' ? paste(list, `운송장 ${T3}`).trackings : L.addTracking(list, T3, ENV)));
+    assert.deepEqual([out.n, out.at.supplierName, out.others.map(g => g.supplierName)], [2, '시험 도매', ['가상거래처']], how);
+    assert.deepEqual(parcels(list), [['가상거래처', T1], ['시험 도매', `${T2}, ${T3}`]], how);
+    // 다른 거래처의 것이면 옮겨요. 앞의 것이 지난 택배의 것이면 이것만 남겨요: 다른 거래처의 것은 그대로예요
+    const kept = L.unpack(L.pack(list, 'office:7'), 'office:7');
+    L.onlyTracking(kept, T3);
+    assert.deepEqual(parcels(kept), [['가상거래처', T1], ['시험 도매', T3]], how);
+    const move = L.track(list, () => L.moveTracking(list, T3, out.others[0].key, ENV));
+    assert.deepEqual(parcels(list), [['가상거래처', `${T1}, ${T3}`], ['시험 도매', T2]], how);
+    L.undo(list, move.token);
+    L.undo(list, token);
+    assert.deepEqual([parcels(list), list.papers], [[['가상거래처', T1], ['시험 도매', T2]], []], how);
+  }
+  // 거래처가 하나면 앞의 것에 더해요
+  const one = L.newList();
+  paste(one, from('가상거래처', APPLE1, T1));
+  assert.deepEqual(L.addTracking(one, T2, ENV), { n: 2, at: null, others: [] });
+  // 거래처를 정한 적이 없으면(한 글에 여럿이 적혔어요) 마지막에 넣은 번호의 것이에요
+  const mix = L.newList();
+  paste(mix, `입고처\t일련번호\t통신사\n시험 도매\t${APPLE1}\tSKT\n가상거래처\t${APPLE2}\tSKT`);
+  L.addTracking(mix, T1, ENV);
+  assert.deepEqual(parcels(mix), [['시험 도매', ''], ['가상거래처', T1]]);
+});
+
+test('tracking: 먼저 적거나 찍어 둔 운송장은 그 뒤에 온 첫 거래처의 것이에요. 다음 거래처의 글을 붙여도 그쪽에 안 붙어요', () => {
+  const first = { 손: list => L.setTracking(list, T1), 송장: list => L.addTracking(list, T1, ENV) };
+  for (const [how, put] of Object.entries(first)) {
+    for (const [phones, next] of [['글', T2], ['글', ''], ['찍기', T2], ['찍기', '']]) {
+      for (const late of how === '손' ? [false, true] : [false]) {
+        const list = L.newList();
+        L.setHead(list, 'supplier', { id: 1 }, ENV);
+        if (!late) put(list);
+        if (phones === '글') paste(list, from('가상거래처', APPLE1, ''));
+        else shoot(list, APPLE1);
+        if (late) put(list);
+        assert.equal(L.trackingShown(list), T1);
+        paste(list, from('시험 도매', APPLE2, next));
+        assert.deepEqual(parcels(list), [['가상거래처', T1], ['시험 도매', next]], `${how} ${phones} ${next} ${late}`);
+        // 같은 거래처의 것이 더 오면 그 거래처의 운송장이에요
+        paste(list, from('가상거래처', APPLE3, ''));
+        assert.deepEqual(parcels(list), [['가상거래처', T1], ['시험 도매', next]], `${how} ${phones} ${next} ${late}`);
+      }
+    }
+  }
+  // 한 글에 거래처가 여럿이면 어느 것의 운송장인지 몰라서, 먼저 적은 것은 모두에 가요
+  const mix = L.newList();
+  L.setTracking(mix, T1);
+  paste(mix, `입고처\t일련번호\t통신사\n시험 도매\t${APPLE1}\tSKT\n가상거래처\t${APPLE2}\tSKT`);
+  assert.deepEqual(parcels(mix), [['시험 도매', T1], ['가상거래처', T1]]);
+  // 손으로 고쳐 적은 운송장은 앞 택배의 글에 있던 것보다 먼저예요
+  const hand = L.newList();
+  paste(hand, from('가상거래처', APPLE1, T1));
+  L.setTracking(hand, `${T3},${T1}`);
+  paste(hand, from('시험 도매', APPLE2, T2));
+  assert.deepEqual(parcels(hand), [['가상거래처', `${T3}, ${T1}`], ['시험 도매', T2]]);
+  // 손으로 지운 것은 다시 안 나와요
+  const none = L.newList();
+  paste(none, from('가상거래처', APPLE1, T1));
+  L.setTracking(none, '');
+  paste(none, from('시험 도매', APPLE2, T2));
+  assert.deepEqual(parcels(none), [['가상거래처', ''], ['시험 도매', T2]]);
+});
+
+test('tracking: 다음 것의 거래처를 고르고 찍은 송장은, 앞의 번호가 아니라 다음에 넣는 번호의 것이에요', () => {
+  const list = L.newList();
+  L.defaults(list, ENV);
+  paste(list, from('가상거래처', APPLE1, T1));
+  L.putBack(list, 'supplier', L.setHead(list, 'supplier', { id: 2 }, ENV).had);
+  const r = L.addTracking(list, T2, ENV);
+  assert.deepEqual([r.n, r.at.supplierName, r.others.map(g => g.supplierName)], [1, '시험 도매', ['가상거래처']]);
+  assert.deepEqual([parcels(list), L.trackingShown(list)], [[['가상거래처', T1]], `${T1}, ${T2}`]);
+  look(list);
+  // 앞의 것을 먼저 넣어도 다음 것의 운송장은 남아요. 안 들어가서 돌아와도 섞이지 않아요
+  const [s] = L.startSends(list, ENV, uuid);
+  assert.deepEqual([s.body.tracking_no, L.trackingShown(list)], [T1, T2]);
+  L.refuseSend(list, s.batch_id, { status: 400, code: 'bad_request' });
+  shoot(list, APPLE2);
+  assert.deepEqual(parcels(list), [['가상거래처', T1], ['시험 도매', T2]]);
+  look(list);
+  for (const x of L.startSends(list, ENV, uuid)) L.doneSend(list, x.batch_id);
+  assert.deepEqual([list.papers, L.trackingShown(list)], [[], '']);
+  // 답을 기다리는 사이 찍은 다음 것의 송장은, 앞 묶음이 들어가도 그대로예요. [비우기]로는 지워지고 되돌릴 수 있어요
+  shoot(list, APPLE1);
+  look(list);
+  const [t] = L.startSends(list, ENV, uuid);
+  L.addTracking(list, T3, ENV);
+  L.doneSend(list, t.batch_id);
+  assert.equal(L.trackingShown(list), T3);
+  const gone = L.clearAll(list, ENV);
+  assert.deepEqual([list.papers, L.trackingShown(list)], [[], '']);
+  L.undo(list, gone);
+  assert.equal(L.trackingShown(list), T3);
+});
+
+test('tracking: 송장을 찍은 뒤에 앞의 번호를 빼거나 그 번호가 재고에 있던 것이어도, 같은 택배의 나머지에는 운송장이 남아요', () => {
+  const start = () => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    shoot(list, APPLE1);
+    L.addTracking(list, T1, ENV);
+    return list;
+  };
+  // 잘못 찍은 것을 빼고 다시 찍어요
+  let list = start();
+  L.removeRow(list, row(list, APPLE1).id);
+  shoot(list, APPLE2);
+  assert.deepEqual(parcels(list), [['가상거래처', T1]]);
+  // 먼저 찍은 것이 재고에 있던 것이에요(답은 둘을 찍은 뒤에 와요)
+  list = start();
+  shoot(list, APPLE2);
+  look(list, r => (r.number === APPLE1 ? { verdict: 'blocked', message: 'm' } : {}));
+  assert.deepEqual([parcels(list), L.trackingShown(list)], [[['가상거래처', T1]], T1]);
+});
+
+test('tracking: 송장을 찍고 바로 다른 거래처의 번호를 넣었으면 어느 쪽 것인지 물어요. 옮기거나 맞다고 하면 안 물어요', () => {
+  const start = (next = '') => {
+    const list = L.newList();
+    paste(list, from('가상거래처', APPLE1, T1));
+    L.addTracking(list, T2, ENV);
+    assert.deepEqual(L.looseTrackings(list, ENV), []);
+    paste(list, from('시험 도매', APPLE2, next));
+    return list;
+  };
+  const list = start();
+  const [ask, ...more] = L.looseTrackings(list, ENV);
+  assert.deepEqual([ask.text, ask.at.supplierName, ask.next.supplierName, more], [T2, '가상거래처', '시험 도매', []]);
+  L.moveTracking(list, ask.text, ask.next.key, ENV);
+  assert.deepEqual([parcels(list), L.looseTrackings(list, ENV)], [[['가상거래처', T1], ['시험 도매', T2]], []]);
+  const same = start();
+  L.moveTracking(same, T2, L.looseTrackings(same, ENV)[0].at.key, ENV);
+  assert.deepEqual([parcels(same), L.looseTrackings(same, ENV)], [[['가상거래처', `${T1}, ${T2}`], ['시험 도매', '']], []]);
+  // 뒤의 글에 제 운송장이 있으면 앞의 것이 맞아요. 손으로 적은 것은 묻지 않아요
+  assert.deepEqual(L.looseTrackings(start(T3), ENV), []);
+  const hand = start();
+  L.setTracking(hand, T3);
+  assert.deepEqual(L.looseTrackings(hand, ENV), []);
+});
+
+test('tracking: 빈칸으로 끊어 적은 운송장이 여럿이면 쉼표에서만 나눠요', () => {
+  const list = L.newList();
+  L.setHead(list, 'supplier', { id: 1 }, ENV);
+  shoot(list, APPLE1);
+  const three = ['1234 5678 9012', '2345 6789 0123', '3456 7890 1234'];
+  for (const gap of [', ', ',', ' / ', ';']) {
+    L.setTracking(list, three.join(gap));
+    assert.deepEqual([L.batchesOf(list, ENV)[0].tracking, L.trackingLost(list, ENV)], [three.slice(0, 2).join(', '), [three[2]]], gap);
+  }
 });
 
 // ───────── 찍기와 상품 바코드 짝짓기 ─────────

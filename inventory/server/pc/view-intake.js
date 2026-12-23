@@ -47,8 +47,8 @@ const NO_ENV = { suppliers: [], carriers: [], receive_methods: [], places: [], w
 /** 사진 읽기. 시험이 가짜로 갈아 끼워요. */
 export const reader = { read: readPhotos };
 
-/** 읽을 사진들. jobs: 남은 일({files} 아직 안 읽음 · {photos} 읽었는데 서버가 못 본 바코드). undo: 되돌릴 것들. stop: 읽던 사진을 바로 멈춰요. 나머지는 끝에 알릴 셈이에요. */
-const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], undo: [], total: 0, done: 0, added: 0, same: 0, over: 0, none: 0, failed: 0, other: 0, kept: 0, why: '' });
+/** 읽을 사진들. jobs: 남은 일({files} 아직 안 읽음 · {photos} 읽었는데 서버가 못 본 바코드). undo: 되돌릴 것들. ids: 넣은 번호들. stop: 읽던 사진을 바로 멈춰요. 나머지는 끝에 알릴 셈이에요. */
+const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], undo: [], ids: [], total: 0, done: 0, added: 0, same: 0, over: 0, none: 0, failed: 0, other: 0, kept: 0, why: '' });
 
 /**
  * 화면이 바뀌어도 남는 상태. waiting: 거래처 · 통신사 목록을 받기 전에 붙이거나 찍은 것 [글, how, 저장소에 적어 둘 것](받은 뒤 차례대로 읽어요).
@@ -58,12 +58,13 @@ const freshShots = () => ({ on: false, stop: new AbortController(), jobs: [], un
  * saved: 저장소에 적어 둔 글(같은 글을 또 적지 않아요). undos: 되돌릴 수 있는 일들 {what, back}(뒤의 것부터 하나씩 되돌려요).
  * wish: 번호를 보는 중에 누른 [입고 완료] {made: 그때의 목록, seen: 그때 보이던 알림}(다 보면 이어서 넣어요).
  * named: 손으로 적고 아직 [입고 완료]를 안 누른 거래처 이름(비슷한 거래처가 있으면 새로 만들기 전에 한 번 물어요).
+ * turn: 글을 붙여서 다음 번호가 들어갈 거래처 · 매장이 바뀌었으면 {home: 앞의 것, from: 그때의 번호표, said: 그 뒤에 찍은 번호에서 말했는지}.
  * readTo: 이 번호표(list.seq)보다 뒤에 온 줄이 있으면 결과를 접어요.
  */
 const blank = () => ({
   who: null, list: L.newList(), lists: null, listsErr: '', loading: false, asked: 0, waiting: [], draining: false, looking: false, told: false,
   more: null, other: false, say: { text: '', acts: [] }, sending: false, results: [], last: null,
-  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, readTo: 0,
+  shots: freshShots(), kept: [], saved: null, undos: [], wish: null, named: null, turn: null, readTo: 0,
 });
 let S = blank();
 /** 지울 때마다 커져서, 늦게 온 답이 다음 사람 화면에 들어가지 않아요. */
@@ -250,13 +251,17 @@ function build(root, ctx) {
   status.setAttribute('aria-live', 'polite');
   const text = (id, max, onInput) => {
     const el = h('input', { id, type: 'text', maxlength: max, autocomplete: 'off', on: { input: () => onInput(el.value) } });
-    // 이 칸에 커서를 둔 채 찍은 폰은 목록으로 보내요. 송장 바코드는 운송장 칸의 것이에요(열에 하나는 상품 바코드처럼 보여요)
+    // 이 칸에 커서를 둔 채 찍은 폰은 목록으로 보내요. 운송장 칸에서는 폰이 아니면 송장이에요(열에 하나는 상품 바코드처럼 보여요): 이어서 찍은 것이 앞의
+    // 번호에 붙어 한 덩어리가 되지 않게 따로 더해요
     onEnter(el, L.keyMeter(), (fast, at) => {
-      const hit = fast && scan(el.value.slice(at, el.selectionStart));
-      if (!hit || hit.why === 'long' || (hit.kind === 'ean' && el === cur.tracking)) return;
+      if (!fast) return;
+      const hit = scan(el.value.slice(at, el.selectionStart));
+      const paper = el === cur.tracking && !(hit && (hit.kind === 'unit' || hit.why === 'imei'));
+      if (!paper && (!hit || hit.why === 'long')) return;
       const said = cutScan(el, at);
       onInput(el.value);
-      take(said, 'scan');
+      if (paper) putTracking(said.trim());
+      else take(said, 'scan');
     });
     el.onText = onInput;
     return el;
@@ -272,6 +277,7 @@ function build(root, ctx) {
     today: h('p', { class: 'it-today' }),
     place: select({ id: 'intake-place', 'aria-label': '매장' }, pickPlace),
     reason: text('intake-reason', 200, v => { S.list.head.reason = v; draw(); }),
+    next: h('p', { class: 'wide it-next' }),
     more: button('더 적기', { class: 'it-more-btn' }, () => { S.more = !moreOpen(); draw(); }),
     // 칸은 40자까지 받지만, 더 긴 것을 브라우저가 말없이 자르지 않게 넉넉히 둬요(넘친 것은 drawBad가 알려요)
     tracking: text('intake-tracking', 200, v => { L.setTracking(S.list, v); draw(); }),
@@ -328,7 +334,7 @@ function build(root, ctx) {
       h('div', {}, h('label', { for: 'intake-supplier' }, '거래처'), cur.supplier, cur.nameBox),
       field('통신사', cur.carrier), field('받은 방법', cur.method),
       h('div', { class: 'it-place' }, h('label', { for: 'intake-place' }, '매장'), cur.today, cur.place),
-      h('div', { class: 'it-more-slot' }, cur.more), cur.reasonBox),
+      h('div', { class: 'it-more-slot' }, cur.more), cur.reasonBox, cur.next),
     cur.moreBox, cur.groups, cur.empty, cur.scroll, cur.bad,
     h('div', { class: 'it-bar' }, cur.result, h('div', { class: 'row' }, cur.go, cur.out, cur.badGo, h('span', { class: 'muted it-keyhint' }, 'Ctrl+Enter')), cur.parts),
   );
@@ -379,6 +385,7 @@ function drawSay() {
 // ───────── 위 줄(거래처 · 통신사 · 받은 방법 · 매장) ─────────
 
 function setHead(key, value, text) {
+  if (key !== 'carrier') S.turn = null;
   const { had, filled, carriers } = L.setHead(S.list, key, value, env());
   const also = !carriers.length ? '' : carriers.includes('') ? '통신사는 비었으니 다시 골라 주세요' : `통신사도 ${carriers.map(carrierText).join(' · ')}(으)로 바뀌었어요`;
   const bits = (...all) => all.filter(Boolean).join(' · ');
@@ -443,6 +450,45 @@ function pickPlace(value) {
   choose(cur.place, 'place', Number(value), optionText(cur.place));
 }
 
+/** turn 뒤에 글을 붙이지 않고 넣은 번호들. */
+const since = turn => S.list.rows.filter(r => r.id > turn.from && r.via !== 'paste');
+
+/** 글을 붙인 뒤에 불러요. was: 붙이기 전에 다음 번호가 들어갈 곳. */
+function noteTurn(was) {
+  const { list, turn } = S;
+  const next = L.nextHome(list, env());
+  if (!next || next.key === was.key) return;
+  // 찍던 곳이에요: 앞서 바뀐 뒤로 더 안 찍었으면 그때의 것이에요
+  const home = turn && !since(turn).length ? turn.home : was;
+  S.turn = next.others.some(g => g.key === home.key) ? { home, from: list.seq, said: false } : null;
+}
+
+/** 다음 번호가 들어갈 곳을 바꾸는 단추. ids: 같이 옮길, 방금 넣은 번호들. */
+function turnTo(home, name, ids = []) {
+  const from = ids.length ? rowOf(ids[0]).number : '다음 번호';
+  return [`${name} 것으로`, () => {
+    const back = S.turn && S.turn.home.key === home.key && !ids.length;
+    // 줄에서 거래처나 매장을 따로 고른 것은 그대로 둬요
+    const late = back ? since(S.turn).filter(r => !r.supplier && r.place === null).map(r => r.id) : [];
+    S.turn = null;
+    const { token } = L.track(S.list, () => L.nextTo(S.list, home, env(), ids));
+    const also = [`붙인 뒤에 찍은 ${late.length}대도`, () => { doBack('거래처 · 매장', () => L.nextTo(S.list, home, env(), late), () => `${late.length}대도 ${name} 것으로 옮겼어요`); cur.box.focus(); }];
+    sayBack(`${from}부터 ${name} 것이에요`, '다음 번호가 갈 곳', token, ...(late.length ? [also] : []));
+    changed();
+    cur.box.focus();
+  }];
+}
+
+/** 방금 찍거나 사진으로 넣은 번호들이 들어간 곳 [말, 단추들]: 위 칸에 보이는 것과 다를 때만요. 글을 붙여서 바뀐 뒤 처음이면 앞의 것으로 돌릴 수 있어요. */
+function whereTo(ids) {
+  const next = ids.length && L.nextHome(S.list, env());
+  if (!next) return ['', []];
+  const { turn } = S;
+  const first = turn && !turn.said && turn.home.key !== next.key;
+  if (turn) turn.said = true;
+  return [` · ${next.text} 것이에요`, first ? [turnTo(turn.home, naming([next, ...next.others])(turn.home), ids)] : []];
+}
+
 const moreOpen = () => S.more ?? Boolean(L.trackingShown(S.list) || S.list.head.note);
 
 function drawHead() {
@@ -484,6 +530,14 @@ function drawHead() {
     options(cur.place, all, now(cur.place, place.mixed ? 'mixed' : String(place.value ?? '')));
     if (cur.reason.value !== list.head.reason) cur.reason.value = list.head.reason;
   }
+
+  // 위 칸에는 목록에 있는 번호들의 것이 보여요. 다음에 넣을 번호가 다른 곳으로 가면 따로 말해요
+  const next = L.nextHome(list, e);
+  const turns = next ? next.others.slice(-3).map(g => turnTo(g, naming([next, ...next.others])(g))) : [];
+  cur.next.hidden = !next;
+  patch(cur.next, next && [next.text, turns.map(([t]) => t)], el => {
+    if (next) el.append('다음 번호: ', h('b', {}, next.text), ...turns.flatMap(([t, run], i) => [' ', button(t, { class: 'link', 'data-act': `turn${i}` }, run)]));
+  });
 
   cur.moreBox.hidden = !moreOpen();
   cur.more.setAttribute('aria-expanded', String(!cur.moreBox.hidden));
@@ -853,6 +907,14 @@ function openAsks() {
   // 이름을 적는 중에는 안 물어요: 한 글자 칠 때마다 물음이 나왔다 없어져요
   if (document.activeElement !== cur.supplierName) asks.push(...supplierAsks());
   const lost = L.trackingLost(list, env());
+  for (const { text, at, next } of L.looseTrackings(list, env())) {
+    const name = naming([at, next]);
+    const put = (g, said) => () => { doBack('운송장 번호', () => L.moveTracking(list, text, g.key, env()), () => said); cur.box.focus(); };
+    asks.push({
+      text: `운송장 번호 ${text}은(는) ${name(at)} 것으로 뒀어요. 바로 뒤에 넣은 ${name(next)} 것이면 바꿔 주세요`,
+      acts: [[`${name(next)} 것으로`, put(next, `운송장 번호를 ${name(next)} 것으로 옮겼어요`)], [`${name(at)} 것이 맞아요`, put(at, `그대로 ${name(at)} 것이에요`)]],
+    });
+  }
   if (lost.length) asks.push({ text: `운송장 번호 ${lost.length}개가 칸(40자)에 안 들어가서 빠져요: ${lost.join(', ')}`, acts: [['비고에 적기', () => { doBack('비고', () => L.trackingToNote(list, env()), () => '비고에 적었어요'); cur.box.focus(); }]] });
   return asks;
 }
@@ -904,6 +966,12 @@ const unsureSends = () => S.list.sends.filter(s => s.state === 'unsure');
 const count = sends => sends.reduce((n, s) => n + s.count, 0);
 const sendText = s => `${s.supplierName} ${s.count}대${s.placeName ? ` · ${s.placeName}` : ''}`;
 
+/** 묶음들의 이름을 적는 일: 매장이 섞였으면 매장까지 적어요. */
+function naming(parts) {
+  const places = new Set(parts.map(p => p.placeName)).size > 1;
+  return p => `${p.supplierName || '거래처 없음'}${places ? ` · ${p.placeName || '매장 없음'}` : ''}`;
+}
+
 /** 이번에 뺀 번호들을 서버가 말한 까닭마다 묶은 글. most대까지만 번호를 적어요. */
 function goneText(gone, most) {
   const by = new Map();
@@ -929,9 +997,9 @@ function drawBar() {
   cur.out.textContent = sum.outText;
   const parts = L.batchesOf(S.list, env());
   cur.parts.hidden = parts.length < 2;
-  const differ = key => new Set(parts.map(p => p[key])).size > 1;
-  const [places, trackings] = [differ('placeName'), differ('tracking')];
-  cur.parts.textContent = cur.parts.hidden ? '' : `묶음 ${parts.length}개로 들어가요: ${parts.map(p => `${p.supplierName || '거래처 없음'}${places ? ` · ${p.placeName}` : ''} ${p.count}대${trackings ? `(운송장 ${p.tracking || '없음'})` : ''}`).join(' / ')}`;
+  const name = naming(parts);
+  const trackings = new Set(parts.map(p => p.tracking)).size > 1;
+  cur.parts.textContent = cur.parts.hidden ? '' : `묶음 ${parts.length}개로 들어가요: ${parts.map(p => `${name(p)} ${p.count}대${trackings ? `(운송장 ${p.tracking || '없음'})` : ''}`).join(' / ')}`;
   // 답을 못 받은 묶음은 새로 고쳐도 남아서, 결과가 아니라 목록에서 봐요
   const lines = [...results(), ...(S.sending ? [] : unsure).map(s => ({ tone: 'bad', back: s.tries > 1 && s.batch_id, text: `${sendText(s)} — 답을 못 받았어요. 들어갔을 수도 있어서 같은 것을 다시 보내야 해요(두 번 들어가지 않아요)` }))];
   cur.result.hidden = !lines.length;
@@ -1119,23 +1187,30 @@ function readSkip(hit, digits, how) {
   say(`폰 번호가 아니라서 넣지 않았어요: ${digits}`, ...(waybill ? [asTracking('운송장 번호로', digits)] : []));
 }
 
-/** 찍은 송장 바코드를 운송장 번호로 넣는 단추. gtin: 상품 바코드로 읽힌 것이면 짝에서도 빼요. */
-function asTracking(text, digits, gtin = null) {
-  return [text, () => {
-    const { out, token } = L.track(S.list, () => {
-      if (gtin) L.dropEan(S.list, gtin);
-      return L.addTracking(S.list, digits);
-    });
-    sayTracking(digits, out, token);
-    changed();
-    cur.box.focus();
-  }];
+/** 따로 온 운송장 번호 하나를 넣고 말해요. gtin: 상품 바코드로 읽혔던 것이면 짝에서도 빼요. */
+function putTracking(text, gtin = null) {
+  const { out, token } = L.track(S.list, () => {
+    if (gtin) L.dropEan(S.list, gtin);
+    return L.addTracking(S.list, text, env());
+  });
+  sayTracking(text, out, token);
+  changed();
 }
 
-/** 운송장 번호를 더한 뒤의 말. n: 모두 몇 개인지. 앞의 것이 지난 택배의 것이면 이것만 남길 수 있어요. */
-function sayTracking(text, n, token) {
-  const only = ['이 번호만 남기기', () => { doBack('운송장 번호', () => L.setTracking(S.list, text), () => '운송장 번호를 하나만 남겼어요'); cur.box.focus(); }];
-  sayBack(n > 1 ? `운송장 번호를 더 넣었어요 · 모두 ${n}개` : '운송장 번호를 넣었어요', '운송장 번호', token, ...(n > 1 ? [only] : []));
+/** 찍은 송장 바코드를 운송장 번호로 넣는 단추. */
+const asTracking = (label, digits, gtin = null) => [label, () => { putTracking(digits, gtin); cur.box.focus(); }];
+
+/**
+ * 운송장 번호를 더한 뒤의 말(L.addTracking이 준 것으로). 거래처나 매장이 섞였으면 어느 묶음에 넣었는지 말하고 옮길 수 있어요. 앞의 것이 지난 택배의
+ * 것이면 이것만 남길 수 있어요.
+ */
+function sayTracking(text, { n, at, others }, token) {
+  const name = naming([...(at ? [at] : []), ...others]);
+  const act = (label, run, said) => [label, () => { doBack('운송장 번호', run, () => said); cur.box.focus(); }];
+  const said = `운송장 번호를 ${at ? `${name(at)} 것으로 ` : ''}${n > 1 ? `더 넣었어요 · 모두 ${n}개` : '넣었어요'}`;
+  sayBack(token ? said : '이미 있는 운송장 번호예요', '운송장 번호', token,
+    ...others.slice(-3).map(g => act(`${name(g)} 것으로`, () => L.moveTracking(S.list, text, g.key, env()), `운송장 번호를 ${name(g)} 것으로 옮겼어요`)),
+    ...(n > 1 ? [act('이 번호만 남기기', () => L.onlyTracking(S.list, text), '운송장 번호를 하나만 남겼어요')] : []));
 }
 
 const RESCAN = '바꾸려면 그 줄을 빼고 다시 찍어 주세요';
@@ -1156,7 +1231,8 @@ function readUnit(hit, via) {
     return;
   }
   const had = `이미 목록에 있어요: ${hit.number}${r.clash ? `. 다른 상품 바코드가 붙어 있어요. ${RESCAN}` : ''}`;
-  say((r.what === 'new' ? `${hit.number} 넣었어요 · 모두 ${S.list.rows.length}대` : had) + movedText(r.moved));
+  const [to, acts] = whereTo(r.what === 'new' ? [r.id] : []);
+  say((r.what === 'new' ? `${hit.number} 넣었어요 · 모두 ${S.list.rows.length}대${to}` : had) + movedText(r.moved), ...acts);
   if (r.what === 'new') S.say.of = hit.number;
   changed();
   if (r.what === 'new') show(r.id);
@@ -1192,6 +1268,7 @@ function readLines(text, how, lines) {
   if (how === 'typed' && lines.length === 1 && !read.rows.length && !read.tracking && read.bad.every(b => b.why === 'none')) return pinByText(lines[0].trim().slice(0, 60));
   // 찍개가 친 글은 사람이 못 봐서, 못 알아본 것도 말없이 버리지 않고 남겨요
   if (how === 'scan' && !read.rows.length && !read.bad.length && !read.tracking) read.bad = lines.map(t => ({ text: t.trim(), why: 'none' }));
+  const was = L.nextOf(S.list, e);
   const { out: r, token } = L.track(S.list, () => {
     const out = L.addRead(S.list, read, how, e);
     // 거래처 목록 없이 읽어 둔 것이라, '거래처:' 없이 적힌 이름은 못 알아봤어요
@@ -1205,6 +1282,7 @@ function readLines(text, how, lines) {
   if (r.bad) bits.push(`못 읽은 줄 ${r.bad}개는 아래에 있어요`);
   if (r.differ.length) bits.push(`${r.differ.length}대는 적힌 값이 달라요`);
   bits.push(...r.warn);
+  noteTurn(was);
   if (!bits.length && read.tracking) sayTracking(read.tracking, r.trackings, token);
   else sayBack(bits.join(' · ') || '붙인 글에 폰 번호가 없어요', { paste: '붙인 글', typed: '친 글', scan: '찍은 글' }[how], token, ...(r.differ.length ? [TAKE_NEW] : []));
   changed();
@@ -1243,8 +1321,9 @@ function sayShots(shots, said) {
   const { over, undo } = shots;
   const left = over ? `사진의 ${over}대는 안 들어갔어요` : '';
   if (left) fromShots(shots, () => L.addTip(S.list, `한 번에 ${L.LIST_MAX}대까지라 ${left}. 이것을 넣은 다음에 다시 넣어 주세요`, undefined, left));
-  const text = [said, left].filter(Boolean).join(' · ');
-  if (undo.length) sayBack(text, '사진', () => undo.forEach(token => L.undo(S.list, token)));
+  const [to, acts] = whereTo(shots.ids.filter(id => rowOf(id)));
+  const text = [said, left].filter(Boolean).join(' · ') + to;
+  if (undo.length) sayBack(text, '사진', () => undo.forEach(token => L.undo(S.list, token)), ...acts);
   else sayFirst(text);
 }
 
@@ -1305,6 +1384,7 @@ async function askPhotos(shots, photos) {
     if (S.shots !== shots) return;
     const r = fromShots(shots, () => L.addUnits(S.list, got.rows, 'photo', env()));
     shots.added += r.added.length;
+    shots.ids.push(...r.added);
     shots.same += r.filled.length + r.same.length;
     if (!got.rows.length) shots.other += photos.length;
     shots.over += r.over;
@@ -1382,7 +1462,7 @@ function clearList() {
   const had = { more: S.more, other: S.other, kept: S.kept };
   const gone = L.clearAll(S.list, env());
   dropShots();
-  Object.assign(S, { more: null, other: false, kept: [], waiting: [], results: [], wish: null });
+  Object.assign(S, { more: null, other: false, kept: [], waiting: [], results: [], wish: null, turn: null });
   cur.box.value = '';
   keys.reset();
   const left = S.list.rows.length;
@@ -1573,6 +1653,7 @@ async function send(sends) {
   let stale = false;
   let ok = 0;
   S.sending = true;
+  S.turn = null;
   S.results = [];
   say(`${count(sends)}대를 넣고 있어요…`);
   for (const s of sends) {

@@ -643,6 +643,82 @@ test('tracking: 운송장이 여럿이면 앞의 것을 덮지 않고 더하고 
   });
 });
 
+test('tracking: 거래처마다 제 운송장이 있는데 하나를 더 넣으면 어느 거래처의 것으로 넣었는지 말하고, 다른 거래처의 것으로 옮길 수 있어요', async () => {
+  const [T1, T2, T3] = ['1112223334', '2112223334', '3112223334'];
+  const parts = page => page.text('.it-parts');
+  for (const how of ['글', '송장']) {
+    await withPage(server({ see: byName }), async page => {
+      await page.paste(`${TWO}\n운송장 ${T1}`);
+      await page.paste(`${TWO2}\n운송장 ${T2}`);
+      if (how === '글') await page.paste(`운송장 ${T3}`);
+      else {
+        page.scan(T3);
+        await page.settle();
+        await page.click(page.button('운송장 번호로'));
+      }
+      assert.equal(page.status(), '운송장 번호를 시험도매 것으로 더 넣었어요 · 모두 2개', how);
+      const given = `묶음 2개로 들어가요: 가상거래처 1대(운송장 ${T1}) / 시험도매 1대(운송장 ${T2}, ${T3})`;
+      assert.equal(parts(page), given);
+      await page.click(page.button('가상거래처 것으로'));
+      assert.equal(page.status(), '운송장 번호를 가상거래처 것으로 옮겼어요');
+      assert.equal(parts(page), `묶음 2개로 들어가요: 가상거래처 1대(운송장 ${T1}, ${T3}) / 시험도매 1대(운송장 ${T2})`);
+      await page.click(page.button('되돌리기'));
+      assert.equal(parts(page), given);
+      await page.click(page.go());
+      assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.tracking_no]), [[1, T1], [2, `${T2}, ${T3}`]]);
+      assert.equal(page.$('#intake-tracking').value, '');
+    });
+  }
+});
+
+test('tracking: 송장을 찍고 다른 거래처의 글을 붙이면 어느 쪽의 송장인지 [확인해 주세요]에서 물어요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    await page.paste(`${TWO}\n운송장 1112223334`);
+    page.scan('2112223334');
+    await page.settle();
+    await page.click(page.button('운송장 번호로'));
+    assert.ok(page.$('#intake-bad').hidden);
+    await page.paste(TWO2);
+    assert.match(page.text('#intake-bad'), /운송장 번호 2112223334은\(는\) 가상거래처 것으로 뒀어요. 바로 뒤에 넣은 시험도매 것이면 바꿔 주세요/);
+    await page.click(page.button('시험도매 것으로'));
+    assert.deepEqual([page.status(), page.active(), page.$('#intake-bad').hidden], ['운송장 번호를 시험도매 것으로 옮겼어요', page.box(), true]);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대(운송장 1112223334) / 시험도매 1대(운송장 2112223334)');
+    await page.click(page.button('되돌리기'));
+    await page.click(page.button('가상거래처 것이 맞아요'));
+    assert.deepEqual([page.status(), page.$('#intake-bad').hidden], ['그대로 가상거래처 것이에요', true]);
+    assert.equal(page.text('.it-parts'), '묶음 2개로 들어가요: 가상거래처 1대(운송장 1112223334, 2112223334) / 시험도매 1대(운송장 없음)');
+  });
+});
+
+test('tracking: 운송장 칸에서 송장을 이어서 찍으면 한 덩어리로 안 붙고, 같은 것은 한 번이에요', async () => {
+  await withPage(server({ see: byName }), async page => {
+    const field = page.$('#intake-tracking');
+    await page.click(page.button('더 적기'));
+    field.focus();
+    // 둘째 것은 상품 바코드처럼 읽히는 송장이에요(열에 하나는 그래요)
+    for (const [t, all, said] of [['123456789013', '123456789013', '운송장 번호를 넣었어요'], [PAPER, `123456789013, ${PAPER}`, '운송장 번호를 더 넣었어요 · 모두 2개'], ['123456789013', `123456789013, ${PAPER}`, '이미 있는 운송장 번호예요']]) {
+      page.scan(t);
+      page.rest(900);
+      await page.settle();
+      assert.deepEqual([field.value, page.status(), page.active()], [all, said, field]);
+    }
+    assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden], [[], true]);
+    // 적던 글의 뒤에 찍어도, 가운데에 찍어도 앞의 것을 안 가르고 더해요
+    await page.write(field, '가상택배 1112223334');
+    page.scan('2112223334');
+    await page.settle();
+    assert.equal(field.value, '가상택배 1112223334, 2112223334');
+    page.rest(900);
+    field.setSelectionRange(4, 4);
+    page.scan('3112223334');
+    await page.settle();
+    assert.equal(field.value, '가상택배 1112223334, 2112223334, 3112223334');
+    await page.paste(TWO, page.box());
+    await page.click(page.go());
+    assert.equal(page.posts('/intake')[0].body.tracking_no, '가상택배 1112223334, 2112223334, 3112223334');
+  });
+});
+
 test('bad: [지우기]도 지웠다고 말하고 되돌릴 수 있어요', async () => {
   await withPage(server({ see: byName }), async page => {
     await page.paste(`총 5대\nUIP17PR-256 실버 GPTEST001\nUIP17PR-256 실버 GPTEST003\nUIP17PR-256 실버 ${APPLE1}`);
@@ -2717,6 +2793,89 @@ test('head: 고르기 칸에서 사람이 친 글자는 그 글자로 시작하�
     page.key('l', { repeat: true });
     await page.ring(300);
     assert.deepEqual([page.rows().map(r => r.carrier), page.active()], [['KT', 'LG U+', 'KT', 'KT', 'KT'], row]);
+  }, { stores: lastTime() });
+});
+
+test('head: 찍는 도중에 다른 거래처의 글을 붙이면, 뒤에 찍는 번호가 어디로 들어가는지 말하고 한 번에 앞의 거래처로 돌릴 수 있어요', async () => {
+  const B = '거래처: 시험도매\n매장: 가상2호점\nSM-S942N 블랙 1234567 KT';
+  const at = page => page.rows().map(r => `${r.number} ${['supplier', 'place'].map(k => r.tr.querySelector(`.it-own-${k}`).value).join(' ')}`);
+  const next = page => (page.$('.it-next').hiddenUp() ? null : page.$('.it-next').querySelector('b').textContent);
+  const scan = async (page, ...numbers) => { for (const x of numbers) { page.scan(x); page.rest(900); await page.settle(); } };
+  const start = async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await scan(page, APPLE1);
+    assert.deepEqual([page.status(), next(page)], [`${APPLE1} 넣었어요 · 모두 1대`, null]);
+    await page.paste(B);
+    assert.equal(next(page), '시험도매 · 가상2호점');
+    await scan(page, APPLE2);
+    assert.equal(page.status(), `${APPLE2} 넣었어요 · 모두 3대 · 시험도매 · 가상2호점 것이에요`);
+  };
+  await withPage(server({ see: byName }), async page => {
+    await start(page);
+    // 처음 찍은 번호의 말에 있는 단추 하나로, 그 번호와 뒤에 찍는 것이 모두 앞의 거래처로 가요
+    await page.click(page.button('가상거래처 · 가상1호점 것으로', page.$('.it-say')));
+    assert.deepEqual([page.status(), page.active(), next(page)], [`${APPLE2}부터 가상거래처 · 가상1호점 것이에요`, page.box(), '가상거래처 · 가상1호점']);
+    await scan(page, APPLE3);
+    assert.equal(page.status(), `${APPLE3} 넣었어요 · 모두 4대 · 가상거래처 · 가상1호점 것이에요`);
+    assert.equal(page.$('.it-say').querySelectorAll('button').length, 0);
+    assert.deepEqual(at(page), [`${APPLE1} 1 1`, '1234567 2 2', `${APPLE2} 1 1`, `${APPLE3} 1 1`]);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(c => [c.body.supplier_id, c.body.place_id, c.body.units.length]), [[1, 1, 3], [2, 2, 1]]);
+  }, { stores: lastTime() });
+  // 늦게 알아챘으면 위 줄의 단추로 다음 것부터 바꾸고, 그사이 찍은 것도 옮길 수 있어요. 붙인 글의 것은 그대로예요
+  await withPage(server({ see: byName }), async page => {
+    await start(page);
+    await scan(page, APPLE3);
+    assert.equal(page.$('.it-say').querySelectorAll('button').length, 0);
+    await page.click(page.button('가상거래처 · 가상1호점 것으로', page.$('.it-next')));
+    assert.deepEqual([page.status(), at(page).slice(2)], ['다음 번호부터 가상거래처 · 가상1호점 것이에요', [`${APPLE2} 2 2`, `${APPLE3} 2 2`]]);
+    await page.click(page.button('붙인 뒤에 찍은 2대도'));
+    assert.deepEqual([page.status(), at(page)], ['2대도 가상거래처 · 가상1호점 것으로 옮겼어요', [`${APPLE1} 1 1`, '1234567 2 2', `${APPLE2} 1 1`, `${APPLE3} 1 1`]]);
+    await page.click(page.button('되돌리기'));
+    await page.click(page.button('하나 더 되돌리기(다음 번호가 갈 곳)'));
+    assert.deepEqual([next(page), at(page).slice(2)], ['시험도매 · 가상2호점', [`${APPLE2} 2 2`, `${APPLE3} 2 2`]]);
+  }, { stores: lastTime() });
+  // 거래처를 손으로 골랐으면 안 물어요. 하나뿐이면 말도 줄도 없어요
+  await withPage(server({ see: byName }), async page => {
+    await page.choose(page.$('#intake-supplier'), '1');
+    await scan(page, APPLE1);
+    await page.paste(B);
+    await page.choose(page.$('#intake-supplier'), '2');
+    await page.click(page.button('앞으로 넣는 것만'));
+    await scan(page, APPLE2);
+    assert.equal(page.$('.it-say').querySelectorAll('button').length, 0);
+  }, { stores: lastTime() });
+  // 찍던 곳은 바로 앞에 찍은 번호가 들어간 곳이에요: 그 뒤에 또 다른 글을 붙였으면 처음의 거래처가 아니에요. 바뀐 뒤 안 찍었으면 그 앞의 것이고요
+  await withPage(server({ see: byName }), async page => {
+    await start(page);
+    await page.paste('거래처: 처음도매\nSM-S942N 블랙 2222221 KT');
+    await scan(page, APPLE3);
+    assert.equal(page.status(), `${APPLE3} 넣었어요 · 모두 5대 · 처음도매 · 가상2호점 것이에요`);
+    assert.deepEqual(page.$('.it-say').querySelectorAll('button').map(b => b.textContent), ['시험도매 · 가상2호점 것으로']);
+    await page.paste(TWO.replace(APPLE1, 'GPTEST0003'));
+    await page.paste('거래처: 둘째도매\nSM-S942N 블랙 2222222 KT');
+    await scan(page, 'GPTEST0004');
+    assert.deepEqual(page.$('.it-say').querySelectorAll('button').map(b => b.textContent), ['처음도매 · 가상2호점 것으로']);
+  }, { stores: lastTime() });
+});
+
+test('head: 다른 거래처의 글을 붙인 뒤 사진으로 넣은 번호도 어디로 들어가는지 말하고 앞의 거래처로 돌릴 수 있어요', async () => {
+  const unit = number => ({ brand: 'samsung', number, raw: null, format: null, gtin: null, gtin_doubt: false, code: null, code_one_colour: false });
+  await withPage(server({ see: byName, 'POST /intake/photo': () => ({ status: 200, data: { rows: [unit('2222221'), unit('2222222')], skipped: { imei: 0, other: 0 } } }) }), async page => {
+    reader.read = async files => ({ photos: files.map(() => [code('2222221')]), failed: [] });
+    await page.choose(page.$('#intake-supplier'), '1');
+    page.scan(APPLE1);
+    page.rest(900);
+    await page.settle();
+    await page.paste('거래처: 시험도매\nSM-S942N 블랙 1234567 KT');
+    await page.paste('', page.box(), [PNG('a.png')]);
+    await page.settle();
+    assert.equal(page.status(), '2대를 읽었어요 · 시험도매 것이에요');
+    await page.click(page.button('가상거래처 것으로', page.$('.it-say')));
+    assert.deepEqual([page.status(), page.rows().map(r => r.tr.querySelector('.it-own-supplier').value)], ['2222221부터 가상거래처 것이에요', ['1', '2', '1', '1']]);
+    await page.click(page.button('되돌리기'));
+    await page.click(page.button('하나 더 되돌리기(사진)'));
+    assert.deepEqual(page.numbers(), [APPLE1, '1234567']);
   }, { stores: lastTime() });
 });
 
