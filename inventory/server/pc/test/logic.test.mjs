@@ -1451,6 +1451,15 @@ describe('todayCards(화면 U1 [오늘])', () => {
     assert.equal(card(r, 'checks').go, '#moves');
     assert.equal(r.allClear, false);
   });
+  // 셋째 점검 FLOWALL-6: 이 수에는 재고조사의 없는 것이 안 들어가요. '이동·재고조사에서 생긴 것'이라고 해서 없는 것 2대가 이 2건인 줄 알았어요.
+  test('확인할 것의 설명은 목록에 실제로 있는 일이에요', () => {
+    const i = empty();
+    i.checks = { open_count: 2, checks: [] };
+    assert.deepEqual(card(todayCards(i, 'office', NOW), 'checks'), {
+      id: 'checks', title: '확인할 것', value: '2건', sub: '이관 · 철회 재입고 · 늦은 이동 등', level: 'warn', go: '#moves', failed: false,
+    });
+    assert.equal(card(todayCards(empty(), 'office', NOW), 'checks').sub, '');
+  });
   test('열린 이동: 24시간 넘은 것이 있으면 주의', () => {
     const i = empty();
     i.moves = { moves: [{ late: true }, { late: false }] };

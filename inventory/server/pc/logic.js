@@ -1742,7 +1742,7 @@ export function todayCards(input, role, nowMs) {
   if (input.checks === null) failed('checks', '확인할 것', '#moves');
   else if (input.checks !== undefined) {
     const n = Number(input.checks.open_count) || 0;
-    add('checks', '확인할 것', '#moves', `${n}건`, n > 0 ? '이동·재고조사에서 생긴 것' : '', n > 0 ? 'warn' : 'none');
+    add('checks', '확인할 것', '#moves', `${n}건`, n > 0 ? '이관 · 철회 재입고 · 늦은 이동 등' : '', n > 0 ? 'warn' : 'none');
   }
   if (input.moves === null) failed('moves', '이동', '#moves');
   else if (input.moves !== undefined) {
