@@ -294,10 +294,48 @@ function birthIds(plain, today) {
   return ['phone', 'agent_phone', 'rrn'].every(key => was[key] === is[key]) ? both : mine;
 }
 
+const SIDE_AGENT = '(?:법정 ?)?대리인|보호자|학부모|친권자|부모님?|엄마|아빠|모친|부친|어머[니님]|아버[지님]|대표(?:이사|자|님)?';
+const SIDE_WORD = '이름|성함|성명|고객명?|상호|법인명|업체명|회사명?|(?:법인|사업자) ?(?:등록)? ?번호|주 ?민 ?(?:등 ?록 ?)?번 ?호|생년월일|생일|연락처|(?:휴대)?전화(?: ?번호)?|(?:휴대|핸드)?폰(?: ?번호)?|HP|주소|관계|직책|이메일';
+/** 나란한 양식의 이름표: [1] 대리인이라는 말, [2] 무엇인지. 줄의 맨 앞이거나 탭 · 빈칸 둘 · 빗금 뒤이고, 쌍점이 있으면 빈칸 하나 뒤도 돼요. */
+const SIDE_LABEL = new RegExp(`(?:^|[^\\S\\n]*\\t\\s*|[^\\S\\n]{2,}|[^\\S\\n]*[/|][^\\S\\n]*|[^\\S\\n](?=[가-힣A-Za-z ]{2,14}:))[^가-힣A-Za-z\\d\\s]{0,3}(?=[가-힣H])(${SIDE_AGENT})?의?[^\\S\\n]?(${SIDE_WORD})?(?: ?정보)?(?![가-힣A-Za-z])(?=[^\\S\\n]*(?::|$)|[^\\S\\n])`, 'gi');
+const SIDE_HEAD = new RegExp(`(고객|손님|가입자|신청인|명의자|개통자|본인|미성년자|자녀|학생|법인|회사)|${SIDE_AGENT}`, 'g');
+
+/** 한 줄에 이름표와 값이 두 벌이면 그 둘({agent, field, text, id}), 아니면 null이에요. */
+function sides(line) {
+  const found = [...line.matchAll(SIDE_LABEL)].filter((m, i, all) => (m[1] || m[2]) && !(i && m[1] && !m[2] && /관계|직책/.test(all[i - 1][2]) && all[i - 1].index + all[i - 1][0].length === m.index)); // '관계 ⇥ 엄마'의 엄마는 값이에요
+  if (found.length !== 2 || found[0].index) return null;
+  return found.map((m, i) => {
+    const value = line.slice(m.index + m[0].length, i ? line.length : found[1].index).replace(/^[\s:]+|\s+$/g, '');
+    const field = !m[2] || /이름|성[함명]|고객|상호|명$/.test(m[2]) ? 'name' : /연락처|전화|폰|HP/i.test(m[2]) ? 'phone' : /주 ?민|생년|생일/.test(m[2]) ? 'rrn' : '';
+    return { agent: Boolean(m[1]), field, value, text: value && line.slice(m.index, i ? line.length : found[1].index).trim() };
+  });
+}
+
+/**
+ * 왼쪽은 손님, 오른쪽은 대리인인 양식(이름 ⇥ 김새봄 ⇥ 법정대리인 ⇥ 이가온)을 한 사람씩 차례로 적은 글로 바꿔요. 그대로 읽으면 두 사람의 전화와
+ * 주민번호가 바뀌어 들어가요. 두 사람의 번호가 나란한데 어느 쪽이 대리인인지 모르면 null이에요(넣지 않고 말해요).
+ */
+function sideBySide(plain, today) {
+  const lines = plain.split('\n'), rows = lines.map(sides), hit = rows.filter(Boolean);
+  // 두 쪽에 같은 것이 적힌 줄(이름 ⇥ 법정대리인 · 연락처 ⇥ 연락처)이 둘은 있어야 나란한 양식이에요. '이름 / 연락처'처럼 한 사람의 것을 이어 적은 줄은 달라요
+  const same = hit.filter(([a, b]) => a.field && a.field === b.field);
+  if (same.length < 2 || same.every(([a]) => a.field === 'name') || [0, 1].every(i => hit.some(row => row[i].agent))) return plain;
+  const [first, last] = [rows.findIndex(Boolean), rows.length - 1 - [...rows].reverse().findIndex(Boolean)];
+  // 바로 윗줄의 머리글(가입자 정보 ⇥ 법정대리인 정보)
+  const heads = first ? [...lines[first - 1].matchAll(SIDE_HEAD)].map(m => !m[1]) : [];
+  const headed = heads.length === 2 && heads[0] !== heads[1];
+  const old = same.filter(([a]) => a.field === 'rrn').map(row => row.map(({ value }) => (young(value, today) ? 'kid' : grown(value, today) ? 'big' : '')).join(' '));
+  const agent = [0, 1].find(i => same.some(row => row[i].agent) || (headed && heads[i]) || old.includes(i ? 'kid big' : 'big kid'));
+  if (agent === undefined) return hit.some(row => row.some(cell => cell.agent)) ? plain : null;
+  const mine = lines.slice(first, last + 1).map((line, i) => (rows[first + i] ? rows[first + i][1 - agent].text : line));
+  const his = hit.map(row => row[agent]).filter(cell => cell.text).sort((a, b) => b.agent - a.agent).map(cell => cell.text);
+  return [...lines.slice(0, headed ? first - 1 : first), ...mine.filter(Boolean), ...his, ...lines.slice(last + 1)].join('\n');
+}
+
 /** splitCustomer가 헷갈리는 글을 뜻이 같은 뚜렷한 꼴로 바꿔요. */
 function ready(text, at, now) {
   // 쌍점이 없으면 splitCustomer가 두 글자 이름을 못 읽어서, 부모 · 대표의 전화가 손님의 전화가 돼요
-  const named = joinIds(tidy(text), Number(now.today.slice(0, 4)))
+  const named = joinIds(text, Number(now.today.slice(0, 4)))
     .replace(SHORT_NAME, (all, label, name) => (!NOT_SHORT.has(name) && splitCustomer(`${name} 010-0000-0000`).values.name === name ? `${label}: ${name}` : all));
   let plain = birthIds(named, now.today).replace(EITHER, '등록번호').replace(CORP_AHEAD, '법인번호: ').replace(CORP_BEHIND, '법인번호: $1$2').replace(CORP_CELL, '$1법인번호');
   plain = tieCells(plain).replace(/[^\S\n]{0,9},?[^\S\n]{0,9}(?=010\s?끝\s?(?:번호|자리))/g, '\n')
@@ -363,16 +401,18 @@ function bossTold(plain) {
 
 /**
  * 손님 글을 읽고 구분과 붙인 칸(at)을 보고 누구의 것인지 정해요 → {values: 칸마다의 값, lost: 못 넣는 글들, missing: 지금 구분에 없는 칸들,
- * note: 왜 그 칸인지, boss: 회사의 대표를 적은 글인지, rel: 글에 없어도 아는 관계, sign: 글로 보면 맞는 구분(뚜렷할 때만)}. 잘못 넣으면 남의
- * 번호로 개통하게 돼서, 모르는 것은 lost로 가요.
+ * note: 왜 그 칸인지, boss: 회사의 대표를 적은 글인지, rel: 글에 없어도 아는 관계, sign: 글로 보면 맞는 구분(뚜렷할 때만), twin: 두 사람의 번호가
+ * 나란한데 누가 손님인지 모르는 글인지}. 잘못 넣으면 남의 번호로 개통하게 돼서, 모르는 것은 lost로 가요.
  */
 function readCustomer(text, at, now) {
   const { kind, today } = now;
   const lost = [];
   const missing = new Set();
   let note = '';
+  const laid = sideBySide(tidy(text), today);
+  if (laid === null) return { values: {}, lost, rest: [], missing, note, boss: false, rel: '', sign: '', twin: true };
   // 한 줄 가운데 있으면 뒤의 글까지 그 이름표의 값으로 읽혀요. 시트의 칸 수는 그대로 둬요
-  let plain = ready(text, at, now).replace(SAFE_NO, (all, word, number) => {
+  let plain = ready(laid, at, now).replace(SAFE_NO, (all, word, number) => {
     lost.push(`${word}번호: ${number}`);
     return all.replace(/[^\t]/g, '') || ' ';
   });
@@ -510,6 +550,7 @@ function readCustomer(text, at, now) {
 function plan(read, at, now, room, over = false, keep = []) {
   const { values, rest, note } = read;
   const [lost, missing] = [[...read.lost], new Set(read.missing)];
+  if (read.twin) return { puts: [], lines: ['두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요'], none: '', no: '', other: 'twin' };
   if (Object.keys(values).length + lost.length < 2) return null;
   const names = custNames(now.kind);
   const list = keys => keys.map(key => names[key]).join(' · ');

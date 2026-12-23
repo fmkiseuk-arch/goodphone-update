@@ -648,6 +648,41 @@ test('birth_no_colon: 쌍점 없이 띄어쓰기나 탭으로 적은 생년월�
   }
 });
 
+test('side_by_side: 손님과 대리인을 두 쪽에 나란히 적은 양식을 붙여도 두 사람의 전화 · 주민번호가 안 섞여요', () => {
+  const both = { kind: '미성년자', name: '김새봄', phone: '010-1111-2222', rrn: '200101-4234567', agent: '이가온', agent_phone: '010-3333-4444', agent_rrn: '800101-2234567' };
+  const pick = (...keys) => Object.fromEntries(Object.entries(both).filter(([key]) => ['kind', 'name', 'agent', ...keys].includes(key)));
+  const got = (text, typed = { kind: '미성년자' }) => { const f = form(typed).paste(text); return [f.cells, f.lines.some(line => line.includes('못 넣었어요'))]; };
+  const rows = [['이름', '김새봄', '법정대리인', '이가온'], ['주민번호', '200101-4234567', '주민번호', '800101-2234567'], ['연락처', '010-1111-2222', '연락처', '010-3333-4444']];
+  const ways = {
+    탭: r => r.join('\t'), '쌍점과 탭': ([a, b, c, d]) => `${a}: ${b}\t${c}: ${d}`, '빈칸 둘': ([a, b, c, d]) => `${a}: ${b}  ${c}: ${d}`, 빗금: ([a, b, c, d]) => `${a}: ${b} / ${c}: ${d}`,
+    '빈칸 하나': ([a, b, c, d]) => `${a}: ${b} ${c}: ${d}`, '가운데 빈 칸': ([a, b, c, d]) => `${a}\t${b}\t\t${c}\t${d}\t`,
+  };
+  for (const [way, put] of Object.entries(ways)) {
+    const text = list => list.map(put).join('\n');
+    assert.deepEqual(got(text(rows)), [both, false], way);
+    assert.deepEqual(got(text([rows[0], rows[2]])), [pick('phone', 'agent_phone'), false], `${way}: 전화만`);
+    assert.deepEqual(got(text([rows[0], rows[2], rows[1]])), [both, false], `${way}: 전화 먼저`);
+    assert.deepEqual(got(text(rows.map(([a, b, c, d]) => [c, d, a, b]))), [both, false], `${way}: 대리인이 왼쪽`);
+    assert.deepEqual(got(text([rows[0], ['생년월일', '200101-4234567', '생년월일', '800101-2234567'], ['전화번호', '010-1111-2222', '휴대폰', '010-3333-4444']])), [both, false], `${way}: 다른 이름표`);
+    assert.deepEqual(got(`${text(rows)}\n주소: 서울시 가상구 가상로 12`), [{ ...both, addr: '서울시 가상구 가상로 12' }, false], `${way}: 뒤에 주소`);
+  }
+  // 아이의 전화 칸이 비어 있어도 부모의 전화가 아이의 칸에 안 들어가요. 머리글로 누구의 쪽인지 적은 양식도요
+  assert.deepEqual(got('이름\t김새봄\t법정대리인\t이가온\n연락처\t\t연락처\t010-3333-4444'), [pick('agent_phone'), false]);
+  assert.deepEqual(got('가입자 정보\t\t법정대리인 정보\t\n이름\t김새봄\t이름\t이가온\n연락처\t010-1111-2222\t연락처\t010-3333-4444\n주민번호\t200101-4234567\t주민번호\t800101-2234567'), [both, false]);
+  // 회사와 대표도 같아요
+  assert.deepEqual(got('상호\t(주)가상상사\t대표자\t이가온\n연락처\t02-123-4567\t연락처\t010-3333-4444', { kind: '법인' })[0].agent_phone, '010-3333-4444');
+  // 대리인이라는 말이 없어도 한쪽은 아이, 한쪽은 어른의 주민번호면 알아요. 그것도 없으면 하나도 안 넣고 말해요
+  assert.deepEqual(got('이름\t김새봄\t이름\t이가온\n주민번호\t200101-4234567\t주민번호\t800101-2234567\n연락처\t010-1111-2222\t연락처\t010-3333-4444'), [both, false]);
+  for (const kind of ['개인', '미성년자']) {
+    const f = form({ kind }).paste('이름\t김가상\t이름\t이가온\n연락처\t010-1111-2222\t연락처\t010-3333-4444');
+    assert.deepEqual([f.cells, f.lines, f.button], [{ kind }, ['두 사람의 번호가 나란히 있어요. 한 사람씩 붙여 주세요'], ''], kind);
+  }
+  // 나란한 것이 아니라 두 값씩 이어 적은 글은 그대로예요. 한 사람의 전화를 둘 적은 줄이 있어도요
+  assert.deepEqual(got('이름\t김새봄\t생년월일\t200101\n휴대폰\t010-1111-2222\t전화\t02-123-4567\n법정대리인\t이가온\t연락처\t010-3333-4444')[0], pick('phone', 'agent_phone'));
+  assert.deepEqual(got('이름: 김가상 / 주민번호: 900101-1234567\n휴대폰: 010-1234-5678 / 전화: 02-123-4567', { kind: '개인' })[0], { kind: '개인', name: '김가상', rrn: '900101-1234567', phone: '010-1234-5678' });
+  assert.deepEqual(got('이름: 김새봄 / 연락처: 010-1111-2222\n주소: 서울시 가상구 가상로 12 / 보호자: 이가온\n연락처: 010-3333-4444 / 주민번호: 800101-2234567')[0], { ...pick('phone', 'agent_phone', 'agent_rrn'), addr: '서울시 가상구 가상로 12' });
+});
+
 test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단추를 누른 것처럼 넣어요. 되돌려도 고른 구분은 그대로예요', () => {
   for (const [text, kind, cells] of [[KID, '미성년자', KID_CELLS], [COMPANY, '법인', COMPANY_CELLS]]) {
     const f = form().paste(text).pick(kind);
