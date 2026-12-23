@@ -389,6 +389,18 @@ export async function renderBatch(root, ctx) {
     return { note: { text: said, bad: Boolean(failed), put, stuck, at: u.unit_id, state: view.state }, reread };
   }
 
+  /** 표보다 위에 있는 모델별 입고가 칸(box)에 붙인 글: 시트면 폰 표의 칸에 붙인 것처럼 번호마다 나눠 넣어요. 값 하나는 브라우저가 이 칸에 넣어요. */
+  function pasteOnModel(ev, box) {
+    const text = ev.clipboardData?.getData('text/plain') ?? '';
+    const at = view.units.findIndex(unitEditable);
+    if (!readCosts(text, view.units, at)) return;
+    ev.preventDefault();
+    const said = text.replace(/\s/g, ' ').toUpperCase();
+    // 시트는 번호 앞의 0을 지워요.
+    if (view.units.some(u => said.includes(u.number.replace(/^0+/, '')))) pasteCosts(text, view.units[at], box);
+    else toast('번호가 없어서 어느 폰의 입고가인지 알 수 없어요. 금액만 있으면 아래 표의 첫 폰 입고가 칸에 붙여 주세요');
+  }
+
   /** 방금 붙여 넣은 입고가를 넣기 전으로 돌려요. 그 뒤에 누가 고치거나 확인한 폰은 두어요. */
   async function takeBackCosts() {
     const note = costNote;
@@ -878,6 +890,7 @@ export async function renderBatch(root, ctx) {
             ev.preventDefault();
             mc.parentNode.querySelector('.mc-apply').click();
           },
+          paste: ev => pasteOnModel(ev, mc),
         },
       });
       const fill = n => {

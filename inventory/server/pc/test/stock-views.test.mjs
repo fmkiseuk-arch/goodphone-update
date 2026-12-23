@@ -2349,6 +2349,40 @@ test('cost_sheet_paste_leaves_one_value_to_the_browser', async () => {
   });
 });
 
+test('cost_sheet_paste_works_in_the_model_cost_box_too', async () => {
+  // 표보다 위에 있어서 눈에 먼저 띄는 칸이에요. 시트를 여기에 붙여도 번호마다 나눠 넣고, 여러 줄이 이 칸의 글이 되지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const costs = { 1: null, 2: null };
+  const unit = id => pendingUnit(id, id === 1 ? MODEL_A : MODEL_B, { number: ['0234567', 'QW3RT5YU8P'][id - 1], cost: costs[id] });
+  const route = liveBatch(() => pendingBatch([unit(1), unit(2)]), (method, path, sent) => {
+    const id = Number(path.slice(-1));
+    costs[id] = sent.cost;
+    return { status: 200, data: unit(id) };
+  });
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const paste = async text => {
+      const box = page.root.querySelector('#mc-0');
+      box.focus();
+      let stopped = false;
+      box.dispatchEvent({ type: 'paste', clipboardData: { getData: () => text }, preventDefault: () => { stopped = true; } });
+      await page.settle();
+      return stopped;
+    };
+    // 값 하나는 브라우저가 지금처럼 이 칸에 넣어요
+    for (const text of ['900,000', '900000원\r\n']) assert.equal(await paste(text), false, text);
+    // 금액만 여러 줄이면 어느 폰의 것인지 몰라요: 넣지 않고 어디에 붙이면 되는지 말해요
+    assert.equal(await paste('900000\n1500000\n'), true);
+    assert.deepEqual(page.sends(), []);
+    assert.deepEqual(page.toasts(), ['번호가 없어서 어느 폰의 입고가인지 알 수 없어요. 금액만 있으면 아래 표의 첫 폰 입고가 칸에 붙여 주세요']);
+    // 앞의 0이 빠진 번호가 든 시트도 돼요
+    assert.equal(await paste('일련번호\t입고가\n234567\t280000\nQW3RT5YU8P\t450000\n'), true);
+    assert.deepEqual(page.sends().map(c => [c.path, c.body.cost]), [['/units/1', 280000], ['/units/2', 450000]]);
+    assert.equal(page.root.querySelector('#mc-0').value, '', '시트의 글이 이 칸에 남았어요');
+    assert.ok(page.root.querySelector('.batch-bar .cost-note').textContent.startsWith('2대에 넣었어요'));
+  });
+});
+
 test('cost_sheet_paste_stops_at_a_failure_and_says_how_far', async () => {
   const four = '900000\n910000\n920000\n930000';
   await withCosts([null, null, null, null], async (page, server, { paste, sent, shown, note, takeBack, confirm }) => {
