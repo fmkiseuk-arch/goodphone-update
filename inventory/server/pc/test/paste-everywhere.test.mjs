@@ -1555,6 +1555,35 @@ test('찍기: 상담 · 접수의 금액 칸에 찍으면 되돌리고 일련번
   assert.deepEqual(tellings(), ['여기는 숫자를 적는 칸이에요. 번호는 칸 밖을 누르고 찍어 주세요']);
 });
 
+test('찍기: 접수의 주소 · 계좌 · 전화번호 · 이름 칸에 찍혀도 번호를 남기지 않고 되돌려요. 일련번호 · 유심 · 메모 칸에는 그대로 들어가고, 사람이 친 것은 그대로예요', async () => {
+  await enter('staff', '#consult');
+  await page.click(page.button('접수'));
+  let seen = 0;
+  const told = () => { const all = tellings(), news = all.slice(seen); seen = all.length; return news; };
+  for (const [id, had] of [['slip-cust-addr', '가상시 가상로 1'], ['slip-deal-account', ''], ['slip-cust-phone', '010-1234-5678'], ['slip-cust-name', '김가상']]) {
+    const box = page.$(`#${id}`);
+    await page.write(box, had);
+    const was = box.value;
+    page.scan('4400012');
+    await page.settle();
+    assert.equal(box.value, was, `${id}: 찍은 번호가 손님 값에 섞여요`);
+    assert.deepEqual(told(), ['일련번호 칸을 누르고 찍어 주세요'], id);
+  }
+  // 손으로 치고 Tab으로 넘어가는 것은 사람이에요
+  const box = page.$('#slip-cust-addr');
+  await page.write(box, '');
+  page.hand('4400012');
+  page.key('Tab');
+  await page.settle();
+  assert.deepEqual([box.value, told()], ['4400012', []]);
+  for (const id of ['slip-deal-serial', 'slip-deal-usim', 'slip-deal-memo']) {
+    await page.write(page.$(`#${id}`), '');
+    page.scan('4400012');
+    await page.settle();
+    assert.deepEqual([page.$(`#${id}`).value.trim(), told()], ['4400012', []], id);
+  }
+});
+
 test('찍기: 막은 글쇠는 뗄 때도 막아요. 찍은 글의 빈칸이 떼는 순간 커서가 있던 단추를 누르지 않아요', async () => {
   await enter('office', '#stocktakes', []);
   const btn = page.doc.createElement('button');

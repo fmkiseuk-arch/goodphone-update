@@ -593,6 +593,8 @@ async function tick() {
 const UNSENT = '.cost-group input.money, input[data-model], #cost-paste';
 /** 찍은 번호를 적으면 안 되는 칸: 금액 · 숫자 칸(일곱 자리 번호가 입고가로 저장돼요)과 까닭을 묻는 창의 글 칸. 그 가운데 입고가 칸. */
 const NO_SCAN = 'input.money, input[inputmode="numeric"], #ask-text';
+/** 접수에서 찍은 번호를 적는 글 칸. 나머지 글 칸(주소 · 계좌 · 전화번호 …)은 손님 값이라 찍은 번호가 섞이면 안 돼요. */
+const SLIP_SCAN = ['slip-deal-serial', 'slip-deal-usim', 'slip-deal-route'];
 const COST_CELL = '.cost-group input.money, input[data-model], table.units input.money';
 /** 서버에 묻는 수(한 번에 받는 만큼)와 기다리는 시간, 찾는 중이라고 말하는 때. */
 const ASK_MAX = 500;
@@ -639,9 +641,12 @@ function holdHere() {
 
 const tellStay = how => toast(stayText(how, manySending() ? 'sending' : document.querySelector('dialog[open]') ? 'dialog' : slipOpen()));
 
+/** 접수의 손님 값을 적는 글 칸인지(메모처럼 긴 글 칸은 아니에요). */
+const slipText = el => el.tagName === 'INPUT' && el.type === 'text' && Boolean(el.closest('section.slip')) && !SLIP_SCAN.includes(el.id) && !el.matches(NO_SCAN);
+
 /** 커서가 번호를 적으면 안 되는 칸에 있으면 지금의 칸(찍은 것이면 이대로 되돌려요), 아니면 null이에요. */
 function noScanCell(el) {
-  if (!typingIn(el) || el.type === 'password' || !el.matches(NO_SCAN)) return null;
+  if (!typingIn(el) || el.type === 'password' || !(el.matches(NO_SCAN) || slipText(el))) return null;
   return { el, value: el.value, from: el.selectionStart, to: el.selectionEnd };
 }
 
@@ -757,7 +762,8 @@ window.addEventListener('paste', ev => {
 function scanned({ text, cells }, composing) {
   if (cells.length) {
     putBack(cells, composing);
-    toast(noScanText(cellPlace(cells.at(-1).el)));
+    const { el } = cells.at(-1);
+    toast(slipText(el) ? stayText('scan', cellPlace(el)) : noScanText(cellPlace(el)));
     return;
   }
   // 막 옮겨 온 [입고하기]예요: 옮기기 전에 시작된 찍기라 여기서 넘겨요
