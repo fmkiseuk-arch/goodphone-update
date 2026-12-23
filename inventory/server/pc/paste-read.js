@@ -688,8 +688,9 @@ function wordsOf(line, names, known = null) {
     .replace(/\s*(?:[-=]>|[\u2192\u21D2\u27A1])\uFE0F?\s*/g, ` ${ARROW} `).replace(/;|\s\/+|(?<![A-Z][A-Z0-9]{2,11}\d{7})\/+(?=\s)/gi, ` ${SPLIT} `).replace(/,/g, ` ${CUT} `)
     .replace(/[([{<]/g, ` ${OPEN} `).replace(/[)\]}>]/g, ` ${SHUT} `);
   let list = [];
-  for (const w of s.split(/[\s|:·•*#"'=\u2502\u318D\u30FB\uFF65\u2027\u2219\u22C5]+/)) {
-    if (w[0] === '+') list.push(PLUS); // 혼자 있거나 뒷말에 붙은 것(+256)
+  for (let w of s.split(/[\s|:·•*#"'=\u2502\u318D\u30FB\uFF65\u2027\u2219\u22C5]+/)) {
+    // 혼자 있거나 뒷말에 붙은 것(+256). '+1대 · +SKT'는 더 왔다는 말이라 앞의 모델 것이 아니에요
+    if (/^\+\d{1,3}(?:대|개|폰|건)/.test(w)) w = w.replace(/^\+(\d+)[폰건]/, '$1대').replace('+', ''); else if (w[0] === '+' && !carrierSaid(w.slice(1))) list.push(PLUS);
     if (/^\d{7}$/.test(w)) list.push(w); else if (w) list.push(...once(names, 'parts', w, () => partsOf(w, names)));
   }
   list = list.slice(list.findIndex((w) => w !== PLUS)); // 줄 앞의 글머리
@@ -756,6 +757,8 @@ function joinKinds(ws) {
     const spec = (y) => !!y && (y.k === 'unit' || y.k === 'carrier' || y.c === 'C' || hasCap(y));
     if (gen && gen.c === 'M' && /^U$/i.test(gen.text)) out[at] = { ...gen, apart: true }; // S26 U + 256: 유플러스일 수도 있어요
     if (!genAt(out, at) && !(gen && /^S\d\dU$/i.test(gen.text))) { links = links || (spec(gen) && spec(next)); return; }
+    // 용량 · 색 없이 대수나 통신사만 이으면(S26 + 1대) S26+인지 더 온 것인지 몰라요
+    if (next && (next.k === 'count' || next.k === 'carrier') && !ws.slice(k + 1).some((y) => y.c === 'C' || hasCap(y))) { out[at] = { ...gen, apart: true }; return; }
     let sure = true;
     if (next && isName(next) && !hasCap(next) && next.c !== 'C') {
       const more = ws.slice(k + 1, k + 3);
@@ -1608,7 +1611,7 @@ function readAll(text, opt, box) {
     const plan = planOf(keys || [], heads || [], body);
     const nets = new Set(body.flatMap((r) => r.cells.map((c, i) => (/^(?:[SKL]|SKT?|KT|LGU?\+?)$/i.test(c) ? i : -1)))); // S · K · U로 적은 통신사 칸
     // 못 읽은 줄의 글은 적힌 그대로예요: 갈래 칸을 합친 뒤의 글이면 번호만 고쳐 다시 읽을 때 기본 모델이 돼요
-    for (const r of body) { r.line = r.cells.filter(Boolean).join(' '); joinCells(r, keys || [], nets); }
+    for (const r of body) { r.line = r.cells.filter(Boolean).join(' '); joinCells(r, keys || [], heads || [], nets); }
     const states = plan.map(() => ({ above: null, last: {} }));
     for (const r of body) {
       const ws = r.words.flat();
@@ -1619,8 +1622,8 @@ function readAll(text, opt, box) {
   }
 
   /** 갈래만 적은 칸(S26 | 울트라 | 256 · S26 | + | 256)을 그 줄 모델의 세대 뒤에 붙여요. 비고로 가거나 버려지면 말없이 S26으로 들어가요.
-   *  바로 옆 칸이 아니거나 한 글자뿐이면(U는 유플러스이기도 해요) 물어요. */
-  function joinCells(r, keys, nets) {
+   *  바로 옆 칸이 아니거나 한 글자뿐이면(U는 유플러스이기도 해요) 물어요. 모델 칸보다 앞의 '+'는 글머리 표시라서 칸 이름이 있을 때만 붙이고 물어요. */
+  function joinCells(r, keys, heads, nets) {
     if (r.cells.length < 60) r.cells.forEach((c, i) => {
       if (c.length > 8 || !KIND_CELL.test(c) || !(keys[i] == null || /^(?:model|status|kind|note)$/.test(keys[i])) || (nets.has(i) && /^U$/i.test(c))) return;
       // 세대까지만 적은 칸. 왼쪽에서 가까운 것부터 봐요
@@ -1628,8 +1631,9 @@ function readAll(text, opt, box) {
       const side = (step) => { let j = i + step; while (j >= 0 && j < r.cells.length && !r.cells[j]) j += step; return j; };
       const left = side(-1), right = side(1), short = c === '+' || SHORT_KIND.test(c);
       const j = [left, right, ...r.cells.keys()].find((k, n) => (n !== 1 || !short) && k !== i && bare(k) >= 0);
-      if (j === undefined || (/^[A-Z]$/i.test(c) && j !== left)) return;
-      const ws = r.words[j], g = bare(j), plus = /\+/.test(c), apart = /^[A-Z]$/i.test(c) || !(j === left || j === right) || g < ws.length - 1 ? { apart: true } : null;
+      const plus = /\+/.test(c), early = plus && j > i;
+      if (j === undefined || (/^[A-Z]$/i.test(c) && j !== left) || (early && !heads[i])) return;
+      const ws = r.words[j], g = bare(j), apart = early || /^[A-Z]$/i.test(c) || !(j === left || j === right) || g < ws.length - 1 ? { apart: true } : null;
       const mine = plus ? [{ ...ws[g], text: `${ws[g].text}+`, c: 'M', ...apart }] : [ws[g], ...r.words[i].map((w) => ({ ...w, c: 'M', ...apart }))];
       const all = [...ws.slice(0, g), ...mine, ...ws.slice(g + 1)], at = keys[i] === 'model' ? i : j;
       r.words = r.words.map((w, k) => (k === at ? all : k === i || k === j ? [] : w));
