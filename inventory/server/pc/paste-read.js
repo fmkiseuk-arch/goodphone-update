@@ -243,9 +243,9 @@ function once(names, kind, key, make) {
   return v;
 }
 
-/** 갤럭시 바코드의 끝 검사 글자가 빈칸이라 잘려 나간 것(글자 셋이나 SM… + 숫자 일곱)이면 원래 원문, 아니면 null. 그대로 두면 아이폰 번호 모양이에요. */
+/** 갤럭시 바코드의 끝 검사 글자가 빈칸이라 잘려 나간 것(글자 셋이나 SM… · CT85M + 숫자 일곱)이면 원래 원문, 아니면 null. 그대로 두면 아이폰 번호 모양이에요. */
 function cutBlank(u) {
-  return /^(?:[A-Z]{3}|SM[A-Z0-9]{3,10})\d{7}$/.test(u) && numberOfRaw(`${u} `) ? `${u} ` : null;
+  return /^(?:[A-Z]{3}|SM[A-Z0-9]{3,10}|C[A-Z][A-Z0-9]{2}M)\d{7}$/.test(u) && numberOfRaw(`${u} `) ? `${u} ` : null;
 }
 
 /** 아이폰 모델의 번호인데 `cutBlank`가 갤럭시 원문으로 본 것(GEN1234567)을 아이폰 번호로 되돌려요. */
@@ -305,6 +305,7 @@ function wordOf(word, names, alone) {
   }
   if (/^\d{2,5}-\d{2,5}$/.test(u) && u.length === 8) return { k: 'short', brand: 'samsung', text: calm };
   if (/^\d(?:\.\d+)?E\+\d+$/.test(u)) return /E\+0?[56]$/.test(u) ? { k: 'short', brand: 'samsung', text: calm } : { k: 'skip' };
+  if (/^SM[A-Z0-9]{3,10}\d{7}[A-Z0-9]?$/.test(u)) return { k: 'short', brand: 'samsung', text: calm }; // 끝 검사 글자가 어긋났거나 빠진 바코드. 모델 줄이 아니에요
   return { k: 'name', text: calm };
 }
 
@@ -584,18 +585,32 @@ function unnumber(lines) {
 
 const SENDER = /보내는|보낸|출발|발송|출고/; // 매장 이름 곁에 있으면 그 매장은 폰이 떠난 곳이에요
 
-/** 아는 이름들(입고처 · 매장) → 글에서 찾는 규칙 `{items, mark, has}`. 띄어쓰기가 달라도, 말투(…에서 · …꺼)가 붙어도 같은 이름이에요. */
-function knownIn(lists, end = '(에서|으?로|꺼|님|이고|입니다|은|는|이|가)?(?=$|[^가-힣A-Za-z0-9])') {
-  const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name })));
+const NAME_NEXT = /^(?:출고|발송|입고|물건|물량)|^(?:건|분|도매|대리점|통신|본사|택배|퀵)$/; // 거래처 이름 뒤에 올 만한 말
+const NO_NAMES = new Set();
+
+/** 아는 이름들(입고처 · 매장) → 글에서 찾는 규칙 `{items, mark, has}`. 띄어쓰기가 달라도, 말투(…에서 · …꺼)가 붙어도 같은 이름이에요.
+ *  세 글자까지의 거래처 이름(제일 · 오늘폰)은 말 속의 낱말일 수 있어서(제일 급한 거 · 오늘 폰 두 대), 적힌 그대로이고 말투(…에서 · …입니다)가 붙었거나 뒤에 처음 보는
+ *  우리말이 안 올 때만이에요. `anywhere`(사람 이름 속에서 찾을 때)면 그것도 안 가려요. */
+function knownIn(lists, end = '(에서|으?로|꺼|님|이고|입니다|은|는|이|가)?(?=$|[^가-힣A-Za-z0-9])', anywhere = false) {
+  const items = Object.entries(lists).flatMap(([key, list]) => (list || []).map(String).filter((n) => squeeze(n).length > 1 && !carrierOf(n)).map((name) => ({ key, name, short: !anywhere && key === 'supplier' && squeeze(name).length < 4 })));
   if (!items.length) return null;
   items.sort((a, b) => b.name.length - a.name.length);
-  const one = (n) => `(${[...n.replace(/[\s()._·-]+/g, '')].map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}')})`;
-  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map((x) => one(x.name)).join('|')})${end}`, 'gi'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
+  const one = ({ name, short }) => `(${(short ? name.split(/[\s()._·-]+/).filter(Boolean) : [...name.replace(/[\s()._·-]+/g, '')]).map((c) => c.replace(/[\\^$*+?.()|[\]{}/]/g, '\\$&')).join('[\\s()._·-]{0,3}')})`;
+  const re = new RegExp(`(?<![가-힣A-Za-z0-9])(?:${items.map(one).join('|')})${end}`, 'gi'), which = (m) => m.slice(1).findIndex((x, i) => i < items.length && x !== undefined);
+  const real = (m, rest) => {
+    if (!items[which(m)].short || /^(?:에서|꺼|님|이고|입니다)$/.test(m[items.length + 1] || '')) return true;
+    const next = (rest.match(/^[^\S\n]+([가-힣][^\s,/]*)/) || [])[1];
+    return !next || NAME_NEXT.test(next) || items.some((x) => squeeze(next).startsWith(squeeze(x.name))) || bitsOf(next, NO_NAMES).every((x) => x.c !== 'O' && x.c !== 'W');
+  };
   return {
     items,
     has: (s) => items.some((x) => squeeze(x.name) === squeeze(s)),
-    mark: (s) => s.replace(re, (...m) => { const tail = m[items.length + 1] || ''; return ` ${KNOWN}${which(m)}${tail === '에서' ? 'f' : /로$/.test(tail) ? 't' : ''}${KNOWN} `; }),
-    all: (s) => [...new Set([...s.matchAll(re)].map((m) => items[which(m)]))],
+    mark: (s) => s.replace(re, (...m) => {
+      if (!real(m, s.slice(m[items.length + 2] + m[0].length))) return m[0];
+      const tail = m[items.length + 1] || '';
+      return ` ${KNOWN}${which(m)}${tail === '에서' ? 'f' : /로$/.test(tail) ? 't' : ''}${KNOWN} `;
+    }),
+    all: (s) => [...new Set([...s.matchAll(re)].filter((m) => real(m, s.slice(m.index + m[0].length))).map((m) => items[which(m)]))],
   };
 }
 
@@ -1978,7 +1993,7 @@ const SHOP_SAID = /(?<![가-힣])(?:(?:거래|매입|입고|공급|구매|구입
  *  (둘이거나 묻는 말) 비워 둬요. 다른 거래처 사람만 말한 이름이 위아래로 이어져 붙은 것은 이 사람 것으로 바꿔요. */
 function fromSenders(rows, lines, whos, labels, known, names, opt) {
   const ours = new Set((opt.places || []).map(squeeze));
-  const find = knownIn({ supplier: (opt.suppliers || []).filter((s) => squeeze(s).length > 2 && !ours.has(squeeze(s))), place: opt.places }, SENDER_END);
+  const find = knownIn({ supplier: (opt.suppliers || []).filter((s) => squeeze(s).length > 2 && !ours.has(squeeze(s))), place: opt.places }, SENDER_END, true);
   // 보낸 사람 → 거래처. 모르는 사람은 '', 대화 밖의 줄(null)과 대화 제목(undefined)은 그대로예요
   const shops = new Map([[null, null], [undefined, undefined]]);
   for (const who of new Set(whos)) if (!shops.has(who)) { const hit = find ? find.all(who).filter((x) => x.key === 'supplier') : []; shops.set(who, hit.length === 1 ? hit[0].name : ''); }

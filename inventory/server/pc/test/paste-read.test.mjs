@@ -941,6 +941,17 @@ each('C28 아는 입고처 이름: 모델 줄 · 문장 · 통신사가 든 이�
   [`[입고] 가상1호점 · 김가상 · 12/4 14:04\n가상거래처 · 퀵 · 2대(SKT 2)\n\n${S1}\n\n${S2}`, `${S1}[] SKT 거래처=가상거래처 | ${S2}[] SKT 거래처=가상거래처`],
 ], SHOPS);
 
+// 거래처 이름이 흔히 쓰는 말이면(제일 · 하나 · 오늘폰) 카톡 말 속에서 거래처로 보지 않아요
+const SHORT = { suppliers: ['제일', '오늘폰', '하나', '가상거래처'] };
+each('C28 짧은 거래처 이름은 말 속의 낱말일 수 있어요: 혼자 있거나 말투가 붙었거나 폰 · 물건 말이 뒤따를 때만이에요', [
+  ...['제일 급한거 먼저 보내드려요', '오늘 폰 2대 보냅니다', '하나 더 보내드려요', '제일 좋은 걸로요', '하나는 내일 갈게요', '이게 제일 많아요'].map((s) => [`${s}\n${K}\n${A1}`, `${A1}[${K}]`]),
+  ['가상거래처 하나 더 보내요\n' + `${K}\n${A1}`, `${A1}[${K}] 거래처=가상거래처`],
+  ['가상거래처입니다 제일 급한 것부터요\n' + `${K}\n${A1}`, `${A1}[${K}] 거래처=가상거래처`],
+  ...['제일', '제일 출고', '제일입니다', '제일입니다 급한거 먼저 보내요', '제일 2대', '제일에서 왔어요', '제일 물건', '제일 / 택배', '[제일]', '제일 SKT', '거래처: 제일'].map((s) => [`${s}\n${K}\n${A1}`, s.includes('SKT') ? `${A1}[${K}] SKT 거래처=제일` : `${A1}[${K}] 거래처=제일`]),
+  [`제일 ${K} ${A1}`, `${A1}[${K}] 거래처=제일`],
+  [`오늘폰 ${K} ${A1}`, `${A1}[${K}] 거래처=오늘폰`],
+], SHORT);
+
 each('C28 매장 이름이 든 글: 보낸 곳은 폰의 매장이 아니에요. 받는 곳만, 어느 쪽인지 모르면 비워요', [
   ...['가상1호점 → 시험점 2대', '가상1호점 -> 시험점', '가상1호점에서 시험점으로 2대', '가상1호점에서 시험점으로 보냅니다', '보내는 매장: 가상1호점\n받는 매장: 시험점', '받는 매장: 시험점\n보내는 매장: 가상1호점',
     '받는곳: 시험점\n보내는곳: 가상1호점', '도착: 시험점\n출발: 가상1호점', '시험점 입고', '시험점 2대', '시험점으로 보내주세요'].map((s) => [`${s}\n${K}\n${A1}`, `${A1}[${K}] 매장=시험점`]),
@@ -1692,6 +1703,37 @@ test('N17 찍개가 앞뒤에 붙이는 것(탭 · 빈칸 · ]C1 · 별표 · �
     ['SMTQZ1357902', ['samsung', '1357902', 'SMTQZ1357902 ']], ['SMTQZ1357902 \t', ['samsung', '1357902', 'SMTQZ1357902 ']],
   ]) assert.deepEqual(hit(text), want, JSON.stringify(text));
   assert.deepEqual([P.scan('SMA175AA1357906').number, P.scan('SMA175AA1357906').code], ['1357906', 'SMA175AA']);
+});
+
+test('N17 S26 울트라 · 플러스 · 폴드의 줄 바코드(CT85M…)도 끝 검사 글자가 빈칸이면 되살려요', () => {
+  for (const head of ['CT85M', 'CT5PM', 'CSB7M', 'CT0WM']) {
+    let n = 4300000;
+    while (!P.numberOfRaw(`${head}${n} `, 'CODE_128')) n += 1; // 마흔세 번호에 하나쯤이에요
+    const [cut, no] = [`${head}${n}`, String(n)];
+    assert.deepEqual(hit(cut), ['samsung', no, `${cut} `], cut);
+    assert.equal(say(P.readStock(`${N}\n${S1}\n${cut}\n${S2}`)), `${S1}[${N}] | ${no}[${N}] | ${S2}[${N}]`, cut);
+    assert.deepEqual(P.numbersIn(`${cut}\n${A1}`), [no, A1], cut);
+    assert.equal(P.oneNumber(cut), no, cut);
+    // 끝 글자가 빈칸이 아닌 번호에서 글자가 빠진 것은 그대로 물어요
+    let m = n + 1;
+    while (P.numberOfRaw(`${head}${m} `, 'CODE_128')) m += 1;
+    assert.equal(say(P.readStock(`${N}\n${head}${m}`)), `!2:length`, String(m));
+  }
+  // 글자 둘 + 숫자 여덟, 글자 하나와 숫자가 섞인 열 글자는 아이폰 번호예요
+  for (const a of ['CT12345678', 'C5M1234567']) assert.deepEqual(hit(a), ['apple', a, null], a);
+});
+
+test('N17 손으로 고쳐 끝 글자가 어긋난 갤럭시 바코드는 못 읽은 줄로 알려요. 아래 폰의 모델은 그대로예요', () => {
+  const good = 'SMS942EK4500010', last = [...'0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%'].find((c) => P.numberOfRaw(good + c, 'CODE_128'));
+  const wrong = good + (last === 'Z' ? 'Y' : 'Z');
+  assert.ok(last && !P.numberOfRaw(wrong, 'CODE_128') && !P.numberOfRaw(`${good} `, 'CODE_128'));
+  for (const bad of [wrong, good]) {
+    assert.equal(say(P.readStock(`S26 256 블랙\n${bad}\n${S1}`)), `${S1}[S26 256 블랙] | !2:length`, bad);
+    assert.equal(say(P.readStock(`S26 256 블랙\n${S1}\n${bad}\n${S2}`)), `${S1}[S26 256 블랙] | ${S2}[S26 256 블랙] | !3:length`, bad);
+  }
+  assert.equal(say(P.readStock(`S26 256 블랙\n${good}${last}\n${S1}`)), `4500010[S26 256 블랙] | ${S1}[S26 256 블랙]`);
+  // 모델 코드에 용량이나 색을 붙여 쓴 것은 바코드가 아니에요
+  for (const name of ['SM-S942N256 블랙', 'SMS948NK256', 'SM-S942N_256G 블랙']) assert.deepEqual(P.readStock(`${name}\n${S1}`).rows.map((r) => [r.number, r.name]), [[S1, name]], name);
 });
 
 test('N17 끝 검사 글자가 빗금(/)인 갤럭시 줄 바코드도 목록에서 안 사라져요', () => {
