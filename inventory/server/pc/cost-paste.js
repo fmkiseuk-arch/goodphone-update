@@ -125,6 +125,10 @@ function headOf({ tab, said, cells }) {
   const keys = cells.map(headKey);
   const known = keys.filter(Boolean).length > 1 || ['serial', 'unit', 'cost'].some(k => keys.includes(k));
   if (!known || cells.filter(Boolean).length < 2 || cells.some(c => isSerial(c) || readWon(c) !== null)) return null;
+  // 다른 칸에 적은 'VAT별도'도 입고가 이야기예요. 다른 금액의 칸(출고가(VAT별도))이면 그 금액 이야기고요
+  const less = (tab ? cells.filter((c, i) => !keys[i] || keys[i] === 'tax') : [said]).some(saysLess);
+  // '입고가 VAT별도' · '위 금액 부가세 별도'는 번호 칸이 없어요: 머리줄이 아니라 그 글의 모든 금액 이야기예요
+  if ((tab ? less && cells.filter(Boolean).length === 2 : taxOut(said)) && !['serial', 'unit', 'maybe'].some(k => keys.includes(k))) return null;
   const named = key => cells.filter((c, i) => keys[i] === key).join(' · ');
   const costs = keys.flatMap((k, i) => (k === 'cost' ? [i] : []));
   const exact = costs.filter(i => headName(cells[i]) === '입고가');
@@ -143,8 +147,7 @@ function headOf({ tab, said, cells }) {
   const unit = cost === undefined ? null : unitSaid(cells[cost]);
   // 모르는 단위면 단위부터 말해요
   if (!why && !Number.isNaN(unit) && asideOf(cells, cost, tab)) why = `괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 ${fix}`;
-  // 다른 칸에 적은 'VAT별도'도 입고가 이야기예요. 다른 금액의 칸(출고가(VAT별도))이면 그 금액 이야기고요
-  if (!why && (tab ? cells.filter((c, i) => !keys[i] || keys[i] === 'tax') : [said]).some(c => taxOut(c) && LESS.test(c))) why = LESS_WON;
+  if (!why && less) why = LESS_WON;
   return { tab, keys, cells, cost, unit, why };
 }
 
@@ -237,6 +240,8 @@ export const taxOut = text => /(?<![가-힣])세전/.test(text) || [...text.matc
   const has = VAT_IN.exec(rest);
   return !has || NOT_IN.some(r => r.test(rest.slice(has[0].length)));
 });
+/** 부가세가 빠졌다고 또렷이 적은 말인지(VAT별도 · 세전). 머리줄의 '부가세' · '부가세 포함 여부'는 칸의 이름이에요. */
+const saysLess = text => taxOut(text) && (LESS.test(text) || /세전/.test(text));
 
 /** 줄 안에 '입고가 125만'처럼 적은 금액 → 답. 입고가라는 말이 없는 줄이면 null이에요. */
 function bySaying(line, unit) {

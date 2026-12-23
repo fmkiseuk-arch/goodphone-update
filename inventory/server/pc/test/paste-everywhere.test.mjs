@@ -552,6 +552,15 @@ test("원가 붙여넣기: 표 위나 아래에 따로 적은 'VAT별도'는 그
     // 머리줄이 둘인 글의 맨 아래, 합계나 모델 코드와 같이 적은 줄
     [`${table}\n${other}\n※ 부가세 별도\t`, [2, 3, 5, 6]], [`${chat}\n합계 1900000 부가세 별도`, [1, 2, 3]], [`SM-S948N 블랙 (VAT별도)\n${chat}`, [1, 2, 3]],
   ]) assert.deepEqual(took(text), [{}, lines.map(n => [n, LESS])], text);
+  // 돈 이름(입고가 · 금액 · 합계)이 같이 있어도 번호 칸이 없으면 머리줄이 아니에요. 머리줄로 읽어서 부가세를 뺀 금액이 말없이 들어갔어요
+  for (const said of ['입고가 VAT별도', '위 금액 부가세 별도', '부가세 별도 금액', '입고가 (VAT별도)', '합계 부가세 별도', '세전 단가', '입고가 세전', '부가세 포함되지 않은 금액', 'VAT 포함 안된 금액', '부가세 포함 전 금액']) {
+    for (const [text, lines] of [
+      [`${chat}\n${said}`, [1, 2, 3]], [`${said}\n${chat}`, [1, 2, 3]], [`${chat}\n\n${said}`, [1, 2, 4]], [`${table}\n${said}`, [2, 3, 4]], [`${said}\n${table}`, [1, 3, 4]],
+    ]) assert.deepEqual(took(text), [{}, lines.map(n => [n, LESS])], text);
+  }
+  for (const said of ['입고가\tVAT별도', '위 금액\t부가세 별도', '단가\t세전']) {
+    for (const [text, lines] of [[`${table}\n${said}`, [2, 3, 4]], [`${said}\n${table}`, [1, 3, 4]]]) assert.deepEqual(took(text), [{}, lines.map(n => [n, LESS])], text);
+  }
   // 부가세가 든 금액이라는 말이거나, 빈 줄로 나눈 다른 글이나 다른 폰의 말이면 그대로 넣어요
   for (const text of [
     `(단위: 원, VAT포함)\n${table}`, `부가세 포함\t\n${table}`, `(VAT별도)\nGPTEST0003\t\n\n${table}`, `${table}\n\n(VAT별도)\n${other}`, `${table}\n\nGPTEST0003 입고가 80만\n부가세 별도`, `${chat}\nGPTEST0003 입고가 80만 부가세 별도`,
@@ -592,12 +601,13 @@ test("원가 붙여넣기: 표의 다른 칸에 적은 'VAT별도'도 봐요. �
   }
   for (const [head, row] of [
     ['일련번호\t입고가\tVAT별도', 'GPTEST0001\t1000000\t'], ['일련번호\t입고가\tVAT(별도)', 'GPTEST0001\t1000000\t100000'], ['비고(부가세 별도)\t일련번호\t입고가', '\tGPTEST0001\t1000000'],
-    ['일련번호 입고가 부가세 별도', 'GPTEST0001 1000000'], ['일련번호 입고가 VAT별도', 'GPTEST0001 1000000'],
+    ['일련번호 입고가 부가세 별도', 'GPTEST0001 1000000'], ['일련번호 입고가 VAT별도', 'GPTEST0001 1000000'], ['일련번호\t입고가\t세전', 'GPTEST0001\t1000000\t'], ['일련번호 입고가 세전', 'GPTEST0001 1000000'],
   ]) assert.deepEqual(took(`${head}\n${row}`), [{}, [[2, LESS]]], head);
   // 들었다는 말 · 부가세 금액 · 다른 금액의 부가세 이야기면 그대로 넣어요
   for (const [head, said] of [['비고', 'VAT포함'], ['부가세', '포함'], ['부가세', '100,000'], ['부가세 포함 여부', '포함'], ['출고가(VAT별도)', '1550000'], ['비고', '유심 별도']]) {
     assert.deepEqual(took(`일련번호\t입고가\t${head}\nGPTEST0001\t1000000\t${said}`), [{ GPTEST0001: 1000000 }, []], `${head}: ${said}`);
   }
+  assert.deepEqual(took('\t출고가(VAT별도)\t입고가\nGPTEST0001\t1550000\t1000000'), [{ GPTEST0001: 1000000 }, []], '번호 칸의 이름이 비었어도 머리줄이에요');
 });
 
 test('원가 붙여넣기: 줄 안에 입고가라고 적은 금액은 그 줄의 번호에 넣어요', () => {
