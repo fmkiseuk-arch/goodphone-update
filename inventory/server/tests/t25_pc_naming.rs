@@ -108,7 +108,7 @@ fn naming_saves_keys_and_applies_to_same_keys_in_batch() {
     assert_eq!(
         r.json(),
         json!({"model_id": m, "applied_unit_ids": [u1, u2],
-               "saved_keys": [{"kind": "gtin", "key": GTIN}]})
+               "saved_keys": [{"kind": "gtin", "key": GTIN}], "same_text_unit_ids": []})
     );
     assert_eq!(model_of(&ts, u1), Some(m));
     assert_eq!(model_of(&ts, u2), Some(m));
@@ -152,7 +152,7 @@ fn naming_saves_keys_and_applies_to_same_keys_in_batch() {
     let r = name(&h, u3, &json!({"model_id": m, "rebind": false}));
     assert_eq!(
         r.json(),
-        json!({"model_id": m, "applied_unit_ids": [u3], "saved_keys": []})
+        json!({"model_id": m, "applied_unit_ids": [u3], "saved_keys": [], "same_text_unit_ids": []})
     );
     let r = name(&h, u1, &json!({"model_id": m}));
     assert_eq!(r.json()["applied_unit_ids"], json!([u1, u2]));

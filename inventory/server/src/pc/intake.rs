@@ -240,7 +240,7 @@ fn told(conn: &Connection, finder: &mut Finder, u: &UnitIn, test: bool) -> rusql
 }
 
 /// 번호와 글 · 바코드가 다른 회사 폰이라고 할 때의 말.
-fn kind_text(brand: &str) -> &'static str {
+pub(super) fn kind_text(brand: &str) -> &'static str {
     if brand == "apple" {
         "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"
     } else {
@@ -248,7 +248,7 @@ fn kind_text(brand: &str) -> &'static str {
     }
 }
 
-fn model_json(m: &ModelHit) -> Value {
+pub(super) fn model_json(m: &ModelHit) -> Value {
     json!({
         "model_id": m.model_id,
         "model_name": m.model_name,

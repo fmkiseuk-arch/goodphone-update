@@ -9,18 +9,20 @@ import {
   fmtKst, fmtWon, parseMoney, copyNumbers, confirmState, countText, markText, flagText, receiveMethodText,
   unitStateText, modelText, carrierText, eventLine, confirmDoneText, undoConfirmText, costText, costAskText,
 } from './logic.js';
-import { openNaming } from './view-naming.js';
+import { landOn, openNaming } from './view-naming.js';
 import {
   batchSummary, summaryText, costHint, bulkCarrier, REASONS, modelGroups, lastCostOf, lastText, copyTable, nextPending,
-  pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick, costDoneText,
+  pkText, pkAgainText, staleAutoCost, unitEditable, unitNameable, modelUnits, pkListPick, costDoneText, modelNotes, readText,
+  nameNextText, readCosts, leftAsk, costAsks, costPutText, keptText,
 } from './intake-extra.js';
 import { unitActionBar } from './unit-actions.js';
 import { downloadPkFile } from './view-pkimport.js';
 
 const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', rejected: '반려' };
-const SOURCE_TEXT = { table: '서버 표', app_guess: '앱 추측', new: '새 모델' };
 const BRAND_TEXT = { samsung: '삼성', apple: '애플' };
 const SHA256 = /^[0-9a-f]{64}$/;
+/** 모델 칸의 작은 글(modelNotes)의 모양. 붙인 글이 있는 표만 비고 칸을 줄여요(style.css). */
+const NOTE_CLASS = { '': 'muted', said: 'muted unit-paste', differs: 'unit-paste differs' };
 
 /** 고르기 칸: options = [[값, 글], …]. 값은 글로 넣고 current를 골라 둬요. */
 function selectBox(id, options, current, onChange, disabled) {
@@ -42,6 +44,27 @@ function showPhoto(sha) {
   img.addEventListener('error', () => img.replaceWith(h('p', { class: 'empty' }, '미리 보기 없음')));
   dlg.addEventListener('close', () => dlg.remove());
   dlg.append(img, h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')));
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+/** 한 창에 보일 못 읽은 줄의 수. */
+const LINES_SHOWN = 8;
+
+/** 붙인 입고가를 하나도 안 넣었을 때 까닭과 그 줄들을 창으로 보여요. 돈이라서 곧 사라지는 알림으로는 모자라요. */
+function showNotPut({ stop, lines }) {
+  const dlg = h('dialog', { class: 'ask' });
+  const close = () => {
+    if (dlg.open) dlg.close();
+    dlg.remove();
+  };
+  dlg.addEventListener('close', () => dlg.remove());
+  const more = lines.length - LINES_SHOWN;
+  dlg.append(
+    h('p', { class: 'ask-title' }, '입고가를 하나도 넣지 않았어요'),
+    h('p', {}, stop),
+    h('ul', { class: 'blocked' }, [...lines.slice(0, LINES_SHOWN), ...(more > 0 ? [`그 밖에 ${more}줄`] : [])].map(t => h('li', {}, t))),
+    h('div', { class: 'buttons' }, h('button', { type: 'button', on: { click: close } }, '닫기')));
   document.body.appendChild(dlg);
   dlg.showModal();
 }
@@ -166,12 +189,17 @@ export async function renderBatch(root, ctx) {
   const leftCosts = () => modelGroups(view.units).filter(g => g.empty.length && (typedCosts.get(g.model.model_id) ?? '').trim());
   // 그 값이 있으면 메뉴로 떠나기 전에도 물어요. [확인]에서 그대로 두기로 한 값(agreed)은 다음 묶음으로 갈 때 또 묻지 않아요(설치 전 점검 SEAMPC-9).
   let agreed = new Map();
-  if (ctx.setLeave) {
-    ctx.setLeave(() => leftCosts().filter(g => typedCosts.get(g.model.model_id) !== agreed.get(g.model.model_id)).length);
-  }
+  const typedLeft = () => leftCosts().filter(g => typedCosts.get(g.model.model_id) !== agreed.get(g.model.model_id)).length;
   // [통신사 한꺼번에]에서 고른 통신사(안 골랐으면 null)와 '모름만'을 끈 것. 다시 그려도 남고, 넣으면 처음 값으로 돌아가요(점검 LEFT-3).
   let bulkPick = null;
   let bulkAll = false;
+  // 입고가 칸에 붙인 시트: 넣거나 되돌리는 중인지, 아직 안 보낸 수(떠나기 전에 물어요), 작업 줄에 남기는 결과. 결과의 bad는 멈췄다는 뜻이고 put은
+  // 바꾼 것들 {u: 바꾸기 전의 폰, cost: 넣은 값, state: 그때 폰의 상태}, stuck은 답을 못 받은 것, at은 붙인 칸의 폰, state는 그때 묶음의 상태예요.
+  let putting = false;
+  let toPut = 0;
+  let costNote = null;
+  // 나가기 전에 묻는 수: 붙인 입고가 가운데 아직 안 보낸 것과, 적고 [넣기]를 안 한 모델별 입고가.
+  if (ctx.setLeave) ctx.setLeave(() => toPut + typedLeft());
 
   /** 폰 한 대의 답: 그 줄만 제자리에서 고쳐요. 커서가 있는 칸은 두어서 쓰던 글과 커서가 그대로예요. 줄이 없으면 false. */
   function putUnit(r) {
@@ -200,11 +228,7 @@ export async function renderBatch(root, ctx) {
     view.confirm_blockers = v.confirm_blockers;
     view.events = v.events;
     view.last_costs = v.last_costs;
-    if (!barEl.contains(document.activeElement)) {
-      const next = drawBar(view);
-      barEl.replaceWith(next);
-      barEl = next;
-    }
+    if (!barEl.contains(document.activeElement)) redrawBar();
     if (!costsEl.contains(document.activeElement)) {
       const next = drawModelCosts(view);
       costsEl.replaceWith(next);
@@ -213,6 +237,148 @@ export async function renderBatch(root, ctx) {
     const next = drawEvents(view);
     eventsEl.replaceWith(next);
     eventsEl = next;
+  }
+
+  function redrawBar() {
+    const next = drawBar(view);
+    barEl.replaceWith(next);
+    barEl = next;
+  }
+
+  /** 넣은 입고가가 서버에 그대로 있는지(지금 읽어 둔 묶음에서). 옆 사람이 고치거나 확인했으면 아니에요. */
+  const landed = p => view.units.some(u => u.unit_id === p.u.unit_id && u.cost === p.cost && u.state === p.state);
+
+  /**
+   * 입고가를 한 대씩 차례로 보내요(칸을 고칠 때와 같은 주소). list는 {u, was: 지금 있을 값, cost: 넣을 값, state: 지금 상태}들이에요. 이 화면에서
+   * 고친 칸(치는 중이어도) · 뺀 폰 · 그사이 옆 사람이 고치거나 확인한 폰(서버가 was와 견줘요)은 두고 가요. 실패하거나 이 화면을 떠나면 멈춰요
+   * → {done: 바꾼 것들, kept: 둔 수, failed: 멈춘 까닭, stuck: 저장됐는지 모르는 것, reread: 묶음을 다시 읽었는지}.
+   */
+  async function putCosts(list, sent) {
+    const r = { done: [], kept: 0, failed: '', stuck: null, reread: false };
+    toPut = list.length;
+    for (const p of list) {
+      if (root.isConnected === false) {
+        r.failed = '다른 화면으로 갔어요';
+        break;
+      }
+      const now = view.units.find(x => x.unit_id === p.u.unit_id);
+      const box = root.querySelector(`#u${p.u.unit_id}-cost`);
+      const shown = box ? parseMoney(box.value) : now?.cost;
+      if (!now || !unitEditable(now) || ![p.was, p.cost].includes(shown)) {
+        r.kept += 1;
+      } else {
+        try {
+          putUnit(await api('PATCH', `/units/${p.u.unit_id}`, { cost: p.cost, was: { cost: p.was, state: p.state } }));
+          r.done.push(p);
+        } catch (e) {
+          if (!['changed', 'bad_state', 'not_found'].includes(e.code)) {
+            r.failed = e.message;
+            r.stuck = p;
+            break;
+          }
+          r.kept += 1;
+        }
+      }
+      toPut -= 1;
+    }
+    toPut = 0;
+    if (r.stuck && root.isConnected !== false) {
+      // 저장은 됐는데 답만 끊겼을 수 있어요. 빼고 세면 [되돌리기]를 눌러도 그 폰의 입고가가 남아요.
+      await reload(sent);
+      r.reread = true;
+      if (landed(r.stuck)) {
+        r.done.push(r.stuck);
+        r.stuck = null;
+        if (r.done.length + r.kept === list.length) r.failed = '';
+      }
+    }
+    return r;
+  }
+
+  /** 입고가 칸(box)에 붙인 시트의 글: 넣은 뒤 몇 대에 넣었는지와 [되돌리기]를 작업 줄에 남겨요. u는 그 칸의 폰이에요. */
+  async function pasteCosts(text, u, box) {
+    if (putting) {
+      toast('앞에 붙인 입고가를 넣는 중이에요. 잠깐 뒤에 다시 붙여 주세요');
+      return;
+    }
+    const sent = { el: box, text: box.value };
+    putting = true; // 넣는 사이에 [확인]하면 아직 빈 칸이 출고가로 채워질 수 있어서 막아요.
+    redrawBar();
+    const { note, reread } = await putSheet(text, u, sent);
+    putting = false;
+    if (note) costNote = note;
+    redrawBar();
+    if (note && root.isConnected === false) toast(note.text); // 그사이 다른 화면으로 갔으면 작업 줄이 안 보여요.
+    else if (note && !reread) await reload(sent);
+  }
+
+  /**
+   * 붙인 시트를 넣어요: 옆 사람이 그사이 넣은 입고가를 말없이 덮지 않게, 묶음을 다시 읽어 지금 값으로 맞추고 물어요 → {note: costNote가 될 것,
+   * 아무것도 안 넣었으면 null, reread}.
+   */
+  async function putSheet(text, u, sent) {
+    // 멈춘 것에 이어서 붙였으면 [되돌리기]는 앞에 넣은 것까지예요.
+    const old = costNote && costNote.bad ? costNote : { put: [], stuck: null };
+    const not = why => ({ note: { ...old, text: `입고가를 넣지 못했어요: ${why}`, bad: true, at: u.unit_id, state: view.state }, reread: true });
+    try {
+      draw(await api('GET', path), sent);
+    } catch (e) {
+      return not(e.message);
+    }
+    if (root.isConnected === false) return not('다른 화면으로 갔어요');
+    const read = readCosts(text, view.units, view.units.findIndex(x => x.unit_id === u.unit_id));
+    if (!read) return not('그사이 이 폰이 빠졌어요. 다른 칸에 다시 붙여 주세요');
+    if (read.stop) {
+      showNotPut(read);
+      return { note: null };
+    }
+    for (const ask of [leftAsk(read), ...costAsks(read.puts)]) {
+      if (ask && !(await askYes(ask))) {
+        toast('입고가를 넣지 않았어요');
+        return { note: null };
+      }
+    }
+    const before = [...old.put, ...(old.stuck ? [old.stuck] : [])].filter(landed);
+    const list = read.puts.filter(p => p.u.cost !== p.cost).map(p => ({ ...p, was: p.u.cost, state: p.u.state }));
+    const { done, kept, failed, stuck, reread } = await putCosts(list, sent);
+    const n = done.length;
+    const same = (a, b) => a.u.unit_id === b.u.unit_id;
+    const put = [
+      ...before.filter(p => !done.some(d => same(d, p))),
+      ...done.map(d => ({ ...d, u: (before.find(p => same(d, p)) || d).u })),
+    ];
+    const puts = [...read.puts, ...before.filter(p => !read.puts.some(x => same(x, p)))];
+    let said = costPutText(put.length, { ...read, puts, kept });
+    if (failed) {
+      said = n ? `${list.length}대 가운데 ${n}대(${done[n - 1].u.number}까지)에 넣고 멈췄어요: ${failed}. 다시 붙여 넣으면 이어서 넣어요`
+        : `입고가를 넣지 못했어요: ${failed}`;
+    }
+    return { note: { text: said, bad: Boolean(failed), put, stuck, at: u.unit_id, state: view.state }, reread };
+  }
+
+  /** 방금 붙여 넣은 입고가를 넣기 전으로 돌려요. 그 뒤에 누가 고치거나 확인한 폰은 두어요. */
+  async function takeBackCosts() {
+    const note = costNote;
+    if (!note) return; // [확인]한 뒤 다시 읽기가 끊겨서 단추만 남아 있어요.
+    putting = true;
+    redrawBar();
+    const { done, kept, failed, reread } = await putCosts(note.put.map(p => ({ ...p, was: p.cost, cost: p.u.cost })));
+    const n = done.length;
+    putting = false;
+    costNote = failed ? { ...note, put: note.put.slice(n + kept) } : null;
+    redrawBar();
+    toast(failed ? `${note.put.length}대 가운데 ${n}대를 되돌리고 멈췄어요: ${failed}`
+      : [n ? `${n}대의 입고가를 되돌렸어요` : '되돌릴 입고가가 없어요', keptText(kept)].filter(Boolean).join(' · '));
+    if (!reread) await reload();
+    if (focusBox()) return;
+    // 누른 단추가 없어졌어요. 다 되돌렸으면 다시 붙이기 쉽게 붙였던 칸으로, 멈췄으면 다시 누를 [되돌리기]로 가요.
+    const again = barEl.querySelector('.cost-note button');
+    const box = root.querySelector(`#u${note.at}-cost`);
+    if (again) landOn(again);
+    else if (box) {
+      box.focus();
+      box.select();
+    } else landNext();
   }
 
   /** 폰 한 대 고치기: 답으로 그 줄만 고치고, 실패하면 글을 띄우고 묶음을 다시 그려요. */
@@ -262,6 +428,13 @@ export async function renderBatch(root, ctx) {
     const stale = staleAutoCost(now());
     if (stale) says.push(stale);
     if (says.length) toast(says.join(' · '));
+    landNext();
+  }
+
+  /** Enter로 이어 갈 단추로 가요: 이름 붙일 글이 남았으면 그 창을 여는 단추, 다 붙였으면 [확인]. 막혀 있거나 그사이 치고 있는 칸이 있으면 두어요. */
+  function landNext() {
+    const next = barEl.querySelector('.name-next') || barEl.querySelector('button.primary');
+    if (!next.disabled && !focusBox()) landOn(next);
   }
 
   /** 관리자 되돌리기: 까닭을 묻고 보내요. 번호가 다른 곳에 살아 있으면(409 number_alive) 단추 아래에 보여 줘요. */
@@ -394,7 +567,8 @@ export async function renderBatch(root, ctx) {
 
     const modelCell = h('td', {},
       h('div', {}, modelText(u.model)),
-      h('div', { class: 'muted' }, SOURCE_TEXT[u.model_source] || u.model_source),
+      modelNotes(u, (view.text_differs || []).includes(u.unit_id))
+        .map(({ text, kind }) => h('div', { class: `unit-said ${NOTE_CLASS[kind]}`, title: text }, text)),
       nameable ? h('button', {
         type: 'button',
         on: { click: () => openNaming(u, ({ price }) => named(u, price), { rename: Boolean(u.model) }) },
@@ -442,6 +616,16 @@ export async function renderBatch(root, ctx) {
         }
         if (n !== now.cost) patchUnit(u, { cost: n }, cost);
       });
+      // 시트의 여러 줄은 폰마다 나눠 넣어요. 값 하나는 브라우저가 지금처럼 이 칸에 넣어요.
+      cost.addEventListener('paste', ev => {
+        const text = ev.clipboardData?.getData('text/plain') ?? '';
+        if (!readCosts(text, view.units, view.units.findIndex(x => x.unit_id === u.unit_id))) return;
+        ev.preventDefault();
+        const was = cur().cost; // 치다 만 글이 남으면, 묻는 창이 커서를 가져갈 때 그 숫자가 저장돼요.
+        cost.value = was === null ? '' : String(was);
+        need();
+        pasteCosts(text, u, cost);
+      });
       costCell = [cost, u.cost_auto ? h('div', { class: 'muted' }, '저절로') : null];
     } else {
       // 반려된 폰만 여기로 와요. 글은 번호 찾기와 같게 해요.
@@ -459,10 +643,10 @@ export async function renderBatch(root, ctx) {
       noteCell = u.note ?? '';
     }
 
-    const manual = u.read === 'manual' || u.read === 'corrected';
-    const manualCell = manual
-      ? [h('div', {}, '손입력'), u.original_number ? h('div', { class: 'muted' }, `처음 읽힘: ${u.original_number}`) : null]
-      : null;
+    const read = readText(u);
+    const manualCell = read === '손입력'
+      ? [h('div', {}, read), u.original_number ? h('div', { class: 'muted' }, `처음 읽힘: ${u.original_number}`) : null]
+      : h('div', { class: 'muted' }, read);
 
     const removeBtn = u.state === 'pending' ? h('button', {
       type: 'button',
@@ -504,6 +688,15 @@ export async function renderBatch(root, ctx) {
         })));
   }
 
+  /** 이름을 붙일 글이 남았으면 그 첫 창을 여는 단추(같은 글의 폰은 한 번에 붙어요), 없으면 null. */
+  function nameNextButton(v) {
+    const [ids] = v.to_name || [];
+    const u = ids && v.units.find(x => x.unit_id === ids[0]);
+    return u ? h('button', {
+      type: 'button', class: 'name-next', on: { click: () => openNaming(u, ({ price }) => named(u, price)) },
+    }, nameNextText(u, ids.length)) : null;
+  }
+
   /** [다음 묶음] 단추(정한 묶음이 없으면 null). */
   function nextButton() {
     if (nextId === null) return null;
@@ -529,7 +722,7 @@ export async function renderBatch(root, ctx) {
     const btn = nextButton();
     if (btn) slot.append(btn);
     // 그사이 글 칸을 치고 있으면 커서를 빼앗지 않아요(빼앗으면 치다 만 글이 저장돼요).
-    if (focusNext && btn && !focusBox()) btn.focus();
+    if (focusNext && btn && !focusBox()) landOn(btn);
     focusNext = false;
   }
 
@@ -537,7 +730,7 @@ export async function renderBatch(root, ctx) {
   function drawBar(v) {
     const state = confirmState(v);
     const confirmBtn = h('button', {
-      type: 'button', class: 'primary', disabled: !state.enabled,
+      type: 'button', class: 'primary', disabled: !state.enabled || putting,
       on: {
         click: async () => {
           // 적고 [넣기]를 안 한 값은 [확인]이 쓰지 않아요. 모르고 확인하면 출고가가 들어가서 먼저 물어요(최종 점검 PCSTOCK-2).
@@ -549,6 +742,7 @@ export async function renderBatch(root, ctx) {
             agreed = asked;
             toast(confirmDoneText(r));
             focusNext = true;
+            costNote = null;
           } catch (e) {
             toast(e.message);
           }
@@ -577,11 +771,14 @@ export async function renderBatch(root, ctx) {
     // 다시 확인했다는 폰클 줄은 폰 표 아래라 화면 밖이에요. 늘 보이는 이 줄에서도 알려요(최종 점검 SRVOFFICE-2).
     const again = finished && pkAgainText(v);
     return h('div', { class: 'batch-bar' },
-      h('div', { class: 'row' }, confirmBtn, rejectBtn, h('span', { class: 'next-slot' }, nextButton())),
+      h('div', { class: 'row' }, confirmBtn, rejectBtn, nameNextButton(v), h('span', { class: 'next-slot' }, nextButton())),
       h('p', { class: 'bar-sum' },
         sum.models ? h('span', { class: 'bar-models' }, sum.models) : null,
         sum.carriers ? h('span', { class: 'bar-carriers' }, sum.carriers) : null,
         h('span', { class: 'bar-cost' }, sum.cost)),
+      putting ? h('p', { class: 'muted bar-done' }, '입고가를 고치는 중이에요. 잠깐만 기다려 주세요') : null,
+      costNote ? h('p', { class: `notice ${costNote.bad ? 'bad' : 'ok'} cost-note` }, costNote.text,
+        costNote.put.length ? h('button', { type: 'button', disabled: putting, on: { click: takeBackCosts } }, '되돌리기') : null) : null,
       again ? h('p', { class: 'notice bar-done' }, '폰클에 넣은 뒤에 다시 확인한 묶음이에요. 아래 폰클 줄을 봐 주세요')
         : finished ? h('p', { class: 'muted bar-done' }, '이미 확인한 묶음이에요')
         : state.reasons.length ? h('ul', { class: 'blocked' }, state.reasons.map(r => h('li', {}, r))) : null);
@@ -831,6 +1028,7 @@ export async function renderBatch(root, ctx) {
    * sent는 이 답을 부른 칸과 그때의 글이에요(sentBox): 그 뒤로 더 치지 않았으면 그 칸도 서버 값으로 맞춰요.
    */
   function draw(v, sent) {
+    if (costNote && costNote.state !== v.state) costNote = null; // 그사이 확인했으면 되돌릴 수 없어요.
     view = v;
     asideGen += 1; // 늦게 온 표 밖 그리기는 버려요.
     const table = h('table', { class: 'units' },
@@ -867,4 +1065,6 @@ export async function renderBatch(root, ctx) {
   }
 
   draw(view);
+  // 묶음을 열거나 [다음 묶음]으로 왔으면 커서가 아무 데도 없어요. 다른 칸(화면 위의 번호 찾기)을 치고 있으면 두어요.
+  if ([null, document.body].includes(document.activeElement)) landNext();
 }

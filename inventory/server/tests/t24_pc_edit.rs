@@ -240,6 +240,64 @@ fn unit_cost_and_payment() {
     assert_eq!(patch_unit(&h, 999_999_999, &json!({})).status, 404);
 }
 
+/// 여러 대의 입고가를 한꺼번에 넣거나 되돌리는 화면은 알던 값(`was`)을 같이 보내요. 그사이 옆 사람이 고쳤거나 확인했으면
+/// 그 폰은 그대로 두어요.
+#[test]
+fn a_cost_someone_else_changed_is_kept() {
+    let ts = TestServer::start();
+    let (b, _) = world(&ts);
+    ts.app_batch("김시험", "0420", vec![g("0000001")]);
+    let unit = unit_id(&ts, "0000001");
+    let (h, other) = (ts.pc_office("박시험"), ts.pc_admin());
+    let put = |cost: Value, was: Value| patch_unit(&h, unit, &json!({ "cost": cost, "was": was }));
+    let kept = |cost: Value, was: Value| {
+        let before = count(&ts, "SELECT COUNT(*) FROM events");
+        let r = put(cost, was);
+        assert_eq!((r.status, r.code()), (409, "changed".to_string()));
+        assert_eq!(count(&ts, "SELECT COUNT(*) FROM events"), before);
+        ts.read(|c| {
+            let sql = "SELECT cost FROM units WHERE number = '0000001'";
+            c.query_row(sql, [], |r| r.get::<_, Option<i64>>(0))
+                .unwrap()
+        })
+    };
+    let v = put(json!(290000), json!({"cost": null, "state": "pending"}));
+    assert_eq!(v.json()["cost"], 290000);
+    // 넣기: 아직 빈 칸인 줄 아는 화면이에요
+    let was = json!({"cost": null, "state": "pending"});
+    assert_eq!(kept(json!(310000), was), Some(290000));
+    // 되돌리기: 옆 사람이 250,000으로 고친 칸은 안 지워요
+    patch_unit(&other, unit, &json!({"cost": 250000}));
+    let was = json!({"cost": 290000, "state": "pending"});
+    assert_eq!(kept(Value::Null, was), Some(250000));
+    // 값은 그대로여도 확인해서 재고가 됐으면 그대로 둬요
+    let batch: String = ts.read(|c| {
+        let sql = "SELECT batch_id FROM units WHERE unit_id = ?1";
+        c.query_row(sql, [unit], |r| r.get(0)).unwrap()
+    });
+    assert_eq!(patch_batch(&h, &batch, &json!({"supplier_id": b})).status, 200);
+    let r = h.post(&format!("/pc/api/batches/{batch}/confirm"), &json!({}));
+    assert_eq!(r.status, 200, "{}", r.json());
+    let was = json!({"cost": 250000, "state": "pending"});
+    assert_eq!(kept(Value::Null, was), Some(250000));
+    // 재고인 줄 아는 화면이면 고쳐져요. `was`가 없으면 전처럼 그냥 고쳐요
+    let v = put(json!(260000), json!({"cost": 250000, "state": "stock"}));
+    assert_eq!(v.json()["cost"], 260000);
+    let v = patch_unit(&h, unit, &json!({"cost": 270000}));
+    assert_eq!(v.json()["cost"], 270000);
+    for bad in [
+        json!(null),
+        json!({}),
+        json!({"cost": 270000}),
+        json!({"cost": "270000", "state": "stock"}),
+        json!({"cost": 270000, "state": 1}),
+        json!({"cost": 270000, "state": "stock", "note": null}),
+    ] {
+        let r = put(json!(1), bad.clone());
+        assert_eq!((r.status, &r.json()["error"]["field"]), (400, &json!("was")), "{bad}");
+    }
+}
+
 #[test]
 fn batch_payment_follows_supplier() {
     let ts = TestServer::start();

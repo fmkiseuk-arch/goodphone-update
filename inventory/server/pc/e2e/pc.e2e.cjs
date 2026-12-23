@@ -498,8 +498,8 @@ async function main() {
     await page.locator('tr', { hasText: '0000002' }).getByRole('button', { name: '이름 붙이기' }).click();
     const naming = page.locator('dialog.naming');
     await naming.getByText(APP_MODEL_TEXT, { exact: true }).waitFor();
-    // 화면 U3: 열자마자 앱이 읽은 이름으로 찾아요(나쁜 이름이라 못 찾아요).
-    await naming.locator('.naming-results').getByText('찾지 못했어요', { exact: true }).waitFor();
+    // 붙여넣기 입고 PS3: 열자마자 글과 이름의 일부(b) · 용량 · 색이 같은 모델이 맨 위에 단추로 나와요. 여기서는 찾아서 골라요.
+    await naming.locator('.naming-similar').getByRole('button', { name: MODEL_TEXT, exact: true }).waitFor();
     await naming.getByLabel('찾기').fill('A175');
     await naming.getByRole('button', { name: '찾기', exact: true }).click();
     await naming.getByRole('button', { name: '고르기' }).first().waitFor();
@@ -4463,6 +4463,181 @@ async function main() {
       `답을 못 받은 접수가 있는 채 로그인이 끝났는데 로그인 화면 글에 [내 접수] 말이 없어요('${ipOutNote}')`);
     await ip.unroute('**/pc/api/slips');
     await ip.close();
+
+    step = '12-4-1. 붙여넣기 입고: 직원이 세 가지 글 여섯 대를 붙여 넣고, 개통실이 이름 세 번 · 입고가 여섯 줄로 [확인]까지';
+    {
+      const paste = async (p, text) => {
+        await p.evaluate(t => navigator.clipboard.writeText(t), text);
+        await p.keyboard.press('Control+V');
+      };
+      const focusOn = (p, css) => p.waitForFunction(want => !!document.activeElement && document.activeElement.matches(want), css);
+      await staff.context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+      const give = await staff.context.newPage();
+      give.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await give.goto(`${base}/pc/#intake`);
+      await give.locator('#intake-supplier option', { hasText: '시험거래처' }).waitFor({ state: 'attached' });
+      await give.locator('#intake-text').click();
+      await paste(give, ['7700101\tSM-S942N_256G 블랙', '7700102\tSM-S942N_256G 블랙', '7700103\tS26 블랙', '7700104\tS26 블랙',
+        'GPTEST0001\tUIP17PR-256 (아이폰 17 프로 256G) 실버', 'GPTEST0002\tUIP17PR-256 (아이폰 17 프로 256G) 실버'].join('\n'));
+      await give.locator('#intake-go', { hasText: '입고 완료 (6대)' }).waitFor();
+      await give.locator('#intake-supplier').selectOption({ label: '시험거래처' });
+      await give.locator('#intake-carrier').selectOption('SKT');
+      await give.locator('#intake-go').click();
+      await give.locator('#intake-result', { hasText: '6대' }).waitFor();
+      await give.close();
+      await staff.context.clearPermissions();
+
+      const ob = await page.context().newPage();
+      ob.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+      await ob.goto(`${base}/pc/#pending`);
+      const listed = ob.locator('table.list tbody tr', { hasText: '직원가' });
+      await listed.waitFor();
+      check((await listed.locator('td').last().textContent()) === '모델 이름 붙일 것 3가지 · 원가 대기 6', `붙인 묶음의 표시가 '${await listed.locator('td').last().textContent()}'예요`);
+      await listed.click();
+      await ob.locator('table.units').waitFor();
+      const batch = decodeURIComponent(new URL(ob.url()).hash.slice('#batch/'.length));
+      const unitsNow = () => ob.evaluate(async id => (await (await fetch(`/pc/api/batches/${encodeURIComponent(id)}`, { cache: 'no-store' })).json()).units, batch);
+      const ids = Object.fromEntries((await unitsNow()).map(u => [u.number, u.unit_id]));
+      /** 옆 사람(같은 사무실의 다른 창)이 먼저 고쳐요. 이 화면은 아직 몰라요. */
+      const others = async (method, p, body) => {
+        const status = await page.evaluate(async ([m, url, b]) => (await fetch(`/pc/api${url}`, {
+          method: m, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b),
+        })).status, [method, p, body]);
+        check(status === 200, `옆 사람이 고치지 못했어요(${status})`);
+      };
+      // 묶음을 열면 커서가 이어서 누를 단추에 있어요. 화면을 내리려고 누른 스페이스는 그 단추를 누르지 않고 화면을 내려요.
+      await focusOn(ob, 'button.name-next');
+      await ob.setViewportSize({ width: 1280, height: 400 });
+      await ob.keyboard.press('Space');
+      await ob.waitForFunction(() => window.scrollY > 0);
+      check((await ob.locator('dialog').count()) === 0, '화면을 내리려고 누른 스페이스로 이름 붙이기 창이 열렸어요');
+      // 붙인 글의 끝(색)이 흔한 화면 폭에서 잘리지 않고, 그래도 표가 옆으로 밀리지 않아요.
+      for (const width of [1280, 1366]) {
+        await ob.setViewportSize({ width, height: 900 });
+        const seen = await ob.evaluate(() => {
+          const said = [...document.querySelectorAll('.unit-said')];
+          return `${said.length}/${said.filter(e => e.scrollHeight > e.clientHeight + 1).length}/${document.documentElement.scrollWidth > innerWidth}`;
+        });
+        check(seen === '6/0/false', `폭 ${width}에서 붙인 글 수/잘린 수/옆으로 밀림이 ${seen}예요`);
+      }
+
+      const naming = ob.locator('dialog.naming');
+      const filled = () => ob.evaluate(() => ['name', 'pet', 'cap', 'colour'].map(k => document.getElementById(`naming-new-${k}`).value).join('/'));
+      // 채울 것은 출고가뿐이라 커서가 거기 있어요. 손으로 치는 빠르기로 쳐요(더 빠르면 찍개로 봐요).
+      const price = async won => {
+        await ob.keyboard.type(won, { delay: 70 });
+        await ob.keyboard.press('Enter');
+      };
+      // 남은 글의 단추로 커서가 와서, 마우스 없이 Enter로 이어 가요(방금 누른 Enter가 이어서 눌리지 않게 잠깐은 안 눌려요).
+      const next = async text => {
+        await ob.getByRole('button', { name: `다음 이름 붙이기 (${text} 2대)`, exact: true }).waitFor();
+        await focusOn(ob, 'button.name-next');
+        await ob.waitForTimeout(600);
+        await ob.keyboard.press('Enter');
+        await naming.getByText(`붙인 글: ${text}`, { exact: true }).waitFor();
+      };
+      await ob.getByRole('button', { name: '다음 이름 붙이기 (SM-S942N_256G 블랙 2대)', exact: true }).click();
+      await focusOn(ob, '#naming-new-price');
+      check((await naming.getByText('붙인 글: SM-S942N_256G 블랙', { exact: true }).count()) === 1, '[이름 붙이기] 창에 붙인 글이 없어요');
+      check((await filled()) === 'SM-S942N_256G//256G/블랙', `폰클 코드로 채운 칸이 ${await filled()}예요`);
+      await price('1254000');
+      await naming.waitFor({ state: 'detached' });
+      await ob.locator('.toast', { hasText: '2대에 이름을 붙였어요' }).first().waitFor();
+
+      // 용량이 없는 글: 방금 만든 모델이 후보라 ↓ · Enter로 붙이고, 같은 글의 폰에도 붙일지 한 번만 물어요.
+      await next('S26 블랙');
+      const cand = naming.locator('.naming-similar').getByRole('button', { name: 'SM-S942N_256G · 블랙', exact: true });
+      await cand.waitFor();
+      // 못 만든 까닭은 창을 어디까지 내렸어도 보이고, 그 까닭이 된 칸을 가리지 않아요.
+      await ob.setViewportSize({ width: 1280, height: 420 });
+      await naming.getByRole('button', { name: '만들고 붙이기', exact: true }).click();
+      await naming.locator('.naming-say', { hasText: '넣어 주세요' }).waitFor();
+      const shown = await naming.evaluate(dlg => {
+        const seen = el => {
+          const r = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        };
+        const cell = document.activeElement;
+        return `${dlg.scrollTop > 0}/${seen(dlg.querySelector('.naming-say'))}/${seen(cell) && seen(cell.previousElementSibling)}/${cell.getAttribute('aria-invalid')}`;
+      });
+      check(shown === 'true/true/true/true', `창을 내림/까닭이 보임/까닭이 된 칸과 그 이름이 보임/표시가 ${shown}예요`);
+      await ob.setViewportSize({ width: 1366, height: 900 });
+      await ob.locator('#naming-q').click();
+      await ob.keyboard.press('ArrowDown');
+      check(await cand.evaluate(e => e === document.activeElement), '찾기 칸에서 ↓를 눌러도 후보로 가지 않아요');
+      await ob.keyboard.press('Enter');
+      await ob.locator('dialog.ask', { hasText: '같은 글의 폰이 1대 더 있어요. 2대에 모두 붙일까요?' }).waitFor();
+      await ob.waitForTimeout(600);
+      await ob.keyboard.press('Enter');
+      await naming.waitFor({ state: 'detached' });
+
+      await next('UIP17PR-256 아이폰 17 프로 256G 실버'); // [입고하기]가 괄호를 떼고 보내요
+      await focusOn(ob, '#naming-new-price');
+      check((await filled()) === 'UIP17PR-256/아이폰 17 프로/256G/실버', `코드와 말이 같이 든 글로 채운 칸이 ${await filled()}예요`);
+      // 창을 연 사이 옆 사람이 다른 색으로 붙였어요. 말없이 바꾸지 않고 물어요.
+      await others('POST', `/units/${ids.GPTEST0001}/model`, {
+        new: { model_name: 'UIP17PR-256', pet_name: '아이폰 17 프로', capacity: '256G', kind: '휴대폰', colour: '딥블루' }, rebind: false,
+      });
+      await price('1540000');
+      await ob.locator('dialog.ask', { hasText: '그사이 다른 사람이 이름을 붙였어요. 지금 모델은 UIP17PR-256 딥블루예요. 바꿀까요?' })
+        .getByRole('button', { name: '예', exact: true }).click();
+      await naming.waitFor({ state: 'detached' });
+      await focusOn(ob, '.batch-bar button.primary');
+      check((await ob.locator('.name-next').count()) === 0, '이름을 다 붙였는데 [다음 이름 붙이기]가 남아 있어요');
+
+      const costBoxes = ob.locator('table.units input.money');
+      const costs = () => costBoxes.evaluateAll(els => els.map(e => e.value).join('/'));
+      const note = ob.locator('.batch-bar .cost-note');
+      const six = '900,000\r\n900,000\r\n910,000\r\n910,000\r\n1,200,000\r\n1,210,000\r\n';
+      await costBoxes.first().click();
+      await paste(ob, six);
+      await note.filter({ hasText: /^6대에 넣었어요되돌리기$/ }).waitFor();
+      check((await costs()) === '900000/900000/910000/910000/1200000/1210000', `차례대로 붙인 입고가가 ${await costs()}예요`);
+      await note.getByRole('button', { name: '되돌리기', exact: true }).click();
+      await note.waitFor({ state: 'detached' });
+      check((await costs()) === '/////', `되돌린 입고가가 ${await costs()}예요`);
+      // 커서는 붙였던 칸으로 돌아와요. 그사이 옆 사람이 넣은 입고가(이 화면에는 아직 빈 칸)는 묻고 바꾸고, 되돌리면 그 값이에요.
+      await focusOn(ob, `#u${ids['7700101']}-cost`);
+      await others('PATCH', `/units/${ids['7700101']}`, { cost: 880000 });
+      await paste(ob, six);
+      await ob.locator('dialog.ask', { hasText: '이미 적힌 1대의 입고가도 바꿀까요?' }).getByRole('button', { name: '예', exact: true }).click();
+      await note.filter({ hasText: /^6대에 넣었어요되돌리기$/ }).waitFor();
+      await note.getByRole('button', { name: '되돌리기', exact: true }).click();
+      await note.waitFor({ state: 'detached' });
+      check((await costs()) === '880000/////', `옆 사람이 넣은 입고가로 되돌리지 않았어요(${await costs()})`);
+      // 넣는 사이에 떠나려 하면 묻고, 떠나면 거기서 멈추고 몇 대까지 넣었는지 말해요.
+      let holding;
+      const held = new Promise(ok => { holding = ok; });
+      await ob.route('**/pc/api/units/*', r => holding(r));
+      await costBoxes.nth(1).click();
+      await paste(ob, '900,000\n910,000\n');
+      const sending = await held;
+      await ob.getByRole('link', { name: '확인 대기', exact: true }).click();
+      await ob.locator('dialog.ask', { hasText: '저장 안 한 줄 2개' }).getByRole('button', { name: '예', exact: true }).click();
+      await ob.locator('table.units').waitFor({ state: 'detached' });
+      await sending.continue();
+      await ob.locator('.toast', { hasText: '2대 가운데 1대(7700102까지)에 넣고 멈췄어요: 다른 화면으로 갔어요' }).waitFor();
+      await ob.unroute('**/pc/api/units/*');
+      await listed.click();
+      await costBoxes.first().waitFor();
+      check((await costs()) === '880000/900000////', `떠난 뒤의 입고가가 ${await costs()}예요`);
+      // 번호가 같이 있으면 차례가 달라도 번호로 맞춰요. 못 읽는 줄이 있으면 하나도 넣지 않아요.
+      await costBoxes.first().click();
+      await paste(ob, 'GPTEST0002\t1,210,000\n7700101\t미정\n');
+      await ob.locator('dialog', { hasText: '입고가를 하나도 넣지 않았어요' }).getByRole('button', { name: '닫기', exact: true }).click();
+      check((await costs()) === '880000/900000////', `못 읽는 줄이 있는데 입고가를 ${await costs()}로 넣었어요`);
+      await costBoxes.first().click();
+      await paste(ob, ['일련번호\t모델\t입고가', 'GPTEST0002\t아이폰\t1,210,000', 'GPTEST0001\t아이폰\t1,200,000', '7700104\tS26\t930,000', '7700103\tS26\t920,000',
+        '7700102\tS26\t900,000', '7700101\tS26\t880,000', '7700999\tS26\t1', ''].join('\n'));
+      await note.filter({ hasText: /^4대에 넣었어요 · 2대는 이미 같은 금액이에요 · 이 묶음에 없는 번호 1개\(7700999\)되돌리기$/ }).waitFor();
+      await ob.locator('.batch-bar button.primary').click();
+      await ob.locator('.toast', { hasText: '확인했어요. 재고 6대, 원가 대기 0대' }).waitFor();
+      await note.waitFor({ state: 'detached' }); // 확인이 끝난 입고가를 되돌리는 단추가 남지 않아요.
+      const done = (await unitsNow()).map(u => `${u.number} ${u.model.model_name} ${u.model.colour} ${u.state} ${u.cost}`).join(' · ');
+      check(done === '7700101 SM-S942N_256G 블랙 stock 880000 · 7700102 SM-S942N_256G 블랙 stock 900000 · 7700103 SM-S942N_256G 블랙 stock 920000'
+        + ' · 7700104 SM-S942N_256G 블랙 stock 930000 · GPTEST0001 UIP17PR-256 실버 stock 1200000 · GPTEST0002 UIP17PR-256 실버 stock 1210000', `확인한 묶음이 ${done}예요`);
+      await ob.close();
+    }
 
     step = '12-5. 판매 ② 접수(개통실): office_must_pick_store_and_seller';
     await page.goto(`${base}/pc/#consult`);

@@ -463,13 +463,17 @@ export function carrierText(carrier) {
   return carrier === 'unknown' ? '모름' : String(carrier ?? '');
 }
 
-/** 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 새 모델 1 · 손입력 1 · 통신사 모름 2대 · 사진 1/2 · 원가 대기 3'(0은 빼요). */
+/**
+ * 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 모델 이름 붙일 것 2가지 · 글과 다른 모델 1대 · 손입력 1 · 통신사 모름 2대 ·
+ * 사진 1/2 · 원가 대기 3'(0은 빼요). 이름은 폰 수가 아니라 글의 가짓수예요: 같은 글의 폰에는 한 번에 붙일 수 있어요.
+ */
 export function markText(marks) {
   const m = marks || {};
   const out = [];
   if (m.sold_unconfirmed) out.push(`판매됨 ${m.sold_unconfirmed}대(확인 전)`);
   if (m.out_before) out.push(`예전에 나감 ${m.out_before}대`);
-  if (m.new_model) out.push(`새 모델 ${m.new_model}`);
+  if (m.name_kinds) out.push(`모델 이름 붙일 것 ${m.name_kinds}가지`);
+  if (m.text_differs) out.push(`글과 다른 모델 ${m.text_differs}대`);
   if (m.manual) out.push(`손입력 ${m.manual}`);
   if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
   if (m.photos_want > 0) out.push(`사진 ${m.photos_have ?? 0}/${m.photos_want}`);

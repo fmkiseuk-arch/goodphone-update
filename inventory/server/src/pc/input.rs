@@ -49,6 +49,26 @@ pub fn flag(v: Option<&Value>, field: &str) -> Result<bool, ApiError> {
     }
 }
 
+/// 화면이 알던 폰(그 칸의 값, 상태).
+pub type Was = (Option<i64>, String);
+
+/// 화면이 알던 폰 `was: {<key>: 숫자나 null, "state": 글}`. 없으면 `None`(견주지 않아요), 모양이 다르면 400 `field: "was"`.
+pub fn was(m: &Map<String, Value>, key: &str) -> Result<Option<Was>, ApiError> {
+    let Some(v) = m.get("was") else {
+        return Ok(None);
+    };
+    let v = v.as_object().filter(|v| v.len() == 2);
+    let value = match v.and_then(|v| v.get(key)) {
+        Some(Value::Null) => Some(None),
+        value => value.and_then(Value::as_i64).map(Some),
+    };
+    let state = v.and_then(|v| v.get("state")).and_then(Value::as_str);
+    match (value, state) {
+        (Some(value), Some(state)) => Ok(Some((value, state.to_string()))),
+        _ => Err(bad("was")),
+    }
+}
+
 /// 고치기 칸 하나: 없음(그대로) · `null`(지우기) · 값.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Patch<T> {

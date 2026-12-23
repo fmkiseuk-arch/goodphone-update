@@ -3,6 +3,7 @@
 
 use super::gate::{pass, path_id, OfficeGet, OfficeWrite};
 use super::input;
+use super::intake::{kind_text, model_json};
 use super::record::{record, setting};
 use crate::error::{ApiError, Code};
 use crate::events::{Actor, MODEL_BOUND, OBS_SAME_NUMBER_OTHER_MODEL};
@@ -59,6 +60,8 @@ struct Held {
     /// 붙여넣기 입고로 온 폰인지(`via`).
     pasted: bool,
     test: bool,
+    /// 앱이 읽은 이름(JSON 글).
+    app_model: Option<String>,
 }
 
 impl Held {
@@ -86,6 +89,35 @@ impl Held {
         all.into_iter()
             .filter_map(|(kind, key)| Some((kind.to_string(), key?)))
             .collect()
+    }
+
+    /// 화면에서 '한 가지'로 셀 때의 열쇠: `unit_keys`에, 다 적지 않아서 기억하지 않는 글도 같은 글이면 한 가지예요(사람이 '예'라고
+    /// 하면 한 번에 붙어요). 아무것도 없으면 앱이 읽은 이름이에요.
+    fn kind_keys(&self) -> Vec<(String, String)> {
+        let mut keys = self.unit_keys();
+        let text = self.name_text.as_deref().and_then(names::key_of);
+        keys.extend(text.map(|key| (TEXT.to_string(), key)));
+        if keys.is_empty() {
+            keys.extend(self.app_model.clone().map(|name| ("app".to_string(), name)));
+        }
+        keys
+    }
+
+    /// 두 폰이 같은 글(붙인 글이나 앱이 읽은 이름)로 왔고 번호의 갈래도 같은지.
+    fn same_words(&self, other: &Held) -> bool {
+        let mut words = self.kind_keys();
+        words.retain(|(kind, _)| !KEY_KINDS.contains(&kind.as_str()));
+        let theirs = other.kind_keys();
+        self.brand == other.brand && words.iter().any(|key| theirs.contains(key))
+    }
+
+    /// 모델을 찾을 글: 붙인 글, 없으면 앱이 읽은 이름.
+    fn words(&self) -> Option<String> {
+        self.name_text.clone().or_else(|| {
+            let read: Value = serde_json::from_str(self.app_model.as_deref()?).ok()?;
+            let parts = ["model", "capacity", "colour"].map(|k| read[k].as_str().unwrap_or(""));
+            Some(parts.join(" "))
+        })
     }
 
     /// `unit_keys` 가운데 그 모델에 붙여도 되는 것. 글은 세대 · 용량 · 색까지 그 모델과 같게 말할 때만이에요: '실버'라고 적힌
@@ -137,7 +169,7 @@ impl Held {
 fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result<Vec<Held>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT unit_id, brand, model_id, gtin, gtin_doubt, label_key, code, code_one_colour,
-                name_text, via IS NOT NULL, test
+                name_text, via IS NOT NULL, test, app_model
          FROM units WHERE {which} ORDER BY unit_id"
     ))?;
     let rows = stmt.query_map(values, |r| {
@@ -153,6 +185,7 @@ fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result
             name_text: r.get(8)?,
             pasted: r.get(9)?,
             test: r.get(10)?,
+            app_model: r.get(11)?,
         })
     })?;
     rows.collect()
@@ -335,6 +368,75 @@ fn held_in(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<Held>> {
         "batch_id = ?1 AND deleted = 0 AND state <> 'rejected'",
         [batch_id],
     )
+}
+
+/// 그 묶음에서 이름을 붙일 폰들(모델이 없고 `name_unit`이 받는 상태)을 한 가지끼리 모아요. 번호의 갈래와 `kind_keys` 하나가 같으면
+/// 한 가지이고, 폰도 모음도 `unit_id` 차례예요. 확인 대기 목록의 가짓수와 묶음 보기의 [다음 이름 붙이기]가 같이 써요.
+pub(crate) fn to_name(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<Vec<i64>>> {
+    let units = held(
+        conn,
+        "batch_id = ?1 AND deleted = 0 AND model_id IS NULL
+         AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))",
+        [batch_id],
+    )?;
+    let mut kinds: Vec<(HashSet<String>, Vec<i64>)> = Vec::new();
+    for u in &units {
+        let mine = u.kind_keys().into_iter();
+        let mut keys: HashSet<_> = mine
+            .map(|(kind, key)| format!("{} {kind} {key}", u.brand))
+            .collect();
+        let mut ids = vec![u.unit_id];
+        // 바코드로도 글로도 이어지는 폰은 앞의 두 가지를 하나로 만들어요
+        kinds.retain_mut(|(had, theirs)| {
+            let same = !had.is_disjoint(&keys);
+            if same {
+                keys.extend(had.drain());
+                ids.append(theirs);
+            }
+            !same
+        });
+        ids.sort_unstable();
+        kinds.push((keys, ids));
+    }
+    let mut out: Vec<Vec<i64>> = kinds.into_iter().map(|(_, ids)| ids).collect();
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// 그 묶음에서 붙인 글과 다른 모델이 붙은 폰들(이름을 바꿀 수 있는 상태만). 사람이 그 모델이라고 기억시킨 글은 다른 것이 아니에요.
+pub(crate) fn text_differs(
+    conn: &Connection,
+    finder: &mut Finder,
+    batch_id: &str,
+) -> rusqlite::Result<Vec<i64>> {
+    let units = held(
+        conn,
+        "batch_id = ?1 AND deleted = 0 AND model_id IS NOT NULL AND name_text IS NOT NULL
+         AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))",
+        [batch_id],
+    )?;
+    let mut out = Vec::new();
+    // 한 묶음에는 같은 글이 많아요
+    let mut done: HashMap<(String, String, i64), bool> = HashMap::new();
+    for u in units {
+        let (Some(text), Some(model_id)) = (u.name_text, u.model_id) else {
+            continue;
+        };
+        let same = (u.brand.clone(), text.clone(), model_id);
+        let differs = match done.get(&same) {
+            Some(differs) => *differs,
+            None => {
+                let told = names::key_of(&text).map(|key| bound_to(conn, TEXT, &key));
+                let told = told.transpose()?.flatten().map(|(id, ..)| id);
+                told != Some(model_id) && finder.differs(conn, &u.brand, &text, model_id)?
+            }
+        };
+        done.insert(same, differs);
+        if differs {
+            out.push(u.unit_id);
+        }
+    }
+    Ok(out)
 }
 
 /// 개통실 · 관리자가 [입고하기]에서 고른 폰들(`unit_id` → 다른 모델에 붙은 것도 바꿀지)을 기억해요.
@@ -559,14 +661,60 @@ fn model_id_of(v: Option<&Value>) -> Result<i64, ApiError> {
     }
 }
 
+/// `GET /pc/api/units/{unit_id}/model` → `{candidates: [모델], suggest: {model_name, colour}|null, pet_name: 글|null,
+/// warn: 글|null}`: [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸. [입고하기]와 같은 셈으로 그 폰의 바코드와 글에서 찾고, 하나로
+/// 찾아져도 사람이 누르게 후보로 줘요. 지금 붙은 모델과, 글이 말하는 이름과 상관없이 최근에 들어온 모델은 빼요(누르면 바로 붙어요).
+/// `pet_name`은 글에 적힌 폰 이름, `warn`은 번호와 글의 갈래(아이폰 · 갤럭시)가 다를 때의 말이에요.
+pub async fn name_hints(_g: OfficeGet, State(st): State<St>, Path(raw): Path<String>) -> ApiResult {
+    let unit_id = path_id(&raw)?;
+    let now = st.clock.now_ms();
+    let v = st
+        .db
+        .read(move |c| {
+            let unit = held(c, "unit_id = ?1 AND deleted = 0", [unit_id])?.pop();
+            let unit = unit.ok_or_else(|| ApiError::of(Code::NotFound))?;
+            let words = unit.words();
+            let ask = Ask {
+                brand: &unit.brand,
+                keys: unit.barcodes(),
+                name: words.as_deref(),
+            };
+            let found = Finder::new(now).resolve(c, &ask)?;
+            let hits = found.model.iter().chain(&found.candidates);
+            let hits = hits
+                .filter(|hit| Some(hit.model_id) != unit.model_id && hit.matched_kind != "apart");
+            let new = found.suggest.as_ref();
+            Ok(json!({
+                "candidates": hits.map(model_json).collect::<Vec<_>>(),
+                "suggest": new.map(|s| json!({"model_name": s.model_name, "colour": s.colour})),
+                "pet_name": words.as_deref().and_then(names::phone_name),
+                "warn": found.kind_warn.then(|| kind_text(&unit.brand)),
+            }))
+        })
+        .await?;
+    Ok(Out(v))
+}
+
 /// 어느 모델을 붙일지.
 enum Pick {
     Id(i64),
     New(Map<String, Value>),
 }
 
-/// `POST /pc/api/units/{unit_id}/model` `{model_id, rebind}` 또는 `{new:{…}, rebind}` →
-/// `{model_id, applied_unit_ids, saved_keys}`.
+/// 이름 붙이기에서 사람이 한 말.
+struct Said {
+    /// 다른 모델에 붙은 열쇠도 바꿔요.
+    rebind: bool,
+    /// 같은 글로 온 모델 없는 폰에도 붙여요. 글은 기억하지 않아요.
+    same: bool,
+    /// 화면이 알던 모델과 상태.
+    was: Option<input::Was>,
+}
+
+/// `POST /pc/api/units/{unit_id}/model` `{model_id, rebind, same, was}` 또는 `{new:{…}, …}` → `{model_id,
+/// applied_unit_ids, saved_keys, same_text_unit_ids}`. 마지막 것은 글이 같은데 아직 모델이 없는 폰들이에요: 글이 다 말하지 않아서
+/// 기억할 수 없으니, 사람이 '예'라고 하면 `same`으로 다시 보내요. `was`가 지금과 다르면 아무것도 안 바꾸고 409 `changed`(물음 글 ·
+/// `now` = 지금 모델과 상태)예요.
 pub async fn name_unit(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -577,7 +725,11 @@ pub async fn name_unit(
     let (unit_id, body) = pass(path_id(&raw), body).await?;
     let v = ApiJson::read(body).await?;
     let m = input::obj(&v)?;
-    let rebind = input::flag(m.get("rebind"), "rebind")?;
+    let said = Said {
+        rebind: input::flag(m.get("rebind"), "rebind")?,
+        same: input::flag(m.get("same"), "same")?,
+        was: input::was(m, "model_id")?,
+    };
     let pick = match m.get("new") {
         Some(Value::Object(new)) => Pick::New(new.clone()),
         Some(_) => return Err(bad("new")),
@@ -587,7 +739,7 @@ pub async fn name_unit(
     let actor = g.s.actor();
     let v = st
         .db
-        .write(move |tx| name_in(tx, unit_id, pick, rebind, &actor, now))
+        .write(move |tx| name_in(tx, unit_id, pick, said, &actor, now))
         .await?;
     Ok(Out(v))
 }
@@ -596,7 +748,7 @@ fn name_in(
     tx: &Transaction,
     unit_id: i64,
     pick: Pick,
-    rebind: bool,
+    said: Said,
     actor: &Actor,
     now: i64,
 ) -> Result<Value, ApiError> {
@@ -625,43 +777,51 @@ fn name_in(
     };
     let me = held(tx, "unit_id = ?1", [unit_id])?.pop();
     let me = me.ok_or_else(|| ApiError::of(Code::NotFound))?;
+    // 창을 연 사이 옆 사람이 붙였거나 확인했어요. 이미 고른 그 모델이면 물을 것이 없어요
+    let was = said.was.filter(|was| *was != (me.model_id, state.clone()));
+    if let (Some(was), true) = (was, me.model_id != Some(model_id)) {
+        return Err(someone_first(tx, was, (me.model_id, state))?);
+    }
     let model = models::by_id(tx, model_id)?;
     let keys = match &model {
         Some(model) => me.keys_for(tx, &mut Finder::new(now), model)?,
         None => Vec::new(),
     };
-    bind_keys(tx, &keys, model_id, rebind, actor, now)?;
+    bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
 
-    // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰과 확인 전에 팔린 폰(열쇠가 없으면 이 폰만).
+    // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰과 확인 전에 팔린 폰(열쇠도 글도 없으면 이 폰만).
     let mut targets = vec![unit_id];
     let mut by_text = HashSet::new();
-    if !keys.is_empty() {
-        let others = held(
-            tx,
-            "batch_id = ?1 AND unit_id <> ?2 AND deleted = 0
-             AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))",
-            params![batch_id, unit_id],
-        )?;
-        for other in others {
-            let mut same = other.unit_keys();
-            same.retain(|k| keys.contains(k));
-            // 글만 같은 폰은 아직 모델이 없거나 같은 모델로 맞았던 것만 바꿔요. 제 바코드가 다른 모델이거나 번호의 갈래가
-            // 다르거나 사람이 이미 이름을 붙였으면 그대로 둬요
-            let coded = same.iter().any(|(kind, _)| kind != TEXT);
-            let hit = coded
-                || !same.is_empty()
-                    && (other.model_id.is_none() || other.model_id == me.model_id)
-                    && model
-                        .as_ref()
-                        .is_some_and(|m| !names::other_kind(m, &other.brand))
-                    && models::find_by_keys(tx, &other.barcodes())?
-                        .is_none_or(|own| own.model_id == model_id)
-                    && !named_by_hand(tx, other.unit_id)?;
-            if hit {
-                targets.push(other.unit_id);
-                if !coded {
-                    by_text.insert(other.unit_id);
-                }
+    let mut left = Vec::new();
+    let others = held(
+        tx,
+        "batch_id = ?1 AND unit_id <> ?2 AND deleted = 0
+         AND (state IN ('pending','stock') OR (state = 'out' AND confirmed_at IS NULL))",
+        params![batch_id, unit_id],
+    )?;
+    for other in others {
+        let mut same = other.unit_keys();
+        same.retain(|k| keys.contains(k));
+        let coded = same.iter().any(|(kind, _)| kind != TEXT);
+        // 다 말하지 않는 글이라 열쇠가 아니에요. 모델 없는 폰만, 사람이 그러라고 했을 때만 붙여요
+        let asked = same.is_empty() && other.model_id.is_none() && me.same_words(&other);
+        // 글만 같은 폰은 아직 모델이 없거나 같은 모델로 맞았던 것만 바꿔요. 제 바코드가 다른 모델이거나 번호의 갈래가
+        // 다르거나 사람이 이미 이름을 붙였으면 그대로 둬요
+        let hit = coded
+            || (asked || !same.is_empty())
+                && (other.model_id.is_none() || other.model_id == me.model_id)
+                && model
+                    .as_ref()
+                    .is_some_and(|m| !names::other_kind(m, &other.brand))
+                && models::find_by_keys(tx, &other.barcodes())?
+                    .is_none_or(|own| own.model_id == model_id)
+                && !named_by_hand(tx, other.unit_id)?;
+        if hit && asked && !said.same {
+            left.push(other.unit_id);
+        } else if hit {
+            targets.push(other.unit_id);
+            if !coded {
+                by_text.insert(other.unit_id);
             }
         }
     }
@@ -700,7 +860,30 @@ fn name_in(
         "model_id": model_id,
         "applied_unit_ids": targets,
         "saved_keys": saved,
+        "same_text_unit_ids": left,
     }))
+}
+
+/// 화면이 알던 것(`was`)과 폰이 달라요(409 `changed`): 지금 모델을 말하고 바꿀지 물어요. '예'면 `now`를 `was`로 다시 보내요.
+fn someone_first(
+    conn: &Connection,
+    was: input::Was,
+    (id, state): input::Was,
+) -> rusqlite::Result<ApiError> {
+    let model = id.map(|id| models::by_id(conn, id)).transpose()?.flatten();
+    let what = match state.as_str() {
+        same if same == was.1 => "이름을 붙였어요",
+        "stock" => "확인까지 했어요",
+        "pending" => "확인을 취소했어요",
+        _ => "이 폰을 팔았어요",
+    };
+    let model = model.map_or(String::new(), |m| {
+        let ieyo = ieyo(&m.colour);
+        format!(" 지금 모델은 {} {}{ieyo}.", m.model_name, m.colour)
+    });
+    Ok(ApiError::of(Code::Changed)
+        .msg(format!("그사이 다른 사람이 {what}.{model} 바꿀까요?"))
+        .with("now", json!({ "model_id": id, "state": state })))
 }
 
 /// 사람이 그 폰을 골라(또는 바코드가 같은 폰으로) 이름을 붙인 적이 있는지. 글만 같아서 따라 바뀐 것은 아니에요.

@@ -27,8 +27,8 @@ const BATCH_FIELDS: [&str; 7] = [
     "place_id",
     "reason",
 ];
-/// `PATCH /units/{unit_id}`가 받는 칸.
-const UNIT_FIELDS: [&str; 5] = ["carrier", "defect", "note", "cost", "payment"];
+/// `PATCH /units/{unit_id}`가 받는 칸. `was`는 화면이 알던 입고가와 상태예요.
+const UNIT_FIELDS: [&str; 6] = ["carrier", "defect", "note", "cost", "payment", "was"];
 /// 거래처 바꿈으로 입고가를 지운 기록의 사유.
 const SUPPLIER_REASON: &str = "거래처 바꿈";
 
@@ -362,6 +362,7 @@ struct UnitPatch {
     note: Patch<String>,
     cost: Patch<i64>,
     payment: Patch<String>,
+    was: Option<input::Was>,
 }
 
 fn read_unit_patch(st: &St, m: &Map<String, Value>) -> Result<UnitPatch, ApiError> {
@@ -376,10 +377,12 @@ fn read_unit_patch(st: &St, m: &Map<String, Value>) -> Result<UnitPatch, ApiErro
         note: input::patch_text(m, "note", TEXT_MAX, true)?,
         cost: input::patch_money(m, "cost", true)?,
         payment: patch_payment(st, m)?,
+        was: input::was(m, "cost")?,
     })
 }
 
-/// `PATCH /pc/api/units/{unit_id}`: 한 대 고치기(반려가 아닐 때, 불량은 살아 있는 폰만) → 폰 한 대.
+/// `PATCH /pc/api/units/{unit_id}`: 한 대 고치기(반려가 아닐 때, 불량은 살아 있는 폰만) → 폰 한 대. `was`가 지금과 다르면
+/// 아무것도 안 바꾸고 409 `changed`예요.
 pub async fn patch_unit(
     g: Result<OfficeWrite, ApiError>,
     State(st): State<St>,
@@ -447,6 +450,10 @@ fn apply_unit_patch(
     // 원가·통신사·비고·결제는 반려 말고 어느 상태든, 불량 표시는 살아 있는 폰만 바꿔요(2단계 설계 7장).
     if cur.state == "rejected" {
         return Err(ApiError::of(Code::BadState));
+    }
+    // 여러 대의 입고가를 넣거나 되돌리는 화면은 그사이 옆 사람이 고치거나 확인한 폰을 두고 가요.
+    if p.was.is_some_and(|was| was != (cur.cost, cur.state.clone())) {
+        return Err(ApiError::of(Code::Changed));
     }
     let live = matches!(
         cur.state.as_str(),

@@ -196,8 +196,14 @@ input.money { width: 110px; text-align: right; }
 table.units input.money { width: 170px; } /* 빈 칸의 '확인하면 1,319,000원'이 다 보이는 너비예요. */
 table.units td input[type="text"] { min-width: 90px; }
 /* 1280 화면: 입고가 칸을 넓힌 만큼 비고 칸을 줄여서 표가 옆으로 밀리지 않아요. */
-@media (max-width: 1340px) { table.units input[id$="-note"] { width: 180px; } }
+@media (max-width: 1440px) { table.units input[id$="-note"] { width: 180px; } }
+/* 붙인 글이 있는 표에서는 비고 칸을 더 줄여서, 그 글의 끝(색)이 잘리지 않게 모델 칸에 자리를 줘요. */
+@media (max-width: 1340px) { table.units:has(.unit-paste) input[id$="-note"] { width: 120px; } }
 .number { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-weight: 600; }
+/* 붙인 글은 색이 끝에 와서 세 줄까지 보여요. 더 길면 줄이고(마우스를 올리면 다 보여요) 칸은 넓어지지 않아요. */
+.unit-said { max-width: 230px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+/* 글과 다른 모델이 붙은 줄: 모르고 [확인]하면 틀린 재고가 돼서, 줄여 적었을 뿐인 흐린 글과 다르게 보여요. */
+.unit-said.differs { padding: 0 6px; border-radius: 4px; background: var(--warn-bg); color: var(--warn-ink); font-size: 13px; font-weight: 600; }
 .state { color: var(--bad); font-weight: 600; }
 img.thumb { max-width: 96px; max-height: 96px; cursor: zoom-in; border: 1px solid var(--line); border-radius: 4px; }
 img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
@@ -210,6 +216,7 @@ img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .bar-sum span + span::before { content: ' | '; color: var(--field); }
 .bar-cost { color: var(--ink); font-weight: 600; }
 .batch-bar ul.blocked, .batch-bar .bar-done { margin: 6px 0 0; }
+.cost-note button { margin-left: 10px; }
 .next-slot:empty { display: none; }
 .batch-bar .next-slot { margin-left: auto; }
 /* 화면 U3: 모델별 입고가 상자 · 폰클 줄 */
@@ -220,7 +227,7 @@ img.photo-big { max-width: 80vw; max-height: 75vh; display: block; }
 .mc-row + .mc-row { border-top: 1px solid var(--line); }
 .mc-name { flex: 1 1 280px; min-width: 0; overflow-wrap: anywhere; }
 .mc-last { font-size: 13px; color: var(--muted); }
-.pk-done { color: var(--ok); font-weight: 600; }
+.pk-done, .batch-ready { color: var(--ok); font-weight: 600; }
 /* 폰클 가져오기(관리자): 큰 숫자 줄 · 고른 파일 이름 · 맞지 않는 줄 펼치기. */
 .pk-big { font-size: 18px; font-weight: 700; margin: 12px 0; }
 .pk-file-name { color: var(--muted); overflow-wrap: anywhere; }
@@ -244,7 +251,15 @@ ul.events li { margin: 2px 0; }
 .lookup-unit { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 table.facts th { width: 120px; }
 .app-model { color: var(--muted); }
-dialog.naming { min-width: min(560px, 92vw); }
+dialog.naming { min-width: min(560px, 92vw); scroll-padding-top: 72px; }
+dialog.naming .notice { margin: 8px 0; }
+dialog.naming [aria-invalid="true"] { border-color: var(--bad); outline: 2px solid var(--bad); }
+.naming-similar .it-cand-row { padding: 2px 0; }
+/* 못 붙인 까닭은 창 맨 위(dialog의 안쪽 여백 20px까지)에 붙어 있어요: 찾은 표 아래에 있으면 눌러도 아무 일이 없는 것처럼 보여요. */
+dialog.naming .naming-say { position: sticky; top: -20px; z-index: 1; margin: 0; padding: 8px 0; background: #fff; font-weight: 600; }
+dialog.naming .naming-say:empty { padding: 0; }
+/* 찾은 것이 많아도 '새로 만들기'가 창 밖으로 밀려나지 않아요. */
+.naming-results { max-height: 220px; overflow-y: auto; }
 
 /* [입고하기](설계 2026-12-23 4-1): 큰 칸 → 위 줄 → 골라 주세요 → 목록 → [입고 완료]. 1366×768에서 10대까지 스크롤 없이 보이게 촘촘해요. */
 /* 회색 바탕에 바로 놓인 흐린 글은 조금 진하게 해서 대비를 4.5 넘게 해요. */

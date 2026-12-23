@@ -2178,6 +2178,9 @@ impl Table {
         // 글이 이름 · 용량 · 색까지 그대로 말하는 모델이 맨 앞이에요
         found.sort_unstable_by_key(|f| (!out.exact.contains(&f.3), *f));
         found.truncate(CANDIDATES_MAX);
+        let named = said.words.iter().any(is_naming);
+        let apart = found.iter().filter(|f| named && f.0 == APART);
+        out.apart = apart.map(|f| f.3).collect();
         out.candidates = found.into_iter().map(|(_, _, _, id)| id).collect();
         if let Some(clipped) = clipped {
             // 떨어진 갈래가 이름이 아닐 때의 모델도 같이 물어요
@@ -2236,6 +2239,8 @@ struct Reading {
     named: Vec<usize>,
     exact: Vec<i64>,
     candidates: Vec<i64>,
+    /// `candidates` 가운데 글의 이름과 상관없이 최근에 들어와서 넣은 것(글이 이름을 말할 때만).
+    apart: Vec<i64>,
     suggest: Option<Suggest>,
 }
 
@@ -2650,6 +2655,65 @@ impl Finder {
             .or_insert_with(|| table.read(&Said::of(text), maker_of_brand(brand), &recent));
         Ok(table.fights(reading, model_id))
     }
+
+    /// 붙인 글이 그 모델과 다른 말(세대 · 용량 · 색)을 하는지. 표에 없는 색 · 용량을 말해도 달라요. 덜 적었을 뿐인 글은 아니에요.
+    pub fn differs(
+        &mut self,
+        conn: &Connection,
+        brand: &str,
+        text: &str,
+        model_id: i64,
+    ) -> rusqlite::Result<bool> {
+        let table = self.table(conn)?;
+        let said = Said::of(text);
+        let reading = table.read(&said, maker_of_brand(brand), &Recent::default());
+        Ok(!table.agrees(&said, &reading, model_id))
+    }
+}
+
+/// 어느 폰인지 말하려는 낱말인지: 이름 · 코드와, 모르는 말(`키즈폰`)도요.
+fn is_naming(w: &Word) -> bool {
+    match w {
+        Word::Name(_) | Word::Short(_) | Word::Lead(_) | Word::Code { .. } => true,
+        Word::Other(s) => !is_idle(s),
+        _ => false,
+    }
+}
+
+/// 글에 적힌 폰 이름(`UIP18PR-256 (아이폰 18 프로) 실버` → `아이폰 18 프로`). 세대나 만든 곳과 같이 적은 이름 하나뿐일 때만이에요:
+/// 코드 뒤의 `5G` · 매장 · 사람 이름은 폰 이름이 아니에요.
+pub fn phone_name(text: &str) -> Option<String> {
+    let clean = tidy(text);
+    let read = |part: &str| words_of(&pieces_of(part));
+    let coded = |w: &Word| matches!(w, Word::Lead(_) | Word::Code { .. });
+    let parts = chunks(&clean).into_iter();
+    let parts = parts.filter(|part| !read(part).iter().any(coded));
+    let mut left: Vec<Option<&str>> = parts.map(Some).collect();
+    let whole = names_said(&left);
+    let mut runs: Vec<String> = vec![String::new()];
+    for i in 0..left.len() {
+        let part = left[i].take()?;
+        let maker = read(part).iter().any(|w| matches!(w, Word::Maker(_)));
+        match runs.last_mut() {
+            Some(run) if maker || names_said(&left) != whole => *run = format!("{run} {part}"),
+            _ => runs.push(String::new()),
+        }
+        left[i] = Some(part);
+    }
+    runs.retain(|run| {
+        let words = read(run);
+        let maker = words.iter().any(|w| matches!(w, Word::Maker(_)));
+        let network = |n: &str| n == "5G" || n == "LTE";
+        words.iter().any(|w| match w {
+            Word::Name(n) => is_gen(n) || maker && !network(n),
+            Word::Short(_) => maker,
+            _ => false,
+        })
+    });
+    match runs.as_slice() {
+        [run] => Some(run.trim().to_string()),
+        _ => None,
+    }
 }
 
 /// 모델 이름의 갈래(아이폰 · 갤럭시)가 번호와 다른지. 갈래를 모르는 이름이면 아니에요.
@@ -2667,16 +2731,24 @@ fn settled(hit: ModelHit) -> Found {
     }
 }
 
-/// 못 정했어요: `first`를 앞에 두고 후보를 줘요.
+/// 못 정했어요: `first`를 앞에 두고 후보를 줘요. 글의 이름과 상관없이 최근에 들어온 모델은 `matched_kind`가 `apart`예요.
 fn ask_which(table: &Table, first: Vec<i64>, reading: &Reading) -> Found {
     let mut seen = HashSet::new();
+    // 두 번 있으면 앞의 것은 그 글로 온 폰이나 표의 이름이 말한 것이에요
+    let told = |id: &i64| {
+        first.contains(id) || reading.candidates.iter().filter(|had| *had == id).count() > 1
+    };
+    let kind = |id: &i64| match reading.apart.contains(id) && !told(id) {
+        true => "apart",
+        false => "model_id",
+    };
     Found {
         candidates: first
             .iter()
             .chain(&reading.candidates)
             .filter(|id| seen.insert(**id))
-            .filter_map(|id| table.shade(*id))
-            .map(|(row, shade)| row.hit(shade, "model_id"))
+            .filter_map(|id| Some((table.shade(*id)?, kind(id))))
+            .map(|((row, shade), kind)| row.hit(shade, kind))
             .take(CANDIDATES_MAX)
             .collect(),
         suggest: reading.suggest.clone().filter(|_| first.is_empty()),

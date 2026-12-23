@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { h, clear, askYes, toast } from './dom.js';
 import { fmtKst, fmtAgo, fmtWon, supplierText, receiveText, countText, markText, flagText } from './logic.js';
-import { rangeDates, minDate, pkListPick, pkCellText } from './intake-extra.js';
+import { rangeDates, minDate, pkListPick, pkCellText, nothingLeft } from './intake-extra.js';
 import { downloadPkFile } from './view-pkimport.js';
 import { pkListNote, pkGotPick } from './pk-logic.js';
 
@@ -244,7 +244,9 @@ export async function renderList(root, ctx, turn = { n: 0, host: ++hosts }) {
     const when = tab === 'pending'
       ? `${fmtKst(b.registered_at)} · ${fmtAgo(now, b.registered_at)}`
       : fmtKst(b.registered_at);
-    const marks = [markText(b.marks), flagText(b.flags)].filter(Boolean).join(' · ');
+    const marks = tab === 'pending' && nothingLeft(b)
+      ? h('span', { class: 'batch-ready' }, '바로 확인하면 돼요')
+      : [markText(b.marks), flagText(b.flags)].filter(Boolean).join(' · ');
     const who = b.mine ? [b.registered_by, h('span', { class: 'tag' }, '내 묶음')] : b.registered_by;
     const cells = [
       h('a', { class: 'row-link', href }, b.place.name), who, when, supplierText(b), receiveText(b), countText(b), marks,

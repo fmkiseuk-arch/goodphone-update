@@ -1521,6 +1521,53 @@ fn intake_staff_registers_where_they_work() {
     assert_eq!(view["units"][0]["name_text"], "아이폰17프로 256 실버");
 }
 
+/// 그 묶음의 표시(`marks`). 목록과 묶음 보기가 같은 말을 해야 해요.
+fn marks(h: &Http, batch_id: &Value) -> Value {
+    let id = batch_id.as_str().unwrap();
+    let list = h.get("/pc/api/batches?state=pending").json();
+    let rows = list["batches"].as_array().unwrap();
+    let row = rows.iter().find(|b| b["batch_id"] == id).unwrap();
+    let view = h.get(&format!("/pc/api/batches/{id}")).json();
+    assert_eq!(row["marks"], view["marks"]);
+    row["marks"].clone()
+}
+
+/// 붙인 폰 · 찍은 폰 · 사진으로 읽은 폰은 손으로 친 것이 아니에요. 원문이 없어 서버가 `manual`로 적어 둔 것도요.
+#[test]
+fn only_numbers_a_hand_typed_are_marked_as_typed() {
+    let ts = TestServer::start();
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let by = |number: &str, via: &str| with(line(number, ""), "via", json!(via));
+    let b = parcel(
+        &ts,
+        vec![
+            by("GPTEST0001", "paste"),
+            by("GPTEST0002", "scan"),
+            by("GPTEST0003", "photo"),
+            by("GPTEST0004", "typed"),
+        ],
+    );
+    ok(&put(&staff, &b));
+    for number in ["GPTEST0001", "GPTEST0002", "GPTEST0003", "GPTEST0004"] {
+        assert_eq!(cells(&ts, number, "read_how"), [t("manual")]);
+    }
+    assert_eq!(marks(&office, &b["batch_id"])["manual"], 1);
+
+    // 앱: 붙인 것은 세지 않고, 손으로 친 것과 붙인 뒤에 고친 것은 지금처럼 세요
+    let mut fixed = pasted("GPTEST0013", "");
+    fixed["read"] = json!("corrected");
+    fixed["original_number"] = json!("GPTEST0018");
+    let units = vec![
+        pasted("GPTEST0011", ""),
+        body::unit_manual("GPTEST0012"),
+        fixed,
+    ];
+    let r = app_register(&ts, &kim(&ts), units);
+    assert_eq!(marks(&office, &ok(&r)["batch_id"])["manual"], 2);
+}
+
 #[test]
 fn intake_staff_place_rules() {
     let ts = TestServer::start();
@@ -2770,7 +2817,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "1000001", black, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": black, "applied_unit_ids": ids(&["1000001", "1000002"]), "saved_keys": [text]})
+        json!({"model_id": black, "applied_unit_ids": ids(&["1000001", "1000002"]), "saved_keys": [text], "same_text_unit_ids": []})
     );
     assert_eq!(model_of(&ts, "1000002"), Some(black));
     assert_eq!(model_of(&ts, "1000005"), None);
@@ -2782,7 +2829,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "1000003", white, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": white, "applied_unit_ids": ids(&["1000003"]), "saved_keys": []})
+        json!({"model_id": white, "applied_unit_ids": ids(&["1000003"]), "saved_keys": [], "same_text_unit_ids": ids(&["1000004"])})
     );
     // 글이 스스로 다른 모델을 말하면 그 폰만 바꾸고 글은 기억하지 않아요
     assert_eq!(model_of(&ts, "GPTEST0001"), Some(silver));
@@ -2811,7 +2858,7 @@ fn naming_remembers_the_text_too() {
     let r = name_unit(&ts, &office, "2000004", black, false);
     assert_eq!(
         ok(&r),
-        json!({"model_id": black, "applied_unit_ids": ids(&["2000004"]), "saved_keys": []})
+        json!({"model_id": black, "applied_unit_ids": ids(&["2000004"]), "saved_keys": [], "same_text_unit_ids": ids(&["2000005"])})
     );
     assert_eq!(memory(&ts), want);
 
@@ -2836,6 +2883,359 @@ fn naming_remembers_the_text_too() {
     want.pop();
     want.push(kept("text:S26256블랙", twin));
     assert_eq!(memory(&ts), want);
+}
+
+/// 표에 없는 폰의 창에 최근에 들어온 다른 폰의 단추가 있으면 안 돼요: 누르면 묻지 않고 붙어요. 이름을 말하지 않는 글에는 최근 모델을 보여
+/// 줘요.
+#[test]
+fn a_phone_not_in_the_table_gets_no_button_of_another_phone() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let (silver, blue) = pro(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let came = [
+        chosen(galaxy("1000001", ""), black),
+        chosen(galaxy("1000002", ""), white),
+        chosen(line("GPTEST0001", ""), silver),
+        chosen(line("GPTEST0002", ""), blue),
+    ];
+    ok(&put(&office, &desk(&ts, came.to_vec())));
+    let phones = [
+        (galaxy("2000001", "키즈폰 블랙"), vec![]),
+        (galaxy("2000002", "갤럭시 가상폰 블랙"), vec![]),
+        (galaxy("2000003", "갤럭시 가상폰 블랙"), vec![]),
+        (galaxy("2000004", "SM-F799N_256G 블랙"), vec![]),
+        (line("GPTEST1001", "UIPAIR-256 스카이블루"), vec![]),
+        (line("GPTEST1002", "UIPSE4-128 화이트"), vec![]),
+        (line("GPTEST1003", "아이폰 에어 256 블루"), vec![]),
+        (galaxy("2000005", "블랙"), vec![black]),
+        (galaxy("2000006", "갤럭시 256 화이트"), vec![white]),
+        (line("GPTEST1004", ""), vec![blue, silver]),
+    ];
+    let units = phones.each_ref().map(|(unit, _)| unit.clone());
+    ok(&put(&staff, &parcel(&ts, units.to_vec())));
+    let ids = |number: &str| {
+        let url = format!("/pc/api/units/{}/model", unit_id(&ts, number));
+        let v = ok(&office.get(&url));
+        let list = v["candidates"].as_array().unwrap().clone();
+        list.iter().map(|m| m["model_id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    for (unit, want) in &phones {
+        assert_eq!(ids(unit["number"].as_str().unwrap()), *want, "{}", unit["name"]);
+    }
+    // 같은 글에 사람이 붙인 모델은 이름이 달라도 보여요
+    ok(&name_unit(&ts, &office, "2000002", white, false));
+    assert_eq!(ids("2000003"), [white]);
+}
+
+/// 국내 갤럭시 코드는 N으로 끝나요. N을 빼고 적은 글도 표의 그 모델이고, 표에 없으면 N을 붙여 만들어요: 그대로 만들면 같은 폰의 모델이
+/// 둘이 돼요.
+#[test]
+fn a_galaxy_code_without_its_n_is_the_same_model() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let a17 = seed::model(&ts, "SM-A175N_128G", "그레이", Some("128GB"), Some("갤럭시 A17"));
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let phones = [
+        ("1000001", "S942 256 레드", vec![black, white], Some((S26, "레드"))),
+        ("1000002", "A175 128 화이트", vec![a17], Some(("SM-A175N_128G", "화이트"))),
+        ("1000003", "F776 256 옐로우", vec![], Some(("SM-F776N_256G", "옐로우"))),
+        ("1000004", "SM-F776 512 옐로우", vec![], Some(("SM-F776N_512G", "옐로우"))),
+        ("1000005", "SM-S948B 256 블랙", vec![], Some(("SM-S948B_256G", "블랙"))),
+    ];
+    let units = phones.each_ref().map(|(number, text, ..)| galaxy(number, text));
+    ok(&put(&staff, &parcel(&ts, units.to_vec())));
+    for (number, text, want, new) in phones {
+        let url = format!("/pc/api/units/{}/model", unit_id(&ts, number));
+        let v = ok(&office.get(&url));
+        let list = v["candidates"].as_array().unwrap();
+        let mut ids: Vec<i64> = list.iter().map(|m| m["model_id"].as_i64().unwrap()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, want, "{text}");
+        let new = new.map(|(name, colour)| json!({"model_name": name, "colour": colour}));
+        assert_eq!(v["suggest"], json!(new), "{text}");
+    }
+}
+
+/// 확인 대기 목록의 '모델 이름 붙일 것 n가지'와 묶음의 [다음 이름 붙이기]는 폰 수가 아니라 글의 가짓수예요(PS3-4 · PS3-6).
+#[test]
+fn phones_to_name_are_counted_by_their_text() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let (silver, _) = pro(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = parcel(
+        &ts,
+        vec![
+            galaxy("1000001", "갤럭시 가상폰 블랙"),
+            galaxy("1000002", "S26 256 블랙"),
+            line("GPTEST0001", "UIP17PR-256 실버"),
+            // 띄어쓰기 · 대소문자만 다른 글은 같은 글이에요
+            galaxy("1000003", "s26-256블랙"),
+            galaxy("1000004", "갤럭시 가상폰  블랙"),
+            // 글이 달라도 상품 바코드가 같으면 한 번에 붙어요
+            coded(galaxy("1000005", "가상폰 A"), GTIN2),
+            coded(galaxy("1000006", ""), GTIN2),
+            // 갤럭시 글인데 번호는 아이폰이에요: 앞의 두 대를 따라가지 않아요
+            line("GPTEST0002", "S26 256 블랙"),
+            // 아무 말도 없는 두 대는 서로 같은 폰인지 몰라요
+            galaxy("1000007", ""),
+            galaxy("1000008", ""),
+        ],
+    );
+    ok(&put(&staff, &b));
+    let id = b["batch_id"].as_str().unwrap();
+    let view = || office.get(&format!("/pc/api/batches/{id}")).json();
+    let groups = |numbers: &[&[&str]]| {
+        let ids = |g: &&[&str]| g.iter().map(|n| unit_id(&ts, n)).collect::<Vec<_>>();
+        json!(numbers.iter().map(ids).collect::<Vec<_>>())
+    };
+    let words: &[&str] = &["1000001", "1000004"];
+    let s26_text: &[&str] = &["1000002", "1000003"];
+    let same_code: &[&str] = &["1000005", "1000006"];
+    let rest: [&[&str]; 3] = [&["GPTEST0002"], &["1000007"], &["1000008"]];
+    assert_eq!(
+        model_of(&ts, "GPTEST0001"),
+        Some(silver),
+        "저절로 찾은 폰은 붙일 것이 아니에요"
+    );
+    assert_eq!(
+        view()["to_name"],
+        groups(&[words, s26_text, same_code, rest[0], rest[1], rest[2]])
+    );
+    let now = marks(&office, &b["batch_id"]);
+    assert_eq!((&now["new_model"], &now["name_kinds"]), (&json!(9), &json!(6)));
+
+    // 한 번 붙이면 그 글이 빠져요
+    ok(&name_unit(&ts, &office, "1000003", black, false));
+    assert_eq!(
+        view()["to_name"],
+        groups(&[words, same_code, rest[0], rest[1], rest[2]])
+    );
+    // 다 적지 않은 글은 한 대씩이라 남은 한 대가 그대로 있어요
+    ok(&name_unit(&ts, &office, "1000001", black, false));
+    let left: &[&str] = &["1000004"];
+    assert_eq!(
+        view()["to_name"],
+        groups(&[left, same_code, rest[0], rest[1], rest[2]])
+    );
+}
+
+/// [이름 붙이기] 창의 맨 위 단추와 '새로 만들기' 칸은 [입고하기]와 같은 셈이에요(PS3-3).
+#[test]
+fn the_naming_window_gets_what_the_intake_screen_gets() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let (silver, blue) = pro(&ts);
+    let a17 = seed::model(&ts, "SM-A175N_128G", "그레이", Some("128GB"), Some("갤럭시 A17"));
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let phones = [
+        galaxy("1000001", "S26 256 블랙"),
+        line("GPTEST0001", "아이폰 17 프로 256"),
+        line("GPTEST0002", "UIP18PR-256 실버"),
+        line("GPTEST0003", "S26 256 블랙"),
+        line("GPTEST0004", ""),
+    ];
+    let intake = phones.each_ref().map(|u| ask(&staff, u));
+    ok(&put(&staff, &parcel(&ts, phones.to_vec())));
+    let url = |number: &str| format!("/pc/api/units/{}/model", unit_id(&ts, number));
+    let window = |number: &str| ok(&office.get(&url(number)));
+    let ids = |v: &Value| {
+        let list = v["candidates"].as_array().unwrap();
+        list.iter().map(|m| m["model_id"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let numbers = ["1000001", "GPTEST0001", "GPTEST0002", "GPTEST0003", "GPTEST0004"];
+    for (number, intake) in numbers.iter().zip(&intake) {
+        let v = window(number);
+        assert_eq!(ids(&v), ids(intake), "{number}");
+        assert_eq!(v["suggest"], intake["suggest"], "{number}");
+        assert_eq!(v["warn"].is_string(), intake["kind_warn"] == true, "{number}");
+    }
+    // 창은 이 다섯 칸으로 이름마다 한 줄을 그려요(`stock-views.test.mjs`의 지어낸 답도 이 모양이에요)
+    let hit = json!({"model_id": black, "model_name": S26, "pet_name": null, "colour": "블랙", "capacity": "256G"});
+    assert_eq!(window("1000001")["candidates"], json!([hit]));
+    let mut both = ids(&window("GPTEST0001"));
+    both.sort_unstable();
+    assert_eq!(both, [silver, blue]);
+    let new = json!({"model_name": "UIP18PR-256", "colour": "실버"});
+    assert_eq!(
+        window("GPTEST0002"),
+        json!({"candidates": [], "suggest": new, "pet_name": null, "warn": null})
+    );
+    let v = window("GPTEST0003");
+    assert_eq!(
+        v["warn"],
+        "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"
+    );
+    assert_eq!(v["candidates"], intake[3]["candidates"]);
+
+    // 이름 바꾸기: 지금 붙은 모델은 단추로 다시 보이지 않아요
+    ok(&name_unit(&ts, &office, "1000001", black, false));
+    assert_eq!(ids(&window("1000001")), Vec::<i64>::new());
+    ok(&name_unit(&ts, &office, "1000001", white, true));
+    assert_eq!(ids(&window("1000001")), [black], "글은 블랙이에요");
+
+    // 앱으로 찍은 폰은 앱이 읽은 이름으로 찾아요
+    let mut shot = body::unit_auto("1000009");
+    shot["app_model"] = json!({"model": "갤럭시 A17", "colour": "그레이", "capacity": "128GB"});
+    ok(&app_register(&ts, &kim(&ts), vec![shot]));
+    assert_eq!(model_of(&ts, "1000009"), None);
+    assert_eq!(ids(&window("1000009")), [a17]);
+
+    // 새로 만들 때의 펫네임은 진짜 폰 이름뿐이에요. 사람 이름 · 매장 · 통신 방식이 모델 표에 남으면 안 돼요
+    let texts = [
+        ("UIP18PR-256 (아이폰 18 프로 256G) 실버", Some("아이폰 18 프로")),
+        ("UIP18PR-256 실버 (김가상 예약)", None),
+        ("아이폰18프로 김가상 512", Some("아이폰 18 프로")),
+        ("아이폰 에어 1테라 김가상", Some("아이폰 에어")),
+        ("아이폰 김가상", None),
+        ("프로 실버", None),
+        ("UIP18PR-256 5G", None),
+        ("S26 블랙 A17", None),
+        ("키즈폰 단독", None),
+    ];
+    let number = |n: usize| format!("GPTEST1{n:03}");
+    let units = texts.iter().enumerate().map(|(n, (text, _))| line(&number(n), text));
+    ok(&put(&staff, &parcel(&ts, units.collect())));
+    for (n, (text, want)) in texts.iter().enumerate() {
+        assert_eq!(window(&number(n))["pet_name"], json!(want), "{text}");
+    }
+
+    // 직원은 못 보고, 없는 폰은 없다고 해요
+    assert_eq!(staff.get(&url("1000009")).status, 403);
+    assert_eq!(office.get("/pc/api/units/999/model").status, 404);
+}
+
+/// 이름을 붙일 수 있는 폰만 세요([확인]이 이름을 보는 폰과 같아요): 이동 중 · 확인 뒤에 팔린 폰 · 반려한 폰은 아니에요.
+#[test]
+fn only_phones_that_can_be_named_are_counted() {
+    let ts = TestServer::start();
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let numbers = ["1000001", "1000002", "1000003", "1000004", "1000005"];
+    let units = numbers.map(|n| galaxy(n, &format!("가상폰 {n}")));
+    let b = parcel(&ts, units.to_vec());
+    ok(&put(&staff, &b));
+    seed::mark_out(&ts, "1000001", "sale", false);
+    seed::mark_out(&ts, "1000002", "sale", true);
+    seed::set_unit(&ts, "1000003", "state = 'transit'");
+    seed::set_unit(&ts, "1000004", "state = 'rejected'");
+    let id = b["batch_id"].as_str().unwrap();
+    let view = office.get(&format!("/pc/api/batches/{id}")).json();
+    let want = json!([[unit_id(&ts, "1000001")], [unit_id(&ts, "1000005")]]);
+    assert_eq!(view["to_name"], want);
+    assert_eq!(marks(&office, &b["batch_id"])["name_kinds"], 2);
+}
+
+/// 붙인 글과 다른 모델이 붙은 폰은 목록과 묶음에서 알려요: 그냥 [확인]하면 틀린 재고가 돼요. 줄여 적었을 뿐인 글과 사람이 기억시킨 글은
+/// 다른 것이 아니에요.
+#[test]
+fn phones_whose_model_fights_the_text_are_told() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let (silver, _) = pro(&ts);
+    let ultra = seed::model(&ts, "SM-S948N_256G", "블랙", Some("256G"), Some("갤럭시 S26 울트라"));
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = parcel(
+        &ts,
+        vec![
+            chosen(galaxy("1000001", "S26 256 블랙"), black),
+            chosen(galaxy("1000002", "S26"), black),
+            chosen(galaxy("1000003", "김가상 예약"), black),
+            chosen(galaxy("1000004", ""), black),
+            chosen(line("GPTEST0001", "17프로 256 실버 김가상"), silver),
+            // 표에 없는 색 · 표에 없는 용량 · 표에 있는 다른 색
+            chosen(galaxy("1000005", "S26 256 레드"), black),
+            chosen(galaxy("1000006", "S26 512 블랙"), ultra),
+            chosen(galaxy("1000007", "S26 256 블랙 김가상"), white),
+            // 모델이 없는 폰은 이름 붙일 것으로 세요
+            galaxy("1000008", "가상폰 256 레드"),
+        ],
+    );
+    ok(&put(&staff, &b));
+    let id = b["batch_id"].as_str().unwrap();
+    let told = |numbers: &[&str]| {
+        let view = office.get(&format!("/pc/api/batches/{id}")).json();
+        let ids: Vec<i64> = numbers.iter().map(|n| unit_id(&ts, n)).collect();
+        assert_eq!(view["text_differs"], json!(ids));
+        let now = marks(&office, &b["batch_id"]);
+        assert_eq!(now["text_differs"], numbers.len());
+    };
+    told(&["1000005", "1000006", "1000007"]);
+    // 뺀 폰은 세지 않아요
+    let url = format!("/pc/api/units/{}/remove", unit_id(&ts, "1000006"));
+    assert_eq!(office.post(&url, &json!({"reason": "수량 착오"})).status, 200);
+    told(&["1000005", "1000007"]);
+    ok(&name_unit(&ts, &office, "1000007", black, false));
+    told(&["1000005"]);
+    // [확인]한 묶음은 사람이 본 것이라 목록에서는 세지 않아요. 폰의 줄에는 남아요
+    let other = parcel(&ts, vec![chosen(galaxy("1000009", "S26 256 레드"), black)]);
+    ok(&put(&staff, &other));
+    assert_eq!(marks(&office, &other["batch_id"])["text_differs"], 1);
+    assert_eq!(confirm(&office, &other).status, 200);
+    let list = office.get("/pc/api/batches?state=confirmed").json();
+    assert_eq!(list["batches"][0]["marks"]["text_differs"], 0);
+    let done = other["batch_id"].as_str().unwrap();
+    let view = office.get(&format!("/pc/api/batches/{done}")).json();
+    assert_eq!(view["text_differs"], json!([unit_id(&ts, "1000009")]));
+    // 이 거래처가 레드라고 부르는 것이 블랙이라고 사람이 기억시켰어요
+    ts.write(|tx| {
+        tx.execute(
+            "INSERT INTO model_texts(key, text, model_id, at) VALUES ('S26256레드', 'S26 256 레드', ?1, 0)",
+            [black],
+        )
+    })
+    .unwrap();
+    told(&[]);
+}
+
+/// 손댈 입고가는 [확인]이 채우지 못할 것뿐이에요: 거래처가 '출고가로'이고 출고가를 알면 [확인]이 넣어요. 그 수가 [확인] 뒤의
+/// 원가 대기와 같아요.
+#[test]
+fn only_costs_that_confirm_leaves_empty_are_counted() {
+    let ts = TestServer::start();
+    s26(&ts);
+    pro(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let units = vec![
+        galaxy("1000001", "SM-S942N_256G 블랙"),
+        galaxy("1000002", "SM-S942N_256G 블랙"),
+        line("GPTEST0001", "UIP17PR-256 실버"),
+        line("GPTEST0002", "UIP17PR-256 실버"),
+    ];
+    let b = parcel(&ts, units);
+    ok(&put(&staff, &b));
+    assert_eq!(marks(&office, &b["batch_id"])["new_model"], 0);
+    seed::set_unit(&ts, "1000002", "cost = 100000");
+    seed::set_unit(&ts, "GPTEST0002", "state = 'rejected'");
+    let set = |sql: &str| ts.write(|tx| tx.execute(sql, [])).unwrap();
+    let empty = || {
+        let m = marks(&office, &b["batch_id"]);
+        [&m["cost_wait"], &m["cost_left"]].map(|n| n.as_i64())
+    };
+    set("UPDATE model_names SET release_price = 319000 WHERE model_name = 'SM-S942N_256G'");
+    set("UPDATE suppliers SET cost_rule = 'cost_wait'");
+    assert_eq!(empty(), [Some(2), Some(2)], "입고가 나중에");
+    set("UPDATE suppliers SET cost_rule = 'release_price'");
+    assert_eq!(empty(), [Some(2), Some(1)], "출고가를 모르는 아이폰만");
+    let supplier = seed::supplier_id(&ts, "시험거래처");
+    set("UPDATE batches SET supplier_id = NULL");
+    assert_eq!(empty(), [Some(2), Some(2)], "거래처 없음");
+    set(&format!("UPDATE batches SET supplier_id = {supplier}"));
+    assert_eq!(confirm(&office, &b).json()["cost_wait_count"], 1);
 }
 
 /// 글이 같아도 다른 색의 폰일 수 있어요: 색을 말하지 않는 글은 폰마다 따로 붙어요. 사람이 이미 이름을 붙인 폰은 글만 같다고 같이
@@ -2887,6 +3287,114 @@ fn phones_with_the_same_text_are_named_one_by_one() {
         found(&staff, &galaxy("1000009", "S26 256 블랙")),
         (Some(twin), "text".into())
     );
+}
+
+/// 다 적지 않은 글은 기억하지 않아요. 대신 같은 묶음에 그 글의 폰이 더 있다고 알려 주고, 사람이 '예'라고 하면(`same`) 한 번에 붙여요.
+#[test]
+fn the_rest_with_the_same_text_are_named_when_asked() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let big = seed::model(&ts, "SM-S942N_512G", "블랙", Some("512G"), None);
+    seed::model_key(&ts, "gtin", GTIN, white);
+    let known = memory(&ts);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = parcel(
+        &ts,
+        vec![
+            galaxy("1000001", "S26 블랙"),
+            galaxy("1000002", "s26  블랙"),
+            coded(galaxy("1000003", "S26 블랙"), GTIN2),
+            galaxy("1000004", "S26 블랙"),
+            // 글이 다르거나, 번호가 아이폰이거나, 제 바코드가 다른 모델을 말해요
+            galaxy("1000005", "S26 화이트"),
+            line("GPTEST0001", "S26 블랙"),
+            coded(galaxy("1000006", "S26 블랙"), GTIN),
+        ],
+    );
+    ok(&put(&staff, &b));
+    let id = |number: &str| unit_id(&ts, number);
+    // 사람이 512G라고 한 폰은 따라 바뀌지 않아요
+    ok(&name_unit(&ts, &office, "1000004", big, false));
+    let v = ok(&name_unit(&ts, &office, "1000001", black, false));
+    assert_eq!(v["applied_unit_ids"], json!([id("1000001")]));
+    assert_eq!(v["same_text_unit_ids"], json!([id("1000002"), id("1000003")]));
+    let url = format!("/pc/api/units/{}/model", id("1000001"));
+    let was = json!({"model_id": black, "state": "pending"});
+    let again = json!({"model_id": black, "rebind": false, "same": true, "was": was});
+    let v = ok(&office.post(&url, &again));
+    let all = ["1000001", "1000002", "1000003"];
+    assert_eq!(v["applied_unit_ids"], json!(all.map(id)));
+    assert_eq!(v["same_text_unit_ids"], json!([]));
+    assert_eq!(all.map(|n| model_of(&ts, n)), [Some(black); 3]);
+    assert_eq!(model_of(&ts, "1000004"), Some(big));
+    for number in ["1000005", "GPTEST0001", "1000006"] {
+        assert_ne!(model_of(&ts, number), Some(black), "{number}");
+    }
+    assert_eq!(memory(&ts), known, "글은 기억하지 않아요");
+    let followed = "SELECT COUNT(*) FROM events WHERE kind = 'model_bound'
+                    AND json_extract(data, '$.same_text') = 1";
+    assert_eq!(count(&ts, followed), 2);
+    let r = office.post(&url, &with(again, "same", json!("예")));
+    assert_eq!(refused(&r), bad("same"));
+
+    // 앱으로 찍은 폰은 앱이 읽은 이름이 글이에요
+    let shot = |number: &str| {
+        let read = json!({"model": "가상폰", "colour": "블랙", "capacity": null});
+        with(body::unit_manual(number), "app_model", read)
+    };
+    ok(&app_register(&ts, &kim(&ts), vec![shot("TESTSN0001"), shot("TESTSN0002")]));
+    let (silver, _) = pro(&ts);
+    let v = ok(&name_unit(&ts, &office, "TESTSN0001", silver, false));
+    assert_eq!(v["same_text_unit_ids"], json!([id("TESTSN0002")]));
+}
+
+/// 창을 연 사이 옆 사람이 이름을 붙였거나 확인했으면, 화면이 알던 것(`was`)과 달라서 바꾸기 전에 물어요.
+#[test]
+fn naming_asks_when_someone_else_was_first() {
+    let ts = TestServer::start();
+    let (black, _) = s26(&ts);
+    let big = seed::model(&ts, "SM-S942N_512G", "블랙", Some("512G"), None);
+    ts.work_today("김시험", "창동");
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let b = parcel(&ts, vec![galaxy("1000001", "S26 블랙")]);
+    ok(&put(&staff, &b));
+    let url = format!("/pc/api/units/{}/model", unit_id(&ts, "1000001"));
+    let pick = |model: i64, was: &Value| {
+        office.post(&url, &json!({"model_id": model, "rebind": false, "was": was}))
+    };
+    let asked = |r: Resp| {
+        let e = r.json()["error"].clone();
+        assert_eq!((r.status, &e["code"]), (409, &json!("changed")));
+        (e["message"].as_str().unwrap().to_string(), e["now"].clone())
+    };
+    let blank = json!({"model_id": null, "state": "pending"});
+    ok(&pick(big, &blank));
+    let now = json!({"model_id": big, "state": "pending"});
+    let why = "그사이 다른 사람이 이름을 붙였어요. 지금 모델은 SM-S942N_512G 블랙이에요. 바꿀까요?";
+    assert_eq!(asked(pick(black, &blank)), (why.to_string(), now.clone()));
+    // 새로 만들며 붙이는 것도 물어요. 대답하기 전에는 모델도 안 생겨요
+    let names = count(&ts, "SELECT COUNT(*) FROM model_names");
+    let new = json!({"model_name": "가상폰 A", "pet_name": null, "capacity": null, "kind": "휴대폰", "colour": "블랙"});
+    let r = office.post(&url, &json!({"new": new, "rebind": false, "was": blank}));
+    assert_eq!(asked(r).1, now);
+    assert_eq!(count(&ts, "SELECT COUNT(*) FROM model_names"), names);
+    assert_eq!(model_of(&ts, "1000001"), Some(big));
+    ok(&pick(big, &blank)); // 이미 그 모델이면 물을 것이 없어요
+
+    assert_eq!(confirm(&office, &b).status, 200);
+    let stock = json!({"model_id": big, "state": "stock"});
+    let why = "그사이 다른 사람이 확인까지 했어요. 지금 모델은 SM-S942N_512G 블랙이에요. 바꿀까요?";
+    assert_eq!(asked(pick(black, &now)), (why.to_string(), stock.clone()));
+    assert_eq!(asked(pick(black, &blank)), (why.to_string(), stock.clone()));
+    ok(&pick(black, &stock));
+    assert_eq!(model_of(&ts, "1000001"), Some(black));
+    for was in [json!(null), json!({"model_id": big}), json!({"model_id": "1", "state": "stock"})] {
+        assert_eq!(refused(&pick(big, &was)), bad("was"));
+    }
+    ok(&name_unit(&ts, &office, "1000001", big, false));
 }
 
 /// 글이 그대로 말하는 모델이 표에 있는데 다른 것을 골랐으면(대충 적은 이름 · 잘못 누름 · 정말 다른 폰) 그 폰만이에요. 기억하면

@@ -1,10 +1,12 @@
 //! PC 화면이 보는 모양(약속 2-9): 묶음 목록 줄, 묶음 보기, 폰 한 대, 기록 한 줄, 모델. 읽기만 해요.
 //! 뒤 Task들(고치기·확인·번호 찾기)도 답을 이 모양으로 만들어요.
 
+use super::naming;
 use super::session::PcSession;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, Code};
 use crate::events::{Role, OBS_SAME_NUMBER_OTHER_MODEL};
+use crate::intake::names::Finder;
 use crate::limits::{PHOTO_LOST_MS, RECENT_MS};
 use crate::photos;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
@@ -15,6 +17,8 @@ use std::collections::HashMap;
 /// 목록 줄의 칸들. `marks`는 묶음마다 하위 질의로 세요(원가 대기는 '원가 없음 + 반려 아님', 예전에 나감은 같은
 /// 번호·같은 시험 표시의 나간 폰이 앞서 있는 폰, 나머지는 `pending`·`stock` 폰만. 새 모델·통신사 모름·손입력은
 /// 확인 전에 팔린 폰도 세요: 새 모델·통신사 모름은 [확인]을 막고, 손입력은 판 뒤에도 목록에서 보이게요).
+/// 손입력은 사람이 친 번호만이에요: 붙인 것 · 사진 · 찍은 것(`via`)은 원문이 없어 `manual`로 적혔어도 세지 않아요.
+/// 맨 끝(`cost_left`)은 원가 대기 가운데 [확인]이 채우지 못할 것이에요(`fill_release_price`와 같은 조건).
 /// 상태가 하나로 정해진 곳은 `+u.state`로 적어요: 안 그러면 SQLite가 상태 찾아보기(`units_state_place`)를 골라 줄마다
 /// 지금까지 팔린 폰을 모두 읽어요(최종 점검 LONGRUN-1. 시험이 이 글의 찾는 길을 봐요).
 pub const ROW_SELECT: &str = "
@@ -28,7 +32,8 @@ pub const ROW_SELECT: &str = "
                AND u.model_id IS NULL),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
-               AND u.read_how IN ('manual','corrected')),
+               AND (u.read_how = 'corrected'
+                    OR u.read_how = 'manual' AND COALESCE(u.via, 'typed') = 'typed')),
            (SELECT COUNT(*) FROM units u WHERE u.batch_id = b.batch_id AND u.deleted = 0
                AND (u.state IN ('pending','stock') OR (u.state = 'out' AND u.confirmed_at IS NULL))
                AND u.carrier = 'unknown'),
@@ -47,7 +52,14 @@ pub const ROW_SELECT: &str = "
                AND EXISTS (SELECT 1 FROM units o WHERE o.number = u.number AND o.brand = u.brand
                            AND o.test = u.test AND o.state = 'out' AND o.deleted = 0
                            AND o.unit_id < u.unit_id)),
-           b.reg_name, b.pk_done_at, b.pk_done_by
+           b.reg_name, b.pk_done_at, b.pk_done_by,
+           (SELECT COUNT(*) FROM units u
+               LEFT JOIN models m ON m.model_id = u.model_id
+               LEFT JOIN model_names n ON n.model_name_id = m.model_name_id
+               WHERE u.batch_id = b.batch_id AND u.deleted = 0
+                 AND u.state <> 'rejected' AND u.cost IS NULL
+                 AND NOT (s.cost_rule IS 'release_price' AND n.release_price IS NOT NULL
+                          AND (u.state = 'pending' OR (u.state = 'out' AND u.confirmed_at IS NULL))))
     FROM batches b
     JOIN places p ON p.place_id = b.place_id
     LEFT JOIN suppliers s ON s.supplier_id = b.supplier_id";
@@ -274,6 +286,7 @@ fn row_of(r: &Row, viewer: &PcSession) -> rusqlite::Result<Value> {
             "manual": r.get::<_, i64>(26)?,
             "carrier_unknown": r.get::<_, i64>(27)?,
             "cost_wait": r.get::<_, i64>(28)?,
+            "cost_left": r.get::<_, i64>(36)?,
             "photos_want": r.get::<_, i64>(29)?,
             "photos_have": r.get::<_, i64>(30)?,
             "sold_unconfirmed": r.get::<_, i64>(31)?,
@@ -292,10 +305,39 @@ pub fn batch_row(
     conn: &Connection,
     batch_id: &str,
     viewer: &PcSession,
+    finder: &mut Finder,
 ) -> rusqlite::Result<Option<Value>> {
     let sql = format!("{ROW_SELECT} WHERE b.batch_id = ?1 AND b.deleted = 0");
-    conn.query_row(&sql, [batch_id], |r| row_of(r, viewer))
-        .optional()
+    let mut row = conn
+        .query_row(&sql, [batch_id], |r| row_of(r, viewer))
+        .optional()?;
+    count_texts(conn, finder, row.as_mut_slice())?;
+    Ok(row)
+}
+
+/// 줄마다 붙인 글로 세는 표시를 더해요: `marks.name_kinds`(이름 붙일 글의 가짓수: 폰이 네 대여도 글이 두 가지면 두 번만 붙이면
+/// 돼요) · `marks.text_differs`(글과 다른 모델이 붙은 폰 수. [확인]한 묶음은 사람이 본 것이라 0이에요).
+fn count_texts(
+    conn: &Connection,
+    finder: &mut Finder,
+    rows: &mut [Value],
+) -> rusqlite::Result<()> {
+    for row in rows {
+        let Some(id) = row["batch_id"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let kinds = match &row["marks"]["new_model"] {
+            n if *n != 0 => naming::to_name(conn, &id)?.len(),
+            _ => 0,
+        };
+        let differs = match row["state"].as_str() {
+            Some("pending") => naming::text_differs(conn, finder, &id)?.len(),
+            _ => 0,
+        };
+        row["marks"]["name_kinds"] = json!(kinds);
+        row["marks"]["text_differs"] = json!(differs);
+    }
+    Ok(())
 }
 
 /// [확인]이 보는 폰: `pending` 폰과 확인 전으로 나간 폰(2단계 설계 3-1).
@@ -355,7 +397,8 @@ pub fn confirm_blockers(
     Ok(out)
 }
 
-/// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록·지난 입고가. 없으면 404.
+/// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록·지난 입고가·이름 붙일 폰들
+/// (`to_name`, 한 가지끼리)·글과 다른 모델이 붙은 폰들(`text_differs`). 없으면 404.
 pub fn batch_view(
     conn: &Connection,
     cfg: &ServerConfig,
@@ -363,7 +406,8 @@ pub fn batch_view(
     viewer: &PcSession,
     now_ms: i64,
 ) -> Result<Value, ApiError> {
-    let Some(mut row) = batch_row(conn, batch_id, viewer)? else {
+    let mut finder = Finder::new(now_ms);
+    let Some(mut row) = batch_row(conn, batch_id, viewer, &mut finder)? else {
         return Err(ApiError::of(Code::NotFound));
     };
     let extra = conn.query_row(
@@ -407,6 +451,14 @@ pub fn batch_view(
     map.insert(
         "last_costs".to_string(),
         Value::Array(last_costs(conn, batch_id)?),
+    );
+    map.insert(
+        "to_name".to_string(),
+        json!(naming::to_name(conn, batch_id)?),
+    );
+    map.insert(
+        "text_differs".to_string(),
+        json!(naming::text_differs(conn, &mut finder, batch_id)?),
     );
     map.insert(
         "events".to_string(),
@@ -620,11 +672,12 @@ pub fn list(
         other => return Err(rusqlite::Error::InvalidParameterName(other.to_string())),
     };
     let sql = format!("{ROW_SELECT} WHERE b.deleted = 0 AND {cond} ORDER BY {order}");
-    let batches: Vec<Value> = {
+    let mut batches: Vec<Value> = {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(args.iter()), |r| row_of(r, viewer))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
+    count_texts(conn, &mut Finder::new(now_ms), &mut batches)?;
     let pending_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM batches WHERE state = 'pending' AND test = 0 AND deleted = 0",
         [],

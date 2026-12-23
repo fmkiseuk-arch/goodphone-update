@@ -534,8 +534,9 @@ test('sameUser: 역할과 이름이 같아야 같은 사람(다른 탭에서 바
 });
 
 test('markText: 0이 아닌 표시만', () => {
-  assert.equal(markText({ new_model: 1, manual: 1, carrier_unknown: 2, photos_have: 1, photos_want: 2, cost_wait: 0 }),
-    '새 모델 1 · 손입력 1 · 통신사 모름 2대 · 사진 1/2');
+  // 이름은 폰 수가 아니라 글의 가짓수예요: 네 대여도 글이 두 가지면 두 번만 붙이면 돼요.
+  assert.equal(markText({ new_model: 4, name_kinds: 2, text_differs: 3, manual: 1, carrier_unknown: 2, photos_have: 1, photos_want: 2, cost_wait: 0 }),
+    '모델 이름 붙일 것 2가지 · 글과 다른 모델 3대 · 손입력 1 · 통신사 모름 2대 · 사진 1/2');
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 0 }), '');
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 3 }),
     '원가 대기 3');

@@ -123,6 +123,7 @@ pub fn build() -> (Router<St>, Vec<(&'static str, &'static str)>) {
         .post("/batches/{batch_id}/pk-done", batches::pk_done)
         .patch("/batches/{batch_id}", edit::patch_batch)
         .patch("/units/{unit_id}", edit::patch_unit)
+        .get("/units/{unit_id}/model", naming::name_hints)
         .post("/units/{unit_id}/model", naming::name_unit)
         .get("/models/{model_id}/keys", naming::model_keys)
         .post("/model-keys", naming::add_model_key)

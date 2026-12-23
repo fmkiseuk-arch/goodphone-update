@@ -50,7 +50,7 @@ const ROW_KEYS: [&str; 20] = [
     "mine",
 ];
 
-const VIEW_EXTRA: [&str; 11] = [
+const VIEW_EXTRA: [&str; 13] = [
     "payment",
     "payment_own",
     "note",
@@ -62,6 +62,9 @@ const VIEW_EXTRA: [&str; 11] = [
     "units",
     "events",
     "last_costs",
+    // 붙여넣기 입고: 이름 붙일 폰들(한 가지 글끼리).
+    "text_differs",
+    "to_name",
 ];
 
 const UNIT_KEYS: [&str; 25] = [
@@ -226,8 +229,10 @@ fn row_shape() {
         row["marks"],
         // 판 2에서 `sold_unconfirmed`(확인 전 판매 수)를 더했어요(계획 2A Task 2).
         // 2단계 원가 대기 = 원가 없음 + 반려 아님이라 확인 대기 폰 둘도 세요. `out_before`는 Task 3.
-        json!({"new_model": 1, "manual": 1, "carrier_unknown": 0, "photos_have": 0,
-               "photos_want": 0, "cost_wait": 2, "sold_unconfirmed": 0, "out_before": 0})
+        // `name_kinds`(붙여넣기 입고)는 이름 붙일 글의 가짓수, `cost_left`는 [확인]이 채우지 못할 입고가예요.
+        json!({"new_model": 1, "name_kinds": 1, "text_differs": 0, "manual": 1, "carrier_unknown": 0,
+               "photos_have": 0, "photos_want": 0, "cost_wait": 2, "cost_left": 2,
+               "sold_unconfirmed": 0, "out_before": 0})
     );
     assert_eq!(row["confirmed"], Value::Null);
     assert_eq!(row["rejected"], Value::Null);
@@ -338,7 +343,7 @@ fn list_queries_find_units_by_batch() {
     ] {
         let plan = ts.plan(&format!("{ROW_SELECT} WHERE b.deleted = 0 AND {cond}"));
         let units: Vec<&String> = plan.iter().filter(|l| l.contains(" u ")).collect();
-        assert_eq!(units.len(), 8, "{cond}: {plan:?}");
+        assert_eq!(units.len(), 9, "{cond}: {plan:?}");
         for line in units {
             assert!(line.starts_with("SEARCH u "), "{cond}: {plan:?}");
             assert!(line.contains("units_batch_number"), "{cond}: {plan:?}");

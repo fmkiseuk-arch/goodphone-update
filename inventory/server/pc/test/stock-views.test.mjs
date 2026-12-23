@@ -2,6 +2,7 @@
 // 값은 모두 지어낸 것이에요(가상폰 A, 가상대리점).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { renderCost } from '../view-cost.js';
 
 /** 선택자가 맞는지. 빈칸으로 이은 꼴('ul.checks input[data-x]')은 앞의 것이 위쪽 어딘가에 있어야 맞아요. */
@@ -137,6 +138,7 @@ class FakeNode {
     this.focused = true;
     globalThis.document.activeElement = this;
   }
+  blur() { if (globalThis.document.activeElement === this) globalThis.document.activeElement = null; }
   select() { this.picked = this.value; }
   click() { if (!this.disabled) this.dispatchEvent({ type: 'click', currentTarget: this, preventDefault() {}, bubbles: true }); }
   showModal() { this.open = true; }
@@ -145,6 +147,7 @@ class FakeNode {
   all() { return this.children.flatMap(c => [c, ...c.all()]); }
   querySelectorAll(sel) { return this.all().filter(n => matches(n, sel)); }
   querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null; }
+  closest(sel) { return matches(this, sel) ? this : this.parent?.closest(sel) ?? null; }
 }
 
 /** 가짜 화면에서 `work(page)`를 돌려요. `route(method, path, body)` → `{status, data}`(data가 함수면 불러서 기다려요). */
@@ -1415,6 +1418,1110 @@ test('batch_redraw_keeps_the_picked_bulk_carrier', async () => {
   });
 });
 
+// ── 붙여넣은 폰을 확인하는 화면 (붙여넣기 입고 PS3) ────────────────────────────
+
+test('batch_table_shows_what_was_pasted', async () => {
+  // 모델을 못 찾은 폰은 무슨 글로 왔는지, 손입력 칸은 들어온 길을 말해요. 붙인 폰을 손으로 친 것처럼 적지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const long = `가상폰 ${'블랙 '.repeat(40)}`.trim();
+  const now = () => pendingBatch([
+    pendingUnit(1, null, { model_source: 'app_guess', name_text: 'UIP17PR-256 실버', read: 'manual', via: 'paste' }),
+    pendingUnit(2, MODEL_A, { name_text: '가상폰 A 화이트', read: 'manual', via: 'photo' }),
+    pendingUnit(3, MODEL_A, { name_text: 'SM-T001N 블랙', read: 'manual', via: 'scan' }),
+    pendingUnit(4, null, { model_source: 'new', name_text: long, read: 'manual', via: 'typed' }),
+    pendingUnit(5, MODEL_A, { read: 'corrected', via: 'paste', original_number: 'T0000009' }),
+    pendingUnit(6, MODEL_A),
+  ], { text_differs: [2] });
+  await withPage(liveBatch(now, () => { throw new Error('보내는 요청이 없어야 해요'); }), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const cell = (unitId, k) => page.root.querySelector(`tr[data-unit="${unitId}"]`).children[k];
+    const lines = (unitId, k) => cell(unitId, k).children.filter(el => el.tag === 'div').map(el => el.textContent);
+    assert.deepEqual([1, 2, 3, 6].map(n => lines(n, 2)), [
+      ['모델 없음', '붙인 글: UIP17PR-256 실버'],
+      ['SM-T001N · 가상폰 A · 블랙', '글과 다른 모델이에요 · 붙인 글: 가상폰 A 화이트'],
+      ['SM-T001N · 가상폰 A · 블랙'],
+      ['SM-T001N · 가상폰 A · 블랙', '서버 표'],
+    ]);
+    // 글과 다른 모델이 붙은 줄만 눈에 띄고, 나머지 글은 흐려요. 비고 칸이 줄어드는 것은 붙인 글이 있는 표뿐이에요(style.css).
+    const looks = unitId => cell(unitId, 2).querySelectorAll('.unit-said').map(el => ['muted', 'unit-paste', 'differs'].filter(c => el.classList.contains(c)));
+    assert.deepEqual([1, 2, 3, 6].map(looks), [[['muted', 'unit-paste']], [['unit-paste', 'differs']], [], [['muted']]]);
+    // 긴 글은 줄여 보이고(style.css) 마우스를 올리면 다 보여요.
+    const said = cell(4, 2).querySelector('.unit-said');
+    assert.deepEqual([said.attrs.title, said.textContent], [`붙인 글: ${long}`, `붙인 글: ${long}`]);
+    assert.deepEqual([1, 2, 3, 4, 5].map(n => lines(n, 7)), [['붙여넣음'], ['사진'], ['찍음'], ['손입력'], ['손입력', '처음 읽힘: T0000009']]);
+  });
+  // 붙인 글이 없는 표의 비고 칸까지 줄이면 안 돼요: 앱으로 찍은 묶음의 비고가 180에서 120으로 좁아졌어요.
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('table.units:has(.unit-paste) input'), css.match(/table\.units:has.*/)?.[0]);
+  assert.ok(!css.includes(':has(.unit-said)'));
+});
+
+const PRO_NAME = 'UIP17PR-256 (아이폰 17 프로 256G)';
+/** 서버가 주는 비슷한 모델의 모양 그대로예요(t103_intake_pc가 봐요): 이름의 번호(`model_name_id`)는 없어요. */
+const PRO = (model_id, colour) => ({ model_id, model_name: PRO_NAME, pet_name: '아이폰 17 프로', colour, capacity: '256G' });
+const HIT_A = { model_id: 7, model_name: 'SM-T001N', pet_name: '가상폰 A', colour: '블랙', capacity: null };
+
+/** 시계를 손으로 돌리며 work(later)를 해요. later(ms)를 부르면 그만큼 지나요. */
+async function withClock(work) {
+  const clock = Object.getOwnPropertyDescriptor(performance, 'now');
+  let at = 1000;
+  performance.now = () => at;
+  try {
+    await work(ms => { at += ms; });
+  } finally {
+    if (clock) Object.defineProperty(performance, 'now', clock);
+    else delete performance.now;
+  }
+}
+
+/** 이름 없는 확인 대기 폰인 줄 아는 화면이 보내는 was. */
+const BLANK = { model_id: null, state: 'pending' };
+
+/**
+ * 모델을 못 찾은 폰 1번의 [이름 붙이기] 창에서 work를 해요. unit은 폰에 더할 칸, hints는 `GET /units/1/model`의 답(함수면 불러요),
+ * found는 모델 표에서 찾은 것, bind(보낸 것)는 이름 붙이기의 답, later는 다시 읽을 때 폰에 더할 칸이에요.
+ */
+async function withNaming({ unit, hints = { candidates: [], suggest: null, pet_name: null, warn: null }, found = [], bind, later = () => ({}) }, work) {
+  const { renderBatch } = await import('../view-batch.js');
+  const pasted = pendingUnit(1, null, { model_source: 'app_guess', read: 'manual', via: 'paste', ...unit });
+  const base = liveBatch(() => pendingBatch([{ ...pasted, ...later() }]), (method, path, sent) => {
+    if (method === 'POST' && path === '/units/1/model') return bind ? bind(sent) : { status: 200, data: { model_id: 7, applied_unit_ids: [1, 2], same_text_unit_ids: [] } };
+    throw new Error(`모르는 요청이에요: ${method} ${path}`);
+  });
+  const route = (method, path, sent) => {
+    if (method === 'GET' && path === '/units/1/model') return typeof hints === 'function' ? hints() : { status: 200, data: hints };
+    if (method === 'GET' && path.startsWith('/models?')) return { status: 200, data: { model_names: found } };
+    return base(method, path, sent);
+  };
+  await withPage(route, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    await page.click(page.button('이름 붙이기'));
+    const dlg = page.dialog();
+    await work(page, dlg, {
+      cell: name => dlg.querySelector(`#naming-new-${name}`),
+      values: () => ['name', 'pet', 'cap', 'colour'].map(name => dlg.querySelector(`#naming-new-${name}`).value),
+      bad: () => dlg.querySelectorAll('input').filter(el => el.attrs['aria-invalid'] === 'true').map(el => el.id),
+      error: () => dlg.querySelector('p.error').textContent,
+      /** 창 위에 뜬 물음에 대답하고, 물었던 글을 돌려줘요. 안 물었으면 null이에요. */
+      say: async answer => {
+        const ask = page.body.children.filter(el => el.tag === 'dialog' && el !== dlg).pop();
+        if (!ask) return null;
+        page.click(page.button(answer, ask));
+        await page.settle();
+        return ask.children[0].textContent;
+      },
+      /** 창의 단추를 눌러요(물음이 뜨면 거기서 멈춰 있어서 기다리지 않아요). */
+      press: async name => {
+        page.click(page.button(name, dlg));
+        await page.settle();
+      },
+    });
+  });
+}
+
+const CODE_UNIT = { name_text: 'UIP18PR-256 실버', app_model: { model: 'UIP18PR-256', colour: '실버', capacity: '256GB' } };
+const CODE_HINTS = { candidates: [], suggest: { model_name: 'UIP18PR-256', colour: '실버' }, pet_name: null, warn: null };
+
+test('naming_offers_similar_models_on_top', async () => {
+  // 표에 비슷한 모델이 있으면 창 맨 위의 단추를 한 번만 누르면 돼요.
+  const unit = { name_text: '아이폰 17 프로 256 새벽빛', app_model: { model: '아이폰 17 프로', colour: '새벽빛', capacity: '256GB' } };
+  const hints = {
+    candidates: [PRO(31, '실버'), PRO(32, '딥블루'), HIT_A],
+    suggest: { model_name: PRO_NAME, colour: '새벽빛' }, warn: '번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요',
+  };
+  await withNaming({ unit, hints }, async (page, dlg, at) => {
+    await page.settle();
+    assert.equal(dlg.children[1].textContent, '붙인 글: 아이폰 17 프로 256 새벽빛');
+    assert.equal(dlg.querySelector('p.notice').textContent, hints.warn);
+    const rows = dlg.querySelectorAll('.it-cand-row').map(row => row.children.map(el => el.textContent));
+    assert.deepEqual(rows, [[PRO_NAME, '실버', '딥블루'], ['SM-T001N · 가상폰 A', '블랙']]);
+    // 이름만 비슷한 모델도 섞여 있어서, 모델이 맞다고 말하지 않고 물어요.
+    assert.equal(dlg.querySelector('.naming-similar p.muted').textContent, '맞는 모델이 있으면 색을 눌러 주세요. 바로 붙어요');
+    assert.ok(dlg.all().indexOf(dlg.querySelector('.it-cand-row')) < dlg.all().indexOf(dlg.querySelector('#naming-q')), '찾기 칸보다 위에 있어요');
+    assert.equal(dlg.querySelector('.naming-results').textContent, '', '비슷한 모델이 있는데 못 찾았다고 했어요');
+    // 표에 있는 이름의 새 색이면 새로 만들 때도 그 모델명이에요.
+    assert.deepEqual(at.values(), [PRO_NAME, '아이폰 17 프로', '256G', '새벽빛']);
+    assert.equal(globalThis.document.activeElement.id, 'naming-q', '고를 것이 있는데 새로 만들 칸으로 갔어요');
+    await page.click(page.button('딥블루', dlg));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => [c.path, c.body]), [['/units/1/model', { model_id: 32, rebind: false, was: BLANK }]]);
+    assert.equal(page.dialog(), null);
+    assert.deepEqual(page.toasts(), ['2대에 이름을 붙였어요']);
+  });
+});
+
+test('naming_is_filled_from_the_pasted_text', async () => {
+  // 폰클 코드는 모델명 칸에 들어가고, 채울 것이 없으면 출고가로 가서 Enter 한 번으로 만들어요.
+  await withNaming({ unit: CODE_UNIT, hints: CODE_HINTS }, async (page, dlg, at) => {
+    assert.deepEqual(at.values(), ['UIP18PR-256', '', '256G', '실버'], '답이 오기 전에도 채워져 있어요');
+    await page.settle();
+    assert.deepEqual(at.values(), ['UIP18PR-256', '', '256G', '실버']);
+    assert.equal(dlg.querySelector('.naming-results').textContent, '찾지 못했어요');
+    const price = at.cell('price');
+    assert.equal(globalThis.document.activeElement, price);
+    // 창을 열 때 두 번 눌린 Enter로 만들지 않아요.
+    pressEnter(price);
+    await page.settle();
+    assert.deepEqual(page.sends(), []);
+    page.type(price, '1,900,000');
+    pressEnter(price, { repeat: true });
+    await page.settle();
+    assert.deepEqual(page.sends(), [], '누르고 있는 Enter로 만들었어요');
+    pressEnter(price);
+    await page.settle();
+    const made = { model_name: 'UIP18PR-256', pet_name: null, capacity: '256G', kind: '휴대폰', colour: '실버' };
+    assert.deepEqual(page.sends().map(c => c.body), [{ new: made, rebind: false, was: BLANK }]);
+  });
+  // 앱이 읽은 이름은 지금처럼이에요.
+  const read = { name_text: null, via: null, app_model: { model: '갤럭시 A17', colour: '그레이', capacity: '128GB' } };
+  await withNaming({ unit: read }, async (page, dlg, at) => {
+    await page.settle();
+    assert.equal(dlg.children[1].textContent, '앱이 읽은 이름: 갤럭시 A17 그레이 128GB');
+    assert.deepEqual(at.values(), ['', '갤럭시 A17', '128GB', '그레이']);
+    assert.equal(globalThis.document.activeElement.id, 'naming-new-name', '비어 있는 모델명 칸으로 가지 않았어요');
+  });
+});
+
+test('naming_marks_the_cell_that_stops_it', async () => {
+  // 빈 칸 때문에 못 만들면 그 칸에 표시하고 칸으로 가요. 서버가 짚어 준 칸도 같아요.
+  const refuse = () => ({ status: 400, data: { error: { code: 'bad_request', message: '이미 있는 모델명이에요', field: 'model_name' } } });
+  await withNaming({ unit: { name_text: '블랙', app_model: null }, bind: refuse }, async (page, dlg, at) => {
+    await page.settle();
+    await page.click(page.button('만들고 붙이기', dlg));
+    assert.deepEqual([at.error(), at.bad()], ['모델명과 색상을 넣어 주세요', ['naming-new-name', 'naming-new-colour']]);
+    assert.equal(globalThis.document.activeElement.id, 'naming-new-name');
+    page.type(at.cell('name'), 'SM-T009N');
+    assert.deepEqual(at.bad(), ['naming-new-colour'], '적은 칸에 표시가 남아 있어요');
+    pressEnter(at.cell('name'));
+    assert.deepEqual([at.error(), globalThis.document.activeElement.id], ['색상을 넣어 주세요', 'naming-new-colour']);
+    page.type(at.cell('colour'), '블랙');
+    page.type(at.cell('price'), '삼십만');
+    pressEnter(at.cell('colour'));
+    assert.deepEqual([at.error(), at.bad()], ['출고가는 숫자로 넣어 주세요', ['naming-new-price']]);
+    page.type(at.cell('price'), '');
+    assert.deepEqual(page.sends(), []);
+    pressEnter(at.cell('price'));
+    await page.settle();
+    assert.equal(page.sends().length, 1);
+    assert.deepEqual([at.error(), at.bad(), globalThis.document.activeElement.id], ['이미 있는 모델명이에요', ['naming-new-name'], 'naming-new-name']);
+    // 모델명만 비었을 때
+    page.type(at.cell('name'), ' ');
+    pressEnter(at.cell('pet'));
+    assert.equal(at.error(), '모델명을 넣어 주세요');
+  });
+});
+
+test('naming_does_not_take_a_scanned_code_as_a_name_or_price', async () => {
+  // 커서가 출고가 칸에 있을 때 상자를 찍으면, 그 번호가 금액이나 이름으로 만들어지면 안 돼요. 손으로 친 같은 숫자는 만들어요.
+  await withNaming({ unit: CODE_UNIT, hints: () => ({ status: 200, data: CODE_HINTS }) }, async (page, dlg, at) => {
+    await page.settle();
+    const key = (gap, text, box) => {
+      let t = performance.now();
+      box.focus();
+      for (const c of text) {
+        box.selectionStart = box.value.length;
+        box.dispatchEvent({ type: 'keydown', key: c, timeStamp: t += gap, preventDefault() {} });
+        page.type(box, box.value + c);
+      }
+      box.selectionStart = box.value.length;
+      box.dispatchEvent({ type: 'keydown', key: 'Enter', timeStamp: t += gap, preventDefault() {} });
+    };
+    key(8, '7700101', at.cell('price'));
+    await page.settle();
+    assert.deepEqual([page.sends(), at.cell('price').value], [[], '']);
+    assert.equal(at.error(), '찍은 글은 넣지 않았어요. 이 칸은 손으로 적어 주세요');
+    page.type(at.cell('name'), '');
+    key(8, 'GPTEST0001', at.cell('name'));
+    await page.settle();
+    assert.deepEqual([page.sends(), at.cell('name').value], [[], '']);
+    page.type(at.cell('name'), 'SM-T009N');
+    key(120, '1254000', at.cell('price'));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body.new.model_name), ['SM-T009N']);
+  });
+});
+
+test('naming_late_answer_keeps_what_was_typed', async () => {
+  // 비슷한 모델의 답이 늦어도 그사이 고친 칸은 그대로고, 커서도 빼앗지 않아요. 답을 못 받아도 창은 그대로 쓸 수 있어요.
+  const late = heldAnswer();
+  await withNaming({ unit: CODE_UNIT, hints: () => late.wait }, async (page, dlg, at) => {
+    at.cell('colour').focus();
+    page.type(at.cell('colour'), '코스믹');
+    late.give({ status: 200, data: { ...CODE_HINTS, suggest: { model_name: 'UIP18PR-256G', colour: '실버' } } });
+    await page.settle();
+    assert.deepEqual(at.values(), ['UIP18PR-256G', '', '256G', '코스믹']);
+    assert.equal(globalThis.document.activeElement, at.cell('colour'));
+  });
+  await withNaming({ unit: CODE_UNIT, hints: () => { throw new Error('끊김'); }, found: [{ model_name: 'SM-T001N', pet_name: null, capacity: null, colours: [{ model_id: 7, colour: '블랙' }] }] }, async (page, dlg, at) => {
+    await page.settle();
+    assert.deepEqual([at.values()[0], at.error(), dlg.querySelectorAll('.it-cand-row').length], ['UIP18PR-256', '', 0]);
+    await page.click(page.button('고르기', dlg));
+    await page.settle();
+    assert.deepEqual(page.sends().map(c => c.body), [{ model_id: 7, rebind: false, was: BLANK }]);
+  });
+});
+
+test('naming_reaches_the_candidates_with_the_arrow_keys', async () => {
+  // 커서가 찾기 칸에 있어서, 바로 위의 후보를 고르려고 마우스를 잡아야 했어요.
+  const found = [{ model_name: 'SM-T002N', pet_name: null, capacity: null, colours: [{ model_id: 8, colour: '블랙' }] }];
+  const unit = { name_text: '아이폰 17 프로 256', app_model: { model: '아이폰 17 프로', colour: null, capacity: '256GB' } };
+  await withNaming({ unit, hints: { candidates: [PRO(31, '실버'), PRO(32, '딥블루')], suggest: null, pet_name: '아이폰 17 프로', warn: null }, found }, async (page, dlg) => {
+    await page.settle();
+    const here = () => globalThis.document.activeElement;
+    const go = (...keys) => {
+      for (const key of keys) here().dispatchEvent({ type: 'keydown', key, bubbles: true, preventDefault() {} });
+      return here().id || here().textContent;
+    };
+    assert.equal(go(), 'naming-q');
+    assert.deepEqual([go('ArrowDown'), go('ArrowRight'), go('ArrowDown'), go('ArrowDown')], ['실버', '딥블루', '고르기', '고르기']);
+    assert.deepEqual([go('ArrowUp'), go('ArrowLeft'), go('ArrowUp'), go('ArrowUp')], ['딥블루', '실버', 'naming-q', 'naming-q']);
+    // 글을 치는 칸에서는 좌우로 글자 사이를 다녀요.
+    assert.equal(go('ArrowRight'), 'naming-q');
+  });
+});
+
+test('naming_shows_a_model_once', async () => {
+  // 위의 단추에 있는 모델이 아래 표에 또 나오면 무엇이 다른지 헷갈려요. 사람이 찾으면 다 보여요.
+  const found = [{ model_name: 'SM-T001N', pet_name: '가상폰 A', capacity: null, colours: [{ model_id: 7, colour: '블랙' }, { model_id: 9, colour: '화이트' }] }];
+  const unit = { name_text: '가상폰 A', app_model: { model: '가상폰 A', colour: null, capacity: null } };
+  await withNaming({ unit, hints: { candidates: [HIT_A], suggest: null, pet_name: null, warn: null }, found }, async (page, dlg) => {
+    await page.settle();
+    const rows = () => dlg.querySelector('.naming-results').querySelectorAll('tr').map(tr => tr.children[0].textContent);
+    assert.deepEqual(rows(), ['SM-T001N · 가상폰 A · 화이트']);
+    // 창을 연 Enter를 아직 누르고 있어도 찾은 것이 아니에요.
+    pressEnter(dlg.querySelector('#naming-q'), { repeat: true });
+    await page.settle();
+    assert.equal(rows().length, 1);
+    await page.click(page.button('찾기', dlg));
+    await page.settle();
+    assert.deepEqual(rows(), ['SM-T001N · 가상폰 A · 블랙', 'SM-T001N · 가상폰 A · 화이트']);
+  });
+});
+
+test('naming_asks_once_for_the_phones_with_the_same_text', async () => {
+  // 'S26 블랙'처럼 다 적지 않은 글은 기억하지 않아요. 그래도 '1가지 · 5대'라고 세어 놓고 말없이 한 대만 붙이면 다섯 번을 해야 해요.
+  const unit = { name_text: 'S26 블랙', app_model: { model: 'S26', colour: '블랙', capacity: null } };
+  const hints = { candidates: [HIT_A], suggest: null, pet_name: null, warn: null };
+  const answer = (sent, model_id = 7) => ({
+    status: 200, data: { model_id, saved_keys: [], applied_unit_ids: sent.same ? [1, 2, 3] : [1], same_text_unit_ids: sent.same ? [] : [2, 3] },
+  });
+  const first = { model_id: 7, rebind: false, was: BLANK };
+  const rest = { model_id: 7, rebind: false, same: true, was: { model_id: 7, state: 'pending' } };
+  await withNaming({ unit, hints, bind: answer }, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    // 후보를 고른 Enter가 두 번 눌려도 대답한 것이 아니에요. 기다렸다 누르면 '예'예요.
+    const yes = globalThis.document.activeElement;
+    assert.deepEqual([yes.textContent, pressEnter(yes)], ['예', true]);
+    yes.dispatchEvent({ type: 'keydown', key: ' ' });
+    assert.equal(globalThis.document.activeElement, yes, '창의 단추는 스페이스로도 눌러요');
+    assert.equal(await say('예'), '같은 글의 폰이 2대 더 있어요. 3대에 모두 붙일까요?');
+    assert.deepEqual(page.sends().map(c => c.body), [first, rest]);
+    assert.deepEqual([page.toasts(), page.dialog()], [['3대에 이름을 붙였어요'], null]);
+  });
+  await withNaming({ unit, hints, bind: answer }, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    await say('아니요');
+    assert.deepEqual([page.sends().length, page.toasts(), page.dialog()], [1, ['1대에 이름을 붙였어요'], null]);
+  });
+  // 나머지를 못 붙였으면 한 대는 붙었다고 말해요.
+  await withNaming({ unit, hints, bind: sent => (sent.same ? BUSY : answer(sent)) }, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    await say('예');
+    assert.deepEqual([page.toasts(), page.dialog()], [['1대에 이름을 붙였어요 · 나머지 2대에는 못 붙였어요: 잠깐 뒤 다시 해 주세요'], null]);
+  });
+  // 새로 만든 모델이면 나머지에는 그 모델을 붙여요(또 만들지 않아요).
+  await withNaming({ unit, bind: sent => answer(sent, 55) }, async (page, dlg, at) => {
+    await page.settle();
+    page.type(at.cell('name'), 'SM-T009N');
+    await at.press('만들고 붙이기');
+    await at.say('예');
+    assert.deepEqual(page.sends().map(c => [c.body.new?.model_name, c.body.model_id, c.body.was]), [['SM-T009N', undefined, BLANK], [undefined, 55, { model_id: 55, state: 'pending' }]]);
+  });
+});
+
+test('naming_asks_before_changing_what_someone_else_named', async () => {
+  // 창을 연 사이 옆 사람이 이름을 붙였거나 확인했는데 말없이 바꾸면, 확인이 끝난 재고의 모델이 바뀌어요.
+  const question = '그사이 다른 사람이 확인까지 했어요. 지금 모델은 SM-T002N 화이트예요. 바꿀까요?';
+  const now = { model_id: 8, state: 'stock' };
+  const bound = { status: 409, data: { error: { code: 'key_bound', message: '이 바코드는 지금 SM-T002N 화이트예요. 바꿀까요?' } } };
+  const bind = sent => {
+    if (sent.was.model_id !== 8) return { status: 409, data: { error: { code: 'changed', message: question, now } } };
+    return sent.rebind ? { status: 200, data: { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [] } } : bound;
+  };
+  const start = { unit: CODE_UNIT, hints: { ...CODE_HINTS, candidates: [HIT_A] }, bind };
+  await withNaming(start, async (page, dlg, { press, say }) => {
+    await page.settle();
+    await press('블랙');
+    // 후보를 고른 Enter가 두 번 눌리면 물음을 보기도 전에 '아니요'가 돼요.
+    const no = globalThis.document.activeElement;
+    assert.deepEqual([no.textContent, pressEnter(no)], ['아니요', true]);
+    assert.equal(await say('예'), question);
+    assert.equal(await say('예'), '이 바코드는 지금 SM-T002N 화이트예요. 바꿀까요?');
+    assert.deepEqual(page.sends().map(c => c.body), [
+      { model_id: 7, rebind: false, was: BLANK }, { model_id: 7, rebind: false, was: now }, { model_id: 7, rebind: true, was: now },
+    ]);
+    assert.deepEqual([page.toasts(), page.dialog()], [['1대에 이름을 붙였어요'], null]);
+  });
+  // '아니요'면 그대로 두고, 옆 사람이 붙인 이름이 보이게 다시 읽어요.
+  let theirs = {};
+  await withNaming({ ...start, later: () => theirs }, async (page, dlg, { press, say }) => {
+    await page.settle();
+    theirs = { model: MODEL_B };
+    const before = page.calls.filter(c => c.path === '/batches/b-1').length;
+    await press('블랙');
+    await say('아니요');
+    assert.deepEqual([page.sends().length, page.toasts(), page.dialog()], [1, [], null]);
+    assert.equal(page.calls.filter(c => c.path === '/batches/b-1').length, before + 1);
+    assert.ok(page.root.querySelector('tr[data-unit="1"]').textContent.includes('SM-T002N'));
+  });
+});
+
+test('naming_says_when_the_phone_is_gone', async () => {
+  // 그사이 빼거나 반려한 폰이면 이 창에서 할 수 있는 것이 없어요. '지금 상태에서는 할 수 없어요'만 말하고 창에 남아 있었어요.
+  const cases = [
+    [{ state: 'pending' }, { state: 'rejected' }, 409, 'bad_state', '빼거나 반려했어요'],
+    [{ state: 'pending' }, { state: 'rejected' }, 404, 'not_found', '빼거나 반려했어요'],
+    [{ state: 'stock' }, { state: 'transit' }, 409, 'bad_state', '옮기거나 내보냈어요'],
+    [{ state: 'out', confirmed: false }, { confirmed: true }, 409, 'bad_state', '확인했어요'], // 확인 전에 팔린 폰
+  ];
+  for (const [first, then, status, code, what] of cases) {
+    let now = {};
+    const bind = () => {
+      now = then;
+      return { status, data: { error: { code, message: '지금 상태에서는 할 수 없어요' } } };
+    };
+    const start = { unit: { ...CODE_UNIT, ...first }, hints: { ...CODE_HINTS, candidates: [HIT_A] }, bind, later: () => now };
+    await withNaming(start, async (page, dlg, { press }) => {
+      await page.settle();
+      await press('블랙');
+      assert.deepEqual([page.dialog(), page.toasts()], [null, [`그사이 다른 사람이 이 폰을 ${what}. 묶음을 다시 읽었어요`]], `${first.state} ${code}`);
+      assert.ok(page.button('이름 붙이기') === undefined, '못 붙이는 폰에 [이름 붙이기]가 남아 있어요');
+    });
+  }
+});
+
+test('naming_says_why_where_it_can_be_seen', async () => {
+  // 못 붙인 까닭이 찾은 표 아래, 창 맨 밑에 있어서 눌러도 아무 일도 없는 것처럼 보였어요.
+  await withNaming({ unit: CODE_UNIT, hints: { ...CODE_HINTS, candidates: [HIT_A] }, bind: () => BUSY }, async (page, dlg, { press, error }) => {
+    await page.settle();
+    await press('블랙');
+    assert.equal(error(), '잠깐 뒤 다시 해 주세요');
+    const order = dlg.all();
+    const at = sel => order.indexOf(dlg.querySelector(sel));
+    assert.ok(at('p.error') < at('.naming-similar') && at('p.error') < at('.naming-results'), '까닭이 후보와 표보다 아래에 있어요');
+  });
+  // 아래로 내려가 '새로 만들기'를 채우는 중에도 까닭이 보이고, 찾은 것이 많아도 그 칸들이 밀려나지 않아요.
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const rule = sel => css.slice(css.indexOf(`${sel} {`)).split('}')[0];
+  assert.match(rule('dialog.naming .naming-say'), /position: sticky; top: -20px/);
+  assert.match(rule('.naming-results'), /max-height: \d+px; overflow-y: auto/);
+});
+
+test('batch_opens_with_the_cursor_on_what_to_press_next', async () => {
+  // 묶음을 열거나 [다음 묶음]으로 오면 커서가 아무 데도 없어서, 볼 것이 없는 묶음도 마우스로 [확인]을 찾아야 했어요.
+  const { renderBatch } = await import('../view-batch.js');
+  const here = () => globalThis.document.activeElement;
+  const open = (batch, work, before = () => {}) => withClock(later => withPage(liveBatch(() => batch, () => { throw new Error('보내는 요청이 없어야 해요'); }), async page => {
+    before(page);
+    await renderBatch(page.root, BATCH_CTX);
+    await page.settle();
+    const bar = page.root.querySelector('.batch-bar');
+    work({ later, name: bar.querySelector('.name-next'), confirm: bar.querySelector('button.primary') });
+  }));
+  const ready = pendingBatch([pendingUnit(1, MODEL_A)]);
+  await open(ready, ({ later, confirm }) => {
+    assert.equal(here(), confirm);
+    // 묶음을 연 Enter가 두 번 눌리거나 아직 눌려 있어도, 이 화면에서 상자를 찍어도 확인되지 않아요.
+    assert.equal(pressEnter(confirm), true);
+    later(600);
+    assert.equal(pressEnter(confirm, { repeat: true }), true);
+    for (const key of '1234567') {
+      confirm.dispatchEvent({ type: 'keydown', key });
+      later(8);
+    }
+    assert.equal(pressEnter(confirm), true, '찍개의 Enter로 확인했어요');
+    later(600);
+    assert.equal(pressEnter(confirm), false, '사람이 누른 Enter까지 막았어요');
+    // 화면을 내리려고 누른 스페이스로 확인되지 않아요. 커서를 떼면 브라우저가 원래대로 화면을 내려요.
+    confirm.dispatchEvent({ type: 'keydown', key: ' ' });
+    assert.equal(here(), null, '스페이스가 [확인]을 눌러요');
+  });
+  const said = { name_text: 'S26 블랙', via: 'paste' };
+  await open(pendingBatch([pendingUnit(1, null, said)], { to_name: [[1]], confirm_blockers: ['model_missing'] }), ({ name }) => assert.equal(here(), name));
+  // [확인]이 막혀 있으면 가지 않고, 다른 칸(화면 위의 번호 찾기)을 치고 있으면 빼앗지 않아요.
+  await open(pendingBatch([pendingUnit(1, MODEL_A)], { confirm_blockers: ['supplier_missing'] }), () => assert.equal(here(), globalThis.document.body));
+  const box = new FakeNode('input');
+  await open(ready, () => assert.equal(here(), box), page => {
+    page.body.appendChild(box);
+    box.focus();
+  });
+});
+
+/**
+ * 두 가지 글의 폰 네 대(1 · 2번 '갤럭시 가상폰 블랙', 3 · 4번 'UIP18PR-256 실버')에 이름을 붙이는 화면에서 work를 해요. 진짜 서버(t103)와
+ * 같게, 용량까지 다 적은 3 · 4번은 한 대에 붙이면 저절로 다 붙고, 1 · 2번은 나머지를 알려만 주고 물은 뒤(same)에 붙여요. blockers는 이름
+ * 말고 [확인]을 막는 것이에요.
+ */
+async function withFourToName(work, blockers = []) {
+  const { renderBatch } = await import('../view-batch.js');
+  const said = { 1: '갤럭시 가상폰 블랙', 2: '갤럭시 가상폰 블랙', 3: 'UIP18PR-256 실버', 4: 'UIP18PR-256 실버' };
+  const made = { ...MODEL_A, model_id: 31, model_name_id: 9, model_name: 'UIP18PR-256', pet_name: null, colour: '실버', capacity: '256G' };
+  let left = [1, 2, 3, 4];
+  const model = id => (left.includes(id) ? null : id < 3 ? MODEL_A : made);
+  const kinds = () => [[1, 2], [3, 4]].map(ids => ids.filter(id => left.includes(id))).filter(ids => ids.length);
+  const now = () => pendingBatch(
+    [1, 2, 3, 4].map(id => pendingUnit(id, model(id), { name_text: said[id], app_model: { model: said[id].split(' ')[0], colour: said[id].split(' ').pop(), capacity: id < 3 ? null : '256GB' }, via: 'paste', read: 'manual' })),
+    { to_name: kinds(), confirm_blockers: [...blockers, ...(left.length ? ['model_missing'] : [])] });
+  const send = (method, path, sent) => {
+    const id = Number((/^\/units\/(\d)\/model$/.exec(path) || [])[1]);
+    if (method !== 'POST' || !id) throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    const others = left.filter(x => x !== id && said[x] === said[id]);
+    const named = [id, ...(id > 2 || sent.same ? others : [])];
+    left = left.filter(x => !named.includes(x));
+    return { status: 200, data: { model_id: model(id).model_id, saved_keys: [], applied_unit_ids: named, same_text_unit_ids: others.filter(x => !named.includes(x)) } };
+  };
+  const route = liveBatch(now, send);
+  await withClock(later => withPage((method, path, sent) => {
+    const id = Number((/^\/units\/(\d)\/model$/.exec(path) || [])[1]);
+    if (method === 'GET' && id) {
+      const found = id < 3 ? { candidates: [HIT_A], suggest: null } : { candidates: [], suggest: { model_name: 'UIP18PR-256', colour: '실버' } };
+      return { status: 200, data: { ...found, pet_name: null, warn: null } };
+    }
+    if (method === 'GET' && path.startsWith('/models?')) return { status: 200, data: { model_names: [] } };
+    return route(method, path, sent);
+  }, async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    await page.settle();
+    await work(page, {
+      later,
+      /** 떠 있는 이름 붙이기 창에서 붙여요: 비슷한 모델이 있으면 그 색을 누르고(같은 글에도 붙일지 물으면 answer), 없으면 채워진 대로 새로 만들어요. */
+      pick: async (answer = '예') => {
+        const dlg = page.dialog();
+        await page.settle();
+        page.click(dlg.querySelector('.it-cand-row button') ?? page.button('만들고 붙이기', dlg));
+        await page.settle();
+        const ask = page.body.children.filter(el => el.tag === 'dialog' && el !== dlg).pop();
+        if (ask) page.click(page.button(answer, ask));
+        await page.settle();
+      },
+      /** 창이 닫히고 알림이 뜬 때(묶음은 아직 다시 읽는 중이에요) fn을 해요. */
+      whenClosed: fn => {
+        page.body.appendChild = child => {
+          if (child.attrs.class === 'toast') fn();
+          return FakeNode.prototype.appendChild.call(page.body, child);
+        };
+      },
+    });
+  }));
+}
+
+test('naming_goes_on_to_the_next_text_and_ends_at_confirm', async () => {
+  await withFourToName(async (page, { later, pick }) => {
+    const next = () => page.root.querySelector('.batch-bar .name-next');
+    const here = () => globalThis.document.activeElement;
+    // 표를 훑지 않아도 위의 단추로 첫 글의 창이 열려요.
+    assert.equal(next().textContent, '다음 이름 붙이기 (갤럭시 가상폰 블랙 2대)');
+    await page.click(next());
+    assert.equal(page.dialog().children[0].textContent, '이름 붙이기 · T000001');
+    await pick();
+    assert.deepEqual(page.toasts(), ['2대에 이름을 붙였어요']);
+    assert.equal(next().textContent, '다음 이름 붙이기 (UIP18PR-256 실버 2대)');
+    assert.equal(here(), next(), '다음 글의 단추로 가지 않았어요');
+    // 앞 창을 끝낸 Enter가 두 번 눌리거나 아직 눌려 있어도 다음 창이 저절로 열리지 않아요.
+    assert.equal(pressEnter(here()), true);
+    later(600);
+    assert.equal(pressEnter(here(), { repeat: true }), true);
+    assert.equal(pressEnter(here()), false, '기다렸다 누른 Enter까지 막았어요');
+    await page.click(next());
+    assert.equal(page.dialog().children[0].textContent, '이름 붙이기 · T000003');
+    await pick();
+    // 다 붙였으면 [확인]이고, 여기서도 이어 눌린 Enter로 확인되지 않아요.
+    assert.equal(next(), null);
+    assert.equal(here(), page.root.querySelector('.batch-bar button.primary'));
+    assert.equal(here().disabled, false);
+    assert.equal(pressEnter(here()), true);
+    later(600);
+    assert.equal(pressEnter(here()), false);
+    assert.equal(page.sends().length, 3, "'갤럭시 가상폰 블랙'은 물은 뒤 한 번 더 보내요");
+  });
+  // 한 대만 붙였으면 남은 폰의 이름을 이어서 붙여요.
+  await withFourToName(async (page, { pick }) => {
+    await page.click(page.root.querySelector('.batch-bar .name-next'));
+    await pick('아니요');
+    assert.deepEqual(page.toasts(), ['1대에 이름을 붙였어요']);
+    assert.equal(page.root.querySelector('.batch-bar .name-next').textContent, '다음 이름 붙이기 (갤럭시 가상폰 블랙 1대)');
+  });
+});
+
+test('naming_leaves_no_button_to_press_again_while_it_rereads', async () => {
+  // 창이 닫히면 브라우저가 연 단추로 초점을 돌려줘요. 묶음을 다시 읽는 사이 두 번 눌린 Enter가 그 단추를 또 누르면 같은 창이 다시 떠요.
+  await withFourToName(async (page, { pick, whenClosed }) => {
+    const opener = page.root.querySelector('.batch-bar .name-next');
+    await page.click(opener);
+    page.dialog().close = () => opener.focus();
+    let seen;
+    whenClosed(() => { seen = globalThis.document.activeElement; });
+    await pick();
+    assert.equal(seen, null);
+  });
+});
+
+test('naming_does_not_move_to_a_blocked_confirm_or_steal_the_typing', async () => {
+  // [확인]이 아직 막혀 있으면 가지 않고, 그사이 다른 칸을 치고 있으면 커서를 빼앗지 않아요.
+  await withFourToName(async (page, { pick, whenClosed }) => {
+    const next = () => page.root.querySelector('.batch-bar .name-next');
+    const cost = page.root.querySelector('#u4-cost');
+    await page.click(next());
+    whenClosed(() => {
+      cost.focus();
+      page.type(cost, '31');
+    });
+    await pick();
+    assert.equal(globalThis.document.activeElement, cost);
+    assert.equal(cost.value, '31');
+    whenClosed(() => {});
+    globalThis.document.activeElement = null;
+    await page.click(next());
+    await pick();
+    assert.equal(page.root.querySelector('.batch-bar button.primary').disabled, true);
+    assert.equal(page.root.contains(globalThis.document.activeElement), false, '막힌 [확인]으로 갔어요');
+  }, ['supplier_missing']);
+});
+
+/** 그사이 달라진 폰에 서버가 하는 답(409). 진짜 답의 모양은 t24가 봐요. */
+const CHANGED = { status: 409, data: { error: { code: 'changed', message: '그사이 다른 사람이 바꿨어요. 다시 열어서 봐 주세요' } } };
+
+/**
+ * 확인 대기 폰 네 대(1234567 · 1234568 · 1234569 · QW3RT5YU8P, 입고가는 costs)의 묶음에서 work를 해요. 입고가를 고친 것은 server에 남고,
+ * 화면이 알던 값(was)과 다르면 진짜 서버처럼 안 바꿔요. server의 값을 바로 고치면 옆 사람이 고친 것이에요.
+ *  - fail(폰 번호): 그 폰만 503. lost(폰 번호나 'confirm'): 저장은 되고 답만 끊겨요. gone(폰 번호): 뺀 폰.
+ *  - cut: lost나 [확인] 뒤로는 아무 데도 안 닿아요(off가 참이 돼요). done: [확인]한 묶음, again이면 또 확인할 것이 있어요.
+ *  - wait는 고친 답을, hold는 다시 읽는 답을 붙들어 둬요.
+ */
+async function withCosts(costs, work) {
+  const { renderBatch } = await import('../view-batch.js');
+  const server = { costs: [...costs], fail: null, lost: null, cut: false, off: false, wait: null, hold: null, gone: null, done: false, again: false };
+  const row = i => pendingUnit(i + 1, null, {
+    number: ['1234567', '1234568', '1234569', 'QW3RT5YU8P'][i], cost: server.costs[i],
+    state: server.gone === i + 1 ? 'rejected' : server.done ? 'stock' : 'pending',
+  });
+  const now = () => pendingBatch([0, 1, 2, 3].map(row), server.done ? { state: 'confirmed', confirm_blockers: server.again ? [] : ['not_pending'] } : {});
+  const live = liveBatch(now, async (method, path, sent) => {
+    if (method === 'POST' && path === '/batches/b-1/confirm') {
+      server.done = true;
+      server.off = server.cut;
+      if (server.lost === 'confirm') throw new TypeError('끊김');
+      return { status: 200, data: { state: 'confirmed', stock_count: 4, sold_count: 0, cost_wait_count: 0 } };
+    }
+    const id = Number((/^\/units\/(\d)$/.exec(path) || [])[1]);
+    if (method !== 'PATCH' || !id) throw new Error(`모르는 요청이에요: ${method} ${path}`);
+    if (server.wait) await server.wait;
+    if (server.fail === id) return BUSY;
+    const { cost, state } = row(id - 1);
+    if (state === 'rejected') return { status: 409, data: { error: { code: 'bad_state', message: '지금 상태에서는 할 수 없어요' } } };
+    if (sent.was && (sent.was.cost !== cost || sent.was.state !== state)) return CHANGED;
+    server.costs[id - 1] = sent.cost;
+    if (server.lost === id) {
+      server.off = server.cut;
+      throw new TypeError('끊김');
+    }
+    return { status: 200, data: row(id - 1) };
+  });
+  const route = async (method, path, sent) => {
+    if (server.off) throw new TypeError('끊김');
+    if (method === 'GET' && server.hold) await server.hold;
+    return live(method, path, sent);
+  };
+  await withPage(route, async page => {
+    let unsaved = () => 0;
+    await renderBatch(page.root, { ...BATCH_CTX, setLeave: fn => { unsaved = fn; } });
+    await page.settle();
+    const note = () => page.root.querySelector('.batch-bar .cost-note');
+    const back = () => page.button('되돌리기', note());
+    await work(page, server, {
+      /** 그 폰의 입고가 칸에 커서를 두고 글을 붙여요 → 브라우저가 넣지 않게 막았는지. */
+      paste: async (id, text) => {
+        const box = page.root.querySelector(`#u${id}-cost`);
+        box.focus();
+        let stopped = false;
+        box.dispatchEvent({ type: 'paste', clipboardData: { getData: () => text }, preventDefault: () => { stopped = true; } });
+        await page.settle();
+        return stopped;
+      },
+      /** 떠 있는 물음에 대답하고 물었던 글을 돌려줘요. */
+      say: async answer => {
+        const ask = page.dialog();
+        await page.click(page.button(answer, ask));
+        await page.settle();
+        return ask.children[0].textContent;
+      },
+      sent: () => page.sends().map(c => [Number(c.path.split('/').pop()), c.body.cost]),
+      shown: () => [1, 2, 3, 4].map(id => page.root.querySelector(`#u${id}-cost`).value),
+      note,
+      back,
+      takeBack: async () => {
+        await page.click(back());
+        await page.settle();
+      },
+      confirm: () => page.root.querySelector('.batch-bar button.primary'),
+      /** 메뉴로 떠나거나 창을 닫을 때 물을, 아직 안 넣은 수. */
+      unsaved: () => unsaved(),
+    });
+  });
+}
+
+test('cost_sheet_paste_puts_by_number_after_asking_and_takes_back', async () => {
+  await withCosts([null, null, 800000, null], async (page, server, { paste, say, sent, shown, note, takeBack, confirm }) => {
+    assert.equal(await paste(2, 'QW3RT5YU8P\t1500000\n1234569\t900000\n7654321\t910000\n'), true);
+    assert.deepEqual(sent(), [], '묻기 전에 보냈어요');
+    assert.equal(await say('예'), '이미 적힌 1대의 입고가도 바꿀까요?');
+    assert.deepEqual(sent(), [[4, 1500000], [3, 900000]]);
+    assert.deepEqual(page.sends().map(c => c.body.was), [{ cost: null, state: 'pending' }, { cost: 800000, state: 'pending' }]);
+    assert.deepEqual(shown(), ['', '', '900000', '1500000']);
+    assert.ok(note().textContent.startsWith('2대에 넣었어요 · 이 묶음에 없는 번호 1개(7654321)'), note().textContent);
+    assert.equal(confirm().disabled, false);
+    // [되돌리기]는 넣기 전의 값으로. 그 뒤에 손으로 고친 칸은 두어요.
+    const box = page.root.querySelector('#u3-cost');
+    page.type(box, '905000');
+    box.dispatchEvent({ type: 'change' });
+    await page.settle();
+    await takeBack();
+    assert.deepEqual(server.costs, [null, null, 905000, null]);
+    assert.deepEqual(shown(), ['', '', '905000', '']);
+    assert.equal(note(), null);
+    assert.deepEqual(page.toasts(), ['1대의 입고가를 되돌렸어요 · 그사이 바뀐 1대는 그대로 뒀어요']);
+  });
+});
+
+test('cost_sheet_paste_asks_with_what_the_server_has_now', async () => {
+  // 묶음을 열어 둔 사이 옆 사람이 넣은 입고가는 화면에 없어요. 다시 읽고 나서 물어야 말없이 덮지 않아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, say, sent, shown }) => {
+    server.costs[1] = 800000;
+    await paste(1, '900000\n910000');
+    assert.deepEqual([sent(), shown()], [[], ['', '800000', '', '']], '물을 때는 지금 값이 보여야 해요');
+    assert.equal(await say('아니요'), '이미 적힌 1대의 입고가도 바꿀까요?');
+    assert.deepEqual([sent(), page.toasts()], [[], ['입고가를 넣지 않았어요']]);
+    // 붙이기 전에 옆 사람이 그 폰을 뺐으면 그 아래가 한 칸씩 밀려요.
+    server.gone = 2;
+    await paste(1, '900000\n910000');
+    assert.equal(await say('닫기'), '입고가를 하나도 넣지 않았어요');
+    // 붙인 칸의 폰이 그사이 빠졌으면 그렇다고 말해요.
+    server.gone = 1;
+    await paste(1, '900000\n910000');
+    assert.deepEqual([page.dialog(), sent()], [null, []]);
+    assert.equal(page.root.querySelector('.cost-note').textContent, '입고가를 넣지 못했어요: 그사이 이 폰이 빠졌어요. 다른 칸에 다시 붙여 주세요');
+  });
+});
+
+test('cost_sheet_paste_keeps_what_someone_else_changes_while_it_saves', async () => {
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, shown, note }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '900000\n910000\n920000');
+    server.costs[1] = 250000; // 옆 사람이 먼저 넣었어요.
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual(sent(), [[1, 900000], [2, 910000], [3, 920000]]);
+    assert.deepEqual([server.costs, shown()], [[900000, 250000, 920000, null], ['900000', '250000', '920000', '']]);
+    assert.ok(note().textContent.startsWith('2대에 넣었어요 · 그사이 바뀐 1대는 그대로 뒀어요되돌리기'), note().textContent);
+  });
+  // 넣는 사이 옆 사람이 뺀 폰에서 멈추지 않아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '900000\n910000\n920000');
+    server.gone = 2;
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual(server.costs, [900000, null, 920000, null]);
+    assert.ok(note().textContent.startsWith('2대에 넣었어요 · 그사이 바뀐 1대는 그대로 뒀어요되돌리기'), note().textContent);
+  });
+});
+
+test('cost_sheet_paste_takes_back_only_what_is_still_mine', async () => {
+  // 되돌리기 전에 옆 사람이 고쳤거나 [확인]했으면 이 화면은 몰라요. 말없이 지우면 돈이 틀려요.
+  await withCosts([null, null, null, null], async (page, server, { paste, shown, note, takeBack }) => {
+    await paste(1, '900000\n910000');
+    server.costs[0] = 250000;
+    await takeBack();
+    assert.deepEqual([server.costs, shown()], [[250000, null, null, null], ['250000', '', '', '']]);
+    assert.deepEqual([page.toasts(), note()], [['1대의 입고가를 되돌렸어요 · 그사이 바뀐 1대는 그대로 뒀어요'], null]);
+  });
+  await withCosts([null, null, null, null], async (page, server, { paste, shown, note, takeBack }) => {
+    await paste(1, '900000\n910000');
+    server.done = true;
+    await takeBack();
+    assert.deepEqual([server.costs, shown()], [[900000, 910000, null, null], ['900000', '910000', '', '']], '확인한 묶음의 입고가를 지웠어요');
+    assert.deepEqual([page.toasts(), note()], [['되돌릴 입고가가 없어요 · 그사이 바뀐 2대는 그대로 뒀어요'], null]);
+  });
+  // [확인]한 뒤에 붙인 것(원가 대기를 채우는 일)은 되돌릴 수 있어요.
+  await withCosts([null, null, null, null], async (page, server, { paste, takeBack }) => {
+    server.done = true;
+    await paste(1, '900000\n910000');
+    assert.deepEqual(server.costs, [900000, 910000, null, null]);
+    await takeBack();
+    assert.deepEqual([server.costs, page.toasts()], [[null, null, null, null], ['2대의 입고가를 되돌렸어요']]);
+  });
+});
+
+test('cost_sheet_paste_result_goes_away_when_confirmed', async () => {
+  // [확인]한 뒤에도 [되돌리기]가 남아 있으면 재고의 입고가를 지워요. 옆 사람이 확인한 것도 다시 읽으면 알아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, confirm }) => {
+    await paste(1, '900000\n910000');
+    assert.ok(note());
+    await page.click(confirm());
+    await page.settle();
+    assert.equal(note(), null, '확인한 묶음에 [되돌리기]가 남아 있어요');
+  });
+  await withCosts([null, null, null, null], async (page, server, { paste, note }) => {
+    await paste(1, '900000\n910000');
+    server.done = true;
+    const box = page.root.querySelector('#u4-cost');
+    page.type(box, '930000');
+    server.fail = 4; // 다른 칸을 고치다 실패하면 묶음을 다시 읽어요.
+    box.dispatchEvent({ type: 'change' });
+    await page.settle();
+    assert.equal(note(), null, '옆 사람이 확인한 묶음에 [되돌리기]가 남아 있어요');
+  });
+  // 확인 전에 팔린 폰이 남아서 다시 [확인]하는 묶음은 상태가 그대로예요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, confirm }) => {
+    Object.assign(server, { done: true, again: true });
+    await paste(1, '900000\n910000');
+    assert.ok(note());
+    await page.click(confirm());
+    await page.settle();
+    assert.equal(Boolean(note()), false, '다시 확인한 묶음에 [되돌리기]가 남아 있어요');
+  });
+  // [확인]은 됐는데 다시 읽기가 끊겨도 앞에 읽은 것으로 다시 그려서 단추가 없어져요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, confirm }) => {
+    await paste(1, '900000\n910000');
+    server.cut = true;
+    await page.click(confirm());
+    await page.settle();
+    assert.equal(note(), null, '다시 읽기가 끊기자 [되돌리기]가 남았어요');
+  });
+  // [확인]의 답까지 끊기면 된 줄 몰라서 단추가 화면에 남아요. 눌러도 아무것도 바꾸지 않아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, confirm, takeBack }) => {
+    await paste(1, '900000\n910000');
+    Object.assign(server, { cut: true, lost: 'confirm' });
+    await page.click(confirm());
+    await page.settle();
+    server.off = false;
+    await takeBack();
+    assert.deepEqual(server.costs, [900000, 910000, null, null]);
+    assert.equal(note(), null, '확인한 묶음에 [되돌리기]가 또 남았어요');
+  });
+});
+
+test('cost_sheet_paste_goes_down_from_the_box_in_order', async () => {
+  await withCosts([null, null, null, 930000], async (page, server, { paste, say, sent, shown, note }) => {
+    page.type(page.root.querySelector('#u2-cost'), '9'); // 치다 만 글 위에 붙여도 붙인 금액이 남아요.
+    await paste(2, '입고가\r\n910000\r\n920000\r\n930000\r\n940000\r\n');
+    // 줄이 폰보다 많으면 시트와 표가 달라요. 빠진 폰이 있으면 그 아래가 한 칸씩 틀려서 먼저 물어요.
+    assert.deepEqual(sent(), []);
+    assert.equal(await say('예'), '금액은 4줄인데 이 칸부터 폰은 3대예요. 빠진 폰이 있으면 그 아래가 한 칸씩 틀려요. 그래도 차례로 넣을까요?');
+    assert.deepEqual(sent(), [[2, 910000], [3, 920000]], '이미 같은 금액이면 보내지 않아요');
+    assert.deepEqual(shown(), ['', '910000', '920000', '930000'], '붙인 칸에도 금액이 보여야 해요');
+    assert.ok(note().textContent.startsWith('2대에 넣었어요 · 1대는 이미 같은 금액이에요 · 남은 1줄은 넣지 않았어요'), note().textContent);
+    assert.equal(globalThis.document.activeElement, page.root.querySelector('#u2-cost'));
+  });
+  await withCosts([null, null, null, null], async (page, server, { paste, say, sent, note }) => {
+    await paste(1, '900000\n910000\n920000\n930000\n940000');
+    await say('아니요');
+    assert.deepEqual([sent(), note(), page.toasts()], [[], null, ['입고가를 넣지 않았어요']]);
+  });
+});
+
+test('cost_sheet_paste_puts_nothing_when_unsure', async () => {
+  await withCosts([null, 800000, null, null], async (page, server, { paste, say, sent, shown, note }) => {
+    assert.equal(await paste(1, '900000\n미정\n920000'), true);
+    const dlg = page.dialog();
+    assert.ok(dlg.textContent.includes('입고가를 하나도 넣지 않았어요'), dlg.textContent);
+    assert.deepEqual(dlg.querySelectorAll('li').map(li => li.textContent), ["2번째 줄 '미정': 금액이 아니에요"]);
+    await say('닫기');
+    assert.equal(page.dialog(), null);
+    // 치다 만 글 위에 붙였다가 안 넣으면 저장된 값이 보여요. 남아 있으면 칸을 떠날 때 그 숫자가 입고가로 저장돼요.
+    page.type(page.root.querySelector('#u2-cost'), '9');
+    await paste(2, '900000\n미정');
+    assert.deepEqual(shown(), ['', '800000', '', '']);
+    await say('닫기');
+    // 줄이 많으면 앞의 몇 줄만 보여도 몇 줄인지는 말해요.
+    await paste(1, Array.from({ length: 12 }, () => '미정').join('\n'));
+    assert.deepEqual(page.dialog().querySelectorAll('li').length, 9);
+    assert.equal(page.dialog().querySelectorAll('li')[8].textContent, '그 밖에 4줄');
+    await say('닫기');
+    // '아니요'면 빈 칸에도 넣지 않아요.
+    await paste(1, '900000\n910000');
+    await say('아니요');
+    assert.deepEqual([sent(), shown(), note()], [[], ['', '800000', '', ''], null]);
+    assert.deepEqual(page.toasts(), ['입고가를 넣지 않았어요']);
+  });
+});
+
+test('cost_sheet_paste_leaves_one_value_to_the_browser', async () => {
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, note }) => {
+    for (const text of ['900000', '900,000원\r\n', '미정']) assert.equal(await paste(1, text), false, text);
+    assert.deepEqual([sent(), note(), page.dialog()], [[], null, null]);
+  });
+});
+
+test('cost_sheet_paste_stops_at_a_failure_and_says_how_far', async () => {
+  const four = '900000\n910000\n920000\n930000';
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, shown, note, takeBack, confirm }) => {
+    server.fail = 3;
+    await paste(1, four);
+    assert.deepEqual(sent(), [[1, 900000], [2, 910000], [3, 920000]], '실패한 뒤에도 이어서 보냈어요');
+    assert.deepEqual(shown(), ['900000', '910000', '', '']);
+    assert.ok(note().textContent.startsWith('4대 가운데 2대(1234568까지)에 넣고 멈췄어요: 잠깐 뒤 다시 해 주세요. 다시 붙여 넣으면 이어서 넣어요'), note().textContent);
+    assert.equal(confirm().disabled, false);
+    // 다시 붙이면 남은 것만 가고, 묻지 않아요. 붙인 것은 하나라서 [되돌리기]는 앞에 넣은 것까지예요.
+    server.fail = null;
+    await paste(1, four);
+    assert.deepEqual(sent().slice(3), [[3, 920000], [4, 930000]]);
+    assert.ok(note().textContent.startsWith('4대에 넣었어요되돌리기'), note().textContent);
+    // 되돌리다 끊겨도 남은 것은 다시 되돌릴 수 있어요.
+    server.fail = 3;
+    await takeBack();
+    assert.deepEqual(shown(), ['', '', '920000', '930000']);
+    assert.equal(page.toasts().at(-1), '4대 가운데 2대를 되돌리고 멈췄어요: 잠깐 뒤 다시 해 주세요');
+    server.fail = null;
+    await takeBack();
+    assert.deepEqual([shown(), note()], [['', '', '', ''], null]);
+    assert.equal(page.toasts().at(-1), '2대의 입고가를 되돌렸어요');
+  });
+  await withCosts([null, null, null, null], async (page, server, { paste, note }) => {
+    server.fail = 1;
+    await paste(1, '900000\n910000');
+    assert.equal(note().textContent, '입고가를 넣지 못했어요: 잠깐 뒤 다시 해 주세요');
+  });
+  // 멈춘 뒤 시트를 고쳐서 다시 붙였어도, 되돌리면 처음 붙이기 전의 값이에요.
+  await withCosts([null, null, null, null], async (page, server, { paste, say, takeBack }) => {
+    server.fail = 3;
+    await paste(1, four);
+    server.fail = null;
+    await paste(1, four.replace('900000', '905000'));
+    await say('예');
+    assert.deepEqual(server.costs, [905000, 910000, 920000, 930000]);
+    await takeBack();
+    assert.deepEqual(server.costs, [null, null, null, null]);
+  });
+});
+
+test('cost_sheet_paste_counts_a_cost_that_went_in_without_an_answer', async () => {
+  // 저장은 됐는데 답만 끊긴 폰을 빼면, [되돌리기]를 눌러도 그 폰의 입고가가 남아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, shown, note, takeBack }) => {
+    server.lost = 2;
+    await paste(1, '900000\n910000\n920000');
+    assert.deepEqual(shown(), ['900000', '910000', '', '']);
+    assert.ok(note().textContent.startsWith('3대 가운데 2대(1234568까지)에 넣고 멈췄어요: 서버에 닿지 않아요'), note().textContent);
+    await takeBack(); // 이번에는 되돌린 답이 끊겨요.
+    assert.deepEqual(server.costs, [null, null, null, null]);
+    assert.equal(note(), null, '다 되돌렸는데 [되돌리기]가 남아 있어요');
+    assert.equal(page.toasts().at(-1), '2대의 입고가를 되돌렸어요');
+  });
+  // 마지막 폰의 답만 끊겼으면 다 넣은 것이에요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note }) => {
+    server.lost = 2;
+    await paste(1, '900000\n910000');
+    assert.equal(note().textContent, '2대에 넣었어요되돌리기');
+  });
+  // 다시 읽기도 끊기면 이어서 붙일 때 알아요. 그사이 옆 사람이 고친 폰은 그 사람이 고친 값으로 되돌려요.
+  await withCosts([700000, null, null, null], async (page, server, { paste, say, note, takeBack }) => {
+    const four = '900000\n910000\n920000\n930000';
+    Object.assign(server, { lost: 3, cut: true });
+    await paste(1, four);
+    await say('예');
+    assert.deepEqual(server.costs, [900000, 910000, 920000, null]);
+    assert.ok(note().textContent.startsWith('4대 가운데 2대(1234568까지)에 넣고 멈췄어요: 서버에 닿지 않아요'), note().textContent);
+    // 아직 안 닿으면 앞의 [되돌리기]를 잃지 않아요.
+    await paste(1, four);
+    assert.ok(note().textContent.startsWith('입고가를 넣지 못했어요: 서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요되돌리기'), note().textContent);
+    Object.assign(server, { lost: null, off: false });
+    server.costs[1] = 910500;
+    await paste(1, four);
+    assert.equal(await say('예'), '이미 적힌 1대의 입고가도 바꿀까요?');
+    assert.ok(note().textContent.startsWith('4대에 넣었어요되돌리기'), note().textContent);
+    await takeBack();
+    assert.deepEqual(server.costs, [700000, 910500, null, null], '붙이기 전의 값으로 돌아가지 않았어요');
+  });
+});
+
+test('cost_sheet_paste_holds_confirm_until_it_is_done', async () => {
+  // 넣는 사이 [확인]을 누르면 빈 칸이 출고가로 채워질 수 있어요. 또 붙여도 섞이지 않고, 다른 칸에 치는 글은 그대로예요.
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, shown, back, confirm }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '900000\n910000');
+    assert.equal(confirm().disabled, true, '넣는 중인데 [확인]이 눌려요');
+    assert.equal(await paste(3, '920000\n930000'), true);
+    assert.deepEqual(page.toasts(), ['앞에 붙인 입고가를 넣는 중이에요. 잠깐 뒤에 다시 붙여 주세요']);
+    const other = page.root.querySelector('#u4-cost');
+    other.focus();
+    page.type(other, '95');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual(sent(), [[1, 900000], [2, 910000]]);
+    assert.deepEqual(shown(), ['900000', '910000', '', '95']);
+    assert.equal(globalThis.document.activeElement, other);
+    assert.deepEqual([confirm().disabled, back().disabled], [false, false]);
+    // 되돌리는 사이에도 [확인]과 [되돌리기]가 안 눌려요.
+    const slow = heldAnswer();
+    server.wait = slow.wait;
+    page.click(back());
+    await page.settle();
+    assert.deepEqual([confirm().disabled, back().disabled], [true, true]);
+    server.wait = null;
+    slow.give();
+    await page.settle();
+    assert.deepEqual([confirm().disabled, server.costs], [false, [null, null, null, null]]);
+  });
+});
+
+test('cost_sheet_paste_asks_before_leaving_and_stops_when_left', async () => {
+  // 넣는 사이 묶음을 나갔다 들어오면 앞 화면이 계속 넣어서, 새 화면에서 손으로 고친 입고가를 덮었어요.
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, unsaved }) => {
+    assert.equal(unsaved(), 0);
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '900000\n910000\n920000');
+    assert.equal(unsaved(), 3, '안 넣은 것이 있는데 묻지 않아요');
+    server.wait = null;
+    page.root.isConnected = false; // 묻는 창에서 [예]를 눌러 떠났어요.
+    late.give();
+    await page.settle();
+    assert.deepEqual(sent(), [[1, 900000]], '떠난 화면이 계속 넣어요');
+    assert.deepEqual(page.toasts(), ['3대 가운데 1대(1234567까지)에 넣고 멈췄어요: 다른 화면으로 갔어요. 다시 붙여 넣으면 이어서 넣어요']);
+    assert.equal(unsaved(), 0);
+  });
+  // 다시 읽는 사이에 떠났으면 다른 화면에서 묻지 않아요.
+  await withCosts([800000, null, null, null], async (page, server, { paste, sent }) => {
+    const late = heldAnswer();
+    server.hold = late.wait;
+    await paste(1, '900000\n910000');
+    page.root.isConnected = false;
+    late.give();
+    await page.settle();
+    assert.deepEqual([page.dialog(), sent(), page.toasts()], [null, [], ['입고가를 넣지 못했어요: 다른 화면으로 갔어요']]);
+  });
+  // 떠난 뒤에 끝나면 작업 줄이 안 보여서 결과를 알림으로 말해요.
+  await withCosts([null, null, null, null], async (page, server, { paste, sent }) => {
+    const [first, last] = [heldAnswer(), heldAnswer()];
+    server.wait = first.wait;
+    await paste(3, '900000\n910000');
+    server.wait = last.wait;
+    first.give();
+    await page.settle();
+    page.root.isConnected = false;
+    last.give();
+    await page.settle();
+    assert.deepEqual([sent(), page.toasts()], [[[3, 900000], [4, 910000]], ['2대에 넣었어요']]);
+  });
+});
+
+test('cost_sheet_paste_leaves_what_is_typed_while_it_saves', async () => {
+  // 한 대씩 저장하는 사이 아래 칸을 손으로 고치면 그 값이 남아요. 말없이 붙인 금액으로 바뀌면 돈이 틀려요. 치는 중인 칸도 같아요.
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, shown, note }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '900000\n910000\n920000\n930000');
+    const box = id => page.root.querySelector(`#u${id}-cost`);
+    box(3).focus();
+    page.type(box(3), '955000');
+    server.wait = null; // 손으로 고친 것이 먼저 저장돼요.
+    box(3).dispatchEvent({ type: 'change' });
+    await page.settle();
+    box(4).focus();
+    page.type(box(4), '96');
+    late.give();
+    await page.settle();
+    assert.deepEqual(sent(), [[1, 900000], [3, 955000], [2, 910000]]);
+    assert.deepEqual(shown(), ['900000', '910000', '955000', '96']);
+    assert.ok(note().textContent.startsWith('2대에 넣었어요 · 그사이 바뀐 2대는 그대로 뒀어요되돌리기'), note().textContent);
+  });
+});
+
+test('cost_sheet_paste_takes_back_before_the_screen_is_read_again', async () => {
+  // 붙인 칸에는 커서가 있어서 묶음을 다시 읽을 때까지 옛 값이 보여요. 그사이 [되돌리기]를 눌러도 그 폰까지 되돌려요.
+  await withCosts([null, null, null, null], async (page, server, { paste, shown, back }) => {
+    const [put, late] = [heldAnswer(), heldAnswer()];
+    server.wait = put.wait;
+    await paste(1, '900000\n910000');
+    server.hold = late.wait;
+    server.wait = null;
+    put.give();
+    await page.settle();
+    assert.deepEqual(server.costs, [900000, 910000, null, null]);
+    const pressed = page.click(back());
+    await page.settle();
+    server.hold = null;
+    late.give();
+    await pressed;
+    await page.settle();
+    assert.deepEqual(server.costs, [null, null, null, null]);
+    assert.deepEqual(shown(), ['', '', '', '']);
+    assert.deepEqual(page.toasts(), ['2대의 입고가를 되돌렸어요']);
+  });
+});
+
+test('cost_sheet_paste_takes_back_past_a_removed_phone', async () => {
+  // 넣은 뒤에 [빼기]한 폰은 고칠 수 없어요. 거기서 멈추면 나머지를 영영 못 되돌려요.
+  await withCosts([null, null, null, null], async (page, server, { paste, sent, note, takeBack }) => {
+    await paste(1, '900000\n910000\n920000');
+    server.gone = 1;
+    server.fail = 4; // 다른 칸을 고치다 실패하면 묶음을 다시 읽어요.
+    const other = page.root.querySelector('#u4-cost');
+    page.type(other, '930000');
+    other.dispatchEvent({ type: 'change' });
+    await page.settle();
+    assert.equal(page.root.querySelector('#u1-cost'), null, '뺀 폰의 칸이 남아 있어요');
+    // 도중에 실패하면 남은 것만 다시 되돌려요.
+    server.fail = 3;
+    await takeBack();
+    assert.deepEqual(sent().slice(4), [[2, null], [3, null]], '뺀 폰에도 보냈거나 나머지를 못 되돌렸어요');
+    server.fail = null;
+    await takeBack();
+    assert.deepEqual(sent().slice(6), [[3, null]], '이미 되돌린 폰에 또 보냈어요');
+    assert.equal(note(), null);
+    assert.equal(page.toasts().at(-1), '1대의 입고가를 되돌렸어요');
+  });
+});
+
+test('cost_sheet_paste_leaves_the_cursor_somewhere_after_taking_back', async () => {
+  // 누른 [되돌리기]가 없어지면 커서도 없어져서, 다시 붙이려면 마우스로 칸을 찾아야 했어요. 붙였던 칸으로 가요.
+  await withCosts([null, null, null, null], async (page, server, { paste, back, takeBack }) => {
+    const here = () => globalThis.document.activeElement;
+    await paste(2, '900000\n910000');
+    back().focus();
+    await takeBack();
+    assert.equal(here(), page.root.querySelector('#u2-cost'));
+    // 되돌리다 멈추면 다시 누를 [되돌리기]예요.
+    await paste(2, '900000\n910000');
+    back().focus();
+    server.fail = 3;
+    await takeBack();
+    assert.equal(here(), back());
+    // 그사이 다른 칸을 치고 있으면 빼앗지 않아요.
+    server.fail = null;
+    const late = heldAnswer();
+    server.wait = late.wait;
+    page.click(back());
+    await page.settle();
+    const other = page.root.querySelector('#u4-cost');
+    other.focus();
+    page.type(other, '95');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    assert.deepEqual([here(), other.value], [other, '95']);
+  });
+});
+
 // ── 모델별 입고가에 적고 안 넣은 값 (최종 점검 PCSTOCK-2) ────────────────────
 
 /** 그 칸에서 Enter를 눌러요. preventDefault를 불렀는지 돌려줘요. */
@@ -1563,7 +2670,10 @@ test('confirm_next_button_waits_for_typing', async () => {
       assert.ok(next, '[다음 묶음]이 없어요');
       const at = globalThis.document.activeElement;
       if (typing) assert.ok(at === box, '치던 칸에서 커서를 빼앗았어요');
-      else assert.ok(at === next, '[다음 묶음]으로 가지 않았어요');
+      else {
+        assert.ok(at === next, '[다음 묶음]으로 가지 않았어요');
+        assert.equal(pressEnter(next), true, '[확인]의 Enter가 두 번 눌려서 다음 묶음까지 넘어가요');
+      }
     });
   }
 });
@@ -2025,6 +3135,29 @@ test('pk_list_marks_only_what_was_in_the_downloaded_file', async () => {
     assert.equal(done().hidden, true);
     assert.ok(!row().includes('받은 파일'), row());
     await tickPkOnly(page, false);
+  });
+});
+
+test('pending_list_says_when_nothing_is_left_to_do', async () => {
+  // 확인 대기 목록만 봐도 바로 확인할 묶음과 손댈 묶음이 갈려요(붙여넣기 입고 PS3-6).
+  const { renderList } = await import('../view-list.js');
+  const supplier = { supplier_id: 5, name: '가상대리점' };
+  const rows = [
+    listRow('a', { supplier, marks: { new_model: 4, name_kinds: 2, cost_wait: 4, cost_left: 4 } }),
+    listRow('b', { supplier, marks: { cost_wait: 1, cost_left: 0, photos_want: 1, photos_have: 1 } }),
+    listRow('c', { supplier, marks: {}, flags: ['place_guess'] }),
+    // 모델은 다 붙었어도 글과 다른 것이 있으면 바로 확인하라고 하지 않아요
+    listRow('d', { supplier, marks: { text_differs: 3 } }),
+  ];
+  const marks = page => page.root.querySelector('table.list').querySelectorAll('tr.click').map(tr => tr.children[6].textContent);
+  await withPage(listRoute(() => rows), async page => {
+    await renderList(page.root, { ...LIST_CTX, tab: 'pending' });
+    assert.deepEqual(marks(page), ['모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대']);
+  });
+  // 이미 확인한 묶음에는 그 말이 없어요.
+  await withPage(listRoute(() => rows), async page => {
+    await renderList(page.root, LIST_CTX);
+    assert.equal(marks(page)[1], '사진 1/1 · 원가 대기 1');
   });
 });
 

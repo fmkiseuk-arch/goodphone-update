@@ -20,6 +20,134 @@ const UNITS = [
 const KST = 9 * 3600 * 1000;
 const at = (y, m, d, hh = 10) => Date.UTC(y, m - 1, d, hh) - KST;
 
+describe('붙인 폰 알아보기(붙여넣기 입고 PS3)', () => {
+  const PRO = { model_id: 31, model_name: 'UIP17PR-256 (아이폰 17 프로 256G)', pet_name: '아이폰 17 프로', colour: '실버', capacity: '256G' };
+  const from = (model_source, o = {}) => unit(1, { model_source, app_model: null, name_text: null, ...o });
+
+  const said = (u, differs) => X.modelNotes(u, differs).map(n => n.text);
+
+  test('모델이 없으면 무슨 글로 왔는지 말해요', () => {
+    assert.deepEqual(X.modelNotes(from('app_guess', { name_text: 'UIP17PR-256 실버', app_model: { model: 'UIP17PR-256', colour: '실버', capacity: null } })),
+      [{ text: '붙인 글: UIP17PR-256 실버', kind: 'said' }]);
+    assert.deepEqual(X.modelNotes(from('app_guess', { app_model: { model: '갤럭시 A17', colour: '그레이', capacity: '128GB' } })),
+      [{ text: '앱 추측 · 갤럭시 A17 그레이 128GB', kind: '' }]);
+    assert.deepEqual(said(from('new')), ['새 모델']);
+    assert.deepEqual(said(from('new', { name_text: '  ' })), ['새 모델']);
+  });
+
+  test('모델이 있으면 붙인 글을 견주게 보여 주고, 같은 말이면 안 보여요', () => {
+    const notes = (name_text, model = PRO) => said(from('table', { model, name_text, via: 'paste' }));
+    for (const same of ['UIP17PR-256 (아이폰 17 프로 256G) 실버', 'uip17pr 256 실버', '아이폰17프로 256GB 실버', '아이폰 17 프로 256 · 실버', '아이폰 17 프로 256기가 실버']) {
+      assert.deepEqual(notes(same), [], same);
+    }
+    for (const other of ['UIP17PR-256 블루', 'UIP17PR-256', '아이폰 17 프로 실버', '아이폰 17 프로 512 실버', '실버', '아이폰 17 프로 256 실버 SKT']) {
+      assert.deepEqual(notes(other), [`붙인 글: ${other}`], other);
+    }
+    // '+'는 다른 모델이라 버리지 않아요
+    const s26 = { model_id: 33, model_name: 'SM-S942N_256G', pet_name: '갤럭시 S26', colour: '블랙', capacity: '256G' };
+    assert.deepEqual([notes('SM-S942N_256G 블랙', s26), notes('갤럭시 S26+ 256 블랙', s26)], [[], ['붙인 글: 갤럭시 S26+ 256 블랙']]);
+    // 펫네임도 용량도 없는 모델
+    const bare = { model_id: 32, model_name: '가상폰 A', pet_name: null, colour: '블랙', capacity: null };
+    assert.deepEqual(notes('가상폰A 블랙', bare), []);
+    assert.deepEqual(notes('블랙', bare), ['붙인 글: 블랙']);
+    // [입고하기]로 온 폰은 사람이 고른 모델인지 서버가 찾은 모델인지 몰라서 '서버 표'라고 하지 않아요. 앱으로 찍은 폰은 전처럼이에요
+    assert.deepEqual([said(from('table', { model: PRO, via: 'typed' })), said(from('table', { model: PRO }))], [[], ['서버 표']]);
+  });
+
+  test('글과 다른 모델이 붙은 폰만 눈에 띄게 말해요', () => {
+    const u = from('table', { model: PRO, name_text: ' UIP17PR-256 블루 ', via: 'paste' });
+    assert.deepEqual(X.modelNotes(u, true), [{ text: '글과 다른 모델이에요 · 붙인 글: UIP17PR-256 블루', kind: 'differs' }]);
+    // 줄여 적었을 뿐인 글은 흐린 글이에요
+    assert.deepEqual(X.modelNotes({ ...u, name_text: '17프로 실버' }, false), [{ text: '붙인 글: 17프로 실버', kind: 'said' }]);
+  });
+
+  test('손입력은 손으로 친 것과 고친 것뿐이에요. 다른 폰은 들어온 길을 말해요', () => {
+    const say = (read, via) => X.readText({ read, via });
+    assert.deepEqual([say('manual', null), say('manual', undefined), say('manual', 'typed'), say('corrected', 'paste')], Array(4).fill('손입력'));
+    assert.deepEqual([say('manual', 'paste'), say('manual', 'photo'), say('manual', 'scan')], ['붙여넣음', '사진', '찍음']);
+    assert.deepEqual([say('auto', null), say('auto', 'scan'), say('auto', '모르는 길')], ['', '찍음', '']);
+  });
+
+  test("[이름 붙이기]의 '새로 만들기' 칸: 폰클 코드는 모델명, 말로 적은 이름은 펫네임", () => {
+    // app_model은 서버가 붙인 글을 나눈 것이고, suggest · candidates · pet_name은 서버가 찾은 것이에요
+    const pasted = (model, colour, capacity, hints = null, more = {}) => {
+      const u = unit(1, { name_text: '붙인 글', app_model: { model, colour, capacity }, ...more });
+      return Object.values(X.newModelOf(u, hints));
+    };
+    const suggest = (model_name, colour, candidates = [], pet_name = null) => ({ suggest: { model_name, colour }, candidates, pet_name, warn: null });
+    const nothing = (pet_name = null) => ({ suggest: null, candidates: [], pet_name, warn: null });
+    // 코드
+    assert.deepEqual(pasted('UIP17PR-256', '실버', '256GB'), ['UIP17PR-256', '', '256G', '실버']);
+    assert.deepEqual(pasted('SM-S942N_256G', '블랙', '256GB', suggest('SM-S942N_256G', '블랙')), ['SM-S942N_256G', '', '256G', '블랙']);
+    assert.deepEqual(pasted('UIP18PR 아이폰 18 프로', '실버', '1TB', suggest('UIP18PR-1T', '실버', [], '아이폰 18 프로')), ['UIP18PR-1T', '아이폰 18 프로', '1T', '실버']);
+    // 색이 없으면 서버가 권하지 않아요. 표의 모양(SM-…_256G · UIP…-256)은 그대로 맞춰요
+    assert.deepEqual(pasted('s942n', null, '256GB'), ['SM-S942N_256G', '', '256G', '']);
+    assert.deepEqual(pasted('S942N256', null, '256GB'), ['SM-S942N_256G', '', '256G', '']);
+    assert.deepEqual(pasted('uip17pm', null, '1TB'), ['UIP17PM-1T', '', '1T', '']);
+    assert.deepEqual(pasted('UIP17-256-NP', null, '256GB'), ['UIP17-256-NP', '', '256G', '']);
+    assert.deepEqual(pasted('UIPAIR-256', null, '256GB'), ['UIPAIR-256', '', '256G', '']);
+    assert.deepEqual(pasted('SM-S942N', null, null), ['SM-S942N', '', '', '']);
+    // 말
+    assert.deepEqual(pasted('아이폰 18 프로', '실버', '256GB', nothing('아이폰 18 프로')), ['', '아이폰 18 프로', '256G', '실버']);
+    assert.deepEqual(pasted('아이폰 18 프로 김가상', '실버', '256GB', suggest('아이폰 18 프로 256G', '실버')), ['', '아이폰 18 프로', '256G', '실버']);
+    for (const word of ['S26', 'S26+', 'A17', 'FLIP7', 'Z-Flip7', 'iPhone17', 'iPhone-17', '가상폰']) assert.deepEqual(pasted(word, null, null, nothing(word)), ['', word, '', ''], word);
+    assert.deepEqual(pasted('UIP18PR 아이폰 18 프로', '실버', '256GB', suggest('아이폰 18 프로 256G', '실버')), ['UIP18PR-256', '', '256G', '실버']);
+    // 앱이 읽은 이름은 지금처럼(용량도 읽은 그대로)
+    assert.deepEqual(pasted('갤럭시 A17', '그레이', '128GB', null, { name_text: null }), ['', '갤럭시 A17', '128GB', '그레이']);
+    assert.deepEqual(pasted('SM-A175N', '그레이', '128GB', null, { name_text: null }), ['SM-A175N_128G', '', '128GB', '그레이']);
+    assert.deepEqual(Object.values(X.newModelOf(unit(1), null)), ['', '', '', '']);
+  });
+
+  test("[이름 붙이기]의 '펫네임' 칸에는 서버가 폰 이름이라고 한 것만 들어가요", () => {
+    // 모델 표에 남는 칸이라 사람 이름 · 매장 · 통신 방식이 들어가면 안 돼요. 답이 오기 전에도요
+    const pet = (model, hints, more = {}) => X.newModelOf(unit(1, { name_text: '붙인 글', app_model: { model, colour: '실버', capacity: '256GB' }, ...more }), hints);
+    for (const said of ['UIP18PR-256 김가상 예약', 'UIP18PR-256 5G', 'SM-S942N LTE', 'A175 단독', 'UIP18PR-256 창동점', '아이폰 김가상', '키즈폰 단독']) {
+      for (const hints of [null, { suggest: null, candidates: [], pet_name: null, warn: null }]) assert.equal(pet(said, hints).pet, '', said);
+    }
+    const code = { suggest: { model_name: 'UIP18PR-256', colour: '실버' }, candidates: [], pet_name: '아이폰 18 프로', warn: null };
+    assert.deepEqual(Object.values(pet('UIP18PR-256 아이폰 18 프로 김가상', code)), ['UIP18PR-256', '아이폰 18 프로', '256G', '실버']);
+  });
+
+  test('표에 있는 이름의 새 색이면 그 모델명과 펫네임이에요. 같은 폰의 모델이 둘이 되면 안 돼요', () => {
+    const cells = (model, capacity, hints, more = {}) => Object.values(X.newModelOf(unit(1, { name_text: '붙인 글', app_model: { model, colour: '화이트', capacity }, ...more }), hints));
+    const named = { model_id: 5, model_name: '가상폰 256G', pet_name: null, colour: '블랙', capacity: '256G' };
+    const some = (model_name, candidates) => ({ suggest: model_name && { model_name, colour: '화이트' }, candidates, pet_name: null, warn: null });
+    assert.deepEqual(cells('가상폰', '256GB', some('가상폰 256G', [named])), ['가상폰 256G', '', '256G', '화이트']);
+    assert.deepEqual(cells('가상폰', '256GB', some('가상폰 256G', []), { model: named }), ['가상폰 256G', '', '256G', '화이트']);
+    // N을 빼고 적은 갤럭시 코드. 표에 없으면 N을 붙여 만들어요
+    const a17 = { model_id: 6, model_name: 'SM-A175N_128G', pet_name: '갤럭시 A17', colour: '그레이', capacity: '128G' };
+    assert.deepEqual(cells('A175', '128GB', some('SM-A175N_128G', [a17])), ['SM-A175N_128G', '갤럭시 A17', '128G', '화이트']);
+    assert.deepEqual(cells('A175', '128GB', null), ['SM-A175N_128G', '', '128G', '화이트']);
+    assert.deepEqual([cells('sm-a175', null, null)[0], cells('S948B', '256GB', null)[0]], ['SM-A175N', 'SM-S948B_256G']);
+    // 색을 안 적어서 서버가 권하지 못해도 후보에 그 코드가 있으면 표의 이름이에요
+    assert.deepEqual(cells('UIP17PR', '256GB', some(null, [PRO])), [PRO.model_name, PRO.pet_name, '256G', '화이트']);
+  });
+
+  test('다음 이름 붙이기 단추의 글', () => {
+    const next = more => X.nameNextText(unit(1, { number: 'T000001', ...more }), 2);
+    assert.equal(next({ name_text: ' 갤럭시 가상폰 블랙 ' }), '다음 이름 붙이기 (갤럭시 가상폰 블랙 2대)');
+    assert.equal(next({ app_model: { model: '갤럭시 A17', colour: '그레이', capacity: '128GB' } }), '다음 이름 붙이기 (갤럭시 A17 그레이 128GB 2대)');
+    assert.equal(next({}), '다음 이름 붙이기 (T000001 2대)');
+    // 긴 글은 줄여도 몇 대인지는 보여요
+    assert.equal(next({ name_text: '가'.repeat(41) }), `다음 이름 붙이기 (${'가'.repeat(39)}… 2대)`);
+    assert.equal(next({ name_text: '가'.repeat(40) }), `다음 이름 붙이기 (${'가'.repeat(40)} 2대)`);
+  });
+
+  test('손댈 것이 하나도 없는 확인 대기 묶음', () => {
+    const row = (o = {}, marks = {}) => ({
+      mine: false, supplier: { supplier_id: 1, name: '가상대리점' }, flags: [], declared_count: 2, unit_count: 2, ...o,
+      marks: { new_model: 0, name_kinds: 0, text_differs: 0, manual: 0, carrier_unknown: 0, cost_wait: 0, cost_left: 0, photos_want: 0, photos_have: 0, sold_unconfirmed: 0, out_before: 0, ...marks },
+    });
+    assert.equal(X.nothingLeft(row()), true);
+    // [확인]이 채울 입고가와 다 온 사진은 손댈 것이 아니에요
+    assert.equal(X.nothingLeft(row({}, { cost_wait: 2, photos_want: 2, photos_have: 2 })), true);
+    for (const o of [{ mine: true }, { supplier: null }, { flags: ['place_guess'] }, { unit_count: 1 }]) assert.equal(X.nothingLeft(row(o)), false, JSON.stringify(o));
+    for (const m of [{ new_model: 1, name_kinds: 1 }, { text_differs: 1 }, { manual: 1 }, { carrier_unknown: 1 }, { cost_wait: 2, cost_left: 1 }, { photos_want: 2, photos_have: 1 }, { sold_unconfirmed: 1 }, { out_before: 1 }]) {
+      assert.equal(X.nothingLeft(row({}, m)), false, JSON.stringify(m));
+    }
+  });
+});
+
 describe('입고가 안내', () => {
   test('확인하면 출고가 · 원가 대기 · 빈 글', () => {
     assert.equal(X.costHint(unit(1, { model: M1 }), 'release_price'), '확인하면 319,000원');
@@ -259,6 +387,203 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
       { ids: [], note: '시험 묶음 2개는 파일과 폰클 넣음 표시에서 빼요' });
     assert.deepEqual(X.pkListPick([]), { ids: [], note: '' });
     assert.deepEqual(X.pkListPick(null), { ids: [], note: '' });
+  });
+});
+
+describe('입고가 칸에 시트 붙이기(붙여넣기 입고 PS3)', () => {
+  const NUMBERS = ['1234567', '1234568', '0123456', 'QW3RT5YU8P', 'GPTEST0001'];
+  const units = NUMBERS.map((number, i) => unit(i + 1, { number }));
+  /** 넣을 것을 [번호, 금액]으로, 못 읽었으면 까닭과 줄. */
+  const read = (text, at = 0) => {
+    const r = X.readCosts(text, units, at);
+    if (!r || r.stop) return r;
+    const { puts, ...rest } = r;
+    return { puts: puts.map(p => [p.u.number, p.cost]), ...rest };
+  };
+  const put = (puts, more = {}) => ({ puts, strange: [], gone: [], left: 0, ...more });
+  const stop = (text, at) => {
+    const r = X.readCosts(text, units, at ?? 0);
+    assert.ok(r && r.stop && !r.puts, `멈추지 않았어요: ${JSON.stringify(text)} → ${JSON.stringify(r)}`);
+    return r;
+  };
+
+  test('값 하나는 지금처럼 브라우저가 그 칸에 넣어요', () => {
+    for (const text of ['', ' ', '900000', '1,250,000원', '1250000\r\n', '₩ 900,000', '125만', '미정', '900000\t', '1 250 000', '\n\n']) {
+      assert.equal(X.readCosts(text, units, 0), null, JSON.stringify(text));
+    }
+  });
+
+  test('금액만 여러 줄이면 그 칸부터 보이는 차례대로', () => {
+    assert.deepEqual(read('900000\r\n910,000원\r\n92만\r\n'), put([['1234567', 900000], ['1234568', 910000], ['0123456', 920000]]));
+    assert.deepEqual(read('900000\n910000\n920000', 3), put([['QW3RT5YU8P', 900000], ['GPTEST0001', 910000]], { left: 1 }));
+    // 머리글 한 줄 · 옆의 빈 칸 · 0원(넣기 전에 물어요)
+    assert.deepEqual(read('입고가 (원)\n900000\n910000'), put([['1234567', 900000], ['1234568', 910000]]));
+    assert.deepEqual(read('91만 5000\n91만5000원'), put([['1234567', 915000], ['1234568', 915000]]));
+    assert.deepEqual(read('\t900000\n\t0'), put([['1234567', 900000], ['1234568', 0]]));
+    assert.deepEqual(read('단가\n900000'), put([['1234567', 900000]]));
+    // 합계로 보는 것은 앞 금액이 둘 넘게 있을 때만이에요
+    assert.deepEqual(read('0\n0\n0'), put([['1234567', 0], ['1234568', 0], ['0123456', 0]]));
+    assert.deepEqual(read('900000\n0\n900000'), put([['1234567', 900000], ['1234568', 0], ['0123456', 900000]]));
+  });
+
+  test('뺀 폰의 줄을 지나면 금액만으로는 맞추지 않아요', () => {
+    // 뺀 폰도 표에 줄이 남아요. 시트에 그 폰의 금액이 있는지 몰라서, 차례로 넣으면 그 아래가 모두 한 칸씩 틀릴 수 있어요.
+    const rows = NUMBERS.map((number, i) => unit(i + 1, { number, state: i === 1 ? 'rejected' : 'pending' }));
+    const at = (text, i) => {
+      const r = X.readCosts(text, rows, i);
+      return r && (r.stop || r.puts.map(p => [p.u.number, p.cost]));
+    };
+    const why = '가운데에 뺀 폰이 있어서 차례로 맞출 수 없어요. 번호와 입고가 두 칸을 복사하거나, 뺀 폰의 위와 아래를 나눠 붙여 주세요';
+    assert.equal(at('900000\n910000\n920000', 0), why);
+    assert.equal(at('900000\n910000', 0), why);
+    assert.deepEqual(at('910000\n920000', 2), [['0123456', 910000], ['QW3RT5YU8P', 920000]], '뺀 폰의 아래는 그대로');
+    assert.deepEqual(at('입고가\n900000', 0), [['1234567', 900000]], '뺀 폰까지 가지 않으면 그대로');
+    assert.deepEqual(at('1234567\t900000\n1234568\t910000\n0123456\t920000', 0), [['1234567', 900000], ['0123456', 920000]], '번호가 있으면 번호로');
+    // 뺀 폰은 '이 묶음에 없는 번호'가 아니에요
+    const { strange, gone } = X.readCosts('1234567\t900000\n1234568\t미정\n7654321\t920000', rows, 0);
+    assert.deepEqual([strange, gone], [['7654321'], ['1234568']]);
+    assert.equal(at('1234568\t900000\n7654321\t910000', 0), '이 묶음에서 뺀 번호뿐이에요. 넣을 폰이 없어요');
+    assert.equal(at('1234567\n1234568', 0), '번호만 있고 금액이 없어요. 번호와 입고가 두 칸을 복사해 주세요');
+    // 붙인 칸의 폰이 그사이 빠졌으면 어디부터인지 몰라요.
+    assert.equal(at('900000\n910000', 1), null);
+    assert.equal(at('900000\n910000', -1), null);
+  });
+
+  test('번호가 같이 있으면 번호로 맞춰요', () => {
+    const want = put([['QW3RT5YU8P', 1500000], ['1234567', 900000]]);
+    assert.deepEqual(read('QW3RT5YU8P\t1500000\n1234567\t900000', 2), want, '붙인 칸과 상관없어요');
+    assert.deepEqual(read('1500000\tqw3rt5yu8p\n900000\t1234567'), want, '차례가 바뀌어도');
+    assert.deepEqual(read('QW3RT5YU8P 1,500,000원\n1234567  90만'), want, '빈칸으로 나눈 글');
+    assert.deepEqual(read('UIP17PR\t실버\t256\tQW3RT5YU8P\t1\t1500000\nSM-S942N\t블랙\t256\t1234567\t1\t900000'), want, '모델 · 용량 · 수량은 금액이 아니에요');
+    assert.deepEqual(read('QW3RT5YU8P\t1500000'), put([['QW3RT5YU8P', 1500000]]), '한 줄이어도');
+    // 시트가 앞의 0을 지운 번호 · 이 묶음에 없는 번호 · 빈 줄 · 합계 줄
+    assert.deepEqual(read('123456\t900000\n7654321\t910000\n\n합계\t1810000'), put([['0123456', 900000]], { strange: ['7654321'] }));
+    // 없는 번호의 금액은 비어 있어도 돼요(안 넣는 줄이에요)
+    assert.deepEqual(read('1234567\t900000\n7654321\t'), put([['1234567', 900000]], { strange: ['7654321'] }));
+    // 같은 줄이 두 번이면 한 번
+    assert.deepEqual(read('1234567\t900000\n1234567\t900000'), put([['1234567', 900000]]));
+    // 이름표가 붙은 표: 출고가가 아니라 입고가, 제목 줄과 합계 줄은 빼요
+    const sheet = '12월 입고\n일련번호\t모델명\t출고가\t입고가\n1234568\tSM-S942N\t1254000\t910,000\n7654321\tSM-S942N\t1254000\t920,000\n1234567\tSM-S942N\t1254000\t900,000\n합계\t\t\t2,730,000';
+    assert.deepEqual(read(sheet), put([['1234568', 910000], ['1234567', 900000]], { strange: ['7654321'] }));
+    assert.deepEqual(read('번호\t가격\n1234567\t900000'), put([['1234567', 900000]]), '금액이 든 칸이 하나뿐이면 그것이에요');
+    for (const head of ['금액', '공급가', '구매 단가', '입고가(원)', '매입가 (VAT포함)', '단가(단위: 원)']) {
+      assert.deepEqual(read(`번호\t모델\t${head}\n1234567\tS26\t900000`), put([['1234567', 900000]]), head);
+    }
+    assert.deepEqual(read('번호 입고가\n1234567 900000\n1234568 91만'), put([['1234567', 900000], ['1234568', 910000]]), '빈칸으로 나눈 머리글');
+    assert.deepEqual(read('단말기\t\t금액\t금액\n일련번호\t모델\t출고가\t입고가\n1234567\tSM-S942N\t1254000\t900000'), put([['1234567', 900000]]), '머리글이 두 줄이면 아랫줄');
+  });
+
+  test('금액이 아닌 줄이 하나라도 있으면 아무것도 넣지 않고 그 줄을 보여요', () => {
+    const lines = (text, at) => stop(text, at).lines;
+    assert.deepEqual(lines('900000\n미정\n920000'), ["2번째 줄 '미정': 금액이 아니에요"]);
+    assert.deepEqual(lines('900000\n\n920000'), ['2번째 줄: 입고가가 비어 있어요']);
+    assert.deepEqual(lines('90\n91.5'), ["1번째 줄 '90': 너무 작은 금액이에요. 원 단위로 적힌 칸을 붙여 주세요", "2번째 줄 '91.5': 금액이 아니에요"]);
+    assert.deepEqual(lines('900000\n0999999'), ["2번째 줄 '0999999': 금액이 아니에요"], '앞이 0이면 폰 번호예요');
+    assert.deepEqual(lines('1234567\n900000\n1234568\n910000'), ["1번째 줄 '1234567': 이 묶음의 폰 번호예요", "3번째 줄 '1234568': 이 묶음의 폰 번호예요"]);
+    assert.deepEqual(lines('900000\n20261220'), ["2번째 줄 '20261220': 너무 큰 금액이에요"]);
+    assert.deepEqual(lines('출고가\n900000'), ["1번째 줄 '출고가': 입고가 칸이 아니에요"]);
+    // 45만 · 45만 · 90만처럼 진짜 입고가가 우연히 합계와 같을 수도 있어요. 그 줄을 빼라고만 하면 아래가 한 칸씩 밀려요
+    const sum = (n, won) => `${n}번째 줄 '${won}': 위 금액의 합계와 같아요. 합계 줄이면 빼 주세요. 이 폰의 입고가면 번호와 입고가 두 칸을 복사해 주세요`;
+    assert.deepEqual(lines('900000\n910000\n1810000'), [sum(3, '1810000')]);
+    // 소계가 사이에 있으면 다음 폰의 입고가가 되고, 그 아래가 모두 밀려요
+    assert.deepEqual(lines('319,000\n319,000\n638,000\n1,254,000\n1,254,000'), [sum(3, '638,000')]);
+    assert.deepEqual(lines('319000\n319000\n638000\n1254000\n1254000\n2508000\n3146000'), [sum(3, '638000'), sum(6, '2508000'), sum(7, '3146000')]);
+    assert.deepEqual(lines('입고가\n319000\n0\n319000\n638000\n900000'), [sum(5, '638000')]);
+    assert.deepEqual(read('0123456\t450000\n1234567\t450000\n1234568\t900000'), put([['0123456', 450000], ['1234567', 450000], ['1234568', 900000]]));
+    // 날짜 · 차례 숫자가 붙은 금액 · 쉼표가 이상한 금액
+    for (const odd of ['251220', '1 900000', '91만 1', '91만5', '1,25,000', '-900000', '900000.5']) assert.deepEqual(lines(`900000\n${odd}`), [`2번째 줄 '${odd}': 금액이 아니에요`]);
+    assert.deepEqual(lines('1234567\t900000\n1234568\t'), ["2번째 줄 '1234568': 입고가가 비어 있어요"]);
+    assert.deepEqual(lines('1234567\t900000\n1234568\t미정'), ["2번째 줄 '1234568 미정': 금액이 아니에요"]);
+    assert.deepEqual(lines('1234567\t900000\nR58N12\t910000'), ["2번째 줄 'R58N12 910000': 번호를 못 읽었어요"]);
+    assert.deepEqual(lines('1234567\t900000\n1234567\t950000'), ["2번째 줄 '1234567 950000': 같은 번호가 또 있는데 금액이 달라요"]);
+    assert.deepEqual(lines('일련번호\t출고가\n1234567\t900000'), ["1번째 줄 '일련번호 출고가': 입고가 칸이 아니에요"]);
+    // 괄호 속 말이 무슨 돈인지 말해요
+    for (const head of ['금액(출고가)', '가격 (판매가)', '단가(할부원금)', '매입가(출고가)']) {
+      assert.deepEqual(lines(`${head}\n900000`), [`1번째 줄 '${head}': 입고가 칸이 아니에요`]);
+      assert.deepEqual(lines(`일련번호\t${head}\n1234567\t900000`), [`1번째 줄 '일련번호 ${head}': 입고가 칸이 아니에요`]);
+    }
+    const unsure = '괄호 속 말 때문에 입고가인지 알 수 없어요. 입고가가 맞으면 머리글을 빼고 붙여 주세요';
+    for (const head of ['매입가(VAT별도)', '입고가(부가세 제외)', '단가(12월)']) {
+      assert.deepEqual(lines(`${head}\n900000`), [`1번째 줄 '${head}': ${unsure}`]);
+      assert.deepEqual(lines(`일련번호\t${head}\n1234567\t900000`), [`1번째 줄 '일련번호 ${head}': ${unsure}`]);
+    }
+    // 이름표가 붙은 표
+    assert.deepEqual(lines('일련번호\t입고가\n1234567\t900000\n1234568\t미정'), ["3번째 줄 '1234568 미정': 금액이 아니에요"]);
+    assert.deepEqual(lines('일련번호\t입고가\n1234567\t900000\n1234567\t950000'), ["3번째 줄 '1234567 950000': 같은 번호가 또 있는데 금액이 달라요"]);
+    assert.deepEqual(lines('일련번호\t입고가\nR58N12\t900000\n1234568\t910000'), ["2번째 줄 'R58N12 900000': 번호를 못 읽었어요"]);
+    assert.deepEqual(lines('일련번호\t입고가\n1234567\t1,25,000\n1234568\t910000'), ["2번째 줄 '1234567 1,25,000': 금액이 아니에요"]);
+  });
+
+  test('어느 금액인지 알 수 없으면 넣지 않고 까닭을 말해요', () => {
+    const why = text => stop(text).stop;
+    const two = '금액이 든 칸이 여럿이라 어느 것이 입고가인지 알 수 없어요. 번호와 입고가 두 칸만 복사해 주세요';
+    assert.equal(why('1234567\t1254000\t900000\n1234568\t1254000\t910000'), two);
+    assert.equal(why('일련번호\t단가\t매입가\n1234567\t900000\t990000'), two);
+    // '금액' · '가격'은 무슨 돈인지 말하지 않아요. 옆에 다른 금액이 있으면 골라 주지 않아요
+    for (const [a, b] of [['금액', '입금가'], ['가격', '실매입가'], ['가격', '매입'], ['금액', '실입금액'], ['공급가', '합계'], ['출고가', '금액'], ['금액', '출고가'], ['공급가', '']]) {
+      assert.equal(why(`일련번호\t모델\t${a}\t${b}\n1234567\tS26\t1254000\t1100000\n1234568\tS26\t1254000\t1110000`), two, `${a} · ${b}`);
+    }
+    assert.equal(why('일련번호\t공급가\t부가세\t합계\n1234567\t900000\t90000\t990000'), two);
+    assert.equal(why('일련번호\t출고가\t금액\n1234567\t1254000\t\n1234568\t1254000\t'), two, '이름만 있고 빈 칸이어도 옆의 출고가를 넣지 않아요');
+    // 입고가라고 적은 칸이 있어도, 무슨 돈인지 모르는 다른 금액이 있으면 멈춰요. 아는 다른 돈은 괜찮아요
+    for (const other of ['최종단가', '실매입가', '합계', '금액', '']) assert.equal(why(`일련번호\t단가\t${other}\n1234567\t900000\t880000`), two, other);
+    for (const other of ['출고가', '판매가', '소비자가', '할부원금', '공시지원금', '부가세', 'VAT', '금액(출고가)', '매입가(VAT별도)']) {
+      assert.deepEqual(read(`일련번호\t단가\t${other}\n1234567\t900000\t880000`), put([['1234567', 900000]]), other);
+    }
+    assert.deepEqual(read('일련번호\t입고가\t매입가\n1234567\t900000\t'), put([['1234567', 900000]]), '빈 칸하고는 헷갈리지 않아요');
+    // 표 둘을 옆으로 나란히 놓은 글
+    const beside = '번호 칸이 둘이에요. 번호와 입고가 두 칸만 복사해 주세요';
+    assert.equal(why('번호\t금액\t번호\t금액\n1234567\t900000\t0123456\t900000\n1234568\t900000\tQW3RT5YU8P\t900000'), beside);
+    assert.deepEqual(read('1234567\t900000\t1234567\n1234568\t910000\t1234568'), put([['1234567', 900000], ['1234568', 910000]]), '같은 번호를 두 번 적은 표는 괜찮아요');
+    // 카톡에서 온 줄은 번호와 금액 사이에 다른 말이 있어요
+    const mixed = '번호와 금액이 한 줄에 섞여 있어서 나눌 수 없어요. 시트에서 번호와 입고가 두 칸을 복사해 주세요';
+    for (const text of ['1234567 S26 블랙 110만\n1234568 S26 화이트 110만', '1234567 S26 블랙 1100000\n1234568 S26 화이트 1100000', '1234567 S26 1,100,000원\n1234568 S26', '번호 모델 입고가\n1234567 S26 900000']) {
+      assert.equal(why(text), mixed, JSON.stringify(text));
+    }
+    assert.equal(why('1234567 S26 블랙\n1234568 S26 화이트'), '번호만 있고 금액이 없어요. 번호와 입고가 두 칸을 복사해 주세요');
+    assert.equal(why('1234567\n1234568'), '번호만 있고 금액이 없어요. 번호와 입고가 두 칸을 복사해 주세요');
+    assert.equal(why('1234567\t블랙\n1234568\t실버'), '번호만 있고 금액이 없어요. 번호와 입고가 두 칸을 복사해 주세요');
+    assert.equal(why('7654321\t900000\n7654322\t910000'), '이 묶음에 있는 번호가 하나도 없어요. 다른 묶음의 시트가 아닌지 봐 주세요');
+    assert.equal(why('1\t900000\n2\t910000'), '어느 폰의 입고가인지 알 수 없어요. 번호와 입고가 두 칸이나 입고가 칸만 복사해 주세요');
+    assert.equal(why(Array.from({ length: 501 }, () => '900000').join('\n')), '한 번에 500줄까지예요. 이 묶음의 줄만 복사해 주세요');
+    // 두 칸의 값이 같으면 헷갈릴 것이 없어요
+    assert.deepEqual(read('일련번호\t단가\t매입가\n1234567\t900000\t900000'), put([['1234567', 900000]]));
+  });
+
+  test('넣기 전에 물을 것: 번호 같은 금액 · 출고가와 많이 다른 금액 · 이미 적힌 입고가', () => {
+    const priced = { model: { model_id: 1, model_name: 'SM-T001N', release_price: 1000000 } };
+    const asks = (rows, text) => X.costAsks(X.readCosts(text, rows, 0).puts);
+    const blank = [unit(1, { number: '1234567', ...priced }), unit(2, { number: '1234568', ...priced }), unit(3, { number: '1234569' })];
+    assert.deepEqual(asks(blank, '900000\n910000\n920000'), []);
+    const had = [unit(1, { number: '1234567', cost: 900000 }), unit(2, { number: '1234568', cost: 800000 }), unit(3, { number: '1234569', cost: 0 })];
+    assert.deepEqual(asks(had, '900000\n910000\n920000'), ['이미 적힌 2대의 입고가도 바꿀까요?'], '같은 금액은 바꾸는 것이 아니에요');
+    assert.deepEqual(asks(blank, '900000\n90000'), ['입고가가 0원이거나 출고가와 많이 다른 줄이 1개 있어요(1234568). 그래도 넣을까요?']);
+    assert.deepEqual(asks(blank.map(u => ({ ...u, model: null })), '7654321\n7654322\n1036360'), ['폰 번호처럼 생긴 금액이 2개 있어요(7654321, 7654322). 그래도 넣을까요?']);
+  });
+
+  test('금액이 폰보다 많으면 넣기 전에 물어요', () => {
+    // 시트와 표가 다르다는 뜻이에요. 가운데 한 대가 빠진 것이면 그 아래가 모두 한 칸씩 틀려요
+    const ask = (text, at) => X.leftAsk(X.readCosts(text, units.slice(0, 4), at));
+    const why = (lines, phones) => `금액은 ${lines}줄인데 이 칸부터 폰은 ${phones}대예요. 빠진 폰이 있으면 그 아래가 한 칸씩 틀려요. 그래도 차례로 넣을까요?`;
+    const five = '290000\n290000\n910000\n1254000\n1254000';
+    assert.equal(ask(five, 0), why(5, 4));
+    assert.equal(ask('290000\n300000\n910000\n1254000', 1), why(4, 3), '첫 칸이 아닌 데에 붙였어요');
+    assert.equal(ask('290000\n290000\n910000\n1254000', 0), '');
+    assert.equal(ask('290000\n300000', 0), '');
+    assert.equal(ask('1234567\t900000\n7654321\t910000', 0), '', '번호가 있으면 번호로 맞춰요');
+  });
+
+  test('넣은 뒤의 글', () => {
+    const text = (n, more) => X.costPutText(n, { puts: Array.from({ length: 5 }), strange: [], gone: [], left: 0, ...more });
+    assert.equal(text(5, { strange: ['7654321'], gone: ['1234568', '1234569'] }), '5대에 넣었어요 · 이 묶음에 없는 번호 1개(7654321) · 이 묶음에서 뺀 번호 2개(1234568, 1234569)');
+    assert.equal(text(5), '5대에 넣었어요');
+    assert.equal(text(5, { strange: ['7654321'] }), '5대에 넣었어요 · 이 묶음에 없는 번호 1개(7654321)');
+    assert.equal(text(5, { strange: ['1', '2', '3', '4'] }), '5대에 넣었어요 · 이 묶음에 없는 번호 4개(1, 2, 3 외 1개)');
+    assert.equal(text(3, { left: 2 }), '3대에 넣었어요 · 2대는 이미 같은 금액이에요 · 남은 2줄은 넣지 않았어요');
+    assert.equal(text(0), '모두 이미 같은 금액이에요');
+    // 저장하는 사이 누가 고치거나 확인하거나 뺀 폰은 '이미 같은 금액'이 아니에요.
+    assert.equal(text(2, { kept: 1 }), '2대에 넣었어요 · 2대는 이미 같은 금액이에요 · 그사이 바뀐 1대는 그대로 뒀어요');
+    assert.equal(text(0, { kept: 5 }), '그사이 바뀐 5대는 그대로 뒀어요');
   });
 });
 
