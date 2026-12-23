@@ -205,7 +205,7 @@ export async function renderLookup(root, ctx) {
     } else if (e.repeat) {
       keys.reset();
     } else if ((e.key === 'Tab' || e.key === 'Enter' || e.code === 'Enter') && !e.shiftKey) {
-      if (!keys.fast(e.timeStamp, whole)) return;
+      if (!keys.fast(e.timeStamp, whole, true)) return;
       e.preventDefault();
       const run = shot(e.timeStamp);
       // 조합하던 한글은 칸에 들어온 뒤에 읽어요. 아니면 바로 읽어요: 미루면 이어 찍는 번호가 뒤에 붙어요

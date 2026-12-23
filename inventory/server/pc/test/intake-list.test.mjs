@@ -1970,6 +1970,51 @@ test('keyMeter: 한 번 찍는 사이에 두 번 멈칫해도 통째로 번호�
   assert.ok(fast > 250, `찍개로 알아본 것 ${fast}번`);
 });
 
+test('keyMeter: 글쇠 사이가 50 ~ 90ms인 느린 찍개는 사이가 고르고 바코드로 읽혀야 찍개예요. 한 번 멈칫한 것은 빼고 봐요', () => {
+  /** 글쇠 사이들(gaps)로 text를 치고, tap 뒤에 끝 글쇠(null이면 안 와요)를 쳤을 때 찍기로 본 자리. 아니면 -1. */
+  const at = (text, gaps, tap = 70, from = 0) => {
+    const m = L.keyMeter();
+    let time = 1000;
+    [...text].forEach((_, i) => { time += i ? gaps[(i - 1) % gaps.length] : 0; m.hit(time, from + i); });
+    const ok = start => (/^\d+$/.test(text.slice(start - from)) ? (scan(text.slice(start - from)) ? 2 : 1) : scan(text.slice(start - from)) ? 2 : 0);
+    return m.fast(time + (tap ?? 0), ok, tap !== null) ? m.at(ok) : -1;
+  };
+  assert.equal(at(APPLE1, [70]), 0);
+  assert.equal(at(APPLE1, [60, 80, 70]), 0);
+  assert.equal(at(APPLE1, [70, 70, 70, 260, 70, 70, 70, 70, 70]), 0, '한 번 멈칫한 것까지 셌어요');
+  assert.equal(at(APPLE1, [70, 70, 260, 70, 70, 260, 70, 70, 70]), -1, '두 번 멈칫한 것은 사람 손과 같아요');
+  // 가장 긴 사이가 가운데 값의 1.8배를 넘으면 사람 손이에요
+  assert.equal(at(APPLE1, [50, 50, 50, 50, 95, 50, 50, 50, 50]), -1);
+  assert.equal(at(APPLE1, [54, 54, 54, 54, 95, 54, 54, 54, 54]), 0);
+  assert.equal(at('GPTEST00', [70]), -1, '바코드가 아니에요');
+  assert.equal(at(APPLE1, [95]), -1);
+  // 갤럭시 번호 일곱 자리는 끝 글쇠까지 같은 박자로 이어져야 해요: 사람이 빨리 친 숫자와 같아요
+  assert.equal(at('1234567', [70]), 0);
+  assert.equal(at('1234567', [70], 70, 5), 5);
+  for (const [gaps, tap] of [[[70], null], [[70], 130], [[70], 250], [[40, 90], 70], [[70, 70, 70, 130, 70, 70], 70], [[95], 95], [[120], 120], [[90, 130, 75, 110, 85, 140], 90]]) assert.equal(at('1234567', gaps, tap), -1, `${gaps} · ${tap}`);
+  assert.equal(at('123456', [70]), -1);
+  assert.equal(at('12345678', [70]), -1);
+});
+
+test('keyMeter: 느린 일곱 자리는 바로 앞(1초 안)에 이어진 글이 있으면 긴 바코드의 뒷부분일 수 있어서 안 떼요. 1초 넘게 떨어진 일곱 자리 둘은 끝 글쇠가 없어도 찍개예요', () => {
+  /** [글, 앞 글과의 사이]들을 70ms마다 쳐요. {fast, at, left}: 끝 글쇠가 tap 뒤에 왔을 때(null이면 안 왔을 때)의 답. */
+  const got = (parts, tap = null) => {
+    const m = L.keyMeter();
+    const text = parts.map(p => p[0]).join('');
+    let [time, i] = [1000, 0];
+    for (const [part, gap] of parts) for (const [k] of [...part].entries()) { time += k ? 70 : gap; m.hit(time, i); i += 1; }
+    const ok = (start, end) => (scan(text.slice(start, end)) || {}).kind === 'unit' || (scan(text.slice(start, end)) || {}).kind === 'ean' ? 2 : /^\d+$/.test(text.slice(start, end)) ? 1 : 0;
+    return m.fast(time + (tap ?? 0), ok, tap !== null) ? [text.slice(m.at(ok)), ...m.left(ok).map(([a, b]) => text.slice(a, b))] : null;
+  };
+  assert.deepEqual(got([['1234567', 0]], 70), ['1234567']);
+  assert.equal(got([[EAN.slice(0, 6), 0], [EAN.slice(6), 500]], 70), null, '상품 바코드의 뒤 7자리만 뗐어요');
+  assert.deepEqual(got([['1234567', 0], ['7654321', 1500]], 70), ['7654321', '1234567']);
+  assert.deepEqual(got([['1234567', 0], ['7654321', 1500]]), ['7654321', '1234567']);
+  assert.deepEqual(got([['1234567', 0], ['7654321', 1500], [APPLE1, 9000]]), [APPLE1, '1234567', '7654321']);
+  assert.equal(got([['1234567', 0], ['7654321', 600]]), null, '열네 자리 바코드가 갈라진 것일 수 있어요');
+  assert.equal(got([['1234567', 0]]), null);
+});
+
 test('keyMeter: 찍는 도중에 칸이 바뀌면 센 것을 넘겨요. 사람이 치던 글이나 치고 쉬던 글은 안 넘겨요', t => {
   let now = 0;
   t.mock.method(performance, 'now', () => now);

@@ -306,17 +306,20 @@ test('찍개: 0.3초 넘게 멈칫해서 갈라진 조각도 합치면 바코드
   assert.equal(slip(1100, '880609', '7679431').text, '7679431', '1초를 쉬었으면 따로예요');
 });
 
-test('찍개: 느린 찍개(글쇠 사이 90ms까지)는 여덟 자가 넘고 사이가 고르고 바코드일 때만 찍개예요', () => {
+test('찍개: 느린 찍개(글쇠 사이 90ms까지)는 사이가 고르고 바코드일 때만 찍개예요. 일곱 자리는 금액 칸 밖에서만이에요', () => {
   /** 글쇠 사이가 base의 ±12% 안에서 흔들려요. */
-  const beat = (spot, text, base, wobble = [0, 0.12, -0.12, 0.06, -0.06]) => {
+  const beat = (spot, text, base, wobble = [0, 0.12, -0.12, 0.06, -0.06], cell = null) => {
     let at = 1000;
-    const got = [...text, 'Enter'].map((k, i) => { at += i ? base * (1 + wobble[i % 5]) : 0; return spot.down(press(k, at)); });
+    const got = [...text, 'Enter'].map((k, i) => { at += i ? base * (1 + wobble[i % 5]) : 0; return spot.down(press(k, at), cell); });
     return got.at(-1);
   };
   for (const base of [55, 60, 70, 80]) {
     for (const text of [APPLE, `S${APPLE}`, 'SMA175AA1234567Z', EAN, IMEI, '123456789012']) assert.equal(beat(E.scanSpotter(), text, base).text, text, `${base}ms ${text}`);
-    // 일곱 자리 · 바코드가 아닌 글은 사람이 빨리 친 것일 수 있어요
-    for (const text of ['1250000', '12500000', '1234567890', 'macbookpro']) assert.deepEqual(beat(E.scanSpotter(), text, base), {}, `${base}ms ${text}`);
+    // 바코드가 아닌 글 · 금액 칸의 일곱 자리는 사람이 빨리 친 것일 수 있어요
+    for (const text of ['12500000', '1234567890', 'macbookpro']) assert.deepEqual(beat(E.scanSpotter(), text, base), {}, `${base}ms ${text}`);
+    assert.deepEqual(beat(E.scanSpotter(), '1250000', base, undefined, { el: 'cost' }), {}, `${base}ms`);
+    assert.equal(beat(E.scanSpotter(), '1250000', base).text, '1250000', `${base}ms`);
+    assert.equal(beat(E.scanSpotter(), '1250000', base, undefined, { el: 'why', free: true }).text, '1250000', `${base}ms`);
   }
   for (const base of [100, 120]) assert.deepEqual(beat(E.scanSpotter(), APPLE, base), {}, `${base}ms`);
   // 빠른 손은 글쇠 사이가 들쭉날쭉해요
@@ -2376,14 +2379,39 @@ test('찍기: 끝 글쇠를 기다리는 시간은 늘 1ms 이상이에요. 셈�
   }
 });
 
-test('소리: 안 들어간 찍기에만 낮고 짧게 울려요. [더 적기]에서 끄면 이 PC에서는 조용하고, 소리를 못 내는 PC에서도 찍기는 그대로예요', async () => {
-  let rung = 0;
-  const part = { connect: next => next, start() {}, stop() { rung += 1; }, frequency: {}, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } };
-  class Ear {
-    constructor() { Object.assign(this, { state: 'running', currentTime: 0, destination: part }); }
-    createOscillator() { return part; }
-    createGain() { return part; }
+let rung = 0;
+const part = { connect: next => next, start() {}, stop() { rung += 1; }, frequency: {}, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} } };
+/** 소리를 낼 수 있는 PC의 AudioContext예요. 울린 수를 rung에 세요. */
+class Ear {
+  constructor() { Object.assign(this, { state: 'running', currentTime: 0, destination: part }); }
+  createOscillator() { return part; }
+  createGain() { return part; }
+}
+/** 소리를 낼 수 있는 PC에서 해요. work가 받는 것은 그동안 울린 수를 돌려주고 0으로 되돌리는 함수예요. */
+async function withEar(work) {
+  rung = 0;
+  window.AudioContext = Ear;
+  try {
+    await work(() => { const n = rung; rung = 0; return n; });
+  } finally {
+    delete window.AudioContext;
   }
+}
+/** 끝 글쇠 없는 찍개로 찍고, 저절로 끝날 만큼(1초 넘게) 기다려요. */
+async function shoot(text, gap = 5) {
+  page.scan(text, null, gap);
+  await page.ring(1100);
+  await page.ring(1100);
+}
+const badLines = () => page.$$('#intake-bad .it-line').map(n => n.textContent);
+/** [입고하기]의 큰 칸에 커서를 둬요. 새 찍개예요. */
+async function openBox(role = 'office', there = []) {
+  await enter(role, '#intake', there);
+  newScanner();
+  page.$('#intake-text').focus();
+}
+
+test('소리: 안 들어간 찍기에만 낮고 짧게 울려요. [더 적기]에서 끄면 이 PC에서는 조용하고, 소리를 못 내는 PC에서도 찍기는 그대로예요', async () => {
   const rings = async (text, how = 'scan') => {
     rung = 0;
     if (how === 'scan') page.scan(text); else page.hand(`${text}\n`);
@@ -2433,6 +2461,110 @@ test('소리: 안 들어간 찍기에만 낮고 짧게 울려요. [더 적기]�
   } finally {
     delete window.AudioContext;
   }
+});
+
+test('찍기: 찍은 글에서 못 읽은 줄은 말없이 버리지 않아요. 앞에 남은 글까지 못 읽은 줄로 남기고 소리로 알려요', async () => {
+  await withEar(async ears => {
+    for (const left of ['12345678901', '안 읽히는 말', '679431', '79431']) {
+      await openBox();
+      page.hand(left);
+      page.clock += 900;
+      page.scan('GPTEST0001');
+      await page.settle();
+      assert.deepEqual([listed(), badLines(), ears(), page.$('#intake-text').value], [['GPTEST0001'], [left], 1, ''], left);
+      assert.match(page.text('#intake-status'), /1대를 읽었어요 · 못 읽은 줄 1개는 아래에 있어요/, left);
+    }
+    // 앞에 친 것이 그 번호의 모델이면 읽은 것이에요
+    await openBox();
+    page.hand('S26 256 블랙');
+    page.clock += 900;
+    page.scan('1234567');
+    await page.settle();
+    assert.deepEqual([listed(), badLines(), ears()], [['1234567'], [], 0]);
+  });
+});
+
+test('찍기: 끝 글쇠도 없고 느린 찍개로 갤럭시 번호를 이어 찍은 뒤 다른 번호를 찍으면, 한 줄로 붙은 것까지 모두 한 대씩 올라가요', async () => {
+  await withEar(async ears => {
+    for (const last of ['GPTEST0001', 'SQW3RT5YU8P']) {
+      for (const pause of [0, 3000]) {
+        await openBox();
+        for (const text of ['1234567', '7654321', last]) {
+          page.clock += pause;
+          await shoot(text, 70);
+        }
+        assert.deepEqual([listed(), badLines(), ears(), page.$('#intake-text').value], [['1234567', '7654321', last.slice(-10)], [], 0, ''], `${last} · ${pause}`);
+        assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, '찍은 것을 손으로 친 것으로 봤어요');
+      }
+    }
+  });
+});
+
+test('찍기: 글쇠 사이가 70ms인 느린 찍개로 찍은 갤럭시 일곱 자리도, 끝 글쇠가 이어지면 찍은 것이에요. 단추를 누르거나 창에 답하지 않아요', async () => {
+  await withEar(async ears => {
+    const slow = (text, ends) => { page.scan(text, null, 70); ends.forEach(k => page.key(k, 70)); };
+    for (const ends of [['Enter'], ['Tab'], ['Tab', 'Enter'], ['Enter', 'Enter']]) {
+      for (const at of ['#intake-text', '#intake-supplier']) {
+        await openBox('staff');
+        let pushed = 0;
+        page.button('사진으로 입고').addEventListener('click', () => { pushed += 1; });
+        page.$(at).focus();
+        for (const text of ['1234567', '7654321']) { slow(text, ends); await page.settle(); }
+        assert.deepEqual([listed(), page.$('#intake-text').value, pushed, ears(), page.doc.activeElement.id], [['1234567', '7654321'], '', 0, 0, 'intake-text'], `${at} · ${ends}`);
+        assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, `${at} · ${ends}`);
+      }
+      // 글 칸 밖 · [번호 찾기] · 접수의 일련번호 칸
+      await enter('office', '#stocktakes', ['1234567']);
+      newScanner();
+      away();
+      slow('1234567', ends);
+      await page.settle();
+      assert.equal(page.hash(), '#lookup/1234567', `${ends}`);
+      await enter('office', '#lookup', ['7654321']);
+      slow('7654321', ends);
+      await page.settle();
+      assert.deepEqual([headed(), page.$('#lookup-text').value, page.doc.activeElement.id], [['7654321'], '7654321\n', 'lookup-text'], `${ends}`);
+      await slip();
+      newScanner();
+      serial().focus();
+      slow('7654321', ends);
+      await page.settle();
+      assert.deepEqual([serial().value, checked(), page.doc.activeElement === serial()], ['7654321', ['7654321'], true], `${ends}`);
+    }
+    // 창이 떠 있으면 창은 그대로 두고, 닫은 뒤에 찍으라고 해요
+    const { askText, askYes } = await import('../dom.js');
+    for (const open of [() => askText('까닭을 적어 주세요'), () => askYes('정말요?')]) {
+      await enter('office', '#stocktakes', ['1234567']);
+      newScanner();
+      ears();
+      let said = null;
+      open().then(v => { said = v; });
+      await page.settle();
+      const text = page.$('#ask-text');
+      if (text) { text.focus(); page.hand('파손'); } else page.button('예').focus();
+      slow('1234567', ['Enter']);
+      await page.settle();
+      assert.deepEqual([said, text ? text.value : '', tellings(), ears()], [null, text ? '파손' : '', [CLOSE_FIRST], 1]);
+      page.dialog().close();
+      await page.settle();
+    }
+  });
+});
+
+test('사람 손: 금액 칸에 빠르고 고르게 친 일곱 자리는 금액이에요. 큰 칸에 들쭉날쭉 빨리 친 번호는 손으로 친 것이에요', async () => {
+  await openCost(APPLE2);
+  newScanner();
+  const box = groupBoxes()[0];
+  box.focus();
+  for (const c of '1250000') page.key(c, 70);
+  page.key('Enter', 70);
+  await page.settle();
+  assert.deepEqual([box.value, tellings().filter(t => t === COST_SAY)], ['1250000', []]);
+  await openBox();
+  [...'7654321', 'Enter'].forEach((c, i) => page.key(c, [130, 90, 140, 75, 110, 160, 85, 120][i]));
+  await page.settle();
+  assert.deepEqual(listed(), ['7654321']);
+  assert.match(page.text('.it-table'), /직접 친 번호예요/);
 });
 
 test('찍기: 우리가 먼저 넣은 뒤에 늦게 온 Enter · 덤으로 온 끝 글쇠는 단추를 누르거나 커서를 옮기지 않아요', async () => {

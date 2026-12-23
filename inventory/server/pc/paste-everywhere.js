@@ -52,7 +52,7 @@ export function keyChar(ev) {
  * 글쇠를 하나씩 들어 찍개를 알아봐요. down(글쇠, cell, own)의 답: stop = 찍개가 친 것이라 막아요, text = 찍기가 끝났어요, cells = 그 글자가
  * 들어간 칸들, before = 바로 앞에 끝 글쇠 없이 찍은 것들 {text, cells}이에요. 사람이 친 글쇠는 답이 늘 비어 있어요. up(글쇠)은 막은 글쇠를 뗄 때도 막을지예요(Space는 뗄 때 단추를 눌러요).
  * cell은 번호를 적으면 안 되는 칸(입고가 · 사유)에 커서가 있을 때 그 글쇠를 누르기 전의 칸이에요: 사람이 친 금액일 수 있어서 글자는 못 막고,
- * 찍기로 끝나면 되돌리라고 돌려줘요. own은 스스로 듣는 글 칸에 커서가 있는지예요: 다른 데서 시작된 찍기(running)만 넘겨요.
+ * 찍기로 끝나면 되돌리라고 돌려줘요(free: 숫자를 적는 칸이 아니에요). own은 스스로 듣는 글 칸에 커서가 있는지예요: 다른 데서 시작된 찍기(running)만 넘겨요.
  */
 export function scanSpotter() {
   const meter = keyMeter();
@@ -75,8 +75,8 @@ export function scanSpotter() {
   const spare = ev => !text && ev.timeStamp >= endKey.from && !isMod(ev)
     && (ev.ctrlKey ? keyOf(ev) !== 'Enter' && ev.timeStamp - endKey.from < HAND_MS : ['Enter', 'Tab'].includes(keyOf(ev)) && ev.timeStamp < endKey.till);
   const part = (from, to) => ({ text: text.slice(from, to), cells: cells.slice(from, to).filter(Boolean) });
-  const shot = (time, ok = () => true) => {
-    const at = meter.fast(time, whole) ? meter.at(whole) : -1;
+  const shot = (time, ok = () => true, end = false) => {
+    const at = meter.fast(time, whole, end) ? meter.at(whole) : -1;
     if (at < 0 || !ok(at)) return null;
     // 칸에 들어간 것은 넣을 것이 아니라 되돌릴 것이라, 앞에 이어 찍은 것까지 한꺼번에 줘요
     if (cells[0]) return { ...part(at), cells: cells.slice(meter.head(at)).filter(Boolean) };
@@ -85,7 +85,8 @@ export function scanSpotter() {
   };
 
   function finish(time) {
-    const got = shot(time);
+    // 금액 · 손님 값 칸의 일곱 자리는 사람이 빨리 친 것일 수 있어서, 느린 찍개로 안 봐요
+    const got = shot(time, undefined, !cells[0] || cells[0].free);
     const cut = !cells[0] && quick >= SURE_KEYS && time - last < FAST_MS;
     if (got || cut) shotEnded(last, time, meter.pace());
     reset();

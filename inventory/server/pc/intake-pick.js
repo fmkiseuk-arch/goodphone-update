@@ -62,7 +62,7 @@ export function onEnter(el, keys, done) {
   let composing = false;
   const whole = wholeIn(el);
   const run = (time, auto = false) => {
-    const [fast, at, left] = [keys.fast(time, whole), keys.at(whole), keys.left(whole)];
+    const [fast, at, left] = [keys.fast(time, whole, !auto), keys.at(whole), keys.left(whole)];
     late = null;
     if (fast) shotEnded(keys.last(), auto ? null : time, keys.pace());
     keys.reset();
@@ -84,7 +84,7 @@ export function onEnter(el, keys, done) {
     if (ev.repeat) {
       keys.reset();
       if (enter) ev.preventDefault();
-    } else if (enter || (ev.key === 'Tab' && !ev.shiftKey && keys.fast(ev.timeStamp, whole))) {
+    } else if (enter || (ev.key === 'Tab' && !ev.shiftKey && keys.fast(ev.timeStamp, whole, true))) {
       ev.preventDefault();
       run(ev.timeStamp);
     } else if (letter(ev)) keys.hit(ev.timeStamp, el.selectionStart);

@@ -651,7 +651,7 @@ const slipText = el => el.tagName === 'INPUT' && el.type === 'text' && Boolean(e
 /** 커서가 번호를 적으면 안 되는 칸에 있으면 지금의 칸(찍은 것이면 이대로 되돌려요), 아니면 null이에요. */
 function noScanCell(el) {
   if (!typingIn(el) || el.type === 'password' || !(el.matches(NO_SCAN) || slipText(el))) return null;
-  return { el, value: el.value, from: el.selectionStart, to: el.selectionEnd };
+  return { el, value: el.value, from: el.selectionStart, to: el.selectionEnd, free: el.id === 'ask-text' };
 }
 
 /** 찍은 글자가 들어간 칸들을 찍기 전으로 되돌려요. 한글을 조합하던 중(composing)이면 그 글자가 조금 뒤에 들어와서 한 번 더 되돌려요. */

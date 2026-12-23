@@ -50,6 +50,8 @@ const OTHERS_MAX = 2;
 const KNOWN = { text: '글', gtin: '바코드' };
 /** 뺀 번호를 결과에 바로 적는 수. 나머지는 [모두 보기]로 봐요. */
 const GONE_MAX = 5;
+/** 찍은 글이 이 줄보다 길면 줄마다 다시 읽어 보지 않아요(큰 칸에 적던 글에 이어 찍은 것이에요). */
+const LOST_MAX = 30;
 const NO_LISTS = '목록을 못 받았어요';
 const BAD_TEXT = {
   length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요`,
@@ -1702,14 +1704,29 @@ function guessedText({ added, suppliers }, e) {
   ];
 }
 
+/**
+ * 찍은 글(read)에서 아무것도 안 읽힌 줄을 못 읽은 줄에 더해요: 찍는 사람은 화면을 안 봐서 말없이 버리면 몰라요. 앞의 0을 채운 다섯 · 여섯 자리도
+ * 거기예요: 찍은 것이면 긴 바코드의 조각이지, 0이 빠진 번호가 아니에요.
+ */
+function unread(read, lines, opt) {
+  const thin = read.rows.filter(r => r.doubt.includes('zero'));
+  read.rows = read.rows.filter(r => !thin.includes(r));
+  read.bad.push(...thin.map(r => ({ text: r.number.replace(/^0+/, ''), why: 'length' })));
+  const look = list => JSON.stringify(L.readLong(list.join('\n'), opt), (k, v) => (k === 'line' ? undefined : v));
+  const all = look(lines);
+  // 그 줄을 빼도 읽은 것이 그대로면 못 읽은 줄이에요(앞에 친 모델 이름은 빼면 달라져요). 한 글자는 잘못 누른 글쇠예요
+  const lost = lines.length > LOST_MAX ? [] : lines.filter((t, i) => t.trim().length > 1 && look(lines.filter((_, k) => k !== i)) === all);
+  read.bad.push(...lost.map(t => ({ text: t.trim(), why: /^\d+$/.test(t.trim()) ? 'length' : 'none' })));
+}
+
 function readLines(text, how, lines) {
   const e = env();
   const kept = typeof text !== 'string';
-  const read = kept ? text : L.readLong(text, { names: e.names, suppliers: e.suppliers.map(s => s.name), places: e.places.map(p => p.name) });
+  const opt = { names: e.names, suppliers: e.suppliers.map(s => s.name), places: e.places.map(p => p.name) };
+  const read = kept ? text : L.readLong(text, opt);
   // 번호 없이 모델 이름만 친 한 줄이에요. 붙인 글은 다른 창에서 잘못 복사한 손님 줄일 수 있어서 찾지 않아요
   if (how === 'typed' && lines.length === 1 && !read.rows.length && !read.tracking && read.bad.every(b => b.why === 'none')) return pinByText(lines[0].trim().slice(0, 60));
-  // 찍개가 친 글은 사람이 못 봐서, 못 알아본 것도 말없이 버리지 않고 남겨요
-  if (how === 'scan' && !read.rows.length && !read.bad.length && !read.tracking) read.bad = lines.map(t => ({ text: t.trim(), why: 'none' }));
+  if (how === 'scan') unread(read, lines, opt);
   const was = L.nextOf(S.list, e);
   const { out: r, token } = L.track(S.list, () => {
     const out = L.addRead(S.list, read, how, e);
