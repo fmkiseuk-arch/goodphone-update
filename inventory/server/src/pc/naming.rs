@@ -436,6 +436,51 @@ fn forget_key(
     Ok(())
 }
 
+/// 상품 바코드를 `from`에서 `model`로 옮긴 폰(`unit`)이에요. 그 바코드로 온 폰들에서 `from`으로 같이 배운 코드와 라벨도 바로잡고, 옮긴 것을 돌려줘요:
+/// 그것들이 상품 바코드를 이겨서(`Finder::by_keys`) 남겨 두면 뒤에 오는 같은 폰이 도로 `from`이 돼요. 이 폰에도 적힌 코드는 옮겨요(PC로 온 폰은 한 색뿐인
+/// 코드인지 몰라서 `unit_keys`에 없어요). 나머지는 잊기만 해요: 이 바코드가 옆 상자의 것이었던 폰의 제 라벨일 수도 있어요. 상자에 `model`과 다른 기종이
+/// 적힌 폰의 것이면 틀림없이 그래서 그대로 둬요.
+fn settle_gtin(
+    tx: &Transaction,
+    finder: &mut Finder,
+    (unit, gtin): (&Held, &str),
+    from: i64,
+    model: &ModelHit,
+    actor: &Actor,
+    now: i64,
+) -> Result<Vec<(String, String)>, ApiError> {
+    // 폰클 이름만 다른 같은 폰 · 같은 색에 붙은 것도 같이 배운 것이에요
+    let mut old = |id: i64| -> rusqlite::Result<bool> {
+        Ok(id == from || finder.only_named_apart(tx, id, from)?)
+    };
+    let mut moved = Vec::new();
+    if let Some(code) = &unit.code {
+        if let Some((on, ..)) = bound_to(tx, "code", code)? {
+            if old(on)? {
+                moved.push(("code".to_string(), code.clone()));
+            }
+        }
+    }
+    bind_keys(tx, &moved, model.model_id, true, actor, now)?;
+    for u in held(tx, "gtin = ?1 AND gtin_doubt = 0", [gtin])? {
+        let box_keys = u.barcodes();
+        if names::of_next_box(model, &u.brand, &box_keys) {
+            continue;
+        }
+        for (kind, key) in [("label_key", box_keys.label_key), ("code", box_keys.code)] {
+            let Some(key) = key else {
+                continue;
+            };
+            if let Some((on, ..)) = bound_to(tx, kind, key)? {
+                if old(on)? {
+                    forget_key(tx, &(kind.to_string(), key.to_string()), actor, now)?;
+                }
+            }
+        }
+    }
+    Ok(moved)
+}
+
 /// 그 바코드가 같은 폰 · 같은 색의 다른 폰클 이름에 붙어 있는지. 바코드는 어느 폰의 어느 색인지만 말하고 이름은 거래처가 정해서(설계
 /// 3-2), 옮길 것도 물을 것도 없어요.
 fn on_same_phone(
@@ -543,7 +588,11 @@ fn learn(
                 continue;
             }
             if writes(tx, finder, &key, id, again)? {
-                bind_keys(tx, &[key], id, true, actor, now)?;
+                let from = bound_to(tx, &key.0, &key.1)?.filter(|_| key.0 == "gtin");
+                bind_keys(tx, std::slice::from_ref(&key), id, true, actor, now)?;
+                if let Some((from, ..)) = from.filter(|(from, ..)| *from != id) {
+                    settle_gtin(tx, finder, (u, &key.1), from, &model, actor, now)?;
+                }
             }
         }
     }
@@ -1062,7 +1111,12 @@ pub(crate) fn forget_taught(
     let times = stmt.query_map([batch_id], |r| r.get::<_, i64>(0))?;
     let times = times.collect::<rusqlite::Result<HashSet<i64>>>()?;
     let mut asked = asked_in(tx, batch_id)?;
-    let mut told = |u: &Held| [u.unit_keys(), asked.remove(&u.unit_id).unwrap_or_default()].concat();
+    // 한 색뿐인지 모르는 코드도 상품 바코드를 옮길 때 같이 적었을 수 있어요(`settle_gtin`)
+    let mut told = |u: &Held| {
+        let code = u.code.clone().filter(|_| !u.one_colour);
+        let code = code.map(|code| ("code".to_string(), code)).into_iter().collect();
+        [u.unit_keys(), code, asked.remove(&u.unit_id).unwrap_or_default()].concat()
+    };
     let mut left = HashSet::new();
     for u in held_in(tx, batch_id)? {
         let keys = told(&u).into_iter();
@@ -1403,6 +1457,12 @@ fn name_in(
     let gtins = |keys: &[(String, String)]| -> Vec<(String, String)> {
         keys.iter().filter(|(kind, _)| kind == "gtin").cloned().collect()
     };
+    // 옮길 상품 바코드와 그 옛 모델
+    let from = match gtins(&keys).pop().filter(|_| !leave) {
+        Some((kind, gtin)) => bound_to(tx, &kind, &gtin)?.map(|(from, ..)| (gtin, from)),
+        None => None,
+    };
+    let from = from.filter(|(_, from)| *from != model_id);
     let mut taught = false;
     match said.gtin {
         _ if leave => {
@@ -1474,6 +1534,10 @@ fn name_in(
     let left_model = left.iter().find_map(|(_, had)| *had);
     left.retain(|(_, had)| *had == left_model);
     let left: Vec<i64> = left.into_iter().map(|(id, _)| id).collect();
+    // 같이 바꿀 폰을 다 고른 뒤예요: 제 라벨로 이름이 붙어 있던 폰은 그 라벨을 잊어도 옮긴 바코드를 따라가지 않아요
+    if let (Some((gtin, from)), Some(model)) = (from, &model) {
+        keys.extend(settle_gtin(tx, &mut finder, (&me, &gtin), from, model, actor, now)?);
+    }
     let saved = keys_json(&keys);
     // 붙여 넣은 폰에서 새로 배웠으면 모델이 그대로여도 남겨요: 반려할 때 이 기록의 때로 찾아 잊어요(`forget_taught`)
     let taught = taught && me.pasted;

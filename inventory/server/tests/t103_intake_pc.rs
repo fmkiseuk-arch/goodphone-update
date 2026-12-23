@@ -5540,6 +5540,33 @@ fn confirming_a_phone_named_alone_teaches_nothing() {
     assert_eq!(found(&staff, &unit("1000002")), (Some(black), "gtin".into()));
 }
 
+/// [입고하기]에서 고른 모델을 [다음부터도]라고 해서 상품 바코드를 옮길 때도, 앱으로 온 폰에서 같이 잘못 배운 코드와 라벨을 바로잡아요.
+#[test]
+fn a_barcode_changed_at_the_desk_takes_back_what_was_learned_with_it() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let app = kim(&ts);
+    let shot = |number: &str| {
+        let mut unit = with(body::unit_auto(number), "gtin", json!(GTIN));
+        unit["code"] = json!("SMS942NW");
+        unit["code_one_colour"] = json!(true);
+        unit["label_key"] = json!("SM-S942NZWE");
+        unit
+    };
+    ok(&app_register(&ts, &app, vec![shot("1000001")]));
+    let office = ts.pc_office("박시험");
+    ok(&name_unit(&ts, &office, "1000001", black, false));
+    let gtin = format!("gtin:{GTIN}");
+    let learned = [kept("code:SMS942NW", black), kept(&gtin, black), kept("label_key:SM-S942NZWE", black)];
+    assert_eq!(memory(&ts), learned);
+    let unit = with(coded(galaxy("1000002", ""), GTIN), "code", json!("SMS942NW"));
+    let b = with(desk(&ts, vec![chosen(unit, white)]), "rebind", json!([gtin]));
+    ok(&put(&office, &b));
+    assert_eq!(memory(&ts), [kept("code:SMS942NW", white), kept(&gtin, white)]);
+    let v = ok(&app_check(&app, vec![shot("1000003")]));
+    assert_eq!(v["units"][0]["model"]["colour"], "화이트");
+}
+
 /// 손댈 입고가는 [확인]이 채우지 못할 것뿐이에요: 거래처가 '출고가로'이고 출고가를 알면 [확인]이 넣어요. 그 수가 [확인] 뒤의
 /// 원가 대기와 같아요.
 #[test]

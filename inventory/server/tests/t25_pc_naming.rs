@@ -391,6 +391,89 @@ fn a_barcode_learned_wrong_is_fixed_by_naming_once() {
     assert_eq!(v["units"][0]["model"]["model_name"], "SM-S938N_256G");
 }
 
+/// 앞의 폰에 이름을 잘못 붙이면 상품 바코드와 같이 그 폰의 코드나 라벨도 배워요. 그것들은 상품 바코드를 이겨요. 그래서 코드가 한 색뿐인지 모르고 라벨도
+/// 없는 폰(PC 사진 · 붙여넣기)에서 상품 바코드를 바로잡을 때도 같이 바로잡아요: 남겨 두면 뒤에 오는 같은 폰이 도로 틀린 이름이 돼요.
+#[test]
+fn moving_a_barcode_takes_back_what_was_learned_with_it() {
+    for (own, code, said) in [
+        ("code", json!("SMA175AA"), json!({ "gtin": "move" })),
+        ("code", json!("SMA175AA"), json!({ "rebind": true })),
+        ("code", Value::Null, json!({ "gtin": "move" })),
+        ("label_key", json!("SMA175AA"), json!({ "gtin": "move" })),
+        ("label_key", Value::Null, json!({ "rebind": true })),
+    ] {
+        let what = format!("{own} {code} {said}");
+        let ts = TestServer::start();
+        let (grey, black) = models(&ts);
+        let phone = |number: &str| {
+            let mut unit = boxed(number, json!("SMA175AA"));
+            match own {
+                "code" => unit["code_one_colour"] = json!(true),
+                _ => unit["label_key"] = json!("SM-A175NZAA"),
+            }
+            unit
+        };
+        let key = if own == "code" { "SMA175AA" } else { "SM-A175NZAA" };
+        ts.app_batch("김시험", "0420", vec![phone("0000001")]);
+        let h = ts.pc_office("박시험");
+        assert_eq!(name(&h, unit_id(&ts, "0000001"), &json!({ "model_id": black })).status, 200);
+        assert_eq!(key_model(&ts, own, key), Some(black), "{what}");
+
+        ts.app_batch("박시험", "735190", vec![boxed("0000002", code.clone())]);
+        let two = unit_id(&ts, "0000002");
+        assert_eq!(model_of(&ts, two), Some(black), "{what}");
+        let mut body = said.clone();
+        body["model_id"] = json!(grey);
+        let r = name(&h, two, &body);
+        assert_eq!(r.status, 200, "{what}: {}", r.code());
+        assert_eq!(key_model(&ts, "gtin", GTIN), Some(grey), "{what}");
+        // 이 폰에도 적힌 코드는 같이 옮겨요. 이 폰에서 못 본 것은 잊어요: 옆 상자의 바코드를 달고 온 폰의 것일 수도 있어요
+        let mine = own == "code" && !code.is_null();
+        assert_eq!(key_model(&ts, own, key), mine.then_some(grey), "{what}");
+        let mut saved = vec![json!({ "kind": "gtin", "key": GTIN })];
+        saved.extend(mine.then(|| json!({ "kind": "code", "key": "SMA175AA" })));
+        assert_eq!(r.json()["saved_keys"], json!(saved), "{what}");
+        let next = app_check(&ts, "이시험", "1357", phone("0000009"));
+        assert_eq!(next["units"][0]["model"]["colour"], "그레이", "{what}");
+    }
+}
+
+/// 상품 바코드를 옮기며 옛 라벨을 잊어도, 그 라벨로 이름이 붙어 있던 같은 묶음의 폰은 안 바꿔요: 그 폰이 옆 상자의 바코드를 달고 온 것일 수도 있어요.
+#[test]
+fn moving_a_barcode_leaves_a_phone_named_by_its_own_label() {
+    let ts = TestServer::start();
+    let (grey, black) = models(&ts);
+    let bare = boxed("0000002", Value::Null);
+    ts.app_batch("김시험", "0420", vec![labelled("0000001", "SMA175AK", "SM-A175NZKA"), bare]);
+    let (one, two) = (unit_id(&ts, "0000001"), unit_id(&ts, "0000002"));
+    let h = ts.pc_office("박시험");
+    let v = name(&h, one, &json!({ "model_id": black })).json();
+    assert_eq!(v["applied_unit_ids"], json!([one, two]));
+    let v = name(&h, two, &json!({ "model_id": grey, "gtin": "move" })).json();
+    assert_eq!(v["applied_unit_ids"], json!([two]));
+    assert_eq!([one, two].map(|u| model_of(&ts, u)), [Some(black), Some(grey)]);
+    assert_eq!((key_model(&ts, "gtin", GTIN), key_model(&ts, "label_key", "SM-A175NZKA")), (Some(grey), None));
+}
+
+/// 옆 상자의 바코드를 달고 와서 먼저 이름이 붙은 폰이 있었어요. 그 바코드를 제 기종으로 옮겨도, 그 폰에서 배운 제 라벨과 코드는 그대로예요.
+#[test]
+fn moving_a_barcode_keeps_the_label_of_another_galaxy() {
+    let ts = TestServer::start();
+    let (grey, _) = models(&ts);
+    let s26 = seed::model(&ts, "SM-S942N_256G", "화이트", None, None);
+    ts.app_batch("김시험", "0420", vec![labelled("0000001", "SMS942NW", "SM-S942NZWE")]);
+    let h = ts.pc_office("박시험");
+    assert_eq!(name(&h, unit_id(&ts, "0000001"), &json!({ "model_id": s26 })).status, 200);
+    let known = |kind: &str, key: &str| key_model(&ts, kind, key);
+    assert_eq!((known("gtin", GTIN), known("label_key", "SM-S942NZWE")), (Some(s26), Some(s26)));
+    ts.app_batch("이시험", "1357", vec![boxed("0000002", json!("SMA175AA"))]);
+    let r = name(&h, unit_id(&ts, "0000002"), &json!({ "model_id": grey, "gtin": "move" }));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(known("gtin", GTIN), Some(grey));
+    assert_eq!((known("label_key", "SM-S942NZWE"), known("code", "SMS942NW")), (Some(s26), Some(s26)));
+    assert_eq!(known("code", "SMA175AA"), None, "한 색뿐인지 모르는 코드는 새로 배우지 않아요");
+}
+
 /// 폰이 들어온 뒤에 서버가 알게 된 상품 바코드도 같은 물음이에요. 이 폰만 붙이면 제 코드만 배우고, 같은 코드의 폰도 그 바코드는 의심으로 남아요.
 #[test]
 fn a_barcode_known_after_the_phones_came_is_asked_the_same_way() {
