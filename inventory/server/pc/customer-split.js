@@ -192,10 +192,10 @@ const REL = '(?:모친?|부친?|엄마|아빠|어머니|아버지)';
 const BULLET = '[^가-힣A-Za-z\\d\\n]{0,4}(?:\\d{1,2}[.)][^\\S\\n]?)?';
 const WHOSE = '(?:(?:법정[^\\S\\n]?)?대리인|법대|보호자|친권자|학?부모님?|엄마|아빠|어머[니님]|아버[지님]|할머니|할아버지|모친|부친|대표(?:이사|자|님)?)';
 /** 이름표와 두 글자 말(법정대리인 이준 · 보호자 성함 이준(모)). */
-const SHORT = `(?:(${WHOSE}(?:명|[^\\S\\n\\t]?(?:성함|성명|이름))?)(\\(${REL}\\))?|(이름|성함|성명|고객명))`
+const SHORT = `(?:(${WHOSE}(?:명|[^\\S\\n\\t]?(?:성함|성명|이름))?|[모부](?=[^\\S\\n]))(\\(${REL}\\))?|(이름|성함|성명|고객명))`
   + `[^\\S\\n\\t]{1,9}([가-힣]{2})(?:님?[^\\S\\n]?(?:\\([^\\S\\n]?(${REL}|대표)[^\\S\\n]?\\)|(?<![가-힣])(${REL}))|님)?`;
 /** 그 사람의 번호 · 관계 · 주소가 이어지는 칸의 맨 앞. */
-const NEXT_WORD = '(?:주\\s?민|(?:(?:택배|배송지?|집|자택|현)\\s?)?주소|생년월일|생일|연락처|(?:휴대)?전화|휴대폰|핸드폰|모바일|폰|번호|전번|관계|직책|예금주|계좌|은행|환불|H\\.?P|TEL|' + WHOSE + ')';
+const NEXT_WORD = '(?:주\\s?민|(?:(?:택배|배송지?|집|자택|현)\\s?)?주소|생년월일|생일|연락처|(?:휴대)?전화|휴대폰|핸드폰|모바일|폰|번호|전번|관계|직책|예금주|계좌|은행|환불|H\\.?P|TEL|[모부](?=[\\s:(])|' + WHOSE + ')';
 const NEXT = `(?:${NEXT_WORD}|82[- ]|\\d{6}|\\d{2,4}\\s?[년.]|01\\d[-. ]?\\d{3})`;
 /** SHORT만 적은 줄인데 다음 줄(빈 줄 하나 뒤도)이 NEXT인 것. */
 const SHORT_NAME = new RegExp(`(?<=^|\\n)(${BULLET})${SHORT}(?=[^\\S\\n]{0,9}\\n(?:[^\\S\\n]{0,9}\\n)?${BULLET}${NEXT})`, 'gi');
@@ -204,8 +204,11 @@ const INLINE = new RegExp(`(^|[^\\S\\n]{0,3}[,/|·;][^\\S\\n]{0,3}|[^\\S\\n]{1,9
 const NEXT_AT = new RegExp(`^[^\\S\\n]{0,3}[,/|·;]?[^\\S\\n]{0,3}${BULLET}${NEXT}`, 'i');
 /** 한 줄에서 다음 칸이 시작하는 자리. 이름표는 말이 끝나야 해요: 주소 속의 은행동 · 폰마트 · 엄마손빌라를 자르면 안 돼요. */
 const NUMBER_WORD = '(?:주\\s?민(?:\\s?등록)?(?:\\s?번호)?|생년월일|생일|연락처|(?:휴대)?전화|휴대폰|핸드폰|모바일|폰|전번|H\\.?P|TEL)(?:\\s?번호)?[은는]?(?![가-힣A-Za-z])';
+const NUMBER_LABEL = new RegExp(`${NUMBER_WORD}|번호`, 'gi');
 const FIELD_WORD = `(?:${NUMBER_WORD}|(?:(?:(?:택배|배송지?|집|자택|현)\\s?)?주소지?|번호|관계|직책|예금주|(?:환불\\s?)?(?:계좌|통장)\\s?(?:번호|명의자?|주)?|은행|환불|${WHOSE}(?:명|\\s?(?:성함|성명|이름))?)[은는]?(?![가-힣A-Za-z]))`;
 const FIELD = new RegExp(`(?:[^\\S\\n]{0,3}[,/|·;][^\\S\\n]{0,3}|\\t[^\\S\\n]{0,3}|[^\\S\\n]{2,9})(?=${BULLET}(?:${FIELD_WORD}|(?:82[- ])?0?1\\d[-. ]?\\d{3}|\\d{6}|\\d{2,4}\\s?[년.]\\s?\\d))|(?<=\\d)[^\\S\\n](?=${BULLET}${NUMBER_WORD})`, 'gi');
+/** 휴대폰 번호나 주민번호 바로 뒤의 말: 다음 사람의 이름이나 이름표가 시작하는 자리예요(엄마 이준 010-… 김새봄 …). */
+const NEXT_MAN = new RegExp(`(?<=(?<!\\d)(?:01\\d[-. ]?\\d{3,4}[-. ]?\\d{4}|\\d{6}[- ]?[1-8]\\d{6}))(?:[^\\S\\n]{0,3}[,/|·;][^\\S\\n]{0,3}|[^\\S\\n]{1,9})(?=${BULLET}[가-힣A-Za-z])`, 'g');
 /** 두 글자 이름의 흔한 성. 나머지 글자로 시작하는 말(상기 · 인솔 · 동거)은 이름이라고 못 믿어요. */
 const SURNAME = /^[김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구나민진지엄채원천방공현함변염여추도소석설마길연류라]/;
 /** 흔한 성으로 시작하지만 이름보다 다른 말일 때가 많은 것(보호자 하단 · 대표 원장). */
@@ -366,19 +369,36 @@ const HIS_LINE = /^([^가-힣A-Za-z\d]{0,4}(?:\d{1,2}[.)](?!\d)[^\S\n]?)?)(?=연
 /** splitCustomer가 이름으로 읽는 두 글자 말인지. */
 const readsName = name => !NOT_SHORT.has(name) && splitCustomer(`${name} 010-0000-0000`).values.name === name;
 
-/** 두 글자 이름이 든 줄을 칸마다 나눠요(엄마 이준, 연락처 010-…). splitCustomer도 shortNames도 줄마다 적은 이름만 알아봐요. */
+/** 두 글자 이름에 쌍점을 달아요. said는 이름표에 붙은 관계(보호자(모)), tie는 이름 뒤의 관계예요. */
+const colon = (head, label, name, said, tie) => {
+  const rel = (said || '').slice(1, -1) || tie;
+  return `${head}${label}: ${name}${rel ? `(${rel})` : ''}`;
+};
+
+/**
+ * 두 글자 이름이 든 줄을 칸마다 나눠요(엄마 이준, 연락처 010-…). splitCustomer도 shortNames도 줄마다 적은 이름만 알아봐요. 머리줄 아래의 시트 줄은
+ * 나누면 칸이 밀려서, 그 칸에 쌍점만 달아요.
+ */
 function inLines(plain) {
   const lines = plain.split('\n');
+  let sheet = false;
   return lines.map((line, i) => {
     const under = lines[i + 1] && !lines[i + 1].trim() ? lines[i + 2] : lines[i + 1];
+    const cells = line.split('\t').filter(cell => cell.trim());
+    if (line.trim()) sheet = cells.length > 1 && (sheet || (cells.length > 2 && !/\d{4}/.test(line)));
     const cut = line.replace(INLINE, (all, sep, head, who, said, mine, name, tie, tie2, at) => {
       const [left, rest] = [line.slice(0, at).trimEnd(), line.slice(at + all.length)];
       if (!(left || rest) || !NEXT_AT.test(rest || under || '') || !readsName(name)) return all;
       // 빈칸만 두고 이었으면 앞이 값일 때만이에요: '예금주 이름 이준'은 손님의 이름이 아니에요
       if (left && !/[,/|·;\t]|\s\s/.test(sep) && !/[\d)]$/.test(left) && !(who && /[가-힣]$/.test(left) && !/[주자인의분님명함]$/.test(left))) return all;
+      // 번호를 먼저 적고 이름으로 끝난 줄(010-… 엄마 이준)은 나누면 그 번호가 손님의 것이 돼요
+      const last = !rest && /\d/.test(left) && !/[가-힣]/.test(left.replace(NUMBER_LABEL, ''));
+      if (sheet || last) return mine || shortName(name) ? sep + colon(head, who || mine, name, said, tie || tie2) : all;
       return `${left ? '\n' : sep}${all.slice(sep.length)}\n`;
     });
-    return cut === line ? line : cut.replace(FIELD, '\n').replace(/\n[\s,/|·;]{1,9}/g, '\n');
+    // 이름표 없는 두 글자 이름(정온, 200101-…)은 번호와 한 줄에 있어야 읽어요
+    const next = (gap, at, all) => (/\d/.test(all[at + gap.length]) && /(?:^|[\n\t,/|·;]|\s\s)[^가-힣A-Za-z\d\n]{0,4}(?:[가-힣]{2,4}[^\S\n])?[가-힣]{2}$/.test(all.slice(Math.max(0, at - 20), at)) ? ' ' : '\n');
+    return !cut.includes('\n') ? cut : cut.replace(NEXT_MAN, '\n').replace(FIELD, next).replace(/\n[\s,/|·;]{1,9}/g, '\n');
   }).join('\n');
 }
 
@@ -391,8 +411,7 @@ function shortNames(plain) {
   const lines = plain.replace(/(?<![가-힣])전번(?=[^가-힣\d\n]{0,5}\d)/g, '전화').replace(SHORT_NAME, (all, head, who, said, mine, name, tie, tie2) => {
     if (!readsName(name)) return all;
     if (!mine && !shortName(name)) return all + doubt;
-    const rel = (said || '').slice(1, -1) || tie || tie2;
-    return `${head}${who || mine}: ${name}${rel ? `(${rel})` : ''}`;
+    return colon(head, who || mine, name, said, tie || tie2);
   }).split('\n');
   for (let i = 0; i < lines.length; i += 1) {
     if (!lines[i].endsWith(doubt)) continue;

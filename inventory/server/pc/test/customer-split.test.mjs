@@ -603,6 +603,54 @@ test('short_name_inline: 한 줄에 이어 적은 글도 줄마다 적은 글처
   assert.deepEqual([me.cells.name, me.cells.phone, me.cells.rrn], ['이준', '010-1234-5678', '900101-1234567']);
 });
 
+test('short_name_parent_first: 부모나 대표를 먼저 적은 한 줄 글도 부모의 전화 · 주민번호가 아이의 칸에 안 들어가요', () => {
+  const kid = { kind: '미성년자', name: '김새봄', phone: '010-1111-2222', rrn: '200101-4234567' }, parent = { agent: '이준', agent_phone: '010-3333-4444', agent_rrn: '800101-2234567' };
+  const got = (text, kind = '미성년자', at = 'name') => { const f = form({ kind }).paste(text, at); return [f.cells, f.lines.some(line => /못 넣/.test(line))]; };
+  for (const j of [', ', ',', ' / ', ' | ', ' · ', '\t', '  ', ' ']) {
+    for (const [who, rel] of [['엄마', '엄마'], ['모', '모'], ['법정대리인', ''], ['보호자 성함', '']]) {
+      const tie = rel && { agent_rel: rel };
+      for (const own of ['', '이름 ', '고객명 ', '미성년자 ', '아이 ']) {
+        for (const [id, tel] of own === '아이 ' ? [['', '']] : [['', ''], ['주민번호 ', '연락처 ']]) {
+          // 주민번호를 먼저 적은 것과 전화를 먼저 적은 것, 부모의 전화만 적은 것
+          for (const [his, its] of [[[id + parent.agent_rrn, tel + parent.agent_phone], [id + kid.rrn, tel + kid.phone]], [[tel + parent.agent_phone, id + parent.agent_rrn], [tel + kid.phone, id + kid.rrn]], [[tel + parent.agent_phone], [id + kid.rrn, tel + kid.phone]]]) {
+            const text = [`${who} 이준`, ...his, `${own}김새봄`, ...its].join(j);
+            const { agent_rrn, ...bare } = parent;
+            assert.deepEqual(got(text), [{ ...kid, ...(his.length > 1 ? parent : bare), ...tie }, false], text);
+          }
+        }
+      }
+    }
+  }
+  // 두 사람 다 두 글자 이름이어도, 한 줄에 한 사람씩 적어도 같아요
+  for (const text of ['엄마 이준, 010-3333-4444, 이름 정온, 200101-4234567, 010-1111-2222', '엄마 이준 010-3333-4444 정온 200101-4234567 010-1111-2222', '엄마 이준 010-3333-4444\n정온 200101-4234567 010-1111-2222']) {
+    assert.deepEqual(got(text), [{ ...kid, name: '정온', agent: '이준', agent_rel: '엄마', agent_phone: '010-3333-4444' }, false], text);
+  }
+  // 이름표 없는 두 글자 이름의 아이도, 사이에 다른 말이 끼어도, 사람마다 번호를 먼저 적은 줄이어도요
+  for (const [text, mark] of [
+    ['법정대리인 이준/010-3333-4444/정온/200101-4234567/010-1111-2222', ''], ['정온  200101-4234567  010-1111-2222  엄마 이준  010-3333-4444', '엄마'], ['정온, 200101-4234567, 010-1111-2222, 모 이준, 010-3333-4444', '모'],
+    ['엄마 이준, 010-3333-4444, KT, 정온, 200101-4234567, 010-1111-2222', '엄마'], ['1. 엄마 이준 / 1. 연락처: 010-3333-4444 / 1. 이름: 정온 / 1. 주민번호: 200101-4234567 / 1. 연락처: 010-1111-2222', '엄마'],
+    ['010-3333-4444 엄마 이준\n010-1111-2222 정온 200101-4234567', '엄마'],
+  ]) assert.deepEqual(got(text)[0], { ...kid, name: '정온', agent: '이준', ...(mark && { agent_rel: mark }), agent_phone: '010-3333-4444' }, text);
+  assert.deepEqual(got('010-3333-4444 엄마 이준\n주민번호 800101-2234567\n김새봄 200101-4234567'), [{ kind: '미성년자', name: '김새봄', rrn: '200101-4234567', ...parent, agent_rel: '엄마' }, false]);
+  // 회사와 대표도 같아요
+  const firm = { kind: '법인', name: '가상상사', phone: '02-123-4567', rrn: '110111-1234567', agent: '이준', agent_rel: '대표', agent_phone: '010-3333-4444' };
+  for (const text of ['대표 이준, 010-3333-4444, 상호: 가상상사, 법인번호: 110111-1234567, 대표번호: 02-123-4567', '대표자 이준 010-3333-4444 / 상호: 가상상사 / 법인번호 110111-1234567 / 연락처 02-123-4567']) assert.deepEqual(got(text, '법인'), [firm, false], text);
+  assert.deepEqual(got('대표 이준, 010-3333-4444, 상호: 가상상사, 사업자번호: 123-45-67890, 대표번호: 010-1111-2222', '법인')[0], { kind: '법인', name: '가상상사', agent: '이준', agent_rel: '대표', agent_phone: '010-3333-4444' });
+});
+
+test('short_name_sheet: 머리줄이 있는 시트는 칸 속에 엄마 이준이라고 적었어도 칸이 안 밀려요', () => {
+  const kid = { kind: '미성년자', name: '김새봄', phone: '010-1111-2222', rrn: '200101-4234567' };
+  const heads = '법정대리인\t대리인연락처\t고객명\t주민번호\t연락처\t모델\t일련번호', heads2 = '고객명\t주민번호\t연락처\t법정대리인\t대리인연락처\t일련번호';
+  for (const [cell, rel] of [['엄마 이준', '엄마'], ['보호자 이준', ''], ['어머니 이준님', '어머니'], ['법정대리인 이준(모)', '모']]) {
+    const both = { ...kid, agent: '이준', ...(rel && { agent_rel: rel }), agent_phone: '010-3333-4444', serial: '7654321' };
+    const [a, b] = [`${cell}\t010-3333-4444\t김새봄\t200101-4234567\t010-1111-2222\tS26 256 블랙\t7654321`, `김새봄\t200101-4234567\t010-1111-2222\t${cell}\t010-3333-4444\t7654321`];
+    assert.deepEqual(form({ kind: '미성년자' }).paste(`${heads}\n${a}`).cells, both, a);
+    assert.deepEqual(form({ kind: '미성년자' }).paste(`${heads2}\n${b}`).cells, both, b);
+    // 아랫줄은 다른 손님이에요
+    assert.deepEqual(form({ kind: '미성년자' }).paste(`${heads2}\n김새봄\t200101-4234567\t\t이가온\t010-3333-4444\t7654321\n박하늘\t210101-3234567\t010-5555-6666\t${cell}\t010-7777-8888\t7654322`).cells, { kind: '미성년자', name: '김새봄', rrn: '200101-4234567', agent: '이가온', agent_phone: '010-3333-4444', serial: '7654321' }, cell);
+  }
+});
+
 test('birth_label: 생년월일 자리에 주민번호를 다 적어도 주민번호 칸에 들어가고, 아이의 것이면 미성년자 단추도 나와요', () => {
   const lines = (...rows) => rows.join('\n');
   const guest = { kind: '개인', name: '김가상', rrn: '900101-1234567', phone: '010-1234-5678' };
