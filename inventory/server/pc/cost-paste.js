@@ -81,6 +81,9 @@ const headKey = cell => (HEADS.find(([, r]) => r.test(headName(cell))) || [null]
 /** 말이 더 붙은 입고가의 이름(최종입고가 · 입고가 변경): 입고가 칸과 같이 있으면 어느 것이 맞는지 몰라요. */
 const MORE_COST = /.(?:입고|매입|사입)(?:가격?|단가|금액|원가)$|^(?:입고|매입|사입)(?:가격?|단가|금액|원가)(?:최종|변경|수정|조정|할인|인하|확정|\d)/;
 
+/** 부가세까지 더한 금액의 칸 이름. 부가세 칸이 따로 있을 때만 봐요. */
+const TOTAL = /^(?:(?:총|합|총합)(?:계)?(?:금?액)?|공급대가|(?:결제|입금|청구|지급|지불|송금)(?:금?액)?)$/;
+
 /**
  * 입고가 칸의 괄호 속 말 가운데 단위와 '부가세 포함'이 아닌 것. 남는 말이 있으면 무슨 돈인지 몰라요(VAT별도 · 출고가 · 12월). 빈칸으로 나눈
  * 머리줄에서는 '입고가 (VAT별도)'의 괄호가 다음 칸이에요.
@@ -190,9 +193,9 @@ function byHead(rows, head, unit) {
   const twins = keys.flatMap((k, i) => (k === 'serial' ? [i] : []));
   // 부가세 이야기를 적는 칸(부가세 포함 여부 · VAT포함가). 출고가(VAT포함)는 다른 금액이에요
   const taxes = head.cells.map((c, i) => i !== cost && c.match(VAT) && !c.match(NAMED));
-  // 'VAT포함가' 칸의 금액이 더 크면 입고가 칸은 부가세를 뺀 금액이에요
+  // 'VAT포함가'나 부가세 칸 곁의 합계가 더 크면 입고가 칸은 부가세를 뺀 금액이에요
   const wonAt = (r, i) => wonIn(r.cells[i] || '', unit);
-  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => taxes[i] && /포함/.test(c)
+  const full = !/포함/.test(head.cells[cost]) && head.cells.find((c, i) => ((taxes[i] && /포함/.test(c)) || (keys.includes('tax') && TOTAL.test(headName(c))))
     && table.some(r => wonAt(r, cost) !== null && wonAt(r, i) > wonAt(r, cost)));
   return {
     table,
@@ -231,6 +234,8 @@ function restOf({ won, tail }) {
   return rest ? rest[0] : '';
 }
 const CHANGE = /에서|부터|까지|[→⇒➡▶↑↓~]|[-=]>|인하|할인|인상|하락|상승|변경|정정|차감|추가|이상|이하|미만|초과|예정|협의|아니|아님|아닌/;
+/** 앞에 적은 입고가를 고친다는 말. 입고가라는 말 없이 번호와 금액만 다시 적기도 해요. */
+const TURNED = /정정|수정|변경|바꿔|바뀌|바뀜|바꿉|바꾸/;
 /** 금액에 안 든 돈이 있다는 말. 금액 바로 곁에서만 봐요(유심 별도). */
 const LESS = /별도|제외|미포함|불포함/;
 /**
@@ -285,7 +290,7 @@ function bySaying(line, unit) {
     const near = x.tail.split(' ').slice(0, 3).join(' ');
     const glued = `${x.won}${/^\S*/.exec(x.tail)[0]}`;
     const change = CHANGE.exec(near);
-    if (change) return { why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
+    if (change) return { turned: number, why: `금액이 바뀐다는 말이 있어서 넣지 않았어요(${x.won}${near.slice(0, change.index + change[0].length)}). 입고가 하나만 남기고 붙여 주세요` };
     // 입고가의 금액은 빼고 봐요: '부가세 포함 입고가 28만'은 부가세가 든 금액이에요
     if (LESS.test(x.aside + near) || taxOut(more) || said.some(y => taxOut(y.aside))) return { why: LESS_WON };
     x.v = wonIn(x.won, x.unit);
@@ -420,7 +425,7 @@ function planOf(text) {
   const bad = [];
   const heads = new Map(parts.flatMap(({ head, rows }) => (head ? rows.map(r => [r.line, head]) : [])));
   const done = (rows, got) => got.forEach((g, i) => {
-    if (g.why) bad.push({ line: rows[i].line, why: g.why });
+    if (g.why) bad.push({ line: rows[i].line, why: g.why, ...(g.turned && { turned: g.turned }) });
     else sent[rows[i].line - 1] = g.sent;
   });
   for (const { head, unit: above, note, rows } of parts) {
@@ -437,12 +442,25 @@ function planOf(text) {
   }
   // 고쳐서 다시 붙인 글이 뒤에 있을 수 있어요: 서버는 먼저 나온 금액을 넣어서 여기서 막아요. 시트가 앞의 0을 지운 줄이 섞여도 같은 번호예요
   const wons = new Map();
+  const keyOf = number => number.replace(/[\s-]/g, '').replace(/^0+/, '').toUpperCase();
   sent.forEach((said, i) => {
     const [number, won] = said.split('\t');
     if (won === undefined) return;
-    const key = number.replace(/[\s-]/g, '').replace(/^0+/, '').toUpperCase();
+    const key = keyOf(number);
     wons.set(key, [...(wons.get(key) || []), { i, won }]);
   });
+  // '119만으로 정정'이라고 다시 적은 번호는 먼저 적은 금액도 틀린 것이에요
+  for (const b of bad.slice()) {
+    const key = keyOf(b.turned || turnedNo(lines[b.line - 1].said) || '');
+    delete b.turned;
+    if (!wons.has(key)) continue;
+    b.number = key;
+    for (const { i, won } of wons.get(key)) {
+      sent[i] = '';
+      bad.push({ line: i + 1, number: key, why: `같은 번호의 입고가를 바꾼다는 말이 있어요(${fmtWon(Number(won))}). 맞는 입고가 하나만 남기고 붙여 주세요` });
+    }
+    wons.delete(key);
+  }
   for (const [number, list] of wons) {
     const many = [...new Set(list.map(x => x.won))];
     if (many.length < 2) continue;
@@ -452,6 +470,13 @@ function planOf(text) {
     }
   }
   return { text: sent.join('\n'), bad: bad.sort((a, b) => a.line - b.line), heads };
+}
+
+/** 입고가라는 말 없이 번호 하나와 금액을 적고 고친다고 한 줄이면 그 번호, 아니면 null. 이름이 있는 다른 금액(출고가 155만으로 변경)은 아니에요. */
+function turnedNo(said) {
+  if (!TURNED.test(said) || SAID_OTHER.test(said) || !hasWon(said)) return null;
+  const numbers = numbersIn(said).filter(isSerial);
+  return numbers.length === 1 ? numbers[0] : null;
 }
 
 /**
@@ -505,6 +530,9 @@ const BY_NUMBER = /^(?:번호|일련번호|어느 칸이 번호)/;
 /** 입고가라는 말 뒤의 숫자가 금액이 아닌 것(원가 12월 확정 · 입고가 3대 같음 · 원가 256GB 기준 · 입고가 12/20). */
 const NOT_COST = /^\s?(?:[/%~]|-\s?\d|월|일(?![가-힣])|년|대(?![가-힣])|개|호|차|번|회|프로|[GT]B?(?![A-Za-z])|기가|테라)/i;
 
+/** 머리줄 없는 표의 줄에 폰 번호 말고 금액으로 보이는 숫자(1170000)가 있는지. 송장 · 전화와 끝이 00인 갤럭시 번호 하나는 아니에요(날짜는 00으로 안 끝나요). */
+const plainWon = cells => cells.some(c => /^[1-9]\d{4,6}$/.test(c) && kindOf(c, 1) === 'round' && cells.some(n => n !== c && isSerial(n) && kindOf(n, 1) !== 'round'));
+
 /** 무슨 돈인지 말하지 않는 머리글(공급가 · 구매가 · 금액). 입고가일 수 있어서, 넣지는 않아도 말해요. */
 const ANY_COST = /^(?:(?:구매|공급|도매|납품)(?:가격?|단가|금액|원가|가?액)|가격|금액)$/;
 
@@ -519,7 +547,7 @@ function bySheet(said, cells, head, won, why) {
   }
   if (told) return BY_NUMBER.test(told.why) ? null : { why: told.why };
   const open = smallCost(said) || (head ? head.cost === undefined && cells.some((c, i) => ANY_COST.test(headName(head.cells[i] || '')) && readWon(c) >= COST_LOW)
-    : hasWon(said) && !SAID_OTHER.test(said)) ? { open: true } : null;
+    : (hasWon(said) || plainWon(cells)) && !SAID_OTHER.test(said)) ? { open: true } : null;
   if (!head || head.cost === undefined) return open;
   if (won) return won < COST_LOW ? { why: tooSmall(won, '125만처럼 단위까지 적어 붙여 주세요') } : won < COST_HIGH ? { won } : { why: TOO_MUCH };
   return !why || BY_NUMBER.test(why) || !cells[head.cost] ? open : { why };

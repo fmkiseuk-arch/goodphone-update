@@ -1424,12 +1424,26 @@ test('sheet_cost: 부가세가 빠졌거나 어느 칸이 입고가인지 모르
   assert.deepEqual(read(sheet('공급가', '1170000', '1210000')), OPEN(2));
   assert.deepEqual(read(`${M}\t${A}\t1,170,000\n${M}\t${B}\t`), OPEN(1));
   assert.deepEqual(read(sheet('비고', '단가 95', '')), OPEN(1));
+  // 머리줄 없이 복사한 표의 1170000처럼 쉼표도 만도 없는 금액도 세어요. 끝이 00인 갤럭시 번호 · 용량 · 날짜 · 송장 · 전화는 아니에요
+  assert.deepEqual(read(`${M}\t${A}\t1170000\n${M}\t${B}\t1210000`), OPEN(2));
+  assert.deepEqual(read(`${A}\t${M}\tKT\t85000\n${B}\t${M}\tKT\t`), OPEN(1));
+  for (const more of ['256', '20261210', '261210', '123456789000', '01012345600', '1200', '']) assert.deepEqual(read(`${M}\t${A}\t${more}\n${M}\t${B}\t`), { costs: [null, null], tips: [], warn: [] }, more);
   assert.deepEqual(read(sheet('출고가', '1,550,000', '1,550,000')), { costs: [null, null], tips: [], warn: [] });
   // 까닭이 넷이 넘으면 셋만 말하고 나머지는 세요
   const many = read(`모델명\t일련번호\t입고가\n${['151', '152', '153', '154', '155'].map((won, i) => `${M}\tGPTEST000${i + 1}\t${won}`).join('\n')}`);
   assert.deepEqual(many.tips, [SMALL(151), SMALL(152), SMALL(153), '입고가 2개도 안 넣었어요. [확인 대기]에서 적어 주세요']);
   // 직원에게는 금액 이야기를 하지 않아요
   assert.deepEqual(read(sheet('입고가(VAT별도)', '1100000', '1100000'), STAFF), { costs: [null, null], tips: [], warn: ['입고가는 개통실이 넣어요. 빼고 읽었어요'] });
+});
+
+test('said_cost: 뒤에 정정한다고 적은 번호는 앞의 입고가도 안 넣고, 그 줄에 노란 글로 말해요', () => {
+  const TWICE = '글에 이 번호의 입고가가 여러 개라 안 넣었어요. [확인 대기]에서 적어 주세요';
+  for (const said of [`${APPLE1} 입고가 119만으로 정정`, `${APPLE1} 119만으로 정정`]) {
+    const list = L.newList();
+    L.addRead(list, L.readLong(`UIP17PR-256 실버 ${APPLE1} 입고가 117만\nUIP17PR-256 실버 ${APPLE2} 입고가 117만\n${said}`, OPT), 'paste', ENV);
+    look(list, () => NAMED);
+    assert.deepEqual([list.rows.map(r => r.cost), [APPLE1, APPLE2].map(x => texts(list, x).includes(TWICE))], [[null, 1170000], [true, false]], said);
+  }
 });
 
 test('said_cost: 한 글에 같은 번호의 입고가가 서로 다르면 어느 쪽도 안 넣고, 그 줄에 노란 글로 말해요', () => {
