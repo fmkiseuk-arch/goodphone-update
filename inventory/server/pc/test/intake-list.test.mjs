@@ -728,7 +728,7 @@ test('tracking: 송장을 찍고 바로 다른 거래처의 번호를 넣었으�
   assert.deepEqual(L.looseTrackings(hand, ENV), []);
 });
 
-test('tracking: 빈칸으로 끊어 적은 운송장이 여럿이면 쉼표에서만 나눠요', () => {
+test('tracking: 빈칸으로 끊어 적은 운송장이 여럿이면 쉼표에서만 나눠요. 쉼표가 없으면 끊어 적은 것끼리 이어요', () => {
   const list = L.newList();
   L.setHead(list, 'supplier', { id: 1 }, ENV);
   shoot(list, APPLE1);
@@ -737,6 +737,14 @@ test('tracking: 빈칸으로 끊어 적은 운송장이 여럿이면 쉼표에�
     L.setTracking(list, three.join(gap));
     assert.deepEqual([L.batchesOf(list, ENV)[0].tracking, L.trackingLost(list, ENV)], [three.slice(0, 2).join(', '), [three[2]]], gap);
   }
+  for (const parts of [three, ['12345 6789 0123', '23456 7890 1234', '34567 8901 2345'], ['123 4567 8901', '234 5678 9012', '345 6789 0123', '456 7890 1234']]) {
+    L.setTracking(list, parts.join(' '));
+    assert.equal([L.batchesOf(list, ENV)[0].tracking, ...L.trackingLost(list, ENV)].join(', '), parts.join(', '));
+  }
+  // 안 끊어 적은 것은 빈칸마다 하나예요
+  const whole = ['123456789', '234567890', '345678901', '456789012', '567890123'];
+  L.setTracking(list, whole.join(' '));
+  assert.equal([L.batchesOf(list, ENV)[0].tracking, ...L.trackingLost(list, ENV)].join(', '), whole.join(', '));
 });
 
 // ───────── 찍기와 상품 바코드 짝짓기 ─────────

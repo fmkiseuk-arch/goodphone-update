@@ -287,8 +287,11 @@ const fit = parts => parts.reduce(([kept, lost], t) => {
 const tracksOf = row => row.tracking.split(', ').filter(Boolean);
 const rowTrackings = rows => uniq(rows.flatMap(tracksOf));
 const addTo = (row, text) => { row.tracking = uniq([...tracksOf(row), text]).join(', '); };
-/** 적은 글을 운송장마다 나눠요. 쉼표 · 빗금이 있으면 거기서만: 번호를 네 자리씩 빈칸으로 끊어 적기도 해요. */
-const words = text => (/[,;/]/.test(text) ? text.split(/[,;/]+/) : text.length > TRACKING_MAX ? text.split(' ') : [text]).map(x => x.trim()).filter(Boolean);
+const digitsIn = text => text.replace(/\D/g, '').length;
+/** 빈칸에서 나눈 것 가운데, 네 자리쯤씩 끊어 적은 번호는 열 자리가 될 때까지 도로 이어요. */
+const joined = (out, t) => (out.length && digitsIn(out.at(-1)) < 10 && digitsIn(t) < 6 ? [...out.slice(0, -1), `${out.at(-1)} ${t}`] : [...out, t]);
+/** 적은 글을 운송장마다 나눠요. 쉼표 · 빗금이 있으면 거기서만, 없으면 칸보다 길 때만 빈칸에서요: 번호를 빈칸으로 끊어 적기도 해요. */
+const words = text => (/[,;/]/.test(text) ? text.split(/[,;/]+/) : text.length > TRACKING_MAX ? text.split(' ').reduce(joined, []) : [text]).map(x => x.trim()).filter(Boolean);
 /** 손으로 적은 운송장. 칸보다 길 때만 번호마다 나눠요. */
 function handTrackings(list) {
   const text = clean(list.head.tracking, TEXT_MAX);
