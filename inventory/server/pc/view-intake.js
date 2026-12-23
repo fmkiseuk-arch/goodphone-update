@@ -803,12 +803,22 @@ function pairAsks() {
       acts: [act('마지막 번호에만', () => L.onlyLast(list, last), left ? `상품 바코드를 ${numbers.at(-1)}에만 남겼어요` : '앞의 번호에서 상품 바코드를 뗐어요')],
     };
   });
-  const settle = (text, missed, said) => act(text, () => L.settlePairs(list, missed), `짝을 다시 맞췄어요${said}`);
-  const ask = L.pairAsk(list);
-  const turned = settle('상품 바코드를 먼저 찍고 있어요', false, '');
-  if (ask === 'turn') asks.push({ text: '상품 바코드가 잇달아 찍혀서 그 뒤의 짝을 몰라요', acts: [settle('번호를 하나 빠뜨렸어요', true, '. 빠뜨린 상자의 번호와 상품 바코드를 찍어 주세요'), turned] });
-  if (ask === 'twice') asks.push({ text: '같은 상품 바코드가 두 번 찍혀서 그 뒤의 짝을 몰라요', acts: [settle('두 번 찍었거나 번호를 빠뜨렸어요', true, '. 빠뜨린 상자가 있으면 그 번호와 상품 바코드를 찍어 주세요'), turned] });
-  if (ask === 'maybe') asks.push({ text: '첫 상품 바코드가 앞 상자의 것인지 다음 번호의 것인지 몰라요', acts: [settle('앞 상자의 것이에요', true, ''), settle('다음 번호의 것이에요', false, '')] });
+  const settle = (text, missed, said) => act(text, () => L.settlePairs(list, missed), said);
+  const again = '짝을 다시 맞췄어요';
+  const turned = settle('상품 바코드를 먼저 찍고 있어요', false, again);
+  // 어느 상자의 것인지는 화면만 보고 몰라도, 어느 것을 먼저 찍는지는 찍는 사람이 알아요
+  const habit = (unit, ean) => [settle('번호를 먼저 찍어요', true, unit), settle('상품 바코드를 먼저 찍어요', false, ean)];
+  const ask = {
+    turn: () => ['상품 바코드가 잇달아 찍혀서 그 뒤의 짝을 몰라요', [settle('번호를 하나 빠뜨렸어요', true, `${again}. 빠뜨린 상자의 번호와 상품 바코드를 찍어 주세요`), turned]],
+    twice: () => ['같은 상품 바코드가 두 번 찍혀서 그 뒤의 짝을 몰라요', [settle('두 번 찍었거나 번호를 빠뜨렸어요', true, `${again}. 빠뜨린 상자가 있으면 그 번호와 상품 바코드를 찍어 주세요`), turned]],
+    maybe: () => ['첫 상품 바코드가 어느 번호의 것인지 몰라요. 상자마다 어느 것을 먼저 찍어요?', habit(again, again)],
+    spare: () => ['번호 없이 남은 상품 바코드가 있어서 앞의 짝을 몰라요. 상자마다 어느 것을 먼저 찍었어요?', habit(`${again}. 번호를 못 찍은 상자가 있으면 그 번호와 상품 바코드를 찍어 주세요`, '마지막 상자의 번호를 찍어 주세요. 나머지 짝은 그대로예요')],
+    bare: () => ['마지막 번호에 상품 바코드가 없어서 앞의 짝을 몰라요. 상자마다 어느 것을 먼저 찍었어요?', habit('짝은 그대로예요. 마지막 번호의 상품 바코드를 찍어 주세요', `${again}. 첫 번호의 모델을 골라 주세요`)],
+  }[L.pairAsk(list)];
+  if (!ask) return asks;
+  const [text, acts] = ask();
+  const papers = L.waybills(list).map(gtin => [gtin, L.waybillOf(list, gtin)]);
+  asks.push({ text, acts: [...acts, ...papers.map(([gtin, digits]) => asTracking(papers.length > 1 ? `송장 바코드였어요: ${digits}` : '송장 바코드였어요(운송장 번호로)', digits, gtin))] });
   return asks;
 }
 
@@ -1098,13 +1108,20 @@ function readSkip(hit, digits, how) {
   const waybill = /^\d{10,14}$/.test(digits);
   if (how !== 'paste' && !waybill) { L.scanOther(S.list); changed(); }
   if (hit.why === 'imei') { say('IMEI는 넣지 않아요'); return; }
-  const put = ['운송장 번호로', () => {
-    const { out, token } = L.track(S.list, () => L.addTracking(S.list, digits));
+  say(`폰 번호가 아니라서 넣지 않았어요: ${digits}`, ...(waybill ? [asTracking('운송장 번호로', digits)] : []));
+}
+
+/** 찍은 송장 바코드를 운송장 번호로 넣는 단추. gtin: 상품 바코드로 읽힌 것이면 짝에서도 빼요. */
+function asTracking(text, digits, gtin = null) {
+  return [text, () => {
+    const { out, token } = L.track(S.list, () => {
+      if (gtin) L.dropEan(S.list, gtin);
+      return L.addTracking(S.list, digits);
+    });
     sayTracking(digits, out, token);
     changed();
     cur.box.focus();
   }];
-  say(`폰 번호가 아니라서 넣지 않았어요: ${digits}`, ...(waybill ? [put] : []));
 }
 
 /** 운송장 번호를 더한 뒤의 말. n: 모두 몇 개인지. 앞의 것이 지난 택배의 것이면 이것만 남길 수 있어요. */
@@ -1112,6 +1129,8 @@ function sayTracking(text, n, token) {
   const only = ['이 번호만 남기기', () => { doBack('운송장 번호', () => L.setTracking(S.list, text), () => '운송장 번호를 하나만 남겼어요'); cur.box.focus(); }];
   sayBack(n > 1 ? `운송장 번호를 더 넣었어요 · 모두 ${n}개` : '운송장 번호를 넣었어요', '운송장 번호', token, ...(n > 1 ? [only] : []));
 }
+
+const RESCAN = '바꾸려면 그 줄을 빼고 다시 찍어 주세요';
 
 /** 이번에 찍은 것 때문에 짝이 바뀌었거나 모르게 된 앞의 번호들. */
 function movedText(ids) {
@@ -1128,7 +1147,8 @@ function readUnit(hit, via) {
     changed();
     return;
   }
-  say((r.what === 'new' ? `${hit.number} 넣었어요 · 모두 ${S.list.rows.length}대` : `이미 목록에 있어요: ${hit.number}`) + movedText(r.moved));
+  const had = `이미 목록에 있어요: ${hit.number}${r.clash ? `. 다른 상품 바코드가 붙어 있어요. ${RESCAN}` : ''}`;
+  say((r.what === 'new' ? `${hit.number} 넣었어요 · 모두 ${S.list.rows.length}대` : had) + movedText(r.moved));
   if (r.what === 'new') S.say.of = hit.number;
   changed();
   if (r.what === 'new') show(r.id);
@@ -1140,16 +1160,18 @@ function readEan(gtin) {
   const who = r.ids.length === 1 ? rowOf(r.ids[0]).number : `앞의 ${r.ids.length}대`;
   const asks = pairAsks();
   const ask = r.what === 'doubt' ? asks.at(-1) : r.what === 'pair' && asks.find(a => a.ids && a.ids.includes(r.ids[0]));
+  // 운송장 번호는 열에 하나가 상품 바코드로 읽혀요. 짝을 묻는 말에는 그 단추가 이미 있어요
+  const paper = r.what === 'doubt' ? '' : L.waybillOf(S.list, gtin);
   say({
     hold: '상품 바코드를 읽었어요. 다음에 찍는 번호에 붙어요',
     maybe: '상품 바코드를 읽었어요. 앞 상자의 것인지 다음 번호의 것인지는 아직 몰라요',
     pair: `${who}에 상품 바코드를 붙였어요`,
     doubt: '상품 바코드가 잇달아 찍혀서 짝을 모르겠어요',
     again: '앞에서 찍은 상품 바코드예요',
-    has: `${who}에는 다른 상품 바코드가 붙어 있어요. 바꾸려면 그 줄을 빼고 다시 찍어 주세요`,
+    has: `${who}에는 다른 상품 바코드가 붙어 있어요. ${RESCAN}`,
     lost: '번호를 못 읽은 상자의 상품 바코드예요. 그 상자의 번호와 상품 바코드를 다시 찍어 주세요',
     past: '목록에 없는 번호의 상품 바코드예요. 앞에서 넣었거나 뺀 번호라 붙이지 않았어요',
-  }[r.what] + movedText(r.moved), ...(ask ? ask.acts : []));
+  }[r.what] + movedText(r.moved), ...(ask ? ask.acts : []), ...(paper ? [asTracking('운송장 번호로', paper, gtin)] : []));
   changed();
   for (const id of r.ids) flash(id);
 }
@@ -1474,6 +1496,14 @@ function go() {
   }
   if (S.shots.on) { say('사진을 읽고 있어요. 다 읽은 뒤에 눌러 주세요', STOP_SHOTS); return; }
   if (S.draining) { say('앞에 친 글을 읽고 있어요. 다 읽은 뒤에 다시 눌러 주세요'); return; }
+  if (L.endPairs(S.list)) {
+    S.wish = null;
+    changed();
+    const { text, acts } = pairAsks().at(-1);
+    say(`아직 안 넣었어요. ${text}`, ...acts);
+    cur.box.focus();
+    return;
+  }
   const lack = L.lacking(S.list, env());
   if (lack) {
     say(lack.text);

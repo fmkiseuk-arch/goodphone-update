@@ -661,8 +661,9 @@ test('scan: 번호 → 상품 바코드 차례면 앞의 번호들에, 상품 �
   assert.deepEqual(b.rows.map(r => r.gtin), [EAN2, EAN2, EAN]);
 });
 
-// 짧게 적은 차례: 숫자는 번호, 글자는 상품 바코드, i는 IMEI, x는 못 알아본 바코드, -1은 1을 [빼기], |는 [입고 완료], *는 새로 고침
-const G = Object.fromEntries(['A', 'B', 'C', 'D', 'E', 'F'].map((k, i) => [k, `88060976794${String(31 + i * 17).padStart(2, '0')}`.slice(0, 12)]).map(([k, x]) => [k, `${x}${(10 - ([...x].reduce((sum, d, i) => sum + Number(d) * (i % 2 ? 3 : 1), 0) % 10)) % 10}`]));
+// 짧게 적은 차례: 숫자는 번호, 글자는 상품 바코드(W는 끝자리가 맞아서 상품 바코드로 읽힌 송장), i는 IMEI, x는 못 알아본 바코드, -1은 1을 [빼기],
+// |는 [입고 완료], *는 새로 고침
+const G = Object.fromEntries(['A', 'B', 'C', 'D', 'E', 'F', 'W'].map((k, i) => [k, k === 'W' ? '050123456781' : `88060976794${String(31 + i * 17).padStart(2, '0')}`.slice(0, 12)]).map(([k, x]) => [k, `${x}${(10 - ([...x].reduce((sum, d, i) => sum + Number(d) * (i % 2 ? 3 : 1), 0) % 10)) % 10}`]));
 const no = i => String(3000000 + Number(i));
 const play = (list, text) => {
   let last = null;
@@ -785,16 +786,25 @@ test('scan: 번호와 IMEI가 같이 든 네모 코드처럼 글로 읽히는 �
 test('scan: 번호와 바코드 사이에 새로 고치거나 [입고 완료]를 눌러도 뒤의 짝이 안 밀려요', () => {
   assert.equal(after('1 A 2 * B 3 C'), '1A 2B 3C');
   assert.equal(after('A 1 B * 2 C 3'), '1A 2B 3C');
-  // 앞 묶음의 마지막 번호에 늦게 찍은 바코드는 다음 번호에 안 붙어요
+  // 앞 묶음의 마지막 번호에 늦게 찍은 바코드인지, 상품 바코드를 먼저 찍는 사람이 첫 바코드를 못 찍었던 것인지 몰라서 물어요
   const list = L.newList();
-  assert.equal(play(list, '1 A 2 | B').what, 'past');
+  assert.equal(play(list, '1 A 2 | B').what, 'maybe');
   play(list, '3 C 4 D');
+  assert.deepEqual([mates(list), L.pairAsk(list)], ['3? 4?', 'maybe']);
+  L.settlePairs(list, true);
   assert.equal(mates(list), '3C 4D');
+  // 번호를 먼저 찍는다고 답했으면 앞 번호의 것이에요
+  const said = L.newList();
+  play(said, '1 A 2');
+  assert.equal(L.endPairs(said), true);
+  L.settlePairs(said, true);
+  assert.equal(play(said, '| B').what, 'past');
+  play(said, '3 C 4 D');
+  assert.deepEqual([mates(said), L.pairAsk(said)], ['3C 4D', null]);
   assert.equal(after('1 A 2 B | 3 C 4 D'), '3C 4D');
   assert.equal(after('A 1 B 2 | C 3 D 4'), '3C 4D');
-  assert.equal(after('A 1 B | 2 C 3'), '2B 3C');
   // 같은 모델이 이어지면 남은 바코드가 다음 번호의 것인지(상품 바코드를 먼저 찍어요), 앞 번호의 것인지(차례를 바꿨어요) 몰라요
-  for (const [text, missed, want] of [['A 1 B 2 B | 3 C 4', false, '3B 4C'], ['A 1 A | A 2 B 3', false, '2A 3B'], ['A 1 B 2 3 B | 4 C', true, '4C'], ['1 A A 2 | B 3 C 4', false, '3B 4C'], ['A 1 B 2 B | 3 B 4 B | 5 C 6', false, '5B 6C']]) {
+  for (const [text, missed, want] of [['A 1 B | 2 C 3', false, '2B 3C'], ['A 1 B 2 B | 3 C 4', false, '3B 4C'], ['A 1 A | A 2 B 3', false, '2A 3B'], ['A 1 B 2 3 B | 4 C', true, '4C'], ['1 A A 2 | B 3 C 4', false, '3B 4C'], ['A 1 B 2 B | 3 B 4 B | 5 C 6', false, '5B 6C']]) {
     const some = L.newList();
     play(some, text);
     assert.equal(L.pairAsk(some), 'maybe', text);
@@ -834,11 +844,11 @@ test('scan: 마지막 상자의 번호를 못 찍고 [입고 완료]를 누르�
   play(b, '1 A B | 3 C 4');
   L.settlePairs(b, false);
   assert.deepEqual([mates(b), L.pairAsk(b)], ['3B 4C', null]);
-  // 상품 바코드를 먼저 찍던 사람이면 다음 번호의 것이라 안 물어요. 섞인 차례도 읽는 파일이면 앞의 짝부터 몰라서 물어요
+  // 상품 바코드를 먼저 찍던 사람의 것처럼 보여도, 번호를 먼저 찍는 사람이 첫 번호를 못 찍은 것과 똑같아서 물어요
   const d = L.newList();
   play(d, 'A 1 B C | 3 D 4');
-  assert.deepEqual([mates(d), L.pairAsk(d)], MIXED ? ['3? 4?', 'maybe'] : ['3C 4D', null]);
-  if (MIXED) L.settlePairs(d, false);
+  assert.deepEqual([mates(d), L.pairAsk(d)], ['3? 4?', 'maybe']);
+  L.settlePairs(d, false);
   assert.equal(mates(d), '3C 4D');
   // 짝을 묻고 있는 채로 넣어도, 마지막 상품 바코드가 누구의 것인지는 아직 몰라요
   const e = L.newList();
@@ -846,13 +856,16 @@ test('scan: 마지막 상자의 번호를 못 찍고 [입고 완료]를 누르�
   assert.deepEqual([mates(e), L.pairAsk(e)], ['5?', 'maybe']);
   L.settlePairs(e, true);
   assert.equal(mates(e), '5E');
-  assert.equal(after('A 1 B C 3 D | 4 E'), '4D');
   // 찍다가 글을 붙여도 그래요
   const f = L.newList();
   play(f, 'A 1 B C');
   paste(f, `UIP17PR-256 실버 ${APPLE1}`);
   play(f, '3 D 4');
-  assert.deepEqual([[1, 3, 4].map(i => row(f, no(i)).gtin), L.pairAsk(f)], MIXED ? [[null, null, null], 'maybe'] : [[G.A, G.C, G.D], null]);
+  assert.equal(L.pairAsk(f), 'spare');
+  // 어느 쪽으로 읽어도 같은 번호는 바로 붙어도 돼요
+  for (const [i, gtin] of [[1, G.A], [3, G.C], [4, G.D]]) assert.ok([null, gtin].includes(row(f, no(i)).gtin), `${i}`);
+  L.settlePairs(f, false);
+  assert.deepEqual([1, 3, 4].map(i => row(f, no(i)).gtin), [G.A, G.C, G.D]);
   // 답하기 전에 붙인 것만 또 넣어도 남아 있어요
   const c = L.newList();
   play(c, '1 A B |');
@@ -877,6 +890,248 @@ test('scan: 짝을 몰라서 묻고 있는 동안에는, 그 뒤에 찍은 번�
   assert.deepEqual([mates(b), L.pairAsk(b)], ['6?', 'maybe']);
   L.settlePairs(b, true);
   assert.equal(mates(b), '6F');
+});
+
+// 첫 택배의 상자 하나를 잘못 찍은 것들: [무엇을, 첫 택배, 번호를 먼저 찍는 사람인지, 답한 뒤의 짝]
+const SLIPS = [
+  ['첫 번호를 못 찍음', 'A 2 B 3 C', true, '2B 3C'],
+  // 1과 2는 상품 바코드 하나로 함께 정했다고 따로 말해요
+  ['첫 상자만 차례를 바꿈', 'A 1 2 B 3 C', true, '1B 2B 3C'],
+  ['송장을 먼저 찍음', 'W 1 A 2 B 3 C', true, '1A 2B 3C'],
+  ['첫 번호 대신 IMEI', 'A i 2 B i 3 C i', true, '2B 3C'],
+  ['첫 상품 바코드를 못 찍음', '1 B 2 C 3', false, '1 2B 3C'],
+  ['첫 상품 바코드를 못 찍음(뒤에 IMEI)', '1 i B 2 i C 3 i', false, '1 2B 3C'],
+];
+
+test('scan: 첫 택배에서 상자 하나를 잘못 찍었어도 다음 택배부터 모델이 말없이 밀리지 않아요', () => {
+  for (const [slip, first, unit] of SLIPS) {
+    for (const end of ['|', '| *']) {
+      const list = L.newList();
+      play(list, `${first} ${end}`);
+      for (const boxes of ['4D 5E', '6F 7A', '8B']) {
+        play(list, boxes.split(' ').map(x => (unit ? `${x[0]} ${x[1]}` : `${x[1]} ${x[0]}`)).join(' '));
+        for (const [i, x] of mates(list).split(' ').entries()) assert.ok(x === boxes.split(' ')[i] || (/^\d\?$/.test(x) && L.pairAsk(list)), `${slip}: ${boxes} → ${mates(list)}`);
+        play(list, end);
+      }
+    }
+  }
+});
+
+test('scan: 짝이 하나 남은 채 [입고 완료]를 누르면 그 택배부터 물어요. 한 번 답하면 풀려요', () => {
+  for (const [slip, first, unit, want] of SLIPS) {
+    const list = L.newList();
+    play(list, first);
+    assert.equal(L.pairAsk(list), null, slip);
+    assert.equal(L.endPairs(list), true, slip);
+    assert.equal(L.pairAsk(list), unit ? 'spare' : 'bare', slip);
+    for (const x of mates(list).split(' ')) assert.ok(/^\d\?$/.test(x) || want.includes(x), `${slip}: ${mates(list)}`);
+    // 답하지 않고 또 누르면 모르는 채로 들어가요(보내기를 막지는 않아요)
+    const skip = L.unpack(L.pack(list, 'a'), 'a');
+    assert.equal(L.endPairs(skip), false, slip);
+    assert.equal(mates(skip), mates(list), slip);
+    L.settlePairs(list, unit);
+    assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], [want, null, false], slip);
+    assert.equal(L.shared(list).length, want === '1B 2B 3C' ? 1 : 0, slip);
+    // 다음 택배도 그 차례로 이어져요
+    play(list, `| ${unit ? '4 D 5 E' : 'D 4 E 5'}`);
+    assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], ['4D 5E', null, false], slip);
+  }
+});
+
+test('scan: 남은 것이 정말 마지막 상자의 것이면, 그렇다고 답한 짝이 그대로예요. 또 누르면 안 물어요', () => {
+  // 상품 바코드를 먼저 찍는데 마지막 번호를 못 찍었어요
+  const list = L.newList();
+  play(list, 'A 1 B 2 C');
+  assert.deepEqual([L.endPairs(list), mates(list)], [true, '1? 2?']);
+  L.settlePairs(list, false);
+  assert.deepEqual([mates(list), L.endPairs(list)], ['1A 2B', false]);
+  const later = L.unpack(L.pack(list, 'a'), 'a');
+  // 그 번호를 마저 찍으면 붙어요
+  play(list, '3');
+  assert.deepEqual([mates(list), L.endPairs(list)], ['1A 2B 3C', false]);
+  play(later, '| D 4 E 5');
+  assert.deepEqual([mates(later), L.pairAsk(later)], ['4D 5E', null]);
+  // 번호를 먼저 찍는데 마지막 상품 바코드를 못 찍었어요. 한 번 답했으면 다음 택배에서 또 그래도 안 물어요
+  const b = L.newList();
+  play(b, '1 A 2 B 3');
+  assert.deepEqual([L.endPairs(b), mates(b)], [true, '1? 2? 3?']);
+  L.settlePairs(b, true);
+  assert.deepEqual([mates(b), L.endPairs(b)], ['1A 2B 3', false]);
+  play(b, '| 4 D 5');
+  assert.deepEqual([mates(b), L.pairAsk(b), L.endPairs(b)], ['4D 5', null, false]);
+  // 상품 바코드를 하나도 안 찍었거나, 어느 쪽으로 읽어도 같거나, 모델을 손으로 골랐으면 물을 것이 없어요
+  for (const text of ['1 2 3', '1 A 2 B | 3 4', 'A', 'A 1 B 2', '1 A 2 B', '1 A i', 'i 1 A 2 B']) {
+    const c = L.newList();
+    play(c, text);
+    const was = JSON.stringify(c);
+    assert.equal(L.endPairs(c), false, text);
+    assert.equal(JSON.stringify(c), was, text);
+  }
+  const hand = L.newList();
+  play(hand, 'A 2 B 3 C');
+  for (const r of hand.rows) r.pick = { model: S26 };
+  assert.equal(L.endPairs(hand), false);
+  assert.equal(mates(hand), '2A 3B');
+});
+
+test('scan: 상품 바코드를 먼저 찍는데 마지막 상자만 거꾸로 찍었으면, 답한 뒤에도 그 번호에 앞의 것이 말없이 안 붙어요', () => {
+  for (const [text, more, want] of [
+    // 그 상자의 번호를 다시 찍으면 남은 것이 붙고, 다른 번호를 찍으면 그 번호의 것이에요
+    ['A 1 B 2 3 C', '3', '1A 2B 3C'], ['A 1 B 2 3 C', '4', '1A 2B 3B 4C'], ['A 1 2 B', '2 C 3', '1A 2B 3C'], ['A 1 2 B', '3', '1A 2A 3B'],
+    ['A 1 i 2 B i', '2 i', '1A 2B'], ['A 1 i B 2 i 3 C i', '4 i', '1A 2B 3B 4C'],
+  ]) {
+    const list = L.newList();
+    play(list, text);
+    assert.deepEqual([L.endPairs(list), L.pairAsk(list)], [true, 'spare'], text);
+    L.settlePairs(list, false);
+    const last = mates(list).split(' ').at(-1);
+    // 섞인 차례도 읽는 파일이면 거꾸로 찍은 것까지 알아봐요
+    assert.ok(/^\d\?$/.test(last) || (MIXED && last === `${last[0]}${text.match(/([A-F])[ i]*$/)[1]}`), `${text}: ${mates(list)}`);
+    assert.deepEqual([L.pairAsk(list), L.endPairs(list)], [null, false], text);
+    play(list, '*');
+    assert.equal(mates(list).split(' ').at(-1), last, `${text} *`);
+    play(list, more);
+    assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], [want, null, false], `${text} ${more}`);
+  }
+});
+
+test('scan: 상품 바코드를 먼저 찍는 사람이 새 상품 바코드와 함께 다시 찍은 번호는, 다른 것이 붙어 있다고 알려요', () => {
+  for (const [text, has] of [['A 1 B 1', true], ['A 1 A 1', false], ['A 1 B 2 B 1', true], ['A 1 1', false], ['1 A 1', false], ['1 A 2 B 1', false]]) {
+    const list = L.newList();
+    const { what, clash } = play(list, text);
+    assert.deepEqual([what, clash, L.pairAsk(list)], ['same', has, null], text);
+    assert.equal(mates(list).split(' ')[0], '1A', text);
+  }
+});
+
+test('scan: 남은 짝을 묻는 동안 그 줄을 모두 빼고 다시 찍으면 처음부터예요. 빼 둔 번호 때문에 묻지는 않아요', () => {
+  const list = L.newList();
+  play(list, 'A 2 B 3 C');
+  assert.equal(L.endPairs(list), true);
+  play(list, '-2 -3 1 A 2 B 3 C');
+  assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], ['1A 2B 3C', null, false]);
+  // 잘못 찍어서 뺀 마지막 번호에는 상품 바코드가 없어도 돼요
+  const b = L.newList();
+  play(b, '1 A 2 B 3 -3');
+  assert.deepEqual([L.endPairs(b), mates(b)], [false, '1A 2B']);
+});
+
+test('scan: 짝이 하나 남은 채 글을 붙여도 그 앞의 짝이 말없이 밀린 채로 굳지 않아요', () => {
+  const list = L.newList();
+  play(list, 'A 2 B 3 C');
+  paste(list, `UIP17PR-256 실버 ${APPLE1}`);
+  const pick = () => [2, 3].map(i => row(list, no(i)).gtin);
+  assert.deepEqual([pick(), L.pairAsk(list)], [[null, null], 'spare']);
+  L.settlePairs(list, true);
+  assert.deepEqual([pick(), L.pairAsk(list), row(list, APPLE1).gtin], [[G.B, G.C], null, null]);
+  play(list, '4 D');
+  assert.equal(row(list, no(4)).gtin, G.D);
+});
+
+test('scan: 제대로 찍는 사람에게는 어느 차례로 찍어도 [입고 완료] 때 새로 묻지 않아요', () => {
+  for (const box of ['1 A', 'A 1', '1 i A', 'i 1 A', '1 A i', 'A i 1', 'A 1 i']) {
+    const list = L.newList();
+    for (const boxes of ['1A 2B 3B', '4C', '5C 6A', '7D 8E 9E']) {
+      for (const x of boxes.split(' ')) play(list, box.replace('1', x[0]).replace('A', x[1]));
+      assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], [boxes, null, false], `${box}: ${boxes}`);
+      play(list, '|');
+    }
+  }
+  // 사이에 사람이 바뀌어도요
+  assert.equal(after('1 A 2 B | 3 C | D 4 E 5').replace(/\?/g, ''), '4 5');
+  assert.equal(after('A 1 B 2 | 3 C 4 D'), '3C 4D');
+});
+
+test('scan: 상자마다 IMEI → 상품 바코드 → 번호로 찍는 사람도 모델이 말없이 안 밀리고, 한 번 답하면 다음 택배부터 안 물어요', () => {
+  const parcels = ['i A 1', 'i B 2 i C 3', 'i D 4 i A 5', 'i E 6 i F 7 i F 8'];
+  const want = ['1A', '2B 3C', '4D 5A', '6E 7F 8F'];
+  const list = L.newList();
+  for (const [i, p] of parcels.entries()) {
+    play(list, p);
+    for (const x of mates(list).split(' ')) assert.ok(/^\d\?$/.test(x) || want[i].includes(x), `${p}: ${mates(list)}`);
+    assert.equal(L.pairAsk(list), 'maybe', p);
+    play(list, '|');
+  }
+  const b = L.newList();
+  play(b, parcels[0]);
+  L.settlePairs(b, false);
+  for (const [i, p] of parcels.entries()) {
+    if (i) play(b, p);
+    assert.deepEqual([mates(b), L.pairAsk(b), L.endPairs(b)], [want[i], null, false], p);
+    play(b, i % 2 ? '|' : '| *');
+  }
+  // 첫 상자에서 IMEI를 두 번 찍었어도요
+  assert.equal(after('i i A 1 i B 2'), '1? 2?');
+});
+
+test('scan: 잘못 찍은 줄을 빼고 다시 찍으면 새로 찍은 상품 바코드가 그 번호의 것이에요', () => {
+  for (const [text, want] of [
+    // 번호를 먼저 찍는 사람: 맞는 것을 한 번 더 찍어 본 뒤 빼든, 바로 빼든
+    ['2 C B -2 2 B', '2B'], ['2 C -2 2 B', '2B'], ['1 A 2 C B -2 2 B 3 D', '1A 2B 3D'], ['1 A 2 C -2 2 B 3 D', '1A 2B 3D'],
+    ['1 A 2 C 2 B -2 2 B 3 D', '1A 2B 3D'], ['1 A 2 C 2 B -2 2 3 D', '1A 2B 3D'],
+    // 상품 바코드를 먼저 찍는 사람
+    ['C 2 -2 B 2', '2B'], ['A 1 C 2 -2 B 2', '1A 2B'], ['A 1 C 2 -2 B 2 D 3', '1A 2B 3D'], ['A 1 C 2 B -2 2 D 3', '1A 2B 3D'], ['A 1 C 2 B -2 B 2 D 3', '1A 2B 3D'],
+    // 두 번 고쳐도, 다시 찍은 것도 틀려서 또 빼도 마지막에 찍은 것이에요
+    ['1 A 2 C -2 2 D -2 2 B 3 E', '1A 2B 3E'], ['A 1 C 2 -2 D 2 -2 B 2 E 3', '1A 2B 3E'],
+    // 앞의 상자를 뒤늦게 고쳐도 다른 짝은 그대로예요
+    ['1 C 2 B 3 D -1 1 A 4 E', '2B 3D 1A 4E'], ['C 1 B 2 D 3 -1 A 1 E 4', '2B 3D 1A 4E'],
+    // 번호만 다시 찍었으면 앞에서 찍은 것이 그대로 붙어요
+    ['1 A 2 B -2 2 3 C', '1A 2B 3C'], ['A 1 B 2 -2 2 C 3', '1A 2B 3C'], ['1 A 2 B -1 1 3 C', '2B 1A 3C'],
+  ]) {
+    const list = L.newList();
+    play(list, text);
+    assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], [want, null, false], text);
+  }
+  // 새로 찍은 것이 붙었다고 바로 말해요
+  const list = L.newList();
+  play(list, '1 A 2 C -2 2');
+  const { what, ids } = play(list, 'B');
+  assert.deepEqual([what, ids], ['pair', [row(list, no(2)).id]]);
+  // 앞의 택배로 보낸 번호를 다시 찍고 다른 상품 바코드를 찍은 것도 그래요
+  assert.equal(after('1 A 2 B | 2 C 3 D'), '2C 3D');
+});
+
+test('scan: 상품 바코드로 읽힌 송장 바코드는, 그렇다고 답하면 짝에서만 빠져요', () => {
+  // 폰 상자의 것처럼 생긴 것(88 · 0 · 19로 시작)과 서버가 아는 것은 송장이라고 안 해요
+  const list = L.newList();
+  const paper = G.W.slice(1);
+  assert.deepEqual([G.W, '6012345678904', EAN, EAN2, '0885900000008', '0012345678905'].map(g => L.waybillOf(list, g)), [paper, '6012345678904', '', '', '', '']);
+  for (const [text, ask, want, more, next] of [
+    // 번호를 먼저 찍는 사람이 첫 상자 앞에서 송장부터 찍었어요. 다음 택배에서도요
+    ['W 1 A 2 A 3 B 4 C', 'spare', '1A 2A 3B 4C', '| W 5 D 6 E', '5D 6E'],
+    // 상품 바코드를 먼저 찍는 사람이 마지막에 송장을 찍었어요
+    ['A 1 B 2 W', 'spare', '1A 2B', '| C 3 D 4', '3C 4D'],
+    // 앞에 넣은 번호의 상품 바코드를 기다리는 중이었어요
+    ['1 | W 2 B 3 C', 'maybe', '2B 3C', '4 D', '2B 3C 4D'],
+    ['1 A 2 B W 3 C 4 D', 'turn', '1A 2B 3C 4D', '5 E', '1A 2B 3C 4D 5E'],
+  ]) {
+    const x = L.newList();
+    play(x, text);
+    assert.equal(L.endPairs(x), ask === 'spare', text);
+    assert.deepEqual([L.pairAsk(x), L.waybills(x)], [ask, [G.W]], text);
+    const { token } = L.track(x, () => L.dropEan(x, G.W));
+    assert.deepEqual([mates(x), L.pairAsk(x), L.endPairs(x)], [want, null, false], text);
+    // 되돌리면 도로 물어요
+    const back = L.unpack(L.pack(x, 'a'), 'a');
+    L.undo(back, token);
+    assert.equal(L.pairAsk(back), ask, text);
+    play(x, more);
+    if (L.waybills(x).length) L.dropEan(x, G.W);
+    assert.deepEqual([mates(x), L.pairAsk(x), L.endPairs(x)], [next, null, false], `${text} ${more}`);
+  }
+  // 찍자마자 답해도 돼요
+  play(list, 'W');
+  L.dropEan(list, G.W);
+  play(list, '1 A 2 B');
+  assert.deepEqual([mates(list), L.pairAsk(list), L.endPairs(list)], ['1A 2B', null, false]);
+  // 폰 상자의 것뿐이면 송장이냐고 안 물어요
+  const b = L.newList();
+  play(b, 'A 2 B 3 C');
+  assert.deepEqual([L.endPairs(b), L.pairAsk(b), L.waybills(b)], [true, 'spare', []]);
+  const c = L.newList();
+  play(c, 'W 1');
+  look(c, r => (r.gtin ? { model: SILVER, how: 'gtin', group: `gtin:${r.gtin}` } : {}));
+  assert.equal(L.waybillOf(c, G.W), '');
 });
 
 test('scan: 한 가지 차례로 찍는 동안에는 무엇이 끼어들어도 틀린 짝이 확실한 것처럼 붙지 않아요', () => {

@@ -28,7 +28,7 @@ const uniq = list => [...new Set(list)];
 
 export function newList() {
   return {
-    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], fresh: [], was: null,
+    v: 1, seq: 0, rows: [], bad: [], tips: [], picks: {}, rebind: [], pin: null, sends: [], scans: [], way: null, fresh: [], was: null,
     head: { supplier: null, supplierSure: false, carrier: '', method: '', place: null, placeSure: false, reason: '', tracking: '', trackingHand: false, note: '' },
   };
 }
@@ -501,7 +501,7 @@ export const addBad = (list, text, why) => tell(list, 'bad', { text, why });
 export function addRead(list, read, via, env) {
   const warn = [];
   // 붙인 번호는 찍은 차례에 안 들어가요. 번호를 먼저 찍는 중이면 이어지고, 상품 바코드를 먼저 찍던 것은 붙인 뒤의 번호에 안 붙어요
-  if (via !== 'scan' && list.scans.length && list.scans[0].kind === 'ean') list.scans = carry(list);
+  if (via !== 'scan' && list.scans.length && list.scans[0].kind === 'ean' && !endPairs(list)) list.scans = carry(list);
   if (via === 'scan' && !read.rows.length && !read.tracking) scanOther(list);
   const told = field => new Set(read.rows.filter(r => squeeze(r[field])).map(keyOf));
   const names = uniq(read.rows.map(r => r.supplier).filter(s => squeeze(s)));
@@ -612,9 +612,14 @@ export function keyMeter() {
 }
 
 // list.scans는 찍은 차례예요: {kind:'unit', brand, number} · {kind:'ean', gtin}. number가 '?…'인 것은 번호가 있을 자리인데 다른 것을 찍은
-// 것이에요(IMEI · 못 알아본 바코드, 이미 짝이 있는 번호(of)를 다시 찍음). 첫 것이 maybe면 앞에 넣은 번호의 자리예요: 이어 온 상품 바코드가
-// 그 번호의 것일 수도, 다음 번호의 것일 수도 있어요.
+// 것이에요(IMEI · 못 알아본 바코드, 이미 짝이 있는 번호(of)를 다시 찍음). past는 앞의 택배에서 이어 온 것이에요.
+// 첫 것에 maybe가 있으면 어느 것을 먼저 찍는 사람인지 몰라요: true 앞에 넣은 번호의 자리예요. 이어 온 상품 바코드가 그 번호의 것일 수도, 다음
+// 번호의 것일 수도 있어요 · 'spare' 번호 없는 상품 바코드가 끝에 남았어요 · 'bare' 마지막 번호에 상품 바코드가 없어요(둘 다 endPairs).
+// 상품 바코드의 told는 그것의 번호를 못 찍었는지 물어보고 답을 들은 것이에요.
+// list.way는 물음에 답한 차례예요: 'unit' 번호 먼저 · 'ean' 상품 바코드 먼저. 안 물어봤으면 null이에요.
 const hole = (list, more = {}) => ({ kind: 'unit', brand: '', number: `?${list.seq += 1}`, ...more });
+/** maybe가 [입고 완료]를 누를 때 물은 것(endPairs)인지. */
+const ends = maybe => maybe === 'spare' || maybe === 'bare';
 const rowOfScan = (list, x) => list.rows.find(r => keyOf(r) === (x.of || keyOf(x)));
 
 /** 번호를 먼저 찍다가 상품 바코드 둘이 잇달아 온 자리(그 사이의 번호를 못 찍었거나, 이제 상품 바코드를 먼저 찍어요). 없으면 -1. */
@@ -641,10 +646,28 @@ function read(scans) {
   if (at > 0 && (more || scans.some(spare))) for (const x of scans.slice(at)) if ((got.get(keyOf(x)) ?? null) !== null) got.set(keyOf(x), false);
   return got;
 }
+/** maybe인 차례를 상품 바코드를 먼저 찍은 것으로 읽을 때의 것: 앞의 이름 없는 자리를 빼요. 끝에 남아서 묻는 것이면 첫 상품 바코드 앞의 번호도 빼요. */
+function eanFirst(scans) {
+  const at = scans.findIndex(x => !x.past && (x.kind === 'ean' || (x.brand && !ends(scans[0].maybe))));
+  return at < 0 ? [] : scans.slice(at);
+}
+/** 상품 바코드를 먼저 찍는데 마지막 것의 번호를 못 찍었다고 답했을 때, 그 바로 앞의 번호. 앞의 것 하나에 번호가 둘 이상이면 거꾸로 찍은 마지막 상자의 것일 수 있어요. 없으면 null. */
+function flipped(scans) {
+  const at = scans.map(x => x.kind).lastIndexOf('ean');
+  if (at < 1 || scans[0].kind !== 'ean' || !scans[at].told || scans.slice(at).some(x => x.brand || x.of)) return null;
+  const run = scans.slice(scans.slice(0, at).map(x => x.kind).lastIndexOf('ean') + 1, at).filter(x => x.brand);
+  return run.length > 1 ? run.at(-1) : null;
+}
 function pairs(list) {
   const { scans } = list;
   const got = read(scans);
-  if (scans.length && scans[0].maybe) for (const [key, gtin] of read(scans.slice(1))) if (got.get(key) !== gtin) got.set(key, '');
+  const back = flipped(scans);
+  if (back && got.get(keyOf(back)) !== scans.filter(x => x.gtin).at(-1).gtin) got.set(keyOf(back), '');
+  if (scans.length && scans[0].maybe) {
+    const other = read(eanFirst(scans));
+    const keys = [...other.keys(), ...scans.filter(x => x.brand).map(keyOf)];
+    for (const key of keys) if ((got.get(key) ?? null) !== (other.get(key) ?? null)) got.set(key, '');
+  }
   const at = turnOf(scans);
   if (at < 0) return got;
   // 물음에 답하기 전에는 그 뒤에 찍은 번호도 몰라요. 지금은 맞아 보여도, 이어 찍는 상품 바코드 하나로 달라져요
@@ -686,32 +709,78 @@ function repair(list) {
 
 /** 짝을 모르게 된 줄을 모두 뺐으면 그 차례는 잊어요: 그 상자들을 처음부터 다시 찍는 것이에요. */
 function forget(list) {
-  const at = turnOf(list.scans);
-  const units = at < 0 || list.scans.at(-1).kind === 'unit' ? [] : list.scans.slice(at).filter(x => x.kind === 'unit');
-  if (units.length && !units.some(x => loose(list).includes(rowOfScan(list, x)))) list.scans = list.scans.slice(0, at);
+  const { scans } = list;
+  const gone = units => !units.some(x => loose(list).includes(rowOfScan(list, x)));
+  if (scans.length && ends(scans[0].maybe) && gone(scans)) { list.scans = []; return; }
+  const at = turnOf(scans);
+  const units = at < 0 || scans.at(-1).kind === 'unit' ? [] : scans.slice(at).filter(x => x.kind === 'unit');
+  if (units.length && gone(units)) list.scans = scans.slice(0, at);
+}
+
+/** 이 번호를 앞에서 찍은 자리들을 이름 없는 자리로 바꿔요: 이제 찍는 것이 이 번호의 것이고, 다른 번호의 짝은 안 밀려요. */
+function nameless(list, key) {
+  list.scans = list.scans.map(x => {
+    if (x.kind !== 'unit' || (x.of || keyOf(x)) !== key) return x;
+    const { of, redo, ...rest } = x;
+    return { ...rest, ...hole(list) };
+  });
 }
 
 function scanned(list, { brand, number }) {
   forget(list);
-  const of = keyOf({ brand, number });
-  const had = pairs(list).get(of);
-  if (had === undefined) list.scans.push({ kind: 'unit', brand, number });
-  else if (had !== null) list.scans.push(hole(list, { of }));
+  const { scans } = list;
+  const unit = { kind: 'unit', brand, number };
+  const of = keyOf(unit);
+  const got = pairs(list);
+  if (!got.has(of)) { scans.push(unit); return; }
+  if (got.get(of) === null) return;
+  const back = flipped(scans);
+  if (back && keyOf(back) === of) {
+    // 거꾸로 찍은 마지막 상자의 번호를 다시 찍었어요: 남은 상품 바코드가 이 번호의 것이에요
+    list.scans = [...scans.filter(x => x !== back), unit];
+    return;
+  }
+  if (list.rows.some(r => keyOf(r) === of)) { scans.push(hole(list, { of })); return; }
+  // 뺀 번호를 다시 찍었어요. 번호만 찍으면 마지막에 찍은 짝이 그대로지만, 바로 앞이나 뒤에 새로 찍은 상품 바코드가 있으면 그것이 이 번호의 것이에요
+  const after = scans[0].kind === 'ean' || scans[0].maybe;
+  const last = scans.at(-1);
+  if (last.kind === 'ean' && (after || scans.at(-2).kind === 'ean')) {
+    nameless(list, of);
+    // 번호를 먼저 찍는 사람이 바꾸려고 이어 찍어 둔 것이면 번호 뒤로 옮겨요. 또 찍으면 그것으로 바꿔요
+    if (after) list.scans.push(unit);
+    else list.scans.splice(-1, 1, unit, { ...last, redo: true });
+    return;
+  }
+  const at = scans.map(x => x.of === of && Boolean(got.get(keyOf(x)))).lastIndexOf(true);
+  if (at >= 0) {
+    nameless(list, of);
+    list.scans[at] = unit;
+  }
+  list.scans.push(hole(list, { of, redo: unit }));
 }
 
-/** 찍은 번호 하나. what: 'new' · 'filled' · 'same' · 'full'. moved는 이것 때문에 짝이 바뀐 앞의 줄들이에요. */
+/**
+ * 찍은 번호 하나. what: 'new' · 'filled' · 'same' · 'full'. moved는 이것 때문에 짝이 바뀐 앞의 줄들이에요. clash: 상품 바코드를 먼저 찍는데, 바로
+ * 앞에 찍은 것과 다른 것이 이 번호에 붙어 있어요.
+ */
 export function scanUnit(list, hit, via, env) {
+  const ean = list.scans.length && list.scans[0].kind === 'ean' && list.scans.at(-1).gtin;
   scanned(list, hit);
   const r = addUnits(list, [hit], via, env);
   const id = r.added[0] ?? r.filled[0] ?? r.same[0] ?? null;
   const moved = repair(list).filter(x => x !== id);
-  return { what: r.over ? 'full' : r.added.length ? 'new' : r.filled.length ? 'filled' : 'same', id, moved };
+  const { gtin = null } = byId(list, id) || {};
+  return { what: r.over ? 'full' : r.added.length ? 'new' : r.filled.length ? 'filled' : 'same', id, moved, clash: Boolean(ean && gtin && gtin !== ean) };
 }
 
-/** 번호가 아닌 것(IMEI · 부품 번호 …)을 찍었어요. 번호 자리에 찍은 것일 수 있어서 차례에 남겨요. */
+/**
+ * 번호가 아닌 것(IMEI · 부품 번호 …)을 찍었어요. 번호 자리에 찍은 것일 수 있어서 차례에 남겨요. 상품 바코드를 먼저 찍는다고 답한 사람이 첫 상자에서
+ * 찍은 것이면, 번호 자리가 아니라 그냥 지나가요(상자마다 IMEI → 상품 바코드 → 번호로 찍는 사람이에요).
+ */
 export function scanOther(list) {
   forget(list);
-  list.scans.push(hole(list, list.scans.length ? {} : { maybe: true }));
+  if (list.scans.length) list.scans.push(hole(list));
+  else if (list.way !== 'ean') list.scans.push(hole(list, { maybe: true }));
   repair(list);
 }
 
@@ -722,6 +791,15 @@ export function scanOther(list) {
  */
 export function scanEan(list, gtin) {
   forget(list);
+  const tail = list.scans.at(-1);
+  if (tail && tail.redo && list.scans[0].kind === 'unit') {
+    // 뺀 번호를 다시 찍고 이어 찍었어요: 앞의 짝 말고 이것이 그 번호의 것이에요
+    list.scans.pop();
+    if (tail.of) {
+      nameless(list, tail.of);
+      list.scans.push(tail.redo);
+    }
+  }
   const { scans } = list;
   // 번호를 먼저 찍다가 바로 앞과 같은 것이 또 왔어요. 셋째부터의 것과, 두 번 찍은 것이라고 답한 뒤의 것은 안 모아요
   const twice = Boolean(scans.length) && scans[0].kind === 'unit' && scans.at(-1).gtin === gtin;
@@ -762,35 +840,108 @@ export function onlyLast(list, last) {
 
 /** 짝을 몰라서 모델을 짐작도 못 한 줄인지. 손으로 골랐거나 다른 것으로 알아냈으면 아니에요. */
 function unpaired(list, row) {
+  return Boolean(row.gtin_doubt) && !row.send && guessed(list, row);
+}
+/** 모델을 모르거나 짐작한 줄인지: 상품 바코드로 찾은 모델은, 그 짝을 모르게 되면 같이 몰라요. */
+function guessed(list, row) {
   const m = modelOf(list, row);
-  return Boolean(row.gtin_doubt) && !row.send && (!m || m.from === 'pin');
+  return !m || m.from === 'pin' || (m.from === 'auto' && row.seen.how === 'gtin');
 }
 /**
  * 사람이 한 번 알려 주면 풀리는 것: 'turn' 상품 바코드 둘이 잇달아 와서 밀렸을 수 있어요 · 'twice' 그 둘이 같은 것이에요 · 'maybe' 첫 바코드가
- * 앞 상자의 것일 수 있어요. 없으면 null.
+ * 앞 상자의 것일 수 있어요 · 'spare' · 'bare' [입고 완료]를 눌렀는데 짝이 하나 남았어요(endPairs). 없으면 null.
  */
 export function pairAsk(list) {
   const { scans } = list;
   const rows = scans.map(x => rowOfScan(list, x)).filter(r => r && unpaired(list, r));
-  if (!rows.length || scans[0].maybe) return rows.length ? 'maybe' : null;
+  if (!rows.length) return null;
+  const { maybe } = scans[0];
+  if (maybe) return maybe === true ? 'maybe' : maybe;
   const at = turnOf(scans);
   return !rows.some(r => r.slipped) ? null : twiceAt(scans, at) ? 'twice' : 'turn';
 }
-/** 그 물음의 답. missed: 그 자리에 번호 하나가 더 있었어요. 아니면 거기부터 상품 바코드를 먼저 찍은 것이에요. */
+/** 마지막에 찍은 번호에 상품 바코드가 없는지. */
+const lastOpen = (scans, got) => {
+  const last = scans.filter(x => x.brand).at(-1);
+  return Boolean(last) && got.get(keyOf(last)) === null;
+};
+/**
+ * [입고 완료]를 누를 때 봐요. 제대로 찍었으면 번호와 상품 바코드가 짝이 맞아요. 하나가 남았으면 그 택배의 짝이 모두 하나씩 밀렸을 수 있어요: 번호를
+ * 먼저 찍는데 첫 번호를 못 찍었거나 송장을 찍은 것과, 상품 바코드를 먼저 찍는데 마지막 번호를 못 찍은 것이 똑같아요. 그래서 달라지는 줄의 짝을
+ * 비우고 true를 돌려줘요(한 번 멈춰서 물어요: pairAsk). 이미 물었거나 달라질 줄이 없으면 false예요.
+ */
+export function endPairs(list) {
+  const { scans } = list;
+  const own = scans.filter(x => !x.past);
+  const at = own.map(x => x.kind).lastIndexOf('ean');
+  if (at < 0 || pairAsk(list) || own[at].told) return false;
+  const spare = scans[0].kind === 'ean' && !own.slice(at).some(x => x.brand || x.of);
+  // 번호를 먼저 찍는다고 답한 적이 있고 이 택배도 번호부터 찍었으면, 마지막 것만 상품 바코드가 없는 것이에요
+  const bare = scans[0].kind === 'unit' && !(list.way === 'unit' && own[0].brand) && lastOpen(own.filter(x => rowOfScan(list, x)), pairs(list));
+  if (!spare && !bare) return false;
+  const next = spare ? [{ ...hole({ seq: list.seq }), maybe: 'spare' }, ...scans] : [{ ...scans[0], maybe: 'bare' }, ...scans.slice(1)];
+  const got = pairs({ ...list, scans: next });
+  if (!loose(list).some(r => got.get(keyOf(r)) === '' && (!r.gtin || r.paired) && guessed(list, r))) return false;
+  if (spare) list.seq += 1;
+  list.scans = next;
+  repair(list);
+  return true;
+}
+/** 상품 바코드부터인 차례에서, 처음에 잇달아 온 것은 번호 바로 앞의 하나만 남겨요. 나머지의 번호는 못 찍었어요. */
+const fromLast = scans => scans.slice(Math.max(scans.findIndex(x => x.kind !== 'ean'), 1) - 1);
+/**
+ * 그 물음의 답. missed: 번호를 먼저 찍어요(그 자리에 번호 하나가 더 있었거나, 마지막 상품 바코드를 못 찍었어요). 아니면 거기부터 상품 바코드를 먼저
+ * 찍은 것이에요.
+ */
 export function settlePairs(list, missed) {
   const { scans } = list;
   const { maybe } = scans[0] || {};
   const at = maybe ? 0 : turnOf(scans);
   for (const x of scans) {
     const row = rowOfScan(list, x);
-    if (row) row.slipped = false;
+    if (row) Object.assign(row, { slipped: false, gtin_doubt: false });
   }
-  if (!missed) list.scans = scans.slice(maybe ? 1 : at);
+  list.way = missed ? 'unit' : 'ean';
+  // 그 번호를 안 찍고 또 누르면 그대로 넣어요
+  if (maybe === 'spare') scans.filter(x => x.gtin).at(-1).told = true;
+  if (!missed) list.scans = fromLast(maybe ? eanFirst(scans) : scans.slice(at));
   else if (maybe) delete scans[0].maybe;
   else if (twiceAt(scans, at)) {
     scans[at - 1].twice = true;
     list.scans = once(scans);
   } else scans.splice(at, 0, hole(list));
+  repair(list);
+}
+
+/**
+ * 상품 바코드로 읽혔지만 송장 바코드일 수 있으면 찍은 숫자 그대로, 아니면 ''. 운송장 번호는 열에 하나가 상품 바코드의 검사 숫자까지 맞아요.
+ * 폰 상자의 것처럼 생긴 것(88 · 0 · 19로 시작)과 서버가 아는 것은 아니에요.
+ */
+export function waybillOf(list, gtin) {
+  const digits = gtin.replace(/^0/, '');
+  return /^(?:88|0|19)/.test(digits) || list.rows.some(r => r.gtin === gtin && r.seen && r.seen.how === 'gtin') ? '' : digits;
+}
+/** 지금 묻는 것(pairAsk)이 송장 바코드를 찍어서일 수 있으면, 그렇게 읽힌 상품 바코드들. */
+export function waybills(list) {
+  const { scans } = list;
+  const ask = pairAsk(list);
+  const at = turnOf(scans);
+  const eans = scans.filter(x => x.kind === 'ean' && !x.past);
+  const near = ask === 'turn' ? [scans[at], scans[at - 1]] : ask === 'maybe' || ask === 'spare' ? [eans[0], eans.at(-1)] : [];
+  return uniq(near.filter(Boolean).map(x => x.gtin)).filter(gtin => waybillOf(list, gtin));
+}
+/** 상품 바코드로 읽힌 것이 송장 바코드였어요: 찍은 차례에서 그것만 빼고 짝을 다시 맞춰요. */
+export function dropEan(list, gtin) {
+  const scans = list.scans.filter(x => x.gtin !== gtin);
+  for (const x of list.scans) {
+    const row = rowOfScan(list, x);
+    if (row) Object.assign(row, { slipped: false, gtin_doubt: false });
+  }
+  // [입고 완료]를 눌러서 물은 것(endPairs)이면, 뺀 뒤의 것으로 처음부터 봐요
+  const [first] = scans;
+  if (first && first.maybe === 'spare') scans.shift();
+  else if (first && first.maybe === 'bare') delete first.maybe;
+  list.scans = scans;
   repair(list);
 }
 
@@ -808,12 +959,16 @@ function carry(list) {
   const [first, before, last] = [scans[0], scans[at - 1], scans.at(-1)];
   const took = x => Boolean(x) && got.get(keyOf(x)) === scans[at].gtin;
   const twice = first.kind === 'unit' && scans.length < list.scans.length;
-  // 상품 바코드를 먼저 찍는 사람이면, 앞의 것과 같은 것은 앞 번호의 것인지(차례를 바꿨어요) 다음 번호의 것인지 몰라요
-  const same = () => took(before) && scans.slice(0, at).filter(x => x.kind === 'ean').at(-1)?.gtin === last.gtin;
-  if (last.kind === 'ean' && (doubt || (first.kind === 'ean' ? same() : before.kind === 'ean' || (first.maybe && scans[1].kind === 'ean')))) return [hole(list, { maybe: true }), last];
-  if (first.maybe || doubt || at < 0 || (twice && last.kind === 'unit')) return [hole(list, { maybe: true })];
+  const ask = more => [hole(list, { maybe: true }), ...more];
+  // 물어봤는데도 번호를 안 찍고 넣은 상품 바코드는 잊어요(endPairs)
+  if (first.kind === 'ean' && at >= 0 && scans[at].told) return [];
+  if (last.kind === 'ean' && (doubt || first.kind === 'ean' || before.kind === 'ean' || (first.maybe && scans[1].kind === 'ean'))) return ask([last]);
+  if (first.maybe || doubt || at < 0 || (twice && last.kind === 'unit')) return ask([]);
   if (took(scans[at + 1])) return [];
-  return scans.slice(at > 0 && (first.kind === 'unit' || took(before)) ? at - 1 : at);
+  // 마지막 번호에 상품 바코드가 없으면, 상품 바코드를 먼저 찍는데 첫 것을 못 찍은 것과 똑같아요
+  if (lastOpen(scans, got) && list.way !== 'unit') return ask([]);
+  // 끝에 찍은 IMEI는 이 택배의 것이라, 다음 택배의 첫 상품 바코드를 받지 않아요
+  return scans.slice(at - 1).filter((x, i) => i < 2 || x.brand).map(x => ({ ...x, past: true }));
 }
 
 // ───────── 서버가 본 것(3-4) ─────────
@@ -1187,7 +1342,7 @@ function rest(list, was = null) {
   if (mine('place')) Object.assign(head, { place: null, placeSure: false });
   if (mine('tracking')) Object.assign(head, { tracking: '', trackingHand: false });
   for (const key of ['carrier', 'note', 'reason']) if (mine(key)) head[key] = '';
-  if (!was) list.scans = [];
+  if (!was) Object.assign(list, { scans: [], way: null });
   else if (was.scans === JSON.stringify(list.scans)) list.scans = carry(list);
   Object.assign(list, { picks: {}, rebind: [], tips: was ? list.tips.filter(t => t.stay || t.id > was.seq) : [], was: null });
 }
@@ -1230,7 +1385,7 @@ export function removeRow(list, id) {
 /** 보낸 줄만 남기고 비워요. 직원의 매장은 위 줄 하나뿐이라, 보낸 줄이 있으면 그대로 둬요(안 들어가서 돌아오면 그 매장이어야 해요). */
 export function clearAll(list, env) {
   const { place, placeSure, reason } = list.head;
-  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, head: { ...list.head } };
+  const keep = { bad: list.bad, tips: list.tips, picks: list.picks, rebind: list.rebind, was: list.was, scans: list.scans, way: list.way, head: { ...list.head } };
   const rows = lift(list, r => !r.send);
   Object.assign(list, { bad: [] });
   rest(list);
@@ -1363,6 +1518,7 @@ export function unpack(text, who) {
   }
   const okScan = x => x && (x.kind === 'ean' ? typeof x.gtin === 'string' : x.kind === 'unit' && typeof x.number === 'string');
   list.scans = Array.isArray(list.scans) && list.scans.every(okScan) ? list.scans : [];
+  list.way = ['unit', 'ean'].includes(list.way) ? list.way : null;
   list.fresh = Array.isArray(list.fresh) ? list.fresh : [];
   return list;
 }

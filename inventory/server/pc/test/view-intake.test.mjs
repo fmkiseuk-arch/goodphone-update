@@ -1089,8 +1089,8 @@ test('scan: 번호 대신 IMEI나 다른 바코드를 찍거나 찍은 번호를
   }
 });
 
-test('scan: 번호 하나만 넣은 뒤에 찍은 상품 바코드는 앞 상자의 것인지 다음 번호의 것인지 물어요', async () => {
-  for (const [answer, gtin] of [['앞 상자의 것이에요', EAN2], ['다음 번호의 것이에요', EAN]]) {
+test('scan: 번호 하나만 넣은 뒤에 찍은 상품 바코드는 앞 상자의 것인지 다음 번호의 것인지 몰라서, 어느 것을 먼저 찍는지 물어요', async () => {
+  for (const [answer, gtin] of [['번호를 먼저 찍어요', EAN2], ['상품 바코드를 먼저 찍어요', EAN]]) {
     await withPage(server({ see: r => (r.gtin || r.number === APPLE1 ? { model: M.silver, how: 'gtin' } : {}) }), async page => {
       page.scan(APPLE1);
       await page.settle();
@@ -1100,8 +1100,162 @@ test('scan: 번호 하나만 넣은 뒤에 찍은 상품 바코드는 앞 상자
       page.scan(APPLE2);
       page.scan(EAN2);
       await page.settle();
+      assert.match(page.text('#intake-bad'), /첫 상품 바코드가 어느 번호의 것인지 몰라요. 상자마다 어느 것을 먼저 찍어요\?/);
       await page.click(page.button(answer));
+      assert.equal(page.status(), '짝을 다시 맞췄어요');
       assert.deepEqual(page.posts('/intake/read').at(-1).body.rows.map(r => [r.number, r.gtin]), [[APPLE2, gtin]], answer);
+    }, { stores: lastTime() });
+  }
+});
+
+/** 상품 바코드마다 모델이 하나인 서버. [번호, 모델] 줄들을 보기 좋게 줄여요. */
+const byGtin = r => (r.gtin && !r.gtin_doubt && GTINS[r.gtin] ? { model: GTINS[r.gtin], how: 'gtin' } : {});
+const GTINS = { [EAN]: M.s26, [EAN2]: M.silver, [EAN3]: M.orange };
+const kinds = page => page.rows().map(r => `${r.number} ${/실버/.test(r.model) ? '실버' : /오렌지/.test(r.model) ? '오렌지' : /블랙/.test(r.model) ? '블랙' : '모름'}`);
+const unitsOf = call => call.body.units.map(u => `${u.number} ${u.gtin && !u.gtin_doubt ? { [EAN]: '블랙', [EAN2]: '실버', [EAN3]: '오렌지' }[u.gtin] || u.gtin : '모름'}`);
+/** 상품 바코드의 검사 숫자까지 맞는 운송장 번호(열에 하나는 그래요). */
+const PAPER = '501234567814';
+
+test('scan: 송장이 상품 바코드로 읽혀서 첫 택배의 짝이 밀렸으면 [입고 완료] 때 물어요. 송장이었다고 답하면 짝도 운송장도 맞아요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    const parcel = async (...codes) => { for (const x of codes) page.scan(x); await page.settle(); };
+    await parcel(PAPER, APPLE1, EAN, APPLE2, EAN2, APPLE3, EAN3);
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0, '짝이 밀린 채로 들어갔어요');
+    assert.match(page.status(), /아직 안 넣었어요. 번호 없이 남은 상품 바코드가 있어서 앞의 짝을 몰라요. 상자마다 어느 것을 먼저 찍었어요\?/);
+    assert.deepEqual([page.active(), kinds(page)], [page.box(), [APPLE1, APPLE2, APPLE3].map(x => `${x} 모름`)]);
+    assert.ok(page.button('번호를 먼저 찍어요') && page.button('상품 바코드를 먼저 찍어요'));
+    await page.click(page.button('송장 바코드였어요(운송장 번호로)'));
+    assert.match(page.status(), /운송장 번호를 넣었어요/);
+    assert.deepEqual([kinds(page), page.$('#intake-tracking').value, page.$('#intake-bad').hidden], [[`${APPLE1} 블랙`, `${APPLE2} 실버`, `${APPLE3} 오렌지`], PAPER, true]);
+    // 되돌리면 도로 물어요
+    await page.click(page.button('되돌리기'));
+    assert.deepEqual([kinds(page)[1], page.$('#intake-tracking').value], [`${APPLE2} 모름`, '']);
+    await page.click(page.button('송장 바코드였어요(운송장 번호로)'));
+    await page.click(page.go());
+    assert.deepEqual([unitsOf(page.posts('/intake')[0]), page.posts('/intake')[0].body.tracking_no], [[`${APPLE1} 블랙`, `${APPLE2} 실버`, `${APPLE3} 오렌지`], PAPER]);
+    // 다음 택배도 송장부터 찍었어요: 잇달아 찍힌 것을 바로 물어요
+    await parcel(PAPER, APPLE1.replace('8P', '9P'), EAN2, '1234567', EAN);
+    assert.match(page.text('#intake-bad'), /상품 바코드가 잇달아 찍혀서/);
+    await page.click(page.button('송장 바코드였어요(운송장 번호로)'));
+    await page.click(page.go());
+    assert.deepEqual([unitsOf(page.posts('/intake')[1]), page.posts('/intake')[1].body.tracking_no], [[`${APPLE1.replace('8P', '9P')} 실버`, '1234567 블랙'], PAPER]);
+  }, { stores: lastTime() });
+});
+
+test('scan: 송장 같은 상품 바코드는 찍자마자 운송장 번호로 넣을 수 있어요. 폰 상자의 것에는 그 단추가 없어요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    page.scan(EAN);
+    assert.equal(page.button('운송장 번호로'), undefined);
+    page.scan(EAN2);
+    assert.equal(page.button('운송장 번호로'), undefined);
+    await page.click(page.button('비우기'));
+    page.scan(PAPER);
+    assert.match(page.status(), /상품 바코드를 읽었어요/);
+    await page.click(page.button('운송장 번호로'));
+    assert.deepEqual([page.status(), page.$('#intake-tracking').value], ['운송장 번호를 넣었어요', PAPER]);
+    for (const x of [APPLE1, EAN, APPLE2, EAN2]) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual(unitsOf(page.posts('/intake')[0]), [`${APPLE1} 블랙`, `${APPLE2} 실버`]);
+  }, { stores: lastTime() });
+});
+
+test('scan: 상품 바코드를 먼저 찍는데 첫 것을 못 찍었어도, 첫 택배부터 물어보고 다음 택배는 맞아요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [APPLE1, EAN, APPLE2, EAN2, APPLE3]) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    assert.match(page.status(), /마지막 번호에 상품 바코드가 없어서 앞의 짝을 몰라요/);
+    await page.click(page.button('상품 바코드를 먼저 찍어요'));
+    assert.match(page.status(), /다시 맞췄어요. 첫 번호의 모델을 골라 주세요/);
+    assert.deepEqual(kinds(page), [`${APPLE1} 모름`, `${APPLE2} 블랙`, `${APPLE3} 실버`]);
+    await page.click(page.go());
+    for (const x of [EAN3, '1234567', EAN, '7654321']) page.scan(x);
+    await page.settle();
+    assert.equal(page.$('#intake-bad').hidden, true);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(unitsOf), [[`${APPLE1} 모름`, `${APPLE2} 블랙`, `${APPLE3} 실버`], ['1234567 오렌지', '7654321 블랙']]);
+  }, { stores: lastTime() });
+  // 번호를 먼저 찍는데 마지막 것만 못 찍은 것이면 짝이 그대로예요. 한 번 답했으면 다음 택배에서 안 물어요
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [APPLE1, EAN, APPLE2]) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    await page.click(page.button('번호를 먼저 찍어요'));
+    assert.match(page.status(), /짝은 그대로예요. 마지막 번호의 상품 바코드를 찍어 주세요/);
+    await page.click(page.go());
+    for (const x of ['1234567', EAN3, '7654321']) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(unitsOf), [[`${APPLE1} 블랙`, `${APPLE2} 모름`], ['1234567 오렌지', '7654321 모름']]);
+  }, { stores: lastTime() });
+});
+
+test('scan: 상품 바코드를 먼저 찍는데 마지막 상자의 번호가 안 맞으면, 그 번호를 다시 찍으라고 하고 찍으면 붙어요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [EAN, APPLE1, APPLE2, EAN2]) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    await page.click(page.button('상품 바코드를 먼저 찍어요'));
+    assert.equal(page.status(), '마지막 상자의 번호를 찍어 주세요. 나머지 짝은 그대로예요');
+    assert.equal(kinds(page)[0], `${APPLE1} 블랙`);
+    page.scan(APPLE2);
+    await page.settle();
+    assert.deepEqual(kinds(page), [`${APPLE1} 블랙`, `${APPLE2} 실버`]);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(unitsOf), [[`${APPLE1} 블랙`, `${APPLE2} 실버`]]);
+  }, { stores: lastTime() });
+  // 새 상품 바코드와 함께 다시 찍은 번호에는 앞의 것이 그대로라고 말해요
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [EAN, APPLE1, EAN2, APPLE1]) page.scan(x);
+    await page.settle();
+    assert.equal(page.status(), `이미 목록에 있어요: ${APPLE1}. 다른 상품 바코드가 붙어 있어요. 바꾸려면 그 줄을 빼고 다시 찍어 주세요`);
+  });
+});
+
+test('scan: 짝을 물은 채로 또 누르면 모르는 채로 들어가요. 막지는 않아요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [EAN, APPLE1, EAN2, APPLE2, EAN3]) page.scan(x);
+    await page.settle();
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(unitsOf), [[`${APPLE1} 모름`, `${APPLE2} 모름`]]);
+  }, { stores: lastTime() });
+});
+
+test('scan: 상자마다 IMEI → 상품 바코드 → 번호로 찍으면 한 번만 묻고, 답한 뒤로는 안 물어요', async () => {
+  await withPage(server({ see: byGtin }), async page => {
+    for (const x of [IMEI, EAN, APPLE1, IMEI, EAN2, APPLE2]) page.scan(x);
+    await page.settle();
+    await page.click(page.button('상품 바코드를 먼저 찍어요'));
+    assert.deepEqual(kinds(page), [`${APPLE1} 블랙`, `${APPLE2} 실버`]);
+    await page.click(page.go());
+    for (const x of [IMEI, EAN3, APPLE3, IMEI, EAN, '1234567']) page.scan(x);
+    await page.settle();
+    assert.equal(page.$('#intake-bad').hidden, true);
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(unitsOf), [[`${APPLE1} 블랙`, `${APPLE2} 실버`], [`${APPLE3} 오렌지`, '1234567 블랙']]);
+  }, { stores: lastTime() });
+});
+
+test('scan: 화면이 말한 대로 그 줄을 빼고 다시 찍으면 새 상품 바코드가 붙어요', async () => {
+  const told = /다른 상품 바코드가 붙어 있어요. 바꾸려면 그 줄을 빼고 다시 찍어 주세요/;
+  for (const [codes, again, said] of [[[APPLE1, EAN, APPLE1, EAN2], [APPLE1, EAN2], told], [[APPLE1, EAN, EAN2], [APPLE1, EAN2]], [[APPLE1, EAN], [APPLE1, EAN2]], [[EAN, APPLE1], [EAN2, APPLE1]]]) {
+    await withPage(server({ see: byGtin }), async page => {
+      for (const x of codes) page.scan(x);
+      await page.settle();
+      if (said) assert.match(page.status(), said);
+      // 둘을 잇달아 찍으면 모른다고 하는 읽기 파일도 있어요
+      assert.ok([`${APPLE1} 블랙`, `${APPLE1} 모름`].includes(kinds(page)[0]), kinds(page)[0]);
+      await page.click(page.$('.it-del'));
+      for (const x of again) page.scan(x);
+      await page.settle();
+      assert.deepEqual(kinds(page), [`${APPLE1} 실버`]);
+      await page.click(page.go());
+      assert.deepEqual(unitsOf(page.posts('/intake')[0]), [`${APPLE1} 실버`]);
     }, { stores: lastTime() });
   }
 });
