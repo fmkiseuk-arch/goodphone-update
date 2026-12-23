@@ -2985,6 +2985,82 @@ test('찍개 알아보기: 고르게 친 서너 자 뒤에 바로 찍은 것은 
   assert.equal(run([['abc', 80, 0], ['SQW3RT5YU8P', 5, 600]], 5, true), 'SQW3RT5YU8P');
 });
 
+test('찍기: 끝 글쇠를 안 보내는 찍개로 모르는 바코드를 찍고 1초 안에 다음 것을 찍어도, 모르는 것을 말없이 버리지 않아요', async () => {
+  await withEar(async ears => {
+    for (const at of ['#intake-text', '#intake-supplier', null]) {
+      for (const odd of ['R3CXTEST12B', 'R3CXTEST-0012', '512345678904']) {
+        for (const gap of [500, 700, 950]) {
+          await openBox();
+          await shoot('GPTEST0001');
+          if (at) page.$(at).focus(); else away();
+          ears();
+          page.scan(odd, null);
+          await page.ring(120);
+          await page.ring(gap - 120);
+          page.clock -= 1000;
+          page.scan('SQW3RT5YU8P', null);
+          await page.ring(1100);
+          await page.settle();
+          await page.ring(1100);
+          assert.deepEqual([listed(), ears() > 0], [['GPTEST0001', 'QW3RT5YU8P'], true], `${at} ${odd} ${gap}ms`);
+        }
+      }
+    }
+    // [입고하기]가 아닌 화면에서도 그래요
+    for (const odd of ['R3CXTEST12B', 'R3CXTEST-0012', '512345678904']) {
+      await enter('staff', '#myslips', []);
+      newScanner();
+      away();
+      ears();
+      page.scan(odd, null);
+      await page.ring(120);
+      await page.ring(580);
+      page.clock -= 1000;
+      page.scan('SQW3RT5YU8P', null);
+      await page.ring(1100);
+      await page.settle();
+      await page.ring(1100);
+      await page.settle();
+      assert.deepEqual([page.hash(), listed(), ears() > 0], ['#intake', ['QW3RT5YU8P'], true], odd);
+    }
+  });
+});
+
+test('찍기: 첫 글자나 둘째 글자 뒤에서 멈칫해도 끝까지 읽어요(접수의 일련번호 칸까지)', async () => {
+  for (const [text, number] of [['SQW3RT5YU8P', 'QW3RT5YU8P'], ['SMA175AA43754951', '4375495'], [EAN, null]]) {
+    for (const gap of [5, 40, 80]) {
+      for (const cut of [1, 2]) {
+        for (const wait of [350, 950]) {
+          for (const end of [null, 'Enter', 'Tab']) {
+            const why = `${text} ${gap}ms ${cut}자 뒤 ${wait}ms ${end}`;
+            const shootIt = async () => {
+              page.scan(text.slice(0, cut), null, gap);
+              await page.ring(wait - gap);
+              [...text.slice(cut), ...(end ? [end] : [])].forEach(c => page.key(c, gap));
+              await page.settle();
+              await page.ring(1100);
+              await page.settle();
+            };
+            await openBox();
+            await shoot('GPTEST0001');
+            away();
+            await shootIt();
+            assert.deepEqual(listed(), ['GPTEST0001', ...(number ? [number] : [])], why);
+            if (!number) continue;
+            await slip();
+            newScanner();
+            const cell = page.$('#slip-deal-serial');
+            cell.value = '';
+            cell.focus();
+            await shootIt();
+            assert.equal(cell.value, number, `접수 ${why}`);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('찍기: 우리가 먼저 넣은 뒤에 늦게 온 Enter · 덤으로 온 끝 글쇠는 단추를 누르거나 커서를 옮기지 않아요', async () => {
   await enter('office', '#intake', []);
   newScanner();

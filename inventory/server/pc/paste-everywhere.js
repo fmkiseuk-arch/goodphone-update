@@ -115,8 +115,9 @@ export function scanSpotter() {
     if (plain && ['Enter', 'Tab'].includes(keyOf(ev))) return finish(time);
     // 찍는 가운데 섞여 오는 안 보이는 글자(GS · ETX)는 Ctrl+글쇠예요: 글에 안 넣고, 브라우저의 바로 가기로도 안 보내요
     if (ev.ctrlKey && !ev.altKey && !ev.metaKey && keyOf(ev) !== 'Enter' && meter.going(time)) return { stop: true };
-    if (time - last > REST_MS && !(meter.seam(time) && Boolean(cell) === Boolean(cells[0]))) reset();
     const char = plain ? keyChar(ev) : '';
+    // 한두 글자 치고 쉰 뒤의 빈칸은 찍은 글에 이어진 것이 아니라 사람이 단추를 누른 것이에요
+    if (time - last > REST_MS && !(meter.seam(time) && Boolean(cell) === Boolean(cells[0]) && (char !== ' ' || text.length > 2))) reset();
     // 찍은 글은 빈칸으로 시작하지 않아요: 쪽 넘기기 · 단추 누르기예요
     if (!char || (char === ' ' && !text)) {
       reset();

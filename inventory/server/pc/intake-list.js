@@ -1231,8 +1231,8 @@ export function keyMeter() {
   const level = gaps => even(gaps) && Math.max(...gaps) - Math.min(...gaps) < EVEN_MS;
   /** 1초 넘게 쉰 뒤에 따로 친, 사이가 아주 고른 일곱 자리인지. 바로 앞에 이어진 것은 긴 바코드의 뒷부분일 수 있어요. */
   const seven = (r, ...end) => r.n === FAST_LEN && r.alone && level([...r.gaps, ...end]);
-  /** 느린 찍개가 멈칫하기 앞의 서너 자일 수 있는지. 사람이 고르게 친 것일 수도 있어서, 그 뒤의 것이 찍개일 때만 이어 봐요. */
-  const bit = r => r.n < FAST_LEN && !quick(r) && level(r.gaps);
+  /** 멈칫하기 앞의 한두 자이거나 느린 찍개의 서너 자일 수 있는지. 사람이 친 것일 수도 있어서, 그 뒤의 것이 찍개일 때만 이어 봐요. */
+  const bit = r => r.n < 3 || (r.n < FAST_LEN && !quick(r) && level(r.gaps));
   // 쉰 곳이 있으면 멈칫한 찍개인지, 손으로 한두 글자 친 바로 뒤에 찍은 것인지 몰라요. 통째로 번호면 멈칫한 것이에요: 끝의 것부터 보면
   // 바쁜 PC에서 잘린 상품 바코드의 뒤 7자리가 갤럭시 번호로 들어가요
   const shot = ok => {
@@ -1250,7 +1250,7 @@ export function keyMeter() {
     const bare = [FAST_LEN, 10].includes(all.n);
     const cut = seams.find(r => {
       const head = ok(r.start, r.end);
-      return head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
+      return r.n > 2 && head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
     });
     if (cut) return cut;
     if (sure) return all;
@@ -1289,8 +1289,8 @@ export function keyMeter() {
     left(ok = no) {
       const now = shot(ok);
       if (!now) return [];
-      // 송장처럼 숫자뿐인 긴 것도 따로 찍은 하나예요. 무엇인지는 부르는 쪽이 말해요
-      const one = r => ok(r.start, r.end) === 2 || (ok(r.start, r.end) === 1 && r.end - r.start > FAST_LEN);
+      // 송장이나 모르는 바코드도 따로 찍은 하나예요. 무엇인지는 부르는 쪽이 말해요
+      const one = r => ok(r.start, r.end) === 2 || (!r.bit && r.end - r.start > FAST_LEN);
       return [...slows.filter(r => r.end <= now.start), ...(seams.includes(now) ? [] : seams)].filter(one).map(r => [r.start, r.end]);
     },
     /** 그 자리의 찍기 앞에 쉬지 않고 이어 찍은 것이 있으면 그 맨 처음 자리. */
@@ -1298,7 +1298,7 @@ export function keyMeter() {
     /** 이때 온 글쇠가 찍는 가운데의 것인지(사람은 글자 뒤에 이렇게 빨리 바로 가기를 못 눌러요). */
     going: time => Boolean(all) && all.n > 2 && time - last < HAND_MS,
     /** 이때 친 글쇠가, 0.3초 넘게 쉬었어도 앞의 찍은 글에 이어질 수 있는지. */
-    seam: time => Boolean(all) && time - last <= SEAM_MS && all.n > 2 && (quick(all) || steady(all) || bit(all)),
+    seam: time => Boolean(all) && time - last <= SEAM_MS && (quick(all) || steady(all) || bit(all)),
     /** 마지막 글자의 때 · 그 뒤로 조용한 시간(ms) · 지금 이어 친 글의 가장 긴 글쇠 사이. */
     last: () => last,
     quiet: () => (all ? performance.now() - heard : Infinity),
