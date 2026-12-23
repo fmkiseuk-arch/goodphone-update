@@ -2941,8 +2941,9 @@ fn paste_design_follows_the_code() {
     assert!(code_has("pc/intake.rs", "\"split\": name.map(|name| {"));
     m.want("3-4", rows, &["`brand` · `number` 말고는 없어도 돼요"]);
     m.want("3-4", line_in(rows, "- `split`"), &["`{model, colour, capacity}`", "`split_name`", "[새 모델 만들기]"]);
-    assert!(code_has("pc/intake.rs", "_ if found.kind_warn => None,"));
-    m.want("3-4", rows, &["`kind_warn`이 참이거나 번호가 규칙에 안 맞으면 `group`은 `null`이에요"]);
+    // 번호와 모델이 어긋난 폰은 같은 글의 폰들과 묶지 않아요(하나를 고르면 모두 바뀌니까요).
+    assert!(code_has("pc/intake.rs", "        _ if found.kind_warn"));
+    m.want("3-4", rows, &["번호와 모델이 어긋나거나 번호가 규칙에 안 맞으면 `group`은 `null`이에요"]);
     assert!(code_has("pc/intake.rs", "if !hits.is_empty() || !names::rememberable(q) {"));
     m.want("3-5", part_of(&design, "3-5. "), &["붙여 친 말(`17프로`)", "3-2처럼 읽어서"]);
     assert!(code_has("pc/intake.rs", "const RAW_MAX: usize = 200;") && code_has("pc/intake.rs", "r.raw.chars().count() <= RAW_MAX"));
@@ -2987,7 +2988,7 @@ fn paste_design_follows_the_code() {
     // 4-2 · 4-3: 안 옮기는 자리에서는 까닭을 말해요. 번호 칸마다 쓰는 것.
     let anywhere = part_of(&design, "4-2. ");
     assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요"));
-    m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요\"", "주민번호가 든 글"]);
+    m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"찍개가 끝에 Enter를 안 보내요. 찍개 설정에서 Enter를 켜 주세요\"", "주민번호가 든 글 같은 손님 글"]);
     let boxes = part_of(&design, "4-3. ");
     assert!(pc_has("번호라서 [번호 찾기]에서 찾았어요") && pc_has("입고가인지 출고가인지 알 수 없어서 넣지 않았어요."));
     m.want("4-3", boxes, &["`cost-paste.js`", "\"번호라서 [번호 찾기]에서 찾았어요\"", "머리줄까지 같이 붙이라고"]);
