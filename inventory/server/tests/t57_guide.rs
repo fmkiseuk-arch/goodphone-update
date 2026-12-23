@@ -29,8 +29,9 @@ const SPEC_STAGE2_CONTRACTS: &str = concat!(
     "/../../docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md"
 );
 
+/// 파일의 글. 윈도우에서 받은 파일은 줄 끝이 달라서(CRLF), 두 줄에 걸친 글을 찾을 수 있게 하나로 맞춰요.
 fn read(path: &str) -> String {
-    fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"))
+    fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}")).replace("\r\n", "\n")
 }
 
 /// `[0-9a-f]{64}`(씨앗·열쇠 꼴)가 있는지.
