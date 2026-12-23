@@ -223,12 +223,17 @@ function ofPhone(lines, i, number, heads) {
 
 /** 거래처 사람을 부르는 말(김실장). */
 const TITLE = /(?:[실사부차과팀점소]장|대리|주임|매니저)$/;
-/** 뒷자리(TAIL로 찾은 것) 바로 곁에 사람의 이름이 있는지(splitCustomer는 주민번호 곁의 이름을 알아봐요). 두 글자는 '진열 · 신품' 같은 말일 때가 많아요. */
+/**
+ * 뒷자리(TAIL로 찾은 것) 바로 곁에 사람의 이름이 있는지(splitCustomer는 주민번호 곁의 이름을 알아봐요). 신림동 · 이관건 · 진열처럼 이름을 닮은 말이
+ * 재고 글에 많아서, 그런 꼴은 '님 · 고객 · 이름'이라고도 적혀 있을 때만이에요.
+ */
 function byName(line, { 0: all, 3: number, index }) {
   const end = index + all.length;
   const near = `${line.slice(Math.max(0, index - 30), index)} 900101-${number}${line.slice(end, end + 30)}`;
   const { name = '' } = splitCustomer(near).values;
-  return name !== '' && !TITLE.test(name) && (name.length > 2 || /님|씨|고객|이름|성[함명]/.test(near));
+  if (!name || TITLE.test(name)) return false;
+  const [before, after = ''] = near.split(name);
+  return (name.length > 2 && !/[동구건분품용만판형발장중무함군]$/.test(name)) || /(?:고객|손님|이름|성[함명]|가입자|명의)[^\n]{0,4}$/.test(before) || /^ ?(?:님|씨|고객|손님)/.test(after);
 }
 /** 주민번호의 뒷자리만 적은 줄인지. 그냥 '뒤'라고 했거나 폰의 번호라고도 적혀 있으면, 바로 곁에 사람의 이름이 있을 때만이에요. */
 function hasTail(line) {
@@ -322,7 +327,9 @@ export function stockPart(text) {
   const sure = numbersOf(text, true);
   const left = hideIds(tidy(text));
   const other = numbersIn(left).filter(n => isSerial(n) && !sure.includes(n));
-  let cut = 0;
+  // hideIds가 지운 '뒷번호 1234567'도 모델과 같이 적혀 있으면 폰의 것이었을 수 있어요
+  const tails = line => [...line.matchAll(TAIL)].filter(m => !m[1] && withModel(line).has(m[3]));
+  let cut = joinIds(tidy(text), new Date().getFullYear(), true).split('\n').flatMap(tails).length;
   const plain = left.replace(/(?<![\d-])\d{5,7}(?![\d-])/g, digits => {
     if (!other.includes(digits.padStart(7, '0'))) return digits;
     cut += 1;
