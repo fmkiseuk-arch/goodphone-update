@@ -3595,6 +3595,35 @@ test('doubted: 취소 · 반품 같은 말이 곁에 있던 폰은 넣기 전에
   assert.deepEqual(ask(waits), [[APPLE1], true]);
 });
 
+test("doubted: 'S26 + 자급제'처럼 S26+인지 몰라서 묻는 폰에는 취소 · 반품 이야기가 아니라 그 말을 해요. 모델을 손으로 고르면 풀려요", () => {
+  const PLUS = '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?', long = (list, text) => L.addRead(list, L.readLong(text, OPT), 'paste', ENV);
+  const ask = list => L.takeDoubted(list).ids.map(id => list.rows.find(r => r.id === id).number);
+  const start = text => {
+    const list = L.newList();
+    long(list, text);
+    look(list, r => (r.name ? { model: S26, how: 'name' } : {}));
+    return list;
+  };
+  const list = start('S26 + 자급제 1234567\nS26 + SKT 1234568 취소\nS26+ 256 블랙 1234569 SKT');
+  assert.equal(texts(list, '1234567'), `${PLUS} / 원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사가 확실하지 않아요`, '글에 취소라는 말이 있으면 둘 다 말해요');
+  assert.deepEqual(ask(list), ['1234567', '1234568']);
+  const one = start('S26 + 자급제 1234567');
+  assert.deepEqual([texts(one, '1234567'), ask(one)], [PLUS, ['1234567']]);
+  assert.equal(texts(L.unpack(L.pack(one, '김가상'), '김가상'), '1234567'), PLUS);
+  L.pickRow(one, row(one, '1234567').id, { model: S26 }, 'row');
+  assert.deepEqual([texts(one, '1234567'), ask(one)], ['', []]);
+  // 먼저 찍은 폰에 모델만 나중에 붙여도 그 말을 해요. 되돌리면 없어져요
+  const late = L.newList();
+  shoot(late, '1234567');
+  const { token } = L.track(late, () => long(late, 'S26 + 자급제 1234567'));
+  assert.deepEqual([row(late, '1234567').name, texts(late, '1234567').includes(PLUS), ask(late)], ['S26', true, ['1234567']]);
+  L.undo(late, token);
+  assert.deepEqual([row(late, '1234567').name, texts(late, '1234567').includes(PLUS), ask(late)], ['', false, []]);
+  // 글머리 표시일 때가 많은 '+' 칸은 노란 글만이고 넣기 전에 안 물어요
+  const dot = start('+\tS26 256 블랙\t1234567');
+  assert.deepEqual([texts(dot, '1234567'), ask(dot)], [PLUS, []]);
+});
+
 test('doubted: 취소 · 반품 같은 말이 있다고 하는 것은 그 폰의 줄이나 비고에 있을 때만이에요. 안내나 다른 줄의 말이면 단정하지 않아요', () => {
   const ask = (...texts) => {
     const list = L.newList();

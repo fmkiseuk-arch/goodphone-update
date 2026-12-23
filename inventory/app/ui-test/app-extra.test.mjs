@@ -1369,6 +1369,16 @@ test('usualText: 지금까지 늘 쓰던 통신사와 다를 때만 노란 글',
   for (const none of [null, undefined, '']) assert.equal(usualText('이 거래처는', none, 'SKT'), '');
 });
 
+test("planRows · doubtText: 'S26 + 자급제'처럼 S26+인지 모르는 폰은 모델이 맞는지 물어요. 번호만 붙일 때는 모델을 안 봐서 안 물어요", () => {
+  const PLUS = '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?';
+  for (const text of ['S26 + 자급제 1234567', 'S26 + SKT 1234567', '+\tS26 256 블랙\t1234567']) {
+    const p = plan(text);
+    assert.deepEqual([planRows(p).map((r) => r.warn), p.phones.map((dp) => dp.phone.pasted.doubts)], [[PLUS], [['plus']]], text);
+  }
+  assert.match(planRows(plan('S26 + SKT 1234567 취소'))[0].warn, /모델이 맞나요\? · 원래 글을 한 번 더 봐 주세요\. 취소/);
+  assert.deepEqual(pastedUnits('S26 + 자급제 1234567\nS26 + SKT 7654321 취소', []).rows.map((r) => r.warn), ['', '맞는 폰인가요? 판매 · 취소 · 반품 같은 말이 곁에 있거나 다른 번호일 수 있어요']);
+});
+
 test('planRows · doubtText: 창에 보일 줄은 번호 · 모델 글 · 글에 적힌 통신사 · 불량 · 비고와 노란 글이에요', () => {
   const p = plan('모델\t일련번호\t통신사\t비고\nSM-S942N_256G 블랙\t234567\tKT\t불량 박스 찍힘\nUIP17PR-256\tQW3RT5YU8P\tSKT\t\n\t7654321\tSKT\t');
   const rows = planRows(p);

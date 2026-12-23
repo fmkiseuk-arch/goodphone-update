@@ -843,6 +843,23 @@ test('paste: 헷갈리는 번호는 노란 글로 알리고 막지 않아요', a
   });
 });
 
+test("paste: 'S26 + 자급제'처럼 S26+인지 모르는 폰은 노란 글로 모델을 보라고 하고, 넣기 전에 물어요. 글머리 표시일 때가 많은 '+' 칸은 노란 글만이에요", async () => {
+  const PLUS = '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?';
+  for (const text of ['S26 + 자급제 1234567', 'S26 + 1대 1234567', '+\tS26 256 블랙\t1234567\n울트라\tS26 256 블랙\t7654321']) await withPage(server({ see: () => ({ model: M.s26, how: 'name' }) }), async page => {
+    await page.paste(`가상거래처\n${text}`);
+    const notes = page.rows().map(r => r.note);
+    assert.ok(notes.every(x => x.includes(PLUS) && !x.includes('취소')), JSON.stringify([text, notes]));
+    await page.click(page.go());
+    assert.deepEqual([page.posts('/intake').length, page.status()], [0, `아직 안 넣었어요. 원래 글을 한 번 더 봐야 할 폰이 ${notes.length}대 있어요. 같이 넣을까요?`], text);
+  });
+  await withPage(server({ see: () => ({ model: M.s26, how: 'name' }) }), async page => {
+    await page.paste('가상거래처\n+\tS26 256 블랙\t1234567');
+    assert.ok(page.rows()[0].note.includes(PLUS), page.rows()[0].note);
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 1);
+  });
+});
+
 test('paste: 재고에 있는 번호는 흐리게 두고 대수에서 빼요', async () => {
   const see = r => (r.brand === 'apple' ? { verdict: 'blocked', message: '창동 재고에 이미 있어요(12/4 입고)', where: '가상1호점' } : {});
   await withPage(server({ see }), async page => {

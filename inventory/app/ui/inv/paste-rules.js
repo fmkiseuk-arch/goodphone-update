@@ -2,7 +2,7 @@
 // 붙인 글을 읽는 것은 paste-read.js(PC와 같은 파일)예요. 여기서는 읽은 것을 입고 초안의 모양으로 바꾸고, 안 넣는 것마다 할 말을 만들어요.
 // 시험은 ui-test/app-extra.test.mjs에 있어요.
 import { roParticle } from './app-extra.js';
-import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul } from './paste-read.js';
+import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul, whysOf } from './paste-read.js';
 
 /** 붙여 넣은 폰의 source(client/src/scan.rs의 PASTED와 같아요). */
 const PASTED = '붙임';
@@ -22,6 +22,7 @@ const DOUBT_TEXT = {
   money: '금액일 수도 있어요. 번호가 맞나요?',
   above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
   rrn: '주민번호일 수도 있어요. 폰 번호가 맞나요?',
+  plus: '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?',
   ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요',
 };
 /** 못 읽은 줄의 까닭(readStock의 why). */
@@ -718,7 +719,7 @@ export function pastePlan(text, d, { lists, defaultOf, here, pasted = text }) {
       brand: BRAND[r.brand], number: r.number, source: typed(r.number) ? TYPED : PASTED, code: r.code || null, gtin: r.gtin || null,
       // 라벨을 읽은 폰(0.0.14 결과)처럼 봐요: 이름표에 있는 상품 바코드 · 모델 코드의 이름이 바로 나와요.
       doubt: false, label_doubt: false,
-      pasted: { name_text: clean(texts[i].name, NAME_MAX), note: clean(texts[i].note, TEXT_MAX), doubts: [...(typed(r.number) ? ['typed'] : []), ...(r.doubt || []), ...(maybe.has(r.number) ? ['rrn'] : [])] },
+      pasted: { name_text: clean(texts[i].name, NAME_MAX), note: clean(texts[i].note, TEXT_MAX), doubts: [...(typed(r.number) ? ['typed'] : []), ...whysOf(r), ...(maybe.has(r.number) ? ['rrn'] : [])] },
     },
     ...(told[i] ? { carrier: told[i], carrier_by: 'text' } : head),
     defect: !!r.defect, retyped: null, shown: null,
@@ -873,7 +874,7 @@ function judge(text) {
       const ns = numbersIn(b.text);
       for (const n of ns) if (ns.length < 2 || !WON.test(n)) put(n, ['out']);
     }
-    for (const r of rows) put(r.number, r.doubt);
+    for (const r of rows) put(r.number, whysOf(r));
   };
   read(body);
   return said;

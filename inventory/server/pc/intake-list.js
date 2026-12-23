@@ -1,7 +1,7 @@
 // [입고하기]의 셈(화면 없음): 줄 합치기 · 찍개 짝짓기 · 모델 묶음 · 대수 · 거래처와 매장마다 나누기 · 보낸 묶음 · 적어 둔 목록.
 // 목록(list)은 그대로 적어 둘 수 있는 객체예요. env는 서버의 목록(약속 3-3)에 이 PC의 지난번 값(last)을 얹은 것이에요.
 import { MANY_WON, costsSaid } from './cost-paste.js';
-import { LINE_MAX, carrierOf, pair, readStock, scan, tidy, tableText } from './paste-read.js';
+import { LINE_MAX, carrierOf, pair, readStock, scan, tableText, tidy, whysOf } from './paste-read.js';
 import { GUESS_CARRIER, LAST_CARRIER, fmtWon, iga, usualCarrierText } from './logic.js';
 
 /** 한 번에 묻고 넣을 수 있는 대수(서버와 같아요). 목록이 더 길면 나눠서 해요. */
@@ -908,7 +908,7 @@ function rowOf(list, u, via, env) {
     gtin: u.gtin || null, gtin_doubt: Boolean(u.gtin_doubt), paired: false, slipped: false, share: null, code: u.code || null, code_one_colour: Boolean(u.code && u.code_one_colour), name,
     carrier: carrierIn(env, u.carrier), heard: carrierIn(env, u.carrier) ? [] : u.carrier ? [u.carrier] : u.heard || [], among: Boolean(u.among), ...lastTime(env), defect: Boolean(u.defect), note: plain(u.note, TEXT_MAX), cost: staff ? null : u.cost ?? null,
     supplier: supplierIn(env, u.supplier), place: staff ? null : placeIn(env, u.place), tracking: u.tracking || '',
-    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), cancel: Boolean(u.cancel), said: Boolean(u.said), queried: false, next: null,
+    doubt: uniq([...(u.doubt || []), ...(via === 'typed' ? ['typed'] : [])]), asks: u.asks || null, cancel: Boolean(u.cancel), said: Boolean(u.said), queried: false, next: null,
     look: 'wait', ask: 0, seen: null, held: null, pick: null, pin, unpinned: Boolean(list.pin && !name && !pin), send: null, sent: null,
   };
 }
@@ -969,6 +969,7 @@ function fill(list, row, u, via, env) {
     if (row[key] || !more[key]) continue;
     for (const k of [key, ...side]) row[k] = more[k];
     if (key === 'name' && more.doubt.includes('above')) row.doubt.push('above');
+    if (key === 'name' && more.asks) Object.assign(row, { asks: row.doubt.includes('ask') ? uniq([...more.asks, 'ask']) : more.asks, doubt: uniq([...row.doubt, ...more.doubt.filter(d => d === 'ask')]), queried: false });
     any = again = true;
   }
   if (!row.note && more.note) { row.note = more.note; any = true; }
@@ -1780,6 +1781,7 @@ const DOUBT_TEXT = {
   money: '금액일 수도 있어요. 번호가 맞나요?',
   above: '다른 줄에 적힌 모델 · 통신사로 봤어요. 맞나요?',
   typed: '직접 친 번호예요. 한 번 더 봐 주세요',
+  plus: '플러스(+) · 울트라(U) · 프로(P)인지 확실하지 않아요. 모델이 맞나요?',
   ask: '원래 글을 한 번 더 봐 주세요. 취소 · 반품이나 다른 거래처 이야기가 곁에 있거나, 번호 · 색 · 통신사 · 입고가가 확실하지 않아요',
 };
 
@@ -1804,7 +1806,7 @@ export function notesOf(list, row, env, of = carriersOf(list, env)) {
   if (m && (m.from === 'auto' ? row.seen.kind_warn : kind === other)) warn.push(`번호는 ${KIND_TEXT[row.brand][0]}인데 모델은 ${KIND_TEXT[other][1]}`);
   // 위 줄의 모델을 끝내 못 읽었으면 '그 모델로 봤다'가 아니라 골라 달라고 해요
   const lost = d => d === 'above' && !m && !row.name;
-  for (const d of row.doubt) if (!(hand && d === 'above')) warn.push(lost(d) ? '위 줄의 모델을 못 읽었어요. 모델을 골라 주세요' : DOUBT_TEXT[d] || '한 번 더 봐 주세요');
+  for (const d of whysOf(row)) if (!(hand && ['above', 'plus'].includes(d))) warn.push(lost(d) ? '위 줄의 모델을 못 읽었어요. 모델을 골라 주세요' : DOUBT_TEXT[d] || '한 번 더 봐 주세요');
   if (unpaired(list, row)) warn.push(m ? '상품 바코드 짝을 모르겠어요. 모델이 맞나요?' : '어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요');
   if (row.share && !hand) warn.push('상품 바코드 하나로 함께 정한 모델이에요');
   const odd = oddPick(list, row);
@@ -1840,7 +1842,8 @@ export function alarms(list, env) {
  * 답하기 전에 더 찍거나 붙이면 그 말이 없어져요. cancel: 모두 그 폰의 줄이나 비고에 그런 말이 있는지.
  */
 export function takeDoubted(list) {
-  const rows = live(list).filter(r => r.doubt.includes('ask') && !r.queried);
+  // 모델만 묻는 것은 사람이 모델을 골랐으면 풀렸어요
+  const rows = live(list).filter(r => r.doubt.includes('ask') && !r.queried && (whysOf(r).includes('ask') || !byHand(modelOf(list, r))));
   return { ids: rows.map(r => r.id), cancel: rows.every(r => r.said) };
 }
 /** 물은 폰들의 답을 들었어요(queried). 답한 것은 다시 안 물어요. */
@@ -2103,7 +2106,7 @@ export function clearAll(list, env) {
 
 /** 되돌리는 줄의 칸들(앞의 것이 바뀌면 서버에 다시 물어요). 서버의 답 · 고른 모델 · 보낸 것은 안 되돌려요. */
 const READ_CELLS = ['raw', 'format', 'name', 'gtin', 'gtin_doubt', 'code', 'code_one_colour'];
-const CELLS = [...READ_CELLS, 'via', 'doubt', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
+const CELLS = [...READ_CELLS, 'via', 'doubt', 'asks', 'cancel', 'said', 'queried', 'paired', 'slipped', 'share', 'carrier', 'heard', 'among', 'note', 'tracking', 'cost', 'supplier', 'place', 'defect', 'next'];
 /** 다른 칸에 딸린 칸: 그 칸을 뒤에 또 바꿨으면 이것도 안 되돌려요. */
 const WITH = { format: 'raw', gtin_doubt: 'gtin', paired: 'gtin', slipped: 'gtin', share: 'gtin', code_one_colour: 'code', supplierSure: 'supplier', supplierHand: 'supplier', placeSure: 'place', trackingHand: 'tracking' };
 const copy = x => JSON.parse(JSON.stringify(x));

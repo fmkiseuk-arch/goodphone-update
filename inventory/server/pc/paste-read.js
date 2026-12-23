@@ -827,6 +827,8 @@ function wordsOf(line, names, known = null) {
 // 세대 바로 뒤에 떨어져 적은 갈래의 줄임말(폴드8 U · 17 PM · A17 LTE)
 const SHORT_KIND = /^(?:[UEP울플프맥]|P[MLR]|PRM|LTE)$/i;
 const KIND_CELL = /^\(?(?:\+|울트라|플러스|프로\s?맥스|프로|프맥|맥스|에어|미니|엣지|ULTRA|PLUS|PRO\s?MAX|PRO|MAX|AIR|MINI|EDGE|FE|[UEP울플프맥]|P[MLR]|PRM|LTE)\)?$/i;
+/** '+' 갈래가 있는 세대: 갤럭시 S · 탭 S, 아이폰 14~16. */
+const HAS_PLUS = /(?:S\d\d|(?:아이폰|IPHONE|^)1[4-6])$/i;
 const KINDS = /울트라(?!마린)|플러스|프로|프맥|맥스|에어|미니|엣지|ULTRA|PLUS|PRO|MAX|AIR|MINI|EDGE|FE$|SE$|\+$/i;
 // 폰과 같이 온 다른 것(S26 + 케이스). 이 말 앞의 '+'는 모델의 것이 아니에요
 const GIFT = /유심|USIM|ESIM|펜|키보드|보험|인터넷|결합|카드|상품권|쿠폰|증정|선물|헤드셋|스피커|충전|글라스|배터리|택배|퀵|할부|약정|세트|CASE|FILM|PENCIL|^(?:TV|링|서비스)$/i;
@@ -1249,7 +1251,7 @@ function finish({ words, units, sheet, under, titled }) {
   const nets = [...new Set(words.filter((w) => w.k === 'carrier').map((w) => w.carrier))]; // 다른 통신사가 둘이면 어느 것인지 몰라요
   const lone = words.filter((w) => w.k === 'short').some((w) => !w.shy || (words.length === 1)) || (!units.length && words.some(isDashed));
   return {
-    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess || w.apart) ? ['ask'] : []), ...(vague ? ['above'] : [])] })),
+    units: keep.map((x) => ({ ...x, doubt: [...(x.doubt || []), ...(!sheet && isRound(x) ? ['money'] : []), ...(asked || odd || some || (nets.length > 1 && !sheet) || name.some((w) => w.guess) ? ['ask'] : []), ...kindDoubt(name), ...(vague ? ['above'] : [])] })),
     name, text, model, part, novel, alien: part && alien, maker, note, apple, samsung, supplier: known1('supplier'), place: known1('place'), asked, told, some,
     carrier: nets.length === 1 ? nets[0] : null, nets,
     defect: bad >= 0 && !some,
@@ -1406,6 +1408,10 @@ const LABEL_KEY = { 입고처: 'supplier', 매입처: 'supplier', 거래처: 'su
 const LABELS = new RegExp(`(?<![가-힣])(${Object.keys(LABEL_KEY).join('|')})\\s?:\\s?`, 'g');
 const LABEL_CELL = /^\s*(?:거래처|입고처|매입처|통신사|매장|위치|모델명?|기종|단말기명?|기기명|상품명|색상|컬러|용량|일련번호)\s?:/;
 const DOUBTS = ['zero', 'money', 'above', 'ask'];
+/** 떨어져 적은 갈래가 든 이름의 까닭: 'plus'는 물어요. 'dot'은 글머리 표시일 때가 많은 '+' 칸이라 노란 글만이에요. */
+const kindDoubt = (own) => (own.some((w) => w.apart) ? ['plus'] : own.some((w) => w.dot) ? ['dot'] : []);
+/** 그 줄에 보여 줄 까닭들. `asks`가 있으면 'ask' 대신 그것이에요: 취소 · 반품 이야기인 줄 알고 넘기면 S26+가 S26으로 들어가요. 글에 그런 말도 있으면(cancel) 둘 다예요. */
+export const whysOf = ({ doubt = [], asks, cancel }) => (asks ? [...doubt.filter((d) => d !== 'ask'), ...new Set([...asks, ...(cancel ? ['ask'] : [])])] : doubt);
 
 /**
  * 붙여 넣은 글 → `{rows, bad, dup, cut, tracking, said}`. dup: 겹친 번호 수, cut: 한도를 넘어 못 넣은 수, tracking: 처음 찾은 운송장 번호, said: 글에 적힌 모두 몇 대.
@@ -1415,6 +1421,7 @@ const DOUBTS = ['zero', 'money', 'above', 'ask'];
  *   글에는 있는데 어느 줄의 `tracking`에도 없는 운송장만 모두의 것으로 보세요.
  *   doubt: 'zero'(앞의 0이 빠진 것 같아 채웠어요) · 'money'(금액일 수도 있어요) · 'above'(모델이 안 적혀서 위 줄 모델로 봤어요. 위 줄의 모델을 못 읽었으면 name이 비어요) ·
  *   'ask'(취소 · 정정 · 문의 같은 말이나 다른 거래처 이야기가 곁에 있거나, 통신사 · 색 · 원가를 하나로 못 정해 비웠거나, 다른 것의 번호일 수 있어요. 원래 글을 봐야 해요).
+ *   떨어져 적은 '+' · U가 모델의 것인지(S26 · S26+) 모르는 줄에는 `asks`가 더 있어요: ['plus'], 다른 까닭도 있으면 ['plus', 'ask']. 보여 줄 까닭은 whysOf가 골라요.
  * bad: `{line, text, why}` 번호가 있어야 하는데 못 읽은 줄. why: 'length'(자릿수가 달라요) · 'none'(번호 칸이 비었어요) · 'out'(이미 나간 폰이에요) ·
  *   'tracking'(둘째부터의 운송장 번호. text는 '운송장 '과 숫자예요) · 'ship'(운송장으로 보이는데 못 읽은 것이 있어요. text는 '운송장 번호') · 'cell'(엑셀이 1.23457E+11로 줄인
  *   송장번호 칸. text는 '송장번호 칸'). 둘 다 글마다 한 번이에요 · 'rrn'(주민번호처럼 보여서 뺐어요. 손님 값일 수 있어서 text는 모델 말과 몇 번째 줄인지만이에요: 'S26 256 블랙 · 2번째 줄(글은 가렸어요)').
@@ -1788,8 +1795,9 @@ function readAll(text, opt, box) {
     }
     const plan = planOf(keys || [], heads || [], body);
     const nets = new Set(body.flatMap((r) => r.cells.map((c, i) => (/^(?:[SKL]|SKT?|KT|LGU?\+?)$/i.test(c) ? i : -1)))); // S · K · U로 적은 통신사 칸
+    const kinds = new Set(body.flatMap((r) => r.cells.map((c, i) => (KIND_CELL.test(c) && !/^\(?[A-Z+]\)?$/i.test(c) ? i : -1)))); // 울트라 · 플러스를 적은 갈래 칸
     // 못 읽은 줄의 글은 적힌 그대로예요: 갈래 칸을 합친 뒤의 글이면 번호만 고쳐 다시 읽을 때 기본 모델이 돼요
-    for (const r of body) { r.line = r.cells.filter(Boolean).join(' '); joinCells(r, keys || [], heads || [], nets); }
+    for (const r of body) { r.line = r.cells.filter(Boolean).join(' '); joinCells(r, keys || [], heads || [], nets, kinds); }
     const states = plan.map(() => ({ above: null, last: {} }));
     for (const r of body) {
       const ws = r.words.flat();
@@ -1800,8 +1808,9 @@ function readAll(text, opt, box) {
   }
 
   /** 갈래만 적은 칸(S26 | 울트라 | 256 · S26 | + | 256)을 그 줄 모델의 세대 뒤에 붙여요. 비고로 가거나 버려지면 말없이 S26으로 들어가요.
-   *  바로 옆 칸이 아니거나 한 글자뿐이면(U는 유플러스이기도 해요) 물어요. 모델 칸보다 앞의 '+'는 글머리 표시라서 칸 이름이 있을 때만 붙이고 물어요. */
-  function joinCells(r, keys, heads, nets) {
+   *  바로 옆 칸이 아니거나 한 글자뿐이면(U는 유플러스이기도 해요) 물어요. 모델 칸보다 앞의 '+'는 글머리 표시일 때가 많아서, 칸 이름이나 같은 칸의 다른 갈래(kinds)가
+   *  있을 때만 붙이고 물어요. 없으면 봐 달라고만 해요. */
+  function joinCells(r, keys, heads, nets, kinds) {
     if (r.cells.length < 60) r.cells.forEach((c, i) => {
       if (c.length > 8 || !KIND_CELL.test(c) || !(keys[i] == null || /^(?:model|status|kind|note)$/.test(keys[i])) || (nets.has(i) && /^U$/i.test(c))) return;
       // 세대까지만 적은 칸. 왼쪽에서 가까운 것부터 봐요
@@ -1810,8 +1819,10 @@ function readAll(text, opt, box) {
       const left = side(-1), right = side(1), short = c === '+' || SHORT_KIND.test(c);
       const j = [left, right, ...r.cells.keys()].find((k, n) => (n !== 1 || !short) && k !== i && bare(k) >= 0);
       const plus = /\+/.test(c), early = plus && j > i;
-      if (j === undefined || (/^[A-Z]$/i.test(c) && j !== left) || (early && !heads[i])) return;
-      const ws = r.words[j], g = bare(j), apart = early || /^[A-Z]$/i.test(c) || !(j === left || j === right) || g < ws.length - 1 ? { apart: true } : null;
+      if (j === undefined || (/^[A-Z]$/i.test(c) && j !== left)) return;
+      const ws = r.words[j], g = bare(j);
+      if (early && !heads[i] && !kinds.has(i)) { if (HAS_PLUS.test(ws[g].text)) ws[g] = { ...ws[g], dot: true }; return; }
+      const apart = early || /^[A-Z]$/i.test(c) || !(j === left || j === right) || g < ws.length - 1 ? { apart: true } : null;
       const mine = plus ? [{ ...ws[g], text: `${ws[g].text}+`, c: 'M', ...apart }] : [ws[g], ...r.words[i].map((w) => ({ ...w, c: 'M', ...apart }))];
       const all = [...ws.slice(0, g), ...mine, ...ws.slice(g + 1)], at = keys[i] === 'model' ? i : j;
       r.words = r.words.map((w, k) => (k === at ? all : k === i || k === j ? [] : w));
@@ -2540,7 +2551,8 @@ function settle(seq, miss, labels, box, forms, gapped) {
     u.carrier = u.carrier || (isUnit(tag) ? null : tag.carrier) || null;
     u.defect = u.defect || (!isUnit(tag) && !!tag.defect);
     for (const s of isUnit(tag) ? [] : [tag.state, tag.sub]) if (s && !u.note.includes(s)) u.note = `${u.note} ${s}`.trim().slice(0, NOTE_MAX);
-    if (tag.asked || tag.faded || own.some((w) => w.guess || w.apart)) doubt(u, 'ask');
+    if (tag.asked || tag.faded || own.some((w) => w.guess)) doubt(u, 'ask');
+    for (const d of kindDoubt(own)) doubt(u, d);
     if (unsure || isUnit(tag) || tag.weak || tag.vague || tag.novel || u.novel || tag.turn !== u.turn || (u.heard && u.heard.line > tag.line && u.heard.own.some((w) => (w.c === 'M' || hasCap(w)) && !tag.own.some((y) => squeeze(y.text) === squeeze(w.text))))) doubt(u, 'above');
   };
 
@@ -2751,7 +2763,6 @@ function settle(seq, miss, labels, box, forms, gapped) {
     if (!isUnit(x)) continue;
     const { t, own, part, novel, alien, turn, maker, heard, card, hued, ...u } = x;
     if (part) { u.note = `${u.name} ${u.note}`.trim(); u.name = ''; }
-    u.doubt = [...new Set(u.doubt)].sort((a, b) => DOUBTS.indexOf(a) - DOUBTS.indexOf(b));
     const key = `${u.brand}/${u.number}`;
     const had = seen.get(key);
     places.push([x.line, had || u]);
@@ -2759,6 +2770,7 @@ function settle(seq, miss, labels, box, forms, gapped) {
       dup += 1;
       // 뒤에 다시 적은 내용이 다르면 어느 쪽이 맞는지 물어요. 빈 칸은 채워요
       if ((had.name && u.name && !u.doubt.includes('above') && squeeze(had.name) !== squeeze(u.name)) || (had.carrier && u.carrier && had.carrier !== u.carrier) || u.doubt.includes('ask')) doubt(had, 'ask');
+      for (const d of ['plus', 'dot']) if (u.doubt.includes(d)) doubt(had, d);
       for (const k of ['name', 'gtin', 'carrier', 'supplier', 'place', 'note', 'cost']) if (!had[k]) had[k] = u[k];
       had.defect = had.defect || u.defect;
       continue;
@@ -2766,6 +2778,11 @@ function settle(seq, miss, labels, box, forms, gapped) {
     if (!box && rows.length >= LINE_MAX) { cut += 1; continue; }
     seen.set(key, u);
     rows.push(u);
+  }
+  for (const u of rows) {
+    const why = new Set(u.doubt);
+    if (why.has('plus') || why.has('dot')) u.asks = why.has('ask') ? ['plus', 'ask'] : ['plus'];
+    u.doubt = DOUBTS.filter((d) => why.has(d) || (d === 'ask' && why.has('plus')));
   }
   return { rows, dup, cut, places };
 }
