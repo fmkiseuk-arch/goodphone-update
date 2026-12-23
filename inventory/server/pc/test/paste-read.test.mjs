@@ -216,6 +216,14 @@ test('카톡 글에 적힌 금액은 입고가로 안 읽어요: 머리줄이 �
   assert.deepEqual(cost(`모델명\t일련번호\t입고가\nUIP17PR-256 실버\t${APPLE1}\t950,000`), [[APPLE1, 950000]]);
 });
 
+test('시트의 입고가 칸: 점으로 천 단위를 끊은 금액(950.000)을 950원으로 읽지 않아요', () => {
+  const cost = (won) => P.readStock(`모델명\t일련번호\t입고가\nUIP17PR-256 실버\t${APPLE1}\t${won}`).rows.map((u) => u.cost);
+  for (const [won, want] of [['950.000', 950000], ['950.500', 950500], ['1.250.000', 1250000], ['950.000원', 950000], ['1,250.000', 1250000]]) assert.deepEqual(cost(won), [want], won);
+  // 소수점은 소수점이에요
+  for (const [won, want] of [['950000.0', 950000], ['1,250,000.00', 1250000], ['1250000.000', 1250000], ['95.5만', 955000]]) assert.deepEqual(cost(won), [want], won);
+  assert.deepEqual(['950.000', '1.250.000', '95.5만', '950,000.00'].map(P.moneyOf), [950000, 1250000, 955000, 950000]);
+});
+
 test('시트: 번호만 한 칸, 따옴표로 싸인 칸, 소수점이 붙은 번호', () => {
   assert.deepEqual(brief(P.readStock('1234567\n7654321\n')), [['S', '1234567', ''], ['S', '7654321', '']]);
   assert.deepEqual(brief(P.readStock(`"UIP17PR-256"\t"실버"\t"${APPLE1}"`)), [['A', APPLE1, 'UIP17PR-256 실버']]);

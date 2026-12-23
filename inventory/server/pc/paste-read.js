@@ -578,19 +578,19 @@ const NO_FLAW = /불량(?:률|율)|불량[가-힣\s\d]{0,8}(?:아니|아닌|아�
 const IF_BAD = /(?:불량|하자|파손)은|(?:불량|하자|파손|이상|문제|발생|확인)\s?시(?![가-힣])|(?:일|할|될|된|한|난)\s?경우|이내(?![라여이])/;
 const OFFER = new RegExp(`${DEALS}\\s?(?:처리)?\\s?(?:(?:해\\s?)?(?:드립니다|드려요|드리[고며]|드림|주셔야)|\\s*$)`, 'g');
 
-/** 금액 글(1,250,000원 · 125만원 · 1250000) → 원, 아니면 null. */
+/** 금액 글(1,250,000원 · 125만원 · 1250000 · 천 단위를 점으로 끊은 1.250.000) → 원, 아니면 null. */
 export function moneyOf(s) {
   const v = tidy(s).replace(/[₩\\,\s원]/g, '');
   const man = v.match(/^(\d{1,4}(?:\.\d{1,4})?)만(?:(\d)천)?(\d{1,4})?$/);
   if (man) return Math.round(Number(man[1]) * 10000) + Number(man[2] || 0) * 1000 + Number(man[3] || 0);
-  const n = v.replace(/\.0+$/, '');
+  const n = /^\d{1,4}(?:\.\d{3})+$/.test(v) ? v.replace(/\./g, '') : v.replace(/\.0+$/, '');
   return /^\d{1,9}$/.test(n) ? Number(n) : null;
 }
 
 /** 입고가 칸 → 원. 곁의 말(VAT포함 · 약 · /카드)은 빼고 금액만 읽어요. 금액이 둘이거나 못 읽은 숫자가 남으면 null. */
 function costOf(s) {
   const v = tidy(s).replace(/\d+(?:\.\d+)?\s?%/g, ' ').replace(/(?<=\d),(?=\d{3})/g, ''), found = new Set();
-  const left = v.replace(/\d{1,4}(?:\.\d{1,4})?\s?만(?:\s?\d\s?천(?:\s?\d{1,3})?|\s?\d{3,4})?(?!\d)|(?<![\d.])\d{1,9}(?:\.0+)?(?![\d.])/g, (m) => { found.add(moneyOf(m)); return ''; });
+  const left = v.replace(/\d{1,4}(?:\.\d{1,4})?\s?만(?:\s?\d\s?천(?:\s?\d{1,3})?|\s?\d{3,4})?(?!\d)|(?<![\d.])(?:\d{1,4}(?:\.\d{3})+|\d{1,9}(?:\.0+)?)(?![\d.])/g, (m) => { found.add(moneyOf(m)); return ''; });
   return found.size === 1 && !/\d|^\s*[-△▲]/.test(left) ? [...found][0] : null;
 }
 
