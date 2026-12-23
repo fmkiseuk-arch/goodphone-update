@@ -1411,13 +1411,14 @@ export function cutShots(parts, ok) {
   const worth = (i, j, n, front) => {
     if (i === j && parts[i].cost) return parts[i].cost;
     const v = Number(ok(i, j));
-    // 검사 글자가 없는 일곱 자리 · 열 자는 남의 조각끼리 붙어도 번호처럼 보여요. 송장도 열에 하나는 상품 바코드로 읽혀요
-    if (v === 2) return n < 12 ? (i < j && n < 11 ? 1.2 : 0.2) : n < 14 ? 0.5 : 0;
+    // S가 붙은 아이폰 번호나 검사 숫자가 맞는 긴 바코드는 그것으로 하나예요
+    const sure = k => parts[k].n > 10 && ok(k, k) === 2;
+    // 검사 글자가 없는 일곱 자리 · 열 자는 남의 조각끼리 붙어도 번호처럼 보이고, 상품 바코드 앞의 한 글자는 찍개가 붙인 표시처럼 보여요
+    if (v === 2) return n > 11 ? (i < j && sure(j) ? 0.2 : 0) : i < j && n < 11 ? 1 : 0.2;
     if (i < j) {
       // 열 자가 넘는 것 뒤에 이어져서 이렇게 긴 바코드는 없어요: 모르는 바코드를 찍고 바로 다음 것을 찍었어요
       if (v < 0 || (!v && front && n > 16)) return Infinity;
-      // S가 붙은 아이폰 번호나 검사 숫자가 맞는 긴 바코드는 그것으로 하나예요
-      if ((!v || n < 17) && parts.slice(i, j + 1).some((r, k) => r.n > 10 && ok(i + k, i + k) === 2)) return Infinity;
+      if ((!v || n < 17) && parts.slice(i, j + 1).some((_, k) => sure(i + k))) return Infinity;
     }
     return n < 10 ? 3 : v ? 1 : n < 17 ? 1.5 : 2.9;
   };
@@ -1496,12 +1497,14 @@ export function keyMeter() {
   const shot = ok => {
     const long = r => r.n >= FAST_LEN && speedy(r);
     if (!all) return null;
-    const sure = ok(all.start);
-    const calm = sure && steady(all) && (sure === 2 || all.n >= 12);
-    const slow = sure === 2 && (tap === null ? (slows.length > 0 || front !== '') && seven(all) : seven(all, tap));
-    const own = calm || slow || long(all) || long(tail);
     const { parts, cuts } = cutAll(ok);
     const [i, j] = cuts.at(-1);
+    const sure = ok(all.start);
+    const calm = sure && steady(all) && (sure === 2 || all.n >= 12);
+    // 바로 앞에 찍개가 찍은 것이 있으면 느린 일곱 자리도 찍은 것이에요. 일곱 자리 둘은 갈라진 열네 자리 송장일 수 있어요
+    const after = () => cuts.slice(0, -1).some(([a, b]) => !parts[a].ghost && (parts.slice(a, b + 1).some(p => p.sure) || (parts[b].end - parts[a].start > FAST_LEN && ok(parts[a].start, parts[b].end) === 2)));
+    const slow = sure === 2 && (tap === null ? ((slows.length > 0 || front !== '') && seven(all)) || (seven7(all) && after()) : seven(all, tap));
+    const own = calm || slow || long(all) || long(tail);
     // 저절로 먼저 넣은 글의 나머지예요. 새로 찍은 것이 아니에요(app.js가 앞의 것을 도로 빼요)
     if (i < j && parts[i].ghost) return null;
     if (i < j) {

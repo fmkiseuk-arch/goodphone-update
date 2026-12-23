@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pair, readStock, scan } from '../paste-read.js';
+import { wholeScan } from '../paste-everywhere.js';
 import * as L from '../intake-list.js';
 
 const APPLE1 = 'QW3RT5YU8P';
@@ -2524,6 +2525,50 @@ test('keyMeter: 느린 일곱 자리는 바로 앞(1초 안)에 이어진 글이
   assert.deepEqual(got([['1234567', 0], ['7654321', 1500], [APPLE1, 9000]]), [APPLE1, '1234567', '7654321']);
   assert.equal(got([['1234567', 0], ['7654321', 600]]), null, '열네 자리 바코드가 갈라진 것일 수 있어요');
   assert.equal(got([['1234567', 0]]), null);
+});
+
+test('keyMeter: 1초 안에 이어진 조각들은 가장 그럴듯하게 읽히는 대로 나눠요. 어느 쪽인지 모르면 거기부터 한 덩어리로 둬요', () => {
+  /** 5ms 찍개의 조각들을 0.5초씩 쉬며 쳐요 → [이번 것, ...앞의 것들]. */
+  const got = (...parts) => {
+    const m = L.keyMeter();
+    const text = parts.join('');
+    let [time, i] = [1000, 0];
+    for (const part of parts) { for (const [k] of [...part].entries()) { time += k ? 5 : 500; m.hit(time, i); i += 1; } }
+    const ok = (from, to) => wholeScan(text.slice(from, to));
+    return m.fast(time, ok) ? [text.slice(m.at(ok)), ...m.left(ok).map(([a, b]) => text.slice(a, b))] : null;
+  };
+  const [ship, S1] = ['512345678904', `S${APPLE1}`];
+  // 갈라진 것은 이어서, 따로 찍은 것은 따로
+  assert.deepEqual(got(ship.slice(0, 5), ship.slice(5), S1), [S1, ship]);
+  assert.deepEqual(got(ship.slice(0, 7), ship.slice(7), S1), [S1, ship]);
+  assert.deepEqual(got(EAN.slice(0, 6), EAN.slice(6), '1234567'), ['1234567', EAN]);
+  assert.deepEqual(got('1234567', EAN.slice(0, 6), EAN.slice(6)), [EAN, '1234567']);
+  assert.deepEqual(got(APPLE1.slice(0, 5), APPLE1.slice(5), S1), [S1, APPLE1]);
+  assert.deepEqual(got(ship, '1234567'), ['1234567', ship]);
+  assert.deepEqual(got('1PMTXA3KH/A', APPLE1), [APPLE1, '1PMTXA3KH/A']);
+  assert.deepEqual(got('1PMTX', 'A3KH/A', APPLE1), [APPLE1, '1PMTXA3KH/A']);
+  // 유심 번호처럼 하나가 이만큼 긴 것은 이어요
+  assert.deepEqual(got('898230123456', '7890123'), ['8982301234567890123']);
+  // 갈라진 송장 + 번호인지 번호 + 갈라진 송장인지 몰라요
+  assert.deepEqual(got('5123456', '78904', '7654321'), ['5123456789047654321']);
+  // 아는 바코드 앞의 조각은 못 읽은 것으로 따로 말해요. 한 글자는 사람이 친 것일 수 있어서 칸에 둬요
+  assert.deepEqual(got('51234', EAN), [EAN, '51234']);
+  assert.deepEqual(got('5', '1234567'), ['1234567']);
+});
+
+test('keyMeter: 느린 일곱 자리를 찍고 커서를 옮긴 뒤 또 찍으면, 앞의 자리를 믿지 않아요', () => {
+  const text = '12345677654321';
+  const got = moved => {
+    const m = L.keyMeter();
+    let time = 1000;
+    for (let i = 0; i < 7; i += 1) m.hit(time += 70, i);
+    time += 1500;
+    for (let i = 0; i < 7; i += 1) m.hit(time += 70, 7 + moved + i);
+    const ok = () => 2;
+    return m.fast(time, ok) ? m.left(ok) : null;
+  };
+  assert.deepEqual(got(0), [[0, 7, false]], text);
+  assert.equal(got(3), null, '앞에 있던 자리가 그대로인 줄 알았어요');
 });
 
 test('keyMeter: 찍는 도중에 칸이 바뀌면 센 것을 넘겨요. 사람이 치던 글이나 치고 쉬던 글은 안 넘겨요', t => {

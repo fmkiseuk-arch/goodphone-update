@@ -37,10 +37,10 @@ const FRONT = /^(?:(?:35|86|01|49|99)\d{10,11}|(?=\d{7}$)(?:0?880|0?19|0?88[58]|
  * 끝 글쇠가 안 온 글을 얼마나 조용할 때 넣을지(ms). 끝의 검사 글자까지 온 갤럭시 원문은 잘린 것일 수 없어서 짧게, 나머지는 0.4초, 숫자 일곱
  * 자리는 0.6초예요. 더 긴 바코드의 앞부분일 수 있는 글은 한 번 찍은 것이 갈라질 수 있는 1초까지 기다려요: 먼저 넣으면 틀린 번호예요. 끝 글쇠를
  * 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요). joined: 멈칫해서 갈라진
- * 조각들을 이은 글이에요: 검사 글자가 없는 번호는 남의 조각끼리 붙어도 번호처럼 보여서, 더 이어지는지 끝까지 기다려요.
+ * 조각들을 이은 글이에요: 남의 조각끼리 붙어도 번호처럼 보일 수 있어서, 더 이어지는지 끝까지 기다려요.
  */
 export function restFor(text, pace, again = false, joined = false) {
-  if ((endKey.sends && !again) || (joined && !(/^\d{12,15}$/.test(text) && wholeScan(text) === 2))) return seamOf(pace);
+  if ((endKey.sends && !again) || joined) return seamOf(pace);
   const got = kindOf(text) || {};
   // 앞뒤의 별표(Code 39)까지 온 것도 다 온 글이에요. 검사 글자가 빈칸이라 안 보이는 원문은 아직 안 온 것일 수도 있어요
   if ((got.brand === 'samsung' && /[A-Z]\d{7}\S$/i.test(got.raw || '')) || /\*.+\*$/.test(text)) return Math.min(REST_MS, Math.max(LOOK_MS, pace * 4));
@@ -65,8 +65,8 @@ export function tornBy(front, rest) {
   const parts = [{ n: front.length, cost: 0.2 }, ...rest.map(t => ({ n: t.length }))];
   return cutShots(parts, (i, j) => (i ? wholeScan(text(i - 1, j - 1)) : wholeScan(text(0, j - 1), front)))[0][1];
 }
-/** 끝 글쇠 없이 이어 찍은 둘을 못 나눈 글인지. 원문(SM)과 유심 번호 · 상품 바코드(89 · 01 · 99)는 하나가 이만큼 길어요. */
-export const gluedScan = text => /^(?!SM[A-Z]\d|89|01|99|HTTP)[A-Z0-9/-]{17,}$/i.test(unHangul(String(text)).trim()) && wholeScan(text) < 2;
+/** 끝 글쇠 없이 이어 찍은 둘을 못 나눈 글인지. 유심 번호 · 상품 바코드와 날짜(89 · 01 · 99)는 하나가 이만큼 길고, 갤럭시 원문은 열여섯 자예요. */
+export const gluedScan = text => /^(?!(?:89|01|99)\d+$|01\d{14}|HTTP|SM.{15,16}$)[A-Z0-9/. $+%-]{17,}$/i.test(unHangul(String(text)).trim()) && wholeScan(text) < 2;
 export const GLUED = '둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요';
 
 /** 이번 글(meter) 바로 앞에도 끝 글쇠 없이 통째로 찍은 것이 있는지. */

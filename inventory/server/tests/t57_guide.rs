@@ -3155,8 +3155,13 @@ fn paste_design_follows_the_code() {
     let anywhere = part_of(&design, "4-2. ");
     assert!(pc_has("return `창을 닫은 뒤 ${") && pc_has("끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요"));
     m.want("4-2", anywhere, &["\"창을 닫은 뒤 찍어 주세요\"", "\"끝에 Enter를 안 보내는 찍개예요. 그대로 써도 돼요. 찍개 설정에서 Enter를 켜면 조금 더 빨라요\"", "주민번호가 든 글 같은 손님 글"]);
-    assert!(pc_has("export const LOOK_MS = 120;") && pc_has("const SLOW_MS = 90;") && pc_has("? 600 : 400;") && pc_has("return 1_000;") && pc_has("찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요") && pc_has("덜 읽혔어요. 다시 찍어 주세요"));
+    assert!(pc_has("export const LOOK_MS = 120;") && pc_has("const SLOW_MS = 90;") && pc_has("? 600 : 400;") && pc_has("export const SEAM_MS = 1_000;") && pc_has("return seamOf(pace);") && pc_has("찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요") && pc_has("덜 읽혔어요. 다시 찍어 주세요"));
     m.want("4-2 찍개", anywhere, &["글쇠 사이 50ms 안", "90ms", "0.12초", "0.6초", "앞부분일 수 있는 글", "\"찍은 글이 이 칸에 들어갔어요. 칸을 봐 주세요\"", "\"덜 읽혔어요. 다시 찍어 주세요\"", "\"안 들어간 찍기는 소리로 알리기\""]);
+    // 이어 찍은 둘이 붙었거나, 찍는 가운데 [입고 완료]를 누른 때
+    for said in ["둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요", "찍은 것을 읽고 있어요. 잠깐 뒤에 다시 눌러 주세요"] {
+        assert!(pc_has(said), "{said}");
+        m.want("4-2 이어 찍기", &anywhere.replace("\n  ", " "), &[&format!("\"{said}\"")]);
+    }
     let boxes = part_of(&design, "4-3. ");
     assert!(pc_has("번호라서 [번호 찾기]에서 찾았어요") && pc_has("입고가인지 출고가인지 알 수 없어서 넣지 않았어요."));
     m.want("4-3", boxes, &["`cost-paste.js`", "\"번호라서 [번호 찾기]에서 찾았어요\"", "머리줄까지 같이 붙이라고"]);

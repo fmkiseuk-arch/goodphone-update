@@ -3147,7 +3147,7 @@ test('찍기: 끝 글쇠를 안 보내는 찍개로 모르는 바코드를 찍�
 test('찍기: 운송장 칸에 송장을 찍고 1초 안에 다음 것을 찍어도, 둘이 한 덩어리 운송장으로 붙지 않아요', async () => {
   await withEar(async () => {
     const paper = () => page.$('#intake-tracking').value;
-    for (const pace of [8, 30]) {
+    for (const pace of [8, 30, 70]) {
       for (const ship of ['512345678904', '5123456789', '51234567890123']) {
         for (const wait of [450, 700, 900]) {
           for (const next of ['7654321', 'GPTEST0002', 'SQW3RT5YU8P', EAN]) {
