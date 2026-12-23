@@ -3502,8 +3502,10 @@ impl Finder {
         };
         let own = models::find_by_keys(conn, &own)?;
         let (id, next) = (coded.model_id, of_next(coded));
-        let next = match own.as_ref().map(|own| own.model_id) {
-            Some(own) => own != id && !self.only_named_apart(conn, own, id)?,
+        let next = match &own {
+            // 앱이 읽은 이름이 상품 바코드와 맞는데 제 라벨의 기억만 다른 기종이면, 이름을 잘못 읽은 폰에서 그 라벨을 배운 거예요
+            Some(own) if !next && other_read(own, keys, read) && other_phone(own, coded) => false,
+            Some(own) => own.model_id != id && !self.only_named_apart(conn, own.model_id, id)?,
             None => next,
         };
         Ok(if next { (own, hit) } else { (hit, None) })
@@ -4232,6 +4234,26 @@ pub fn other_read(hit: &ModelHit, keys: &Keys, read: Option<&str>) -> bool {
     let read = read.filter(|_| galaxy_on(keys).is_none());
     let model = || Row::of(&hit.model_name, hit.pet_name.as_deref(), None);
     read.is_some_and(|name| Row::of(name, None, None).other_phone(&model()))
+}
+
+/// 상품 바코드가 같은 두 상자에 적힌 코드나 라벨이 서로 다른 상품이라고 하는지. 둘 다 읽혔을 때만 견줘요. 이통사 코드(`SMA175AA`)와 자가유통 코드(`CT85M`)는
+/// 말이 달라서 못 견줘요.
+pub fn other_goods(a: &Keys, b: &Keys) -> bool {
+    let differ = |a: Option<&str>, b: Option<&str>, part: fn(&str) -> Option<String>| {
+        let of = |text: Option<&str>| part(&key_of(text?)?);
+        of(a).zip(of(b)).is_some_and(|(a, b)| a.len() == b.len() && a != b)
+    };
+    differ(a.code, b.code, |code| Some(code.to_string())) || differ(a.label_key, b.label_key, label_goods)
+}
+
+/// 라벨 열쇠에서 어느 상품인지 말하는 자리: 갤럭시 `SM-A175NZKA`는 기종 `A175`와 색 · 용량 `ZKA`, 아이폰 부품 번호 `MG8J4KH/A`는 앞의 다섯 자. 글씨를 읽은 것이라 같은
+/// 상품도 나머지 글자는 다르게 읽힐 수 있어요. 색과 용량까지 읽히지 않았으면 없어요.
+fn label_goods(key: &str) -> Option<String> {
+    let sku = key.strip_prefix("SM").unwrap_or(key);
+    match galaxy_code(key) {
+        Some(g) => (g.sku && sku.len() >= 8).then(|| format!("{}{}", g.four, &sku[5..8])),
+        None => key.get(..5).filter(|_| key.len() > 6).map(str::to_string),
+    }
 }
 
 /// 두 모델이 서로 다른 기종인지. 색 · 용량 · 폰클 이름만 다르면 아니고, 하나라도 기종을 모르면 아니에요.

@@ -38,6 +38,10 @@ const ASKED: &str = "asked";
 /// 폰의 이름을 바꿔도 따라가지 않아요.
 const ONLY: &str = "only";
 
+/// `units.gtin_doubt`의 값: 그 상품 바코드로 다른 상품에 이름을 붙이면서, 적힌 코드나 라벨이 달라 안 따라가게 남긴 폰이에요(`part_gtin`). 여느 의심(1)과 달리 사람이
+/// 답할 때까지 그 바코드로 다시 견줘서 알리고 물어요.
+const LEFT: i64 = 2;
+
 fn bad(field: &str) -> ApiError {
     ApiError::of(Code::BadRequest).field(field)
 }
@@ -64,6 +68,8 @@ struct Held {
     gtin_doubt: bool,
     /// 상품 바코드를 서버가 의심했고, 그 뒤로 아직 사람이 이름을 붙이지 않았는지.
     unsettled: bool,
+    /// 그 가운데 다른 상품에 이름을 붙이면서 남긴 폰인지(`LEFT`).
+    left: bool,
     label_key: Option<String>,
     code: Option<String>,
     one_colour: bool,
@@ -88,6 +94,7 @@ impl Held {
             gtin: own(ask.keys.gtin),
             gtin_doubt: ask.keys.gtin_doubt,
             unsettled: false,
+            left: false,
             label_key: own(ask.keys.label_key),
             code: own(ask.keys.code),
             one_colour: ask.keys.code_one_colour,
@@ -150,6 +157,43 @@ impl Held {
         let read = self.app_model.as_deref().filter(|_| self.name_text.is_none())?;
         let read: Value = serde_json::from_str(read).ok()?;
         read["model"].as_str().filter(|_| body::on_box(&read)).map(str::to_string)
+    }
+
+    /// `read_name`이 있는 폰이면 앱이 읽은 용량과 색까지의 글.
+    fn read_words(&self) -> Option<String> {
+        self.read_name().and_then(|_| self.words())
+    }
+
+    /// 상품 바코드가 같은 두 폰에 코드나 라벨이나 앱이 읽은 이름까지 같게 적혔는지: 같은 상품이에요.
+    fn twin(&self, other: &Held) -> bool {
+        let same = |a: Option<String>, b: Option<String>| a.is_some() && a == b;
+        same(self.code.clone(), other.code.clone())
+            || same(self.label_key.clone(), other.label_key.clone())
+            || same(self.read_words(), other.read_words())
+    }
+
+    /// 상품 바코드가 같은 `other`가 다른 상품으로 보이는지: 적힌 코드나 라벨이 서로 다르거나, 그 코드를 다른 모델로 기억하고 있거나(한 색뿐인 코드만 배우니, 이 폰의 것이 그런지
+    /// 몰라도 믿어요), 앱이 그 라벨에서 다른 모델을 읽었어요. `model`은 이 폰의 모델이에요.
+    fn unlike(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+        other: &Held,
+        model: &ModelHit,
+    ) -> rusqlite::Result<bool> {
+        if names::other_goods(&self.barcodes(), &other.barcodes()) {
+            return Ok(true);
+        }
+        let code = other.code.as_deref().filter(|_| other.code != self.code);
+        let code = code.map(|code| bound_to(conn, "code", code)).transpose()?.flatten();
+        let read = other.read_words().filter(|read| self.read_words().as_ref() != Some(read));
+        let read = read.map(|read| other.told(conn, finder, &read)).transpose()?.flatten();
+        for on in code.map(|(on, ..)| on).into_iter().chain(read) {
+            if on != model.model_id && !finder.only_named_apart(conn, on, model.model_id)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// 붙은 열쇠로 찾은 모델과, 옆 상자의 것으로 보이는 상품 바코드의 모델(`Finder::by_box`).
@@ -225,6 +269,19 @@ impl Held {
         let Some(text) = self.name_text.as_deref() else {
             return Ok(false);
         };
+        match self.told(conn, finder, text)? {
+            Some(told) => Ok(told == model_id || finder.only_named_apart(conn, told, model_id)?),
+            None => Ok(false),
+        }
+    }
+
+    /// 바코드를 빼고 그 글만으로 찾은 모델.
+    fn told(
+        &self,
+        conn: &Connection,
+        finder: &mut Finder,
+        text: &str,
+    ) -> rusqlite::Result<Option<i64>> {
         let keys = Keys {
             gtin: None,
             gtin_doubt: false,
@@ -241,10 +298,7 @@ impl Held {
         };
         // 폰은 알아도 폰클 이름이 여럿이면(`phone`) 어느 이름인지는 거래처가 정해요. 같은 폰이면 글이 말한 거예요
         let found = finder.resolve(conn, &ask)?;
-        match found.model.map(|hit| hit.model_id).or(found.phone) {
-            Some(told) => Ok(told == model_id || finder.only_named_apart(conn, told, model_id)?),
-            None => Ok(false),
-        }
+        Ok(found.model.map(|hit| hit.model_id).or(found.phone))
     }
 
     /// `unit_keys` 가운데 그 모델을 말하는 것. 글은 세대 · 용량 · 색까지 그 모델과 같게 말할 때만이에요: '실버'라고 적힌 폰을 사람이
@@ -332,12 +386,14 @@ fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result
          FROM units WHERE {which} ORDER BY unit_id"
     ))?;
     let rows = stmt.query_map(values, |r| {
+        let left = r.get::<_, i64>(4)? == LEFT;
         Ok(Held {
             unit_id: r.get(0)?,
             brand: r.get(1)?,
             model_id: r.get(2)?,
             gtin: r.get(3)?,
             gtin_doubt: r.get(4)?,
+            left,
             label_key: r.get(5)?,
             code: r.get(6)?,
             one_colour: r.get(7)?,
@@ -345,7 +401,7 @@ fn held(conn: &Connection, which: &str, values: impl Params) -> rusqlite::Result
             pasted: r.get(9)?,
             test: r.get(10)?,
             app_model: r.get(11)?,
-            unsettled: r.get(12)?,
+            unsettled: left || r.get(12)?,
             only: r.get(13)?,
         })
     })?;
@@ -519,10 +575,76 @@ fn forget_keys(
     Ok(())
 }
 
+/// 상품 바코드(`gtin`)가 이 모델의 것이 되었어요. 의심으로 남긴 폰 가운데 벌써 이 모델인 폰은 이제 그 바코드와 맞아요: 잊은 제 라벨 · 코드를 되살리고 의심을 풀어요. 의심만 풀면
+/// 다음에 그 바코드를 또 옮길 때 말없이 따라가요. 사람이 그 폰만 따로 답한 것과, 제 라벨 · 코드가 이 모델이라고 하지 않는 폰은 그대로 둬요.
+fn take_back(
+    tx: &Transaction,
+    finder: &mut Finder,
+    gtin: &str,
+    model_id: i64,
+    actor: &Actor,
+    now: i64,
+) -> Result<(), ApiError> {
+    let mut same = |id: i64| -> rusqlite::Result<bool> {
+        Ok(id == model_id || finder.only_named_apart(tx, id, model_id)?)
+    };
+    let mut back = Vec::new();
+    let mut lost = Vec::new();
+    for u in held(tx, "gtin = ?1 AND gtin_doubt <> 0 AND deleted = 0 AND state <> 'rejected'", [gtin])? {
+        if u.only || !u.model_id.map(&mut same).transpose()?.unwrap_or(false) {
+            continue;
+        }
+        for (kind, key) in [("label_key", &u.label_key), ("code", &u.code)] {
+            let sql = "SELECT model_id FROM model_keys WHERE kind = ?1 AND key = ?2 AND deleted = 1";
+            let on = tx.query_row(sql, params![kind, key], |r| r.get(0)).optional()?;
+            if let (Some(key), Some(true)) = (key, on.map(&mut same).transpose()?) {
+                lost.push((kind.to_string(), key.clone()));
+            }
+        }
+        back.push(u);
+    }
+    bind_keys(tx, &lost, model_id, true, actor, now)?;
+    for u in back {
+        let own = models::find_by_keys(tx, &Keys { gtin_doubt: true, ..u.barcodes() })?;
+        if u.left || own.map(|own| same(own.model_id)).transpose()?.unwrap_or(false) {
+            tx.execute("UPDATE units SET gtin_doubt = 0 WHERE unit_id = ?1", [u.unit_id])?;
+        }
+    }
+    Ok(())
+}
+
+/// 이름을 붙인 폰(`unit`)의 상품 바코드가 그 모델(`model`)의 것이에요. 그 바코드로 온 폰 가운데 다른 상품으로 보이는 폰(`Held::unlike`)은 안 따라가게 남겨요(`LEFT`).
+/// 제 라벨 · 코드를 기억하는 폰은 그것이 지켜 줘서(`Finder::by_box`) 그대로 둬요. 전부터 이 모델의 것이던 바코드면 그 묶음(`only`)의 폰만 봐요: 따라 바뀌는 것은 그 폰들뿐이에요.
+fn part_gtin(
+    tx: &Transaction,
+    finder: &mut Finder,
+    (unit, gtin): (&Held, &str),
+    model: &ModelHit,
+    only: Option<&str>,
+) -> rusqlite::Result<()> {
+    let others = held(
+        tx,
+        "gtin = ?1 AND gtin_doubt = 0 AND unit_id <> ?2 AND model_id IS NOT ?3
+         AND (?4 IS NULL OR batch_id = ?4)",
+        params![gtin, unit.unit_id, model.model_id, only],
+    )?;
+    for u in others {
+        let own = Keys { gtin_doubt: true, ..u.barcodes() };
+        let named = u.model_id.map(|id| finder.only_named_apart(tx, id, model.model_id));
+        if named.transpose()? != Some(true)
+            && models::find_by_keys(tx, &own)?.is_none()
+            && unit.unlike(tx, finder, &u, model)?
+        {
+            tx.execute("UPDATE units SET gtin_doubt = ?2 WHERE unit_id = ?1", params![u.unit_id, LEFT])?;
+        }
+    }
+    Ok(())
+}
+
 /// 상품 바코드를 `from`에서 `model`로 옮긴 폰(`unit`)이에요. 그 바코드로 온 폰들에서 `from`으로 같이 배운 코드와 라벨도 바로잡고, 옮긴 것을 돌려줘요:
 /// 그것들이 상품 바코드를 이겨서(`Finder::by_keys`) 남겨 두면 뒤에 오는 같은 폰이 도로 `from`이 돼요. 이 폰에도 적힌 코드는 옮겨요(PC로 온 폰은 한 색뿐인
-/// 코드인지 몰라서 `unit_keys`에 없어요). 나머지는 잊기만 해요: 이 바코드가 옆 상자의 것이었던 폰의 제 라벨일 수도 있어요. 상자에 `model`과 다른 기종이
-/// 적혔거나 앱이 그렇게 읽은 폰의 것이면 틀림없이 그래서 그대로 둬요.
+/// 코드인지 몰라서 `unit_keys`에 없어요). 나머지는 잊기만 해요: 이 바코드가 옆 상자의 것이었던 폰의 제 라벨일 수도 있어요. 상자에 `model`과 다른 기종이나 이 폰과
+/// 다른 상품이 적혔거나 앱이 그렇게 읽은 폰의 것이면 틀림없이 그래서 그대로 둬요.
 fn settle_gtin(
     tx: &Transaction,
     finder: &mut Finder,
@@ -550,6 +672,7 @@ fn settle_gtin(
         let (box_keys, read) = (u.barcodes(), u.read_name());
         if names::of_next_box(model, &u.brand, &box_keys)
             || names::other_read(model, &box_keys, read.as_deref())
+            || names::other_goods(&unit.barcodes(), &box_keys)
         {
             continue;
         }
@@ -566,6 +689,31 @@ fn settle_gtin(
     }
     forget_keys(tx, finder, &wrong, actor, now)?;
     Ok(moved)
+}
+
+/// 이 모델의 것인 상품 바코드(`gtin`)로 왔는데 다른 모델로 남은 폰의 수. [확인]한 재고에는 표시가 없고 다른 묶음의 폰은 안 보여서, 이름을 붙인 사람에게 말해 줘요. 사람이 그
+/// 폰만 따로 답했거나 바코드가 옆 상자의 것이 틀림없는 폰은 안 세요.
+fn gtin_kept(
+    conn: &Connection,
+    finder: &mut Finder,
+    gtin: &str,
+    model: &ModelHit,
+) -> rusqlite::Result<usize> {
+    let units = held(
+        conn,
+        "gtin = ?1 AND model_id <> ?2 AND deleted = 0 AND test = 0
+         AND (state IN ('pending','stock','transit') OR (state = 'out' AND confirmed_at IS NULL))",
+        params![gtin, model.model_id],
+    )?;
+    let mut kept = 0;
+    for u in units {
+        let (keys, read) = (u.barcodes(), u.read_name());
+        let theirs = names::of_next_box(model, &u.brand, &keys) || names::other_read(model, &keys, read.as_deref());
+        let asks = !u.only && (!u.gtin_doubt || u.unsettled || u.lost_own(conn)?);
+        let named = u.model_id.map(|id| finder.only_named_apart(conn, id, model.model_id));
+        kept += usize::from(asks && !theirs && named.transpose()? == Some(false));
+    }
+    Ok(kept)
 }
 
 /// 그 바코드가 같은 폰 · 같은 색의 다른 폰클 이름에 붙어 있는지. 바코드는 어느 폰의 어느 색인지만 말하고 이름은 거래처가 정해서(설계
@@ -677,6 +825,10 @@ fn learn(
             if writes(tx, finder, &key, id, again)? {
                 let from = bound_to(tx, &key.0, &key.1)?.filter(|_| key.0 == "gtin");
                 bind_keys(tx, std::slice::from_ref(&key), id, true, actor, now)?;
+                if key.0 == "gtin" {
+                    take_back(tx, finder, &key.1, id, actor, now)?;
+                    part_gtin(tx, finder, (u, &key.1), &model, None)?;
+                }
                 if let Some((from, ..)) = from.filter(|(from, ..)| *from != id) {
                     settle_gtin(tx, finder, (u, &key.1), from, &model, actor, now)?;
                 }
@@ -793,7 +945,10 @@ pub(crate) fn to_name(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec
     }
     let mut kinds: Vec<(HashSet<String>, Vec<i64>)> = Vec::new();
     for u in &units {
-        let mine = u.kind_keys().into_iter();
+        // 다른 상품에 이름을 붙이면서 남긴 폰은 바코드도 코드도 같은 것끼리 한 번에 붙어요
+        let left = u.code.as_ref().or(u.label_key.as_ref()).filter(|_| u.left);
+        let left = left.map(|own| ("left".to_string(), format!("{:?}", (&u.gtin, own))));
+        let mine = u.kind_keys().into_iter().chain(left);
         let mut keys: HashSet<_> = mine
             .map(|(kind, key)| {
                 let on = galaxy(u).or_else(|| first.get(key.as_str()).cloned());
@@ -1465,9 +1620,9 @@ struct Said {
 }
 
 /// `POST /pc/api/units/{unit_id}/model` `{model_id, rebind, gtin, other_code, same, same_text_model_id, was}` 또는 `{new:{…}, …}` →
-/// `{model_id, applied_unit_ids, saved_keys, same_text_unit_ids, same_text_model_id}`. 마지막 둘은 글이 같은데 저절로 따라 바뀌지 않은
+/// `{model_id, applied_unit_ids, saved_keys, same_text_unit_ids, same_text_model_id, gtin_kept?}`. `same_text_…` 둘은 글이 같은데 저절로 따라 바뀌지 않은
 /// 폰들과 그 폰들에 지금 붙은 모델이에요: 이 폰을 바꾸기 전과 같은 모델인 폰들, 없으면 이름 없는 폰들(`null`). 사람이 '예'라고 하면
-/// `same`과 그 `same_text_model_id`로 다시 보내요. `was`가 지금과 다르면 아무것도 안 바꾸고 409 `changed`(물음 글 · `now` = 지금
+/// `same`과 그 `same_text_model_id`로 다시 보내요. `gtin_kept`는 상품 바코드가 같은데 다른 모델로 남은 폰의 수(어느 묶음이든, 없으면 안 보내요)예요. `was`가 지금과 다르면 아무것도 안 바꾸고 409 `changed`(물음 글 · `now` = 지금
 /// 모델과 상태)예요. 고른 모델이 번호의 회사나 상자에 적힌 기종과 다르면 409 `code_differs`이고, '예'면 `other_code`로 다시 보내요. 상품 바코드만 다른
 /// 모델에 붙어 있으면 409 `key_bound`에 `gtin_only`가 있고, 답은 `gtin`(`move` · `leave`)이에요.
 pub async fn name_unit(
@@ -1604,8 +1759,14 @@ fn name_in(
         _ => ask_whose(tx, &mut finder, &me, &keys, model_id)?,
     }
     taught |= bind_keys(tx, &keys, model_id, said.rebind, actor, now)?;
+    let own = gtins(&like).pop().map(|(_, gtin)| gtin);
+    if let (Some(gtin), Some(model)) = (&own, &model) {
+        take_back(tx, &mut finder, gtin, model_id, actor, now)?;
+        let here = (!taught).then_some(batch_id.as_str());
+        part_gtin(tx, &mut finder, (&me, gtin), model, here)?;
+    }
     // 이 폰의 상품 바코드는 이 모델의 것이 아니에요: 옆 상자의 것이거나, 상자에 적힌 기종과 다른 모델을 골랐어요
-    let apart = me.gtin.is_some() && !me.gtin_doubt && gtins(&like).is_empty();
+    let apart = me.gtin.is_some() && !me.gtin_doubt && own.is_none();
 
     // 같은 묶음에서 그 열쇠 하나라도 같은 `pending`·`stock` 폰과 확인 전에 팔린 폰(열쇠도 글도 없으면 이 폰만).
     let mut targets = Vec::new();
@@ -1622,10 +1783,14 @@ fn name_in(
         let mut same = other.unit_keys();
         same.retain(|k| like.contains(k));
         // 옆 상자의 상품 바코드가 붙어 온 폰은 제 라벨이 다른 모델이라고 해요: 그 바코드로는 안 따라가요. 들어올 때 서버가 의심했으면 그 라벨을 그사이 잊었을
-        // 수도 있어서, 벌써 이름이 있는 폰은 제 라벨이 그 모델이라고 할 때만 따라가요
+        // 수도 있어서, 벌써 이름이 있는 폰은 제 라벨이 그 모델이라고 할 때만 따라가요. 다른 상품으로 보여서 남긴 폰은 이 폰과 같은 상품일 때도 따라가요
         let next = other.by_box(tx, &mut finder)?.1;
         let own = Keys { gtin_doubt: true, ..other.barcodes() };
-        let unsure = other.unsettled && other.model_id.is_some() && models::find_by_keys(tx, &own)?.is_none();
+        let strange = match other.left {
+            true => !me.twin(&other),
+            false => other.unsettled && other.model_id.is_some(),
+        };
+        let unsure = strange && models::find_by_keys(tx, &own)?.is_none();
         same.retain(|(kind, _)| kind != "gtin" || next.is_none() && !unsure);
         // [이 폰만 이름 붙이기]는 이미 이름이 있는 폰을 안 바꿔요. 그렇게 따로 붙인 폰도 다른 폰을 따라가지 않아요
         same.retain(|_| !other.only && !(leave && other.model_id.is_some()));
@@ -1718,13 +1883,20 @@ fn name_in(
         )?;
     }
     applied.sort_unstable();
-    Ok(json!({
+    let mut out = json!({
         "model_id": model_id,
         "applied_unit_ids": applied,
         "saved_keys": saved,
         "same_text_unit_ids": left,
         "same_text_model_id": left_model,
-    }))
+    });
+    if let (Some(gtin), Some(model)) = (&own, &model) {
+        let kept = gtin_kept(tx, &mut finder, gtin, model)?;
+        if kept > 0 {
+            out["gtin_kept"] = json!(kept);
+        }
+    }
+    Ok(out)
 }
 
 /// 그 폰의 바코드나 번호가 그 모델이 아니라고 하는지. 같은 폰의 다른 폰클 이름이면 아니에요. 옆 상자의 것으로 보이는 상품 바코드는 안 들어요.
@@ -2016,6 +2188,9 @@ pub async fn add_model_key(
                 .optional()?;
             let keys = vec![(kind, key)];
             bind_keys(tx, &keys, model_id, rebind, &actor, now)?;
+            if let Some((_, gtin)) = keys.first().filter(|(kind, _)| kind == "gtin") {
+                take_back(tx, &mut Finder::new(now), gtin, model_id, &actor, now)?;
+            }
             let saved = keys_json(&keys);
             record(
                 tx,
