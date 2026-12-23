@@ -546,6 +546,48 @@ test('주민번호는 앞뒤를 무엇으로 이어 적어도 폰 번호 · 비�
   for (const join of ['/', ' / ', ' ', '  ', '.', 'ㅡ', '_', '--', '~']) assert.deepEqual([asks(`${S26}\n261223${join}1234567`), askNumbers(`261223${join}1234567`).numbers], [[['1234567', '']], ['1234567']], join);
 });
 
+test('주민번호의 앞뒤 사이에 말을 적은 것은 빼고, 줄 · 탭으로 나눠 적은 것은 손님의 이름이나 전화가 같이 있을 때만 물어봐요', () => {
+  const PRIVATE = '손님 정보로 보이는 글은 빼고 넣어요';
+  const ASK = '주민번호일 수도 있어요. 폰 번호가 맞나요?';
+  const S26 = '갤럭시 S26 256 블랙';
+  const got = (text) => { const p = plan(text); return [...p.phones.map((dp) => [dp.phone.number, dp.phone.pasted.name_text, dp.phone.pasted.note]), p.infos.includes(PRIVATE)]; };
+  const asks = (text) => plan(text).phones.map((dp) => [dp.phone.number, dp.phone.pasted.doubts.includes('rrn')]);
+  const units = (text) => pastedUnits(text, []).rows.map((r) => [r.number, r.warn.includes(ASK)]);
+  // 말로 이은 것은 하나로 이어 적은 것과 같아요: 폰도 비고도 아니고, 곁의 이름도 같이 빼요.
+  for (const rrn of [
+    '90년 1월 1일 1234567', '90년 1월 1일-1234567', '1990년 01월 01일 1234567', '90년1월1일생 1234567', '10년 3월 4일 3234567', '900101생 1234567', '900101생-1234567', '900101생/1234567', '19900101생 1234567', '90.01.01생 1234567', '90.1.1생 1234567',
+    '900101 남 1234567', '900101(남) 1234567', '900101 남자 1234567', '900101 여 2234567', '900101 (여성) 2234567', '900101생(남) 1234567', '900101생, 남, 1234567', '900101 (뒤) 1234567', '200101 (뒤) 3234567', '900101 (뒷자리) 1234567',
+    '900101생 뒷자리 1234567', '900101 뒤에는 1234567', '900101 뒷번호는 1234567', '230501생 3456789',
+  ]) {
+    assert.deepEqual(got(`${S26} 7654321 이가상 ${rrn}`), [['7654321', S26, null], true], rrn);
+    for (const text of [`이가상 ${rrn} 010-1234-5678\n${S26}\n7654321`, `이가상\n${rrn}\n010-1234-5678\n${S26}\n7654321`]) {
+      assert.deepEqual(got(text), [['7654321', S26, null], true], text);
+      assert.deepEqual([units(text), askNumbers(text).numbers], [[['7654321', false]], ['7654321']], text);
+    }
+    assert.deepEqual([askNumbers(`이가상 ${rrn}`).numbers, askNumbers(`이가상 ${rrn}`).dropped > 0, units(rrn)], [[], true, []], rrn);
+  }
+  // 줄이나 탭으로 나눠 적은 것(띄어 적은 생일도)은 폰 번호를 나열한 것일 수도 있어서 안 빼요. 손님의 이름이나 전화가 적혀 있으면 물어보고, 번호 찾기는 서버에 안 물어요.
+  for (const rrn of ['900101\n1234567', '900101-\n1234567', '900101 \n 1234567', '900101\n\n1234567', '900101생\n1234567', '90년 1월 1일\n1234567', '900101\t1234567', '900101\t\t1234567', '90 01 01 1234567', '90/01/01 1234567', '200101\n3234567']) {
+    const no = rrn.slice(-7);
+    for (const text of [`김가상\n${rrn}\n010-1234-5678`, `이름: 김가상\n주민번호: ${rrn}`, `${rrn}\n010-1234-5678`, `김가상\n${rrn}`]) {
+      for (const [n, asked] of [...asks(text), ...units(text)]) assert.ok(asked, `${text}: ${n}을 안 물어봐요`);
+      assert.deepEqual([askNumbers(text).numbers, askNumbers(text).dropped > 0], [[], true], text);
+    }
+    assert.ok(asks(`김가상\n${rrn}\n${S26}\n7654321`).some(([n, asked]) => n === '7654321' && !asked), `${rrn}: 진짜 폰까지 물어봐요`);
+    // 손님이 없는 글은 지금과 같아요.
+    if (rrn.includes('\n')) assert.deepEqual([asks(`${S26}\n${rrn}`).filter(([, asked]) => asked), askNumbers(`${S26}\n${rrn}`).numbers.includes(no)], [[], true], rrn);
+  }
+  // 요즘 날짜(24 ~ 29년)와 뒷자리의 첫 숫자가 안 맞는 것은 들어온 날과 폰 번호예요. 20 ~ 23년은 말만으로는 몰라서 물어봐요.
+  for (const text of [`${S26}\n25년 12월 1일 3234567`, `${S26}\n(25.09.01) 3234567`, `${S26}\n251201 (뒤) 3234567`, `${S26}\n90년 1월 1일 3234567`, `김가상 010-1234-5678\n251201\n3234567`, `김가상 010-1234-5678\n900101\n3234567`]) {
+    assert.ok(asks(text).some(([n, asked]) => n === '3234567' && !asked), text);
+    assert.ok(askNumbers(text).numbers.includes('3234567'), text);
+  }
+  assert.deepEqual([asks(`김가상 010-1234-5678\n23년 5월 1일 3456789`), askNumbers('김가상 23년 5월 1일 3456789').numbers], [[['3456789', true]], []]);
+  // 시트에서 머리글이 일련번호인 칸은 옆 칸이 날짜여도 폰 번호예요.
+  const sheet = '입고일\t일련번호\t손님\n200305\t3456789\t김가상 010-1234-5678';
+  assert.deepEqual([asks(sheet), askNumbers(sheet).numbers.includes('3456789')], [[['3456789', false]], true]);
+});
+
 test('주민번호의 뒤를 가린 것과 날짜 뒤에 기호를 붙인 폰 번호를 헷갈리지 않아요', () => {
   const S26 = '갤럭시 S26 256 블랙';
   for (const text of ['251223 #1234567', '251223 *1234567*', '251223 ※1234567', '251223 # 1234567', '251223-#1234567', '입고 251223 #1234567']) {

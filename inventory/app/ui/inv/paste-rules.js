@@ -2,6 +2,7 @@
 // 붙인 글을 읽는 것은 paste-read.js(PC와 같은 파일)예요. 여기서는 읽은 것을 입고 초안의 모양으로 바꾸고, 안 넣는 것마다 할 말을 만들어요.
 // 시험은 ui-test/app-extra.test.mjs에 있어요.
 import { roParticle } from './app-extra.js';
+import { inSerial, serialCols } from './customer-split.js';
 import { LINE_MAX, numbersIn, oneNumber, readStock, splitCustomer, tidy, unHangul, whysOf } from './paste-read.js';
 
 /** 붙여 넣은 폰의 source(client/src/scan.rs의 PASTED와 같아요). */
@@ -163,6 +164,11 @@ function supplierPlan(d, names, lists) {
  * 태어난 날(19 · 20이 앞에 있거나 점 · 줄표로 나눈 것도)과 그 뒤의 일곱 자리. 사이는 빈칸 · 기호나 '뒷자리'라는 말이에요. 시트의 칸(탭)은 안 넘어요.
  */
 const RRN_PAIR = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?<dot>[.-]?)(?<mm>0[1-9]|1[0-2])\k<dot>(?<dd>0[1-9]|[12]\d|3[01])(?<gap>(?:[^\p{L}\p{N}\n\t]|ㅡ){1,4}|[^\S\t]{0,3}\(?(?:뒷|뒤)\s?(?:자리|번호)?[^\S\t]?[:=]?[^\S\t]?)(?<no>[1-8]\d{6})(?!\d)/gu;
+/**
+ * 앞뒤를 말(90년 1월 1일 · 900101생 · 남 · 여 · (뒤) · 뒷자리)이나 줄 · 탭으로 떼어 적은 주민번호. 말로 적었으면 번호를 나열한 글이 아니라서 빼고, 줄 ·
+ * 탭으로 나눴거나 태어난 날을 띄어 적은 것(90 01 01)은 손님의 이름이나 전화가 있을 때만 물어봐요(설치 전 점검 LASTGUEST-2).
+ */
+const RRN_APART = /(?<![\d-])(?<cen>19|20)?(?<yy>\d{2})(?:(?<mm>0[1-9]|1[0-2])(?<dd>0[1-9]|[12]\d|3[01])|(?<sep>[^\S\n\t]?[년./ -])[^\S\n\t]?(?<m2>0?[1-9]|1[0-2])[^\S\n\t]?[월./ -][^\S\n\t]?(?<d2>0?[1-9]|[12]\d|3[01])(?:[^\S\n\t]?일)?)(?!\d)(?<gap>(?:[^\p{L}\p{N}]|ㅡ|생|남[자성]?|여[자성]?|(?:뒷|뒤)\s?(?:자리|번호)?(?:에?[는은]|에)?){0,12}?)(?<no>[1-8]\d{6})(?!\d)/gu;
 /** 하나로 이어 적는 기호: 태어난 날과 이걸로 이었으면 주민번호예요. */
 const JOINED = /^[-_ㅡ~.·•ㆍ∙+=]+$/;
 /** 나눠 적는 기호(없으면 빈칸이에요): 번호나 칸을 나열할 때도 써요. */
@@ -187,13 +193,32 @@ const listed = (mark, before, after) => (mark ? before.trimEnd().endsWith(mark[0
 function plainIds(text) {
   let odd = false;
   const maybe = new Set();
-  const plain = tidy(text).replace(RRN_PAIR, (m, ...rest) => {
+  const tidied = tidy(text);
+  const cols = serialCols(tidied);
+  const guest = memo(() => { // 손님의 전화나 틀림없는 이름이 적힌 글
+    const seen = noTown(tidied.replace(RRN_APART, SOME_RRN));
+    const { values } = splitCustomer(seen);
+    return !!(values.phone || values.agent_phone) || guestNames(seen, values, memo((name) => nameKind(name.split(' '), isPerson))).sure.size > 0;
+  });
+  const plain = tidied.replace(RRN_APART, (m, ...rest) => {
+    const [at, all, { cen, yy, mm, dd, sep, m2, d2, gap, no }] = rest.slice(-3);
+    const day = yy + (mm || m2.padStart(2, '0')) + (dd || d2.padStart(2, '0'));
+    if (isLate(day) || !bornSo(cen, yy, no) || inSerial(all, gap, at + m.length, cols)) return m;
+    const split = /[\n\t]/.test(gap);
+    // 년 · 월 · 일로만 적은 20년대 날짜는 들어온 날일 수도 있어요
+    if (!split && (/[가-힣]/.test(gap) || (/년/.test(sep) && !/^2/.test(day)))) {
+      odd = true;
+      return `${day}-${no}`;
+    }
+    if ((split || sep) && m.search(RRN_PAIR) < 0 && guest()) maybe.add(no).add(`0${day}`);
+    return m;
+  }).replace(RRN_PAIR, (m, ...rest) => {
     const [at, all, { cen, yy, dot, mm, dd, gap, no }] = rest.slice(-3);
     const day = yy + mm + dd;
     const mark = gap.replace(/\s/g, '');
     const joined = JOINED.test(mark);
     if (isLate(day)) return joined && mark !== '-' ? `${m.slice(0, -gap.length - no.length)} ${no}` : m;
-    const fits = (cen ? cen === '19' : yy > 29) !== '3478'.includes(no[0]); // 태어난 해와 뒷자리의 첫 숫자가 맞아요(읽개와 같아요)
+    const fits = bornSo(cen, yy, no);
     const bare = !cen && !dot;
     const split = bare && APART.test(mark) && !/^2/.test(day) && !listed(mark, all.slice(0, at), all.slice(at + m.length)); // 20년대 날짜는 들어온 날일 수도 있어요
     if (joined ? bare || fits : fits && (split || /뒷|뒤/.test(mark))) {
@@ -206,6 +231,8 @@ function plainIds(text) {
   return { plain, odd: odd || plain.includes(SOME_RRN), maybe };
 }
 const isLate = (day) => /^2[4-9]/.test(day);
+/** 태어난 해와 뒷자리의 첫 숫자가 맞아요(읽개와 같아요). */
+const bornSo = (cen, yy, no) => (cen ? cen === '19' : yy > 29) !== '3478'.includes(no[0]);
 
 /** 읽개와 같은 줄들(줄 번호는 1부터): 시트의 한 칸 안에서 바꾼 줄은 한 줄이에요. */
 const linesOf = (text) => (text.includes('\t') ? text.replace(/(^|[\t\n])"((?:[^"]|"")*)"(?=[\t\n]|$)/g, (m) => m[0] + m.slice(1).replace(/\n/g, ' ')) : text).split('\n');
