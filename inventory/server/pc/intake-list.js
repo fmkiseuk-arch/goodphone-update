@@ -173,8 +173,8 @@ const EMPTY = {
   carrier: (list, row, env, of) => !carrierOfRow(list, row, env, of),
   place: (list, row, env) => placeOf(list, row, env) === null,
 };
-// 지난번 통신사와 그것을 넣은 거래처. 줄마다 들고 있어서, 앞서 보낸 묶음이 들어가 지난번 것이 바뀌어도 보고 있던 줄은 그대로예요.
-const lastTime = ({ last }) => ({ guess: (last && last.carrier) || null, guessAt: !last ? null : last.supplier_id ? { id: last.supplier_id } : last.supplier_name ? { name: last.supplier_name } : null });
+// 지난번 통신사와 그것을 넣은 거래처(짐작한 채 넣었으면 그 거래처의 것이라고 하지 않아요). 줄마다 들고 있어서, 앞서 보낸 묶음이 들어가 지난번 것이 바뀌어도 보고 있던 줄은 그대로예요.
+const lastTime = ({ last }) => ({ guess: (last && last.carrier) || null, guessAt: !last || last.guess ? null : last.supplier_id ? { id: last.supplier_id } : last.supplier_name ? { name: last.supplier_name } : null });
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 /** 정해진 거래처 · 매장인지. 직접 적기를 고르고 이름을 비워 둔 것은 아직 안 정한 것이에요. */
 const decided = v => v !== null && (v.name === undefined || v.name.trim() !== '');
@@ -1888,11 +1888,14 @@ function rest(list, was = null) {
   Object.assign(list, { picks: {}, rebind: [], tips: was ? list.tips.filter(t => t.stay || t.id > was.seq) : [], was: null });
 }
 
-/** 이 PC의 이 사람이 다음에 처음 값으로 볼 것(보낸 묶음에서). '모름'은 기억하지 않아요. 새 거래처는 아직 번호가 없어서 이름으로 기억해요. */
+/**
+ * 이 PC의 이 사람이 다음에 처음 값으로 볼 것(보낸 묶음에서). '모름'은 기억하지 않아요. 새 거래처는 아직 번호가 없어서 이름으로 기억해요.
+ * guess: 통신사를 짐작한 채 넣었어요. 아무도 안 본 짐작이라, 다음 묶음에서 사람이 정한 것처럼 굳으면 안 돼요.
+ */
 export function lastOf(send) {
   const { supplier_id, supplier_name, receive_method, units } = send.body;
   const carriers = uniq(units.map(u => u.carrier));
-  return { supplier_id, ...(supplier_id ? {} : { supplier_name }), carrier: carriers.length === 1 && carriers[0] !== 'unknown' ? carriers[0] : null, method: receive_method };
+  return { supplier_id, ...(supplier_id ? {} : { supplier_name }), carrier: carriers.length === 1 && carriers[0] !== 'unknown' ? carriers[0] : null, ...(units.some(u => u.carrier_guess) ? { guess: true } : {}), method: receive_method };
 }
 
 /**

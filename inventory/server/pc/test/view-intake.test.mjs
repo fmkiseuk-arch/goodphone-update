@@ -3397,6 +3397,31 @@ test('send: 통신사를 KT로 고쳐 넣으면 바로 다음 묶음도 KT예요
   });
 });
 
+test('send: 모델로 짐작한 통신사 그대로 넣었으면 다음 묶음도, 새로 연 화면에서도 짐작이라고 말하고 개통실에 알려요', async () => {
+  const st = stores();
+  const sent = page => page.posts('/intake').map(c => c.body.units.map(u => [u.carrier, u.carrier_guess]));
+  await withPage(server({ see: usually, lists: USUAL_LISTS }), async page => {
+    for (const n of [APPLE1, APPLE2]) {
+      await page.paste(`거래처: 시험도매\nUIP17PR-256 오렌지 ${n}`);
+      assert.deepEqual(page.rows().map(r => [r.carrier, r.note]), [['LG U+', GUESS]]);
+      page.key('Enter', { ctrlKey: true });
+      await page.settle();
+    }
+    assert.deepEqual(sent(page), [[['LG U+', true]], [['LG U+', true]]]);
+  }, { stores: st });
+  await withPage(server({ see: usually, lists: USUAL_LISTS }), async page => {
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 오렌지 ${APPLE3}`);
+    assert.deepEqual(page.rows().map(r => [r.carrier, r.note]), [['LG U+', GUESS]]);
+    // 사람이 고르면 그다음부터는 물을 것이 없어요
+    await page.choose(page.$('#intake-carrier'), 'LG U+');
+    await page.click(page.go());
+    await page.paste(`거래처: 시험도매\nUIP17PR-256 오렌지 GPTEST0003`);
+    assert.deepEqual(page.rows().map(r => [r.carrier, r.note]), [['LG U+', '']]);
+    await page.click(page.go());
+    assert.deepEqual(sent(page), [[['LG U+', undefined]], [['LG U+', undefined]]]);
+  }, { stores: st, view: await reloaded() });
+});
+
 test('send: 넣은 뒤에 거래처 목록을 다시 못 받아도, 앞에 받은 것으로 말없이 이어 가요. 보고 있던 통신사가 바뀌면 말해요', async () => {
   const answers = [() => ({ status: 200, data: USUAL_LISTS }), () => null, () => ({ status: 200, data: { ...USUAL_LISTS, suppliers: [USUAL_LISTS.suppliers[0], { ...USUAL_LISTS.suppliers[1], default_carrier: 'KT', default_auto: true, usual_carrier: 'KT' }] } })];
   const h1 = hold();

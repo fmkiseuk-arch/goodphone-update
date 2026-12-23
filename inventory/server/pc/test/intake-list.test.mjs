@@ -816,6 +816,38 @@ test('carrier: 거래처로도 모델로도 몰라서 다른 거래처에 지난
   }
 });
 
+test('carrier: 모델로 짐작한 채 넣은 통신사는 다음 묶음에서도 짐작이에요. 사람이 고르거나 거래처의 평소를 알 때까지 짐작이라고 말하고 개통실에도 알려요', () => {
+  const GUESS = '거래처로는 몰라서 모델로 짐작했어요. 통신사가 맞나요?';
+  let last = null;
+  let known = [];
+  const batch = (number, pick) => {
+    const env = { ...ENV, suppliers: [...ENV.suppliers, ...known], last };
+    const list = L.newList();
+    L.defaults(list, env);
+    paste(list, `거래처: 마루시험\nUIP17PR-256 실버 ${number}`, env);
+    look(list, () => ({ model: { ...SILVER, usual_carrier: 'LG U+' }, how: 'name' }));
+    if (pick) L.setHead(list, 'carrier', pick, env);
+    const said = texts(list, number, env);
+    const [s] = L.startSends(list, env, uuid);
+    last = L.lastOf(s);
+    return [s.body.units[0].carrier, s.body.units[0].carrier_guess, said];
+  };
+  assert.deepEqual(batch(APPLE1), ['LG U+', true, GUESS]);
+  assert.deepEqual(batch(APPLE2), ['LG U+', true, GUESS], '아무도 안 본 짐작이 둘째 묶음부터 사실처럼 굳어요');
+  // 넣은 뒤에 거래처가 목록에 생겨도 같아요
+  known = [{ supplier_id: 3, name: '마루시험', default_carrier: null, usual_carrier: null }];
+  assert.deepEqual(batch(APPLE3), ['LG U+', true, GUESS]);
+  assert.deepEqual(batch('GPTEST0003'), ['LG U+', true, GUESS]);
+  // 사람이 골라 넣었으면 그것이 이 거래처의 지난번 것이에요
+  assert.deepEqual(batch('GPTEST0004', 'LG U+'), ['LG U+', undefined, '']);
+  assert.deepEqual(batch('GPTEST0005'), ['LG U+', undefined, '']);
+  // 짐작한 채 넣은 것보다 확인된 폰으로 안 거래처의 평소가 먼저예요
+  assert.deepEqual(batch('GPTEST0006', 'KT').slice(0, 2), ['KT', undefined]);
+  last = { ...last, carrier: 'LG U+', guess: true };
+  known = [{ ...known[0], default_carrier: 'KT', default_auto: true, usual_carrier: 'KT', usual_how: 'few' }];
+  assert.deepEqual(batch('GPTEST0007'), ['KT', undefined, '']);
+});
+
 test('carrier: 지난번 통신사로 보이던 번호는, 앞서 보낸 묶음이 들어가서 지난번 것이 바뀌어도 그대로예요', () => {
   const env = { ...ENV, last: { supplier_id: 2, carrier: 'SKT', method: null } };
   const list = L.newList();
