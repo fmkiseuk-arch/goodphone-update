@@ -96,35 +96,56 @@ class ScanSplitTest {
         for (sure in listOf(true, false)) assertFalse(ghost in SplitEngine(WorldParts(world), null).bars(picture, sure).map { it.raw })
     }
 
+    private val turns = listOf(0f, 3f, 8f, 90f, 183f, 270f)
+
+    /** 라벨 전체를 [deg]도 돌린 것. */
+    private fun List<RawRead>.turned(deg: Float): List<RawRead> {
+        val rad = Math.toRadians(deg.toDouble())
+        val (c, s) = Pair(kotlin.math.cos(rad).toFloat(), kotlin.math.sin(rad).toFloat())
+        return map { r -> r.moved { x, y -> Pair(1000f + (x - 500f) * c - (y - 600f) * s, 1000f + (x - 500f) * s + (y - 600f) * c) } }
+    }
+
     // 막대 하나가 줄마다 다르게 읽히면 어느 번호가 맞는지 몰라요. 둘 다 받으면 한 대가 두 대로 들어가서, 그 자리의 번호는 모두 빼요.
     @Test fun two_numbers_from_the_same_bars_are_both_dropped() {
         val wrong = "SQW3RT5YU8R"
         val upc = labelBar(FakeLabel.UPC_A, "UPC_A", 900f, 540f, len = 230f)
-        val turns = listOf(0f, 3f, 8f, 90f, 183f, 270f)
-        /** 라벨 전체를 [deg]도 돌린 것. */
-        fun List<RawRead>.turned(deg: Float): List<RawRead> {
-            val rad = Math.toRadians(deg.toDouble())
-            val (c, s) = Pair(kotlin.math.cos(rad).toFloat(), kotlin.math.sin(rad).toFloat())
-            return map { r -> r.moved { x, y -> Pair(1000f + (x - 500f) * c - (y - 600f) * s, 1000f + (x - 500f) * s + (y - 600f) * c) } }
-        }
         val right = labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 600f, len = 250f)
         for (deg in turns) {
-            // 같은 줄, 같은 막대의 위아래 다른 줄, 갤럭시 라벨처럼 두 줄로 찍힌 것의 다른 줄. 끝이 조금 다르게 재져도 같은 막대예요
-            for ((dx, dy, len) in listOf(Triple(0f, 0f, 250f), Triple(3f, 14f, 246f), Triple(-6f, -14f, 256f), Triple(0f, 38f, 250f))) {
+            // 같은 줄, 같은 막대의 위아래 다른 줄, 옆에서 비스듬히(45도) 봐서 길이가 눌린 막대의 위아래 끝. 끝이 조금 다르게 재져도 같은 막대예요
+            for ((dx, dy, len) in listOf(Triple(0f, 0f, 250f), Triple(3f, 14f, 246f), Triple(-6f, -14f, 256f), Triple(0f, 22f, 250f))) {
                 val seen = listOf(right, upc, labelBar(wrong, "CODE_128", 500f + dx, 600f + dy, len = len)).turned(deg)
                 assertEquals("${deg}도 $dx,$dy", listOf(FakeLabel.UPC_A), withoutClashes(seen).map { it.raw })
             }
-            // 쌓은 박스(가장 얇은 갤럭시 박스를 많이 비스듬히 비춰도 라벨 사이는 막대 길이의 0.25배가 넘어요), 옆 박스, 엇갈려 놓은 박스는 다른 막대예요
-            for ((dx, dy) in listOf(0f to 65f, 12f to -65f, 300f to 0f, -300f to 5f, 180f to 40f)) {
+            // 쌓은 박스, 옆 박스, 엇갈려 놓은 박스는 다른 막대예요
+            for ((dx, dy) in listOf(0f to 65f, 12f to -65f, 300f to 0f, -300f to 5f, 180f to 20f)) {
                 val seen = listOf(right, labelBar(FakeLabel.IPHONE_B, "CODE_128", 500f + dx, 600f + dy, len = 250f)).turned(deg)
                 assertEquals("${deg}도 $dx,$dy", seen, withoutClashes(seen))
             }
             // 한 라벨에서 같은 번호가 여러 번 나온 것은 그대로예요
-            val twice = galaxyLabel().let { it + it[0].copy(box = it[0].box) + labelBar(FakeLabel.A17, "CODE_128", 500f, 630f) + labelBar(FakeLabel.DM, "DATA_MATRIX", 700f, 600f, len = 30f) }.turned(deg)
+            val twice = iphoneLabel().let { it + it[0].copy(box = it[0].box) + labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 608f) }.turned(deg)
             assertEquals(twice, withoutClashes(twice))
         }
         // 세 번 읽혀서 둘은 맞고 하나만 달라도, 그 자리의 것은 모두 빼요
         assertEquals(emptyList<RawRead>(), withoutClashes(listOf(right, labelBar(wrong, "CODE_128", 500f, 612f, len = 250f), labelBar(FakeLabel.IPHONE_A, "CODE_128", 500f, 588f, len = 250f))))
+    }
+
+    // 번호 바코드를 줄줄이 찍은 종이나 화면은 줄 사이가 좁아도 저마다 다른 폰이에요.
+    @Test fun numbers_printed_in_a_tight_list_are_all_kept() {
+        for (deg in turns) for (gap in listOf(0.12f, 0.16f, 0.19f)) for (make in listOf<(Int) -> String>({ "SGPTEST000$it" }, { FakeLabel.galaxy("SMA175AA111222$it") })) {
+            val list = (0 until 8).map { labelBar(make(it), "CODE_128", 500f, 600f + it * gap * 250f, len = 250f) }.turned(deg)
+            assertEquals("${deg}도 줄 사이 $gap", list, withoutClashes(list))
+        }
+    }
+
+    // 갤럭시 박스 하나가 뒤로 들어간 채 쌓인 것을 위에서 비스듬히 보거나, 이웃한 박스가 거꾸로 놓이면 두 박스의 번호 막대가 아주 가까워 보여요. 갤럭시 번호는 끝에
+    // 검사 글자가 있어서 틀리게 읽힌 값이 번호가 되지 않으니, 번호가 다르면 아무리 가까워도 다른 박스예요. 버리면 그 폰이 말없이 빠지고, 모델을 이을 막대도 없어져요.
+    @Test fun galaxy_numbers_are_kept_however_close_two_boxes_look() {
+        val front = galaxyLabel()
+        for (deg in turns) for ((away, facing) in listOf(0.07f to 0f, 0.155f to 0f, 0.18f to 0f, 0.196f to 180f, -0.196f to 180f)) {
+            val back = labelPlaced(FakeLabel.A17B, "CODE_128", front[0], 0f, away, 1f, deg = facing)
+            val seen = (front + back + labelPlaced(FakeLabel.DM, "DATA_MATRIX", front[0], 0.61f, -0.04f, 0.083f)).turned(deg)
+            assertEquals("${deg}도 $away $facing", seen, withoutClashes(seen))
+        }
     }
 
     // 두 답에 같은 바코드가 있으면 한 번만 넣어요. 한 답 안의 것은 그대로예요(갤럭시 라벨에는 값이 같은 줄 바코드가 둘이에요).

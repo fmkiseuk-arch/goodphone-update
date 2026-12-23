@@ -137,20 +137,27 @@ fun joinReads(parts: List<Result<List<RawRead>>>): List<RawRead> {
  */
 private fun misread(r: RawRead): Boolean = r.raw.any { it in 'a'..'z' } && phoneNumberOf(r.raw, r.format) != null
 
+/** 막대가 틀리게 읽혀도 번호처럼 보이는 번호(아이폰)면 그 번호. 갤럭시 번호는 끝에 검사 글자가 있어서 틀리게 읽힌 값은 번호가 되지 않아요(null). */
+internal fun uncheckedNumber(r: RawRead): String? = phoneNumberOf(r.raw, r.format)?.takeIf { it.first == "아이폰" }?.second
+
 /**
- * 한 막대에서 서로 다른 번호가 나왔으면 그 자리의 번호를 모두 빼요: 번진 막대는 줄마다 다르게 읽히기도 하는데 어느 쪽이 맞는지 알 수 없고, 둘 다 받으면
+ * 한 막대에서 서로 다른 아이폰 번호가 나왔으면 그 자리의 번호를 모두 빼요: 번진 막대는 줄마다 다르게 읽히기도 하는데 어느 쪽이 맞는지 알 수 없고, 둘 다 받으면
  * 한 대가 두 대로 들어가요. [reads]는 영상 한 장(또는 사진 한 장)에서 읽은 것 모두예요. 여기서 빠진 번호는 다음 영상에서, 사진이면 다시 찍어서 읽어요.
+ * 갤럭시는 막대가 아무리 가까워도 그대로 둬요: 쌓은 박스 하나가 뒤로 들어가 있거나 거꾸로 놓이면 두 박스의 막대가 붙어 보이는데, 둘 다 진짜 번호예요.
  */
 fun withoutClashes(reads: List<RawRead>): List<RawRead> {
-    val lines = reads.filter { it.format != "DATA_MATRIX" }.mapNotNull { r -> phoneNumberOf(r.raw, r.format)?.let { r to it.second } }
+    val lines = reads.mapNotNull { r -> uncheckedNumber(r)?.let { r to it } }
     val clashing = lines.filter { (a, number) -> lines.any { (b, other) -> other != number && sameBars(a, b) } }.map { it.first }
     return if (clashing.isEmpty()) reads else reads.filter { r -> clashing.none { it === r } }
 }
 
-/** 다른 막대로 보는 거리(막대 길이의 몇 배). 한 갤럭시 라벨의 두 줄은 0.15배 안쪽이고, 쌓은 박스의 라벨 사이는 정면에서 0.4배가 넘어요. */
-private const val OTHER_BARS = 0.2f
+/**
+ * 다른 막대로 보는 거리(막대 길이의 몇 배). 한 막대를 다르게 읽은 것은 막대의 높이 안에 있어요: 아이폰 번호 막대는 높이가 0.06배이고, 번진 그림에서 재면
+ * 0.03배쯤까지 떨어져 나와요(옆에서 비스듬히 보면 길이가 눌려서 조금 늘어요). 더 넓게 보면 번호 바코드를 좁게 줄줄이 찍은 종이에서 진짜 번호를 버려요.
+ */
+private const val OTHER_BARS = 0.1f
 
-/** 두 줄 바코드가 같은 막대(또는 한 라벨에 두 줄로 찍힌 같은 번호)를 읽은 것인지: 나란하고, 길이의 절반 넘게 겹치고, 위아래로 가까워요. 방향을 모르면 아니라고 봐요. */
+/** 두 줄 바코드가 같은 막대를 읽은 것인지: 나란하고, 길이의 절반 넘게 겹치고, 위아래로 가까워요. 방향을 모르면 아니라고 봐요. */
 internal fun sameBars(p: RawRead, q: RawRead): Boolean {
     val a = p.axis ?: return false
     val b = q.axis ?: return false

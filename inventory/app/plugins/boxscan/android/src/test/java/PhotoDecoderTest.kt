@@ -143,6 +143,21 @@ class PhotoDecoderTest {
         }
     }
 
+    // 갤럭시 박스 하나가 뒤로 들어간 채 쌓인 더미를 조금 기울여 찍은 사진: 두 박스의 번호 막대가 아주 가까워도 번호가 다르면 다른 박스예요(갤럭시 번호는 끝에 검사 글자가 있어요).
+    @Test fun two_galaxy_boxes_that_look_close_are_both_read() {
+        val file = photo(640, 480)
+        for (deg in listOf(0f, 12f)) for ((away, facing) in listOf(0.155f to 0f, 0.196f to 180f)) {
+            val front = labelBar(FakeLabel.A17, "CODE_128", 100f, 100f, len = 100f, deg = deg)
+            val back = labelPlaced(FakeLabel.A17B, "CODE_128", front, 0f, away, 1f, deg = facing)
+            for (crew in listOf(true, false)) for (faint in listOf(false, true)) {
+                world = listOf(Code(front), Code(back, faint = faint, needs = if (faint) 4 else 1))
+                val got = decode(file, spot, crew).first
+                assertEquals("${deg}도 $away ${if (faint) "또렷하게 해야 읽힘" else ""}", setOf(FakeLabel.A17, FakeLabel.A17B), got.values())
+                assertEquals("같은 값은 한 번만 세요", 2, got.passes[0])
+            }
+        }
+    }
+
     // 크기를 달리해 읽은 답끼리 다를 때도 그 자리의 번호는 받지 않아요. 사진은 다시 찍으면 되지만, 없는 번호가 들어가면 재고 수가 틀려요.
     @Test fun a_photo_whose_looks_disagree_gives_no_number_for_that_place() {
         val twice = Code(labelBar("SQW3RT5YU8R", "CODE_128", 100f, 104f, len = 100f), needs = 4)

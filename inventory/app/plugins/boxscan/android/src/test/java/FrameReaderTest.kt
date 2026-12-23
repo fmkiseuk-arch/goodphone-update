@@ -278,6 +278,15 @@ class FrameReaderTest {
         }
     }
 
+    // 갤럭시 박스 하나가 뒤로 들어간 채 쌓여 있거나 이웃한 박스가 거꾸로 놓이면 두 박스의 번호 막대가 아주 가까워 보여요. 한 박스의 네모 코드가 가려졌어도 두 대가 다 나와야 해요.
+    @Test fun two_galaxy_boxes_that_look_close_are_both_read() {
+        for ((away, facing) in listOf(0.155f to 0f, 0.196f to 180f)) for (make in listOf(::crewed, ::alone)) for (needs in 1..2) {
+            val world = galaxy(needs) + Code(labelPlaced(FakeLabel.A17B, "CODE_128", galaxy()[0].read, 0f, away, 1f, deg = facing), needs = needs)
+            val reader = make(WorldParts(world))
+            repeat(2) { assertEquals("$away $needs", world.map { it.read.raw }.toSet(), reader.frame().raws()); time += 10_000 }
+        }
+    }
+
     // 검은 라벨이 네모 안에 있으면 뒤집은 그림에서 흰 막대도 봐요. 흰 라벨이면 하지 않아요.
     @Test fun white_bars_in_the_guide_are_read_from_the_flipped_picture() {
         val black = listOf(Code(labelBar(FakeLabel.S947, "CODE_128", 200f, 100f), dark = true, needs = 2))

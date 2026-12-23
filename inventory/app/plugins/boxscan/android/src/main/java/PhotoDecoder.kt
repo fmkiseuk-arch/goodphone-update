@@ -104,7 +104,7 @@ object PhotoDecoder {
                 val r = readLabel(luma, up, all = true, again = { crisp = crispNumbers(engine, it, rotation) }) { engine.read(it) }
                 if (up < 2) return LabelRead(photoUnscaled(r.reads, scale), r.skew, r.passes, r.measured)
                 val numbered = r.reads.filter { phoneNumberOf(it.raw, it.format) != null }
-                val more = crisp.filter { x -> numbered.none { sameBars(it, x) || sameSpot(it.box, x.box) } }
+                val more = crisp.filter { x -> numbered.none { (it.raw == x.raw || uncheckedNumber(x) != null) && (sameBars(it, x) || sameSpot(it.box, x.box)) } }
                 return LabelRead(photoUnscaled(r.reads + more, scale), r.skew, r.passes + "또렷하게", r.measured)
             } catch (e: OutOfMemoryError) {
                 if (up <= 1) throw e
@@ -115,7 +115,7 @@ object PhotoDecoder {
 
     /**
      * 카톡으로 줄어든 사진의 번진 막대: 키운 그림([big])을 또렷하게 해서 읽어요. 폰 번호만 받아요: 번진 상품 바코드는 가끔 틀리게 나오는데, 사진은 한 장으로 모델을 정해요([PHOTO_WEIGHT]).
-     * 번호가 이미 읽힌 자리의 것은 부르는 쪽이 버려요: 같은 막대가 다르게 나왔으면 틀린 값이에요.
+     * 번호가 이미 읽힌 자리에서 나온 아이폰 번호는 부르는 쪽이 버려요: 같은 막대가 다르게 나왔으면 틀린 값이에요([uncheckedNumber]).
      * 덤으로 하는 읽기라 메모리가 모자라면 그만두고, 앞에서 읽은 것은 그대로 써요.
      */
     private fun crispNumbers(engine: ScanEngine, big: LabelPicture, rotation: Int): List<RawRead> = try {
