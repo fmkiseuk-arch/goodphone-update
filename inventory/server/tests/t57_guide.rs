@@ -2352,7 +2352,7 @@ fn guides_follow_the_late_app_fixes() {
 
     // [번호 찾기]: 한 줄에 여럿 적어도 되고, 열 때마다 비워져요.
     let find = section(&app, "\n## 5. ");
-    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "find(typedNumbers($('lookup-text').value))"));
+    assert!(repo_has(&format!("{UI}/inv/lookup.js"), "askNumbers($('lookup-text').value);\n    find(numbers, dropped);"));
     assert!(repo_has(&format!("{UI}/inv/lookup.js"), "$('lookup-text').value = '';\n  say($('lookup-msg'), '');\n  fill($('lookup-results'));"));
     m.want("번호 여럿", line_in(find, "쉼표나 빈칸으로"), &["하나씩 따로 찾아요"]);
     m.want("번호 찾기 비우기", line_in(find, "열 때마다"), &["앞에서 찾던 번호와 답은 비워져"]);
