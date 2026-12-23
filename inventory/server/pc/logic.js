@@ -763,6 +763,13 @@ export function statusSummary(status) {
   return { level: 'ok', text: '서버 정상' };
 }
 
+/** 마지막 전체 백업의 결과. 하는 중에 서버가 꺼지면 결과가 끝내 안 적혀서, 한 시간이 넘었으면 끝나지 않은 것으로 봐요. */
+function fullBackupText(at, ok, now) {
+  if (ok === true) return '성공';
+  if (ok === false) return '실패';
+  return Number.isFinite(now) && now - at > 3_600_000 ? '끝나지 않음' : '하는 중';
+}
+
 /** 서버 상태(GET /status) → [[이름, 글], …] 15줄. */
 export function statusRows(status) {
   const s = status || {};
@@ -777,7 +784,7 @@ export function statusRows(status) {
   else script = door.code_ver ?? UNKNOWN;
   let fullBackup = UNKNOWN;
   if (backup.full_at !== null && backup.full_at !== undefined) {
-    fullBackup = `${fmtKst(backup.full_at)}${backup.full_ok === false ? ' · 실패' : ''}`;
+    fullBackup = `${fmtKst(backup.full_at)} · ${fullBackupText(backup.full_at, backup.full_ok, s.sent_at)}`;
   }
   const updateText = update.last_check_at === null || update.last_check_at === undefined
     ? UNKNOWN

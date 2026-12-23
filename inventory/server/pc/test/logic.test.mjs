@@ -677,6 +677,16 @@ test('statusRows: 서버 상태 15줄', () => {
   assert.equal(cf('unknown'), '아직 몰라요');
   const drive = statusRows({ ...status, drive: { used_mb: null, free_mb: 512 } }).find(r => r[0] === '드라이브')[1];
   assert.equal(drive, '512MB 남음');
+  // 하는 중인 백업도 시각만 나와서 끝난 것처럼 보였어요(설치하는 날 이 줄로 첫 백업을 확인해요). 하다가 서버가 꺼지면 결과가 끝내 안 적혀요.
+  const T = 1796360703000;
+  const full = (full_at, full_ok) => statusRows({ ...status, sent_at: T, backup: { ...NO_OPS.backup, full_at, full_ok } })
+    .find(r => r[0] === '마지막 전체 백업')[1];
+  assert.equal(full(T, true), '12-04 14:05 · 성공');
+  assert.equal(full(T, false), '12-04 14:05 · 실패');
+  assert.equal(full(T, null), '12-04 14:05 · 하는 중');
+  assert.equal(full(T - 3_600_000, null), '12-04 13:05 · 하는 중');
+  assert.equal(full(T - 3_600_001, null), '12-04 13:05 · 끝나지 않음');
+  assert.equal(full(null, null), '아직 몰라요');
 });
 
 test('updateResultText: 업데이트 결과 코드 → 쉬운 말', () => {
