@@ -386,6 +386,7 @@ function planFor(read, at, now, room, over, keep) {
 /** 개인으로 읽은 글(mine)을 미성년자로도 읽어 봐요: 부모라는 말이 없으면 그래야 어른이 대리인으로 보여요. 아이와 어른의 글이 아니면 null이에요. */
 function asKid(text, at, now, mine) {
   const { today } = now;
+  // 긴 글을 두 번 읽지 않게, 아이의 번호가 하나도 없으면 여기서 끝나요
   const kids = [now.rrn, ...(tidy(text).match(new RegExp(ID13, 'g')) || [])].some(rrn => young(rrn, today));
   if (!kids || now.kind !== '개인' || mine.missing.has('법인번호') || grown(mine.values.rrn || now.rrn, today)) return null;
   const kid = readCustomer(text, at, { ...now, kind: '미성년자' });

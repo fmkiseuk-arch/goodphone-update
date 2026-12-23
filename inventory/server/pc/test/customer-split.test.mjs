@@ -347,6 +347,10 @@ test('switch_after_edit: 붙인 뒤에 손으로 고친 칸은 단추를 눌러�
   assert.deepEqual(f.cells, { ...KID_CELLS, name: '이가산', phone: '010-9876-5430', bank: '국민은행', account: '110-123-456780', holder: '이가상' });
   assert.equal(f.lines[2], '이름 · 전화 · 계좌는 이미 적혀 있어서 그대로 뒀어요');
   assert.deepEqual(f.undo().cells, { kind: '개인', name: '이가산', phone: '010-9876-5430', account: '110-123-456780' }, '고친 것은 되돌려도 그대로예요');
+  // 지운 칸은 고친 칸이 아니에요: 다시 채워요
+  const g = form().paste(KID);
+  g.now.name = '';
+  assert.deepEqual(g.press().cells, KID_CELLS);
 });
 
 test('switch_refused: 그 사이에 다른 번호를 적었으면 아무것도 안 바꾸고 까닭을 말해요. 고치고 다시 누를 수 있어요', () => {
@@ -406,11 +410,12 @@ test('switch_second_paste: 단추를 누르기 전에 계좌 같은 글을 더 �
   const no = form().paste(KID).paste('이름: 박가상\n연락처: 010-2345-6789');
   assert.deepEqual([no.lines[0], no.lines[1], no.button], ['적힌 손님과 이름이 달라요. 새 손님이면 칸을 비우고 다시 붙여 주세요', left, '미성년자로 바꾸고 넣기']);
   // 앞의 손님이 접수 칸에 없으면 버려요: 비웠거나 다른 손님으로 고쳤어요
-  for (const gone of [{ name: '', rrn: '' }, { name: '박나상', rrn: '900101-1234567' }]) {
+  const fresh = '이름: 박나상\n연락처: 010-2345-6789';
+  for (const [gone, text] of [[{ name: '', rrn: '' }, fresh], [{ name: '', rrn: '' }, '가상은행 110-222-3334 이시험'], [{ name: '박나상', rrn: '900101-1234567' }, fresh]]) {
     const h = form().paste(KID);
     Object.assign(h.now, gone);
-    h.paste('이름: 박나상\n연락처: 010-2345-6789');
-    assert.deepEqual([h.button, JSON.stringify(h.split).includes('김가상')], ['', false], JSON.stringify(gone));
+    h.paste(text);
+    assert.deepEqual([h.button, JSON.stringify(h.split).includes('김가상')], ['', false], JSON.stringify([gone, text]));
   }
   // 새 글에도 단추가 있으면 새 글의 것이에요. 구분이 개인이 아니면 안 들고 있어요
   assert.equal(form().paste(KID).paste(`${KID}\n연락처: 010-5555-6666`).split.offer.text.includes('5555'), true);
@@ -434,6 +439,8 @@ test('switch_undo: 되돌리기는 구분까지 되돌려요. 그 뒤에 그 구
     f.undo();
     assert.deepEqual([f.cells, f.lines[f.lines.length - 1].split('. ').pop()], [left, line], JSON.stringify(typed));
   }
+  // 누르기 전부터 적혀 있던 대리인(구분이 개인이라 안 보였어요)은 그 뒤에 적은 칸이 아니에요
+  assert.deepEqual(form({ agent: '김가상' }).paste(KID).press().undo().cells, { kind: '개인', agent: '김가상' });
 });
 
 test('switch_over: 칸을 통째로 골라 덮어 붙였으면 되돌릴 때 앞 글이 돌아와요', () => {
@@ -446,6 +453,10 @@ test('switch_over: 칸을 통째로 골라 덮어 붙였으면 되돌릴 때 앞
   g.now.name = '김아둘';
   assert.equal(g.press().now.name, '김아둘');
   assert.equal(g.undo().now.name, '김아둘');
+  // 지웠으면 다시 채우고, 되돌려도 앞 글이 되살아나지 않아요
+  const h = form({ name: '이가상' }).paste(KID, 'name', true);
+  h.now.name = '';
+  assert.deepEqual([h.press().cells, h.undo().cells], [KID_CELLS, { kind: '개인' }]);
 });
 
 test('switch_nothing_put: 하나도 안 넣은 붙이기는 앞의 [되돌리기]를 안 지워요. 단추는 앞에 넣은 것을 안 거둬요', () => {
