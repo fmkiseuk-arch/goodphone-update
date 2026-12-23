@@ -2632,6 +2632,31 @@ fn a_makers_code_tells_the_phone_and_the_supplier_the_name() {
     }
 }
 
+/// 최근은 온 차례예요. 먼저 온 묶음을 늦게 [확인]해도 그 이름이 가장 새것이 되지 않아요.
+#[test]
+fn the_usual_name_goes_by_when_the_phones_came() {
+    let c = twin_table();
+    let (old, new) = ("SM-S948N_256G 블랙", "SM-S948N_256G-NEW 블랙");
+    let came = |supplier: i64, want: &str, day: i64, confirmed: i64, n: usize| {
+        for _ in 0..n {
+            came_from(&c, supplier, want, &format!("confirmed_at = {confirmed}"));
+            let last = "UPDATE batches SET registered_at = ?1 WHERE batch_id = (SELECT batch_id FROM units ORDER BY unit_id DESC LIMIT 1)";
+            c.execute(last, [T0 - 30 * DAY + day]).unwrap();
+        }
+    };
+    let ask = |supplier: i64| what(&ask_from(&c, supplier, "samsung", "S26 울트라 256 블랙"));
+    // 먼저 온 열 대는 예전 이름이고, 뒤에 온 것부터 확인했어요
+    came(1, old, 1, 9000, 10);
+    came(1, new, 2, 5000, 4);
+    assert_eq!(ask(1), (None, None), "아직 두 이름이 섞여 있어요");
+    came(1, new, 3, 6000, 6);
+    assert_eq!(ask(1), by(new, "supplier"));
+    // 같은 때에 온 것은 확인한 차례예요
+    came(2, old, 1, 5000, 10);
+    came(2, new, 1, 9000, 10);
+    assert_eq!(ask(2), by(new, "supplier"));
+}
+
 /// 꼬리가 기종의 말(`-PRO` · `-LTE`)이면 같은 폰의 다른 이름이 아니에요.
 #[test]
 fn a_tail_that_names_another_phone_is_not_a_twin() {

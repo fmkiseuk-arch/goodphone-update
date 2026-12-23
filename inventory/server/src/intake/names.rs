@@ -3124,7 +3124,7 @@ impl Finder {
         Ok(self.recent.clone().unwrap_or_default())
     }
 
-    /// 그 폰(`names`)을 `whose`가 지금까지 넣던 이름. 한 번이라도 재고가 된 폰만 새것부터 봐요.
+    /// 그 폰(`names`)을 `whose`가 지금까지 넣던 이름. 한 번이라도 재고가 된 폰만 온 차례로 새것부터 봐요.
     fn usual(
         &mut self,
         conn: &Connection,
@@ -3151,7 +3151,7 @@ impl Finder {
                      WHERE {which} AND b.batch_id <> ?2 AND b.deleted = 0
                        AND u.confirmed_at IS NOT NULL AND u.model_id IS NOT NULL
                        AND u.state <> 'rejected' AND u.test = 0 AND u.deleted = 0
-                     ORDER BY u.confirmed_at DESC, u.unit_id DESC LIMIT ?3"
+                     ORDER BY b.registered_at DESC, u.confirmed_at DESC, u.unit_id DESC LIMIT ?3"
                 ))?;
                 let values = params![whose, self.apart, RECENT_UNITS];
                 let ids = st.query_map(values, |r| r.get::<_, i64>(0))?;
