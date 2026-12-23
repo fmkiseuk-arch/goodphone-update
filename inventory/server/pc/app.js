@@ -18,7 +18,7 @@ import { cartClear, consultClear, consultStarted } from './view-consult.js';
 import { costHand } from './view-cost.js';
 import { lookupHand } from './view-lookup.js';
 import { manySending } from './lookup-many.js';
-import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft, intakeTorn } from './view-intake.js';
+import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft, intakeNames, intakeTorn } from './view-intake.js';
 import { HAND_MS, REST_MS, endKey, seamOf } from './intake-list.js';
 import { unHangul } from './paste-read.js';
 import {
@@ -930,7 +930,7 @@ window.addEventListener('paste', ev => {
   // 비고 같은 다른 글 칸에 붙인 한 줄은 그 칸의 것이에요
   const at = ev.target;
   if (typingIn(at) && at.id !== 'intake-text' && !at.matches('.it-q') && !/[\t\r\n]/.test(text.trim())) return;
-  const got = stockPart(text);
+  const got = stockPart(text, intakeNames());
   if (!got) return;
   ev.preventDefault();
   ev.stopImmediatePropagation();

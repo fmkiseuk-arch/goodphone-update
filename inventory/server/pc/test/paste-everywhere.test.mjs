@@ -544,6 +544,33 @@ test('손님 글: [입고하기]의 비고에 손님 · 대리인 · 예금주�
   assert.deepEqual(rows(`${S26}\t7654321\t이준\t${ID}\n${S26}\t7654322\t박스 찍힘\n${S26}\t7654323\t남궁가상\t850505-2234567`), [['7654321', S26, ''], ['7654322', S26, '박스 찍힘'], ['7654323', S26, '']]);
 });
 
+test('손님 글: 주민번호 곁의 매장 · 거래처 · 색은 이름을 닮아도 안 지워요. 손님의 이름은 그래도 안 남아요', () => {
+  const S26 = 'S26 256 블랙', [A, B, C] = ['900101-1234567', '910202-2234567', '850505-1234567'];
+  const suppliers = ['가상텔', '한솔', '미래', '유진'], places = ['본점', '홍대점', '천안', '강남'];
+  const rows = text => {
+    const part = E.stockPart(text, [...suppliers, ...places]);
+    assert.deepEqual(part.text.split('\n').map(line => line.split('\t').length), text.split('\n').map(line => line.split('\t').length), text);
+    return readStock(part.text, { suppliers, places }).rows.map(r => [r.number, r.name, r.place || '', r.supplier || '', r.note || '']);
+  };
+  const three = head => `모델\t일련번호\t고객명\t주민번호\t${head}`;
+  // 시트의 머리글이 매장 · 거래처 · 색상이면 그 칸의 말은 손님의 이름이 아니에요. 목록을 몰라도요
+  const shops = ['홍대', '천안', '강남'].map((shop, i) => `${S26}\t765432${i + 1}\t${['김가상', '이준', '유진'][i]}\t${[A, B, C][i]}\t${shop}`).join('\n');
+  const want = [['7654321', S26, '홍대점', '', ''], ['7654322', S26, '천안', '', ''], ['7654323', S26, '강남', '', '']];
+  assert.deepEqual(rows(`${three('매장')}\n${shops}`), want);
+  assert.deepEqual(rows(`10월 판매\t\t\t\t\n${three('개통 매장')}\n${shops}`), want, '제목 줄이 위에 있어도요');
+  assert.deepEqual(rows(shops), want, '머리글이 없으면 아는 이름으로 알아요');
+  assert.deepEqual(readStock(E.stockPart(`${three('매장')}\n${shops}`).text).rows.map(r => r.place), ['홍대', '천안', '강남']);
+  assert.deepEqual(rows(`모델\t일련번호\t거래처\t주민번호\t고객명\n${S26}\t7654321\t한솔\t${A}\t이준\n${S26}\t7654322\t미래\t${B}\t박찬`), [['7654321', S26, '', '한솔', ''], ['7654322', S26, '', '미래', '']]);
+  assert.deepEqual(rows(`${three('색상')}\nS26 256\t7654321\t김가상\t${A}\t연핑크\nS26 256\t7654322\t이준\t${B}\t하양`).map(r => [r[1], r[4]]), [['S26 256 연핑크', ''], ['S26 256 하양', '']]);
+  assert.deepEqual(rows(`S26 256\t7654321\t김가상\t${A}\t하양`).map(r => r[4]), ['하양']);
+  for (const [text, place, supplier] of [
+    [`${S26} 7654321 김가상 ${A} 홍대`, '홍대점', ''], [`${S26} 7654321 홍대 고객 김가상 ${A}`, '홍대점', ''], [`${S26} 7654321 이준 ${A} 한솔`, '', '한솔'], [`${S26} 7654321 유진님 ${A} 홍대`, '홍대점', ''],
+    [`${S26} 7654321 고객 유진 ${A} 천안`, '천안', ''], [`${S26}\t7654321\t한솔\t${A}\t박찬`, '', '한솔'], [`김가상\n${A}\n${S26} 7654321 유진`, '', '유진'],
+  ]) assert.deepEqual(rows(text), [['7654321', S26, place, supplier, '']], text);
+  // 손님의 이름이 아는 거래처와 같고 다른 사람이 안 적혔으면 손님으로 봐요
+  for (const text of [`${S26} 7654321 유진 ${A}`, `${S26}\t7654321\t유진\t${A}`, `${three('매장')}\n${S26}\t7654321\t유진\t${A}\t`, `이름: 유진, 주민번호: ${A}, ${S26} 일련번호 7654321`]) assert.deepEqual(rows(text), [['7654321', S26, '', '', '']], text);
+});
+
 test('붙인 글: 이름 · 전화 · 주소처럼 두 가지가 넘으면 손님 글이에요. 거래처가 재고 글에 적은 제 연락처 · 계좌는 아니에요', () => {
   const guest = text => (E.readPaste(text) || {}).guest;
   for (const text of [
@@ -4190,6 +4217,21 @@ test('붙이기: [입고하기]에 바로 붙인 글도 손님 글이면 확실�
   note.focus();
   await page.paste(SPLIT_TEXTS[0], note);
   assert.deepEqual([note.value, tellings()], [SPLIT_TEXTS[0], []]);
+});
+
+test('붙이기: [입고하기]에 붙인 손님 글에서 아는 매장 · 거래처는 이름을 닮아도 그대로 읽고, 손님의 이름은 안 남아요', async () => {
+  for (const role of ['office', 'staff']) {
+    await enter(role, '#lookup', []);
+    more['GET /intake/lists'] = () => ok({ ...LISTS, suppliers: [...LISTS.suppliers, { supplier_id: 2, name: '한솔', default_carrier: 'KT' }], places: [...LISTS.places, { place_id: 2, name: '홍대점' }] });
+    globalThis.location.hash = '#intake';
+    await page.settle();
+    await page.paste('S26 256 블랙 7654321 이시험 900101-1234567 홍대\nS26 256 블랙 7654322 이준 910202-2234567 한솔', away());
+    await page.settle();
+    assert.deepEqual([listed(), tellings().at(-1)], [['7654321', '7654322'], '손님 정보로 보이는 글은 빼고 넣었어요'], role);
+    const { rows } = JSON.parse(sessionStorage.getItem('gp.pc.intake')).list;
+    assert.deepEqual(rows.map(r => [r.number, r.place, r.supplier && r.supplier.id]), [['7654321', 2, null], ['7654322', null, 2]], role);
+    assert.doesNotMatch(traces(), /이시험|이준|900101|910202|1000000/, role);
+  }
 });
 
 test('붙이기: 일련번호가 없는 손님 글이면 서버에 아무것도 안 물어요. 이름과 주소뿐이어도 손님 글이에요', async () => {

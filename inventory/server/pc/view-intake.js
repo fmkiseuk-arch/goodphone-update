@@ -229,6 +229,9 @@ export function intakeLeft(session) {
   return what ? `[입고하기]에 아직 ${what} 있어요. 로그아웃하면 지워져요. 로그아웃할까요?` : null;
 }
 
+/** 아는 거래처 · 매장의 이름들(목록을 아직 못 받았으면 없어요). */
+export const intakeNames = () => { const e = env(); return [...e.suppliers, ...e.places].map(x => x.name); };
+
 /** 다른 화면에서 붙이거나 찍은 것을 넘겨받아요. 부른 쪽이 주소를 #intake로 바꾸면 그때 읽어요. how: 글은 'paste' · 'scan', 그림 파일들은 'photo'. */
 export function intakeHand(given, how = 'paste') {
   // 브라우저의 파일 목록은 배열이 아니고, 붙이기가 끝나면 비어요

@@ -1,7 +1,7 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
 import { FAST_MS, HAND_MS, REST_MS, cutShots, endKey, keyMeter, readLong, seamOf, shotEnded } from './intake-list.js';
 import { SERIAL_WORD, inSerial, joinIds, serialCols, shortName } from './customer-split.js';
-import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
+import { numbersIn, placeNamed, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
 // ───────── 찍개 알아보기 ─────────
 
@@ -425,11 +425,11 @@ const LEFT_TEL = new RegExp(TEL);
 const LEFT_LABEL = new RegExp(`(?<![가-힣])${GUEST_LABEL}[^\\S\\n\\t]{0,3}(?::[^\\S\\n\\t]{0,3}(?=[,/\\n]|$)|[:=]?(?=[^\\S\\n]{0,3}${TEL}))`, 'gm');
 
 /** 두 글자 이름을 닮은 색 · 상태 · 부품의 말. */
-const STOCK_WORD = /^(?:하[늘급부판]|유광|양호|[도소]매|공[기급]|지문|홍채|강화|방[수전]|차감|한[대정]|우수|장비|주력|신제|채널)$|품$/;
+const STOCK_WORD = /^(?:하[늘양급부판]|유[광백]|양호|[도소]매|공[기급]|지문|홍채|강화|방[수전]|차감|한[대정]|우수|장비|주력|신제|채널)$|품$/;
 /** 읽개가 이름으로 본 말이 재고 글의 말인가요(이관건 · 선물용 · 이상무). 앞 두 글자까지 이름 같으면(김태용 · 박새건) 사람이에요. */
 function isMemo(name) {
   if (name.length < 3) return !shortName(name) || STOCK_WORD.test(name);
-  if (!/[건분품용중]$/.test(name)) return /^(?:(?:이상|하자|기스|유심)무|(?:조립|기본|고급|보급|최신)형|(?:한정|강화)판|(?:지방|금일)발|.(?:[상전]무|[반국원회조]장))$/.test(name);
+  if (!/[건분품용중]$/.test(name)) return /^(?:(?:이상|하자|기스|유심)무|(?:조립|기본|고급|보급|최신)형|[연진](?:핑크|블루|그린|퍼플|그레이)|(?:한정|강화)판|(?:지방|금일)발|.(?:[상전]무|[반국원회조]장))$/.test(name);
   const head = name.slice(0, -1);
   if (/[가다로시의]$/.test(head)) return /^(?:[임전]시|문의)$/.test(head); // 읽개는 조사 같은 글자로 끝나는 두 글자(김시)를 이름으로 안 봐요
   return isMemo(head) || splitCustomer(`${head} ${SOME_RRN}`).values.name !== head;
@@ -438,24 +438,45 @@ const CALLED = '(?: ?(?:고객님|손님|고객|님|씨))?(?: ?\\((?:모친?|부
 const BEFORE_ID = new RegExp(`(?<![가-힣])([가-힣]{2,5})${CALLED}[^가-힣A-Za-z\\d\\n]{0,4}$`);
 const AFTER_ID = new RegExp(`^[^가-힣A-Za-z\\d\\n]{0,4}([가-힣]{2,5})${CALLED}(?![가-힣])`);
 
+/** 폰의 것을 적는 칸의 머리글과 손님의 것을 적는 칸의 머리글. */
+const STOCK_HEAD = '(?:매장|지점|점포|거래처|입고처|매입처|공급처|업체|도매|색|컬러|모델|기종|품명|상품|제품|단말|용량|통신사|상태|등급)', GUEST_HEAD = '(?:고객|손님|가입|명의|개통자|예약자|신청|구매자|예금주|보호자|대리인|주민|생년|연락처|전화)';
+const OF_STOCK = new RegExp(`^(?!.*${GUEST_HEAD}).*${STOCK_HEAD}`), STOCK_SAID = new RegExp(`${STOCK_HEAD}명?[^\\S\\n]?[:=]?[^\\S\\n]?$`), HEAD_WORD = new RegExp(`${STOCK_HEAD}|${GUEST_HEAD}|일련|시리얼|번호|이름|성[함명]|비고|메모`);
+/** 시트의 머리줄이면 그 칸들, 아니면 null. */
+function headsOf(line) {
+  const cells = line.split('\t').map(cell => cell.trim());
+  return cells.length > 1 && !cells.some(cell => cell.length > 12 || /\d{3}/.test(cell)) && cells.filter(cell => HEAD_WORD.test(cell)).length > 1 ? cells : null;
+}
+
 /**
  * 읽개가 못 알아보고 비고에 남기는 손님 · 대리인 · 예금주의 이름(김가상님 · 남궁가상 · 이준)과 그 이름표를 지워요 → [글, 지운 이름의 수]. 거래처 사람(김실장)과
- * 이름을 닮은 물건 말(정품 · 이관건)은 그대로예요. 칸의 수도 그대로예요.
+ * 이름을 닮은 물건 말(정품 · 이관건)은 그대로예요. 매장 · 거래처 · 색상 칸의 말과, 손님이 따로 적힌 줄의 아는 매장 · 거래처(known)도 그대로예요(홍대 · 한솔은
+ * 이름을 닮았어요). 칸의 수도 그대로예요.
  */
-function hideNames(plain) {
-  let count = 0;
+function hideNames(plain, known) {
+  let count = 0, heads = [];
   const all = splitCustomer(plain).values;
+  const isKnown = name => known.some(own => placeNamed(name, [own]));
   const text = plain.split('\n').map(line => {
+    heads = headsOf(line) || heads;
     const at = line.indexOf(SOME_RRN);
     const own = at < 0 && line.search(LEFT_TEL) < 0 ? {} : splitCustomer(line).values;
     // 주민번호 바로 곁의 말은 따로 떼어 물어요. 줄에 다른 숫자가 많으면 읽개가 두 글자 이름을 이름으로 안 봐요
     const near = at < 0 ? [] : [line.slice(0, at).match(BEFORE_ID), line.slice(at + SOME_RRN.length).match(AFTER_ID)].map(m => m && [m[1], m[1].replace(/(?:고객님|손님|고객|님|씨)$/, '')].map(w => splitCustomer(`${w} ${SOME_RRN}`).values.name)).flat();
     const names = new Set([...[all, own].flatMap(v => [v.name, v.agent, v.holder]), ...near].filter(name => name && /^[가-힣]{2,5}$/.test(name) && line.includes(name) && !TITLE.test(name)));
+    // 아는 매장 · 거래처의 이름이 아니거나 손님이라고 적은 사람들이에요. 이런 사람이 없으면 손님의 이름이 거래처와 같은 것일 수 있어요
+    const guests = [...names].filter(name => !isKnown(name) || new RegExp(`${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3}${name}|${name} ?(?:(?:고객)?님|씨)`).test(line));
+    const apart = guests.length > 0 || (at < 0 && names.size > 0 && numbersIn(line).some(isSerial));
     for (const name of names) {
+      const shop = apart && !guests.includes(name);
       const told = new RegExp(`${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3}${name}|${name} ?(?:님|씨|고객|손님)`).test(line);
       if (!told && isMemo(name)) continue;
       const word = new RegExp(`(?<![가-힣])(?:${GUEST_LABEL}[^\\S\\n]{0,3}[:=]?[^\\S\\n]{0,3})?${name}${CALLED}(?![가-힣])`, 'g');
-      line = line.replace(word, was => { count += 1; return was.replace(/[^\t]/g, ''); });
+      line = line.replace(word, (was, i, whole) => {
+        const head = heads[whole.slice(0, i).split('\t').length - 1];
+        if (head ? OF_STOCK.test(head) : shop || STOCK_SAID.test(whole.slice(0, i))) return was;
+        count += 1;
+        return was.replace(/[^\t]/g, '');
+      });
     }
     // 읽개는 주민번호가 있는 줄을 사람의 줄로 봐서 거기 적힌 통신사를 폰에 안 붙여요. 한글이 안 남았으면 알아볼 이름도 없어요
     return /[가-힣]/.test(line) ? line : line.split(SOME_RRN).join(' ');
@@ -465,9 +486,9 @@ function hideNames(plain) {
 
 /**
  * [입고하기]에 바로 붙인 손님 글에서 손님의 숫자와 이름을 빼요 → {text: 폰의 번호가 남은 글(없으면 ''), cut: 누구의 것인지 몰라서 뺀 일곱 자리의 수,
- * names: 뺀 이름의 수}. 손님 글이 아니거나 거래처의 글일 수 있으면 null이에요(붙인 그대로 읽어요).
+ * names: 뺀 이름의 수}. 손님 글이 아니거나 거래처의 글일 수 있으면 null이에요(붙인 그대로 읽어요). known은 아는 거래처 · 매장의 이름들이에요.
  */
-export function stockPart(text) {
+export function stockPart(text, known = []) {
   if (guestKind(text) !== 'sure') return null;
   const sure = numbersOf(text, true);
   // 주민번호를 그냥 지우면 읽개가 곁의 이름을 못 알아봐서 비고에 남겨요
@@ -482,7 +503,7 @@ export function stockPart(text) {
     return '';
   });
   if (!sure.length) return { text: '', cut, names: 0 };
-  const [part, names] = hideNames(plain);
+  const [part, names] = hideNames(plain, known);
   return { text: part, cut, names };
 }
 
