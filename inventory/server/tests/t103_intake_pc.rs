@@ -3572,6 +3572,100 @@ fn phones_whose_model_fights_the_text_are_told() {
     told(&[]);
 }
 
+/// 바코드만 찍혀 온 폰은 견줄 글이 없어요. 앞 묶음에서 잘못 가르친 바코드를 고치거나 잊어도 그사이 들어온 묶음의 모델은 그대로라, 그
+/// 폰들을 알려요. 모델을 저절로 바꾸지도, [확인]을 막지도 않아요.
+#[test]
+fn phones_whose_model_fights_the_barcode_are_told() {
+    let ts = TestServer::start();
+    let (black, white) = s26(&ts);
+    let ultra = seed::model(&ts, "SM-S948N_256G", "블랙", Some("256G"), None);
+    let app = kim(&ts);
+    let staff = ts.pc_staff("김시험");
+    let office = ts.pc_office("박시험");
+    let later = || ts.advance(Duration::from_secs(60));
+    let boxed = |n: &str, gtin: &str| with(coded(galaxy(n, ""), gtin), "via", json!("scan"));
+    let told = |b: &Value, numbers: &[&str]| {
+        let id = b["batch_id"].as_str().unwrap();
+        let view = office.get(&format!("/pc/api/batches/{id}")).json();
+        let ids: Vec<i64> = numbers.iter().map(|n| unit_id(&ts, n)).collect();
+        assert_eq!(view["key_differs"], json!(ids));
+        assert_eq!(view["confirm_blockers"], json!([]));
+        let now = marks(&office, &b["batch_id"]);
+        assert_eq!(now["key_differs"], numbers.len());
+        assert_eq!(now["text_differs"], 0);
+    };
+    let taught = |number: &str, gtin: &str| {
+        let b = parcel(&ts, vec![boxed(number, gtin)]);
+        ok(&put(&staff, &b));
+        ok(&name_unit(&ts, &office, number, ultra, false));
+        later();
+        b
+    };
+
+    // 울트라라고 잘못 붙인 뒤에 같은 바코드로 온 묶음에는 울트라가 저절로 들어가요
+    let first = taught("1000001", GTIN);
+    let numbers = ["1000002", "1000003", "1000004"];
+    let mut units = numbers.map(|n| boxed(n, GTIN)).to_vec();
+    units.push(chosen(boxed("1000005", GTIN2), white));
+    let second = parcel(&ts, units);
+    ok(&put(&staff, &second));
+    let third = parcel(&ts, vec![boxed("1000006", GTIN)]);
+    ok(&put(&staff, &third));
+    told(&second, &[]);
+    later();
+    let v = ok(&name_unit(&ts, &office, "1000001", black, true));
+    assert_eq!(v["applied_unit_ids"], json!([unit_id(&ts, "1000001")]));
+    told(&first, &[]);
+    told(&second, &numbers);
+    assert_eq!(numbers.map(|n| model_of(&ts, n)), [Some(ultra); 3]);
+    // 뺀 폰은 세지 않고, 확인 전에 팔린 폰은 아직 고칠 수 있어서 세요
+    later();
+    let url = format!("/pc/api/units/{}/remove", unit_id(&ts, "1000002"));
+    let r = office.post(&url, &json!({"reason": "수량 착오"}));
+    assert_eq!(r.status, 200);
+    seed::mark_out(&ts, "1000003", "sale", false);
+    told(&second, &numbers[1..]);
+    ok(&name_unit(&ts, &office, "1000004", black, false));
+    told(&second, &[]);
+    // [확인]한 묶음은 사람이 본 것이라 말하지 않아요
+    told(&third, &["1000006"]);
+    assert_eq!(confirm(&office, &third).status, 200);
+    let list = office.get("/pc/api/batches?state=confirmed").json();
+    assert_eq!(list["batches"][0]["marks"]["key_differs"], 0);
+    let id = third["batch_id"].as_str().unwrap();
+    let view = office.get(&format!("/pc/api/batches/{id}")).json();
+    assert_eq!(view["key_differs"], json!([]));
+
+    // 앞 묶음을 반려하거나 바코드를 잊어도, 그 바코드로 울트라가 된 폰은 그대로예요
+    let scan = |n: &str| with(body::unit_auto(n), "gtin", json!(GTIN3));
+    let scan = |n: &str| with(scan(n), "gtin_doubt", json!(false));
+    for (k, reject_it) in [(10, true), (20, false)] {
+        let number = |n: u32| format!("10000{}", k + n);
+        let wrong = taught(&number(1), GTIN3);
+        let r = app_register(&ts, &app, vec![scan(&number(2)), scan(&number(3))]);
+        assert_eq!(r.status, 200, "{}", r.json());
+        // 바코드와 다른 모델을 사람이 고른 폰인지는 남아 있지 않아서 같이 말하고, 잊으면 바코드가 하는 말이 없어요
+        let picked = parcel(&ts, vec![chosen(boxed(&number(4), GTIN3), white)]);
+        ok(&put(&staff, &picked));
+        told(&r.json(), &[]);
+        told(&picked, &[&number(4)]);
+        later();
+        if reject_it {
+            assert_eq!(reject(&office, &wrong).status, 200);
+        } else {
+            ok(&forget(&office, "gtin", GTIN3));
+        }
+        assert_eq!(model_of(&ts, &number(2)), Some(ultra));
+        told(&r.json(), &[&number(2), &number(3)]);
+        told(&picked, &[]);
+        // 잊은 뒤에 온 폰의 모델은 사람이 고른 것이에요
+        later();
+        let after = parcel(&ts, vec![chosen(boxed(&number(5), GTIN3), ultra)]);
+        ok(&put(&staff, &after));
+        told(&after, &[]);
+    }
+}
+
 /// 손댈 입고가는 [확인]이 채우지 못할 것뿐이에요: 거래처가 '출고가로'이고 출고가를 알면 [확인]이 넣어요. 그 수가 [확인] 뒤의
 /// 원가 대기와 같아요.
 #[test]

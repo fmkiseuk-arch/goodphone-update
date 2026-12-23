@@ -2622,11 +2622,13 @@ fn guides_teach_paste_intake() {
     m.want("새 거래처", line_in(part, "'목록에 없어요(직접 적기)'"), &["목록에 없는 새 거래처", "못 알아볼 수 있어요"]);
     assert!(pc_has("return { at: 'supplier', text: '거래처를 골라 주세요' };"));
     m.want("빈 칸", line_in(part, "'거래처를 골라 주세요'"), &["위 칸이 비어 있을 때만", "한 번 고르면"]);
+    // 지난번 거래처가 들어 있던 칸에 먼저 넣은 폰은 그 거래처로 굳어요. 막지도 말하지도 않고 묶음 수로만 보여서, 알아보는 글과 고치는 자리를 같이 적어요.
+    assert!(repo_has("inventory/server/pc/test/intake-list.test.mjs", "test('supplier: 지난번 거래처 · 기본 매장으로 보이던 번호도, 다음 글의 거래처 · 매장 · 통신사로 말없이 바뀌지 않아요'"));
+    m.want("안 따라간 폰", line_in(part, "  - 따라가지 않은 폰은"), &["**지난번 거래처로 들어가요**", "'묶음 2개로 들어가요: …'", "그 줄의 '거래처' 칸", "위 칸에서 한 번만"]);
+    let follow = line_in(part, "'앞에 넣은 2대도 ○○ 것으로 넣어요'");
+    m.hold("비워 두기 단추", follow.find("'앞의 2대는 비워 두기'") < follow.find("지난번 거래처가 들어 있었으면"), "그 단추는 따라간 폰에만 나와요. '따라가지 않아요'보다 앞에 적어요");
     assert!(pc_has("`묶음 ${parts.length}개로 들어가요: "));
     m.want("섞인 글", line_in(part, "'묶음 2개로 들어가요: …'"), &["거래처와 매장마다"]);
-    assert!(pc_has("`${name} 것으로`") && pc_has("'다음 번호: '"));
-    m.want("다음 번호", line_in(part, "'다음 번호: ○○'"), &["'△△ 것으로'"]);
-    assert!(pc_has("`앞에 넣은 ${n}대도 ${whose} 것으로 넣어요`") && pc_has("`앞의 ${n}대는 비워 두기`"));
     m.want("거래처 없이 먼저 넣은 번호", line_in(part, "'앞에 넣은 2대도 ○○ 것으로 넣어요'"), &["'거래처' 칸이 비어 있을 때 먼저 넣은 폰", "지난번 거래처가 들어 있었으면 따라가지 않아요", "다른 거래처", "'앞의 2대는 비워 두기'", "위 칸에서"]);
     assert!(pc_has("export const LIST_MAX = 1000;") && pc_has("한 번에 ${L.LIST_MAX}대까지예요"));
     m.want("이어 붙이기", line_in(part, "한 번에 1000대까지"), &["목록에 쌓여요", "같은 번호는 한 번만"]);
@@ -2839,6 +2841,10 @@ fn guides_teach_the_office_side_of_paste() {
     // 이미 이름이 있는 폰의 단추는 [이름 바꾸기]예요.
     assert!(pc_has("u.model ? '이름 바꾸기' : '이름 붙이기'"));
     m.want("글과 다름", line_in(office, "'글과 다른 모델이에요 · 붙인 글: …'"), &["**[이름 바꾸기]**"]);
+    assert!(pc_has("text: '바코드와 다른 모델이에요', kind: 'key'"));
+    m.want("바코드와 다름", line_in(office, "'바코드와 다른 모델이에요'"), &["다른 묶음에서 같은 바코드의 모델을 고치거나 잊어서", "상자를 보고", "**[이름 바꾸기]**", "맞으면 그대로 **[확인]**"]);
+    assert!(pc_has("const cost = m.cost_left ?? m.cost_wait;") && pc_has("`원가 대기 ${cost}`"), "목록의 원가 대기 수");
+    m.want("목록의 원가 대기", line_in(office, "목록의 '원가 대기 3'"), &["입고가를 직접 넣어야 하는 대수", "[확인]하면 출고가가 저절로 들어갈 폰은 세지 않아요"]);
     assert!(pc_has("대에 넣었어요`"));
     m.want(
         "입고가 붙이기",

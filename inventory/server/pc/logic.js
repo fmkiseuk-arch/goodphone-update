@@ -489,8 +489,9 @@ export function usualCarrierText(usual, by, how = 'all') {
 }
 
 /**
- * 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 모델 이름 붙일 것 2가지 · 글과 다른 모델 1대 · 손입력 1 · 통신사 모름 2대 ·
- * 사진 1/2 · 원가 대기 3'(0은 빼요). 이름은 폰 수가 아니라 글의 가짓수예요: 같은 글의 폰에는 한 번에 붙일 수 있어요.
+ * 묶음 marks → '판매됨 1대(확인 전) · 예전에 나감 1대 · 모델 이름 붙일 것 2가지 · 글과 다른 모델 1대 · 바코드와 다른 모델 1대 ·
+ * 손입력 1 · 통신사 모름 2대 · 사진 1/2 · 원가 대기 3'(0은 빼요). 이름은 폰 수가 아니라 글의 가짓수예요: 같은 글의 폰에는 한 번에 붙일 수 있어요.
+ * 원가 대기는 사람이 넣을 것(`cost_left`)만이에요: [확인]하면 출고가가 들어갈 폰까지 세면 어느 묶음에 입고가를 쳐야 하는지 알 수 없어요.
  */
 export function markText(marks) {
   const m = marks || {};
@@ -499,12 +500,14 @@ export function markText(marks) {
   if (m.out_before) out.push(`예전에 나감 ${m.out_before}대`);
   if (m.name_kinds) out.push(`모델 이름 붙일 것 ${m.name_kinds}가지`);
   if (m.text_differs) out.push(`글과 다른 모델 ${m.text_differs}대`);
+  if (m.key_differs) out.push(`바코드와 다른 모델 ${m.key_differs}대`);
   if (m.manual) out.push(`손입력 ${m.manual}`);
   if (m.carrier_unknown) out.push(`통신사 모름 ${m.carrier_unknown}대`);
   if (m.carrier_odd) out.push(`통신사가 평소와 달라요 ${m.carrier_odd}대`);
   if (m.carrier_guess) out.push(`통신사를 짐작으로 넣었어요 ${m.carrier_guess}대`);
   if (m.photos_want > 0) out.push(`사진 ${m.photos_have ?? 0}/${m.photos_want}`);
-  if (m.cost_wait) out.push(`원가 대기 ${m.cost_wait}`);
+  const cost = m.cost_left ?? m.cost_wait;
+  if (cost) out.push(`원가 대기 ${cost}`);
   return out.join(' · ');
 }
 

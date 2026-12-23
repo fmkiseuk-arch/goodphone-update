@@ -129,7 +129,7 @@
 | 묶음 `marks{}`(PC만, 세는 값) | `carrier_unknown` | 통신사 모름 n대 | 6-3 |
 | | `new_model` · `manual` | 새 모델 n · 손입력 n | 6-1 |
 | | `photos_have` / `photos_want` | 사진 n/n | 6-1 |
-| | `cost_wait` | 원가 대기 n | 7 |
+| | `cost_wait` | 원가 대기 n(2026-12-23부터 화면의 n은 `cost_left`, 붙여넣기 입고 4-6) | 7 |
 | 한 대 | `read`가 `manual`·`corrected` | 손입력 | 5-1 |
 | | `defect: true` | 불량(아니면 정상) | 5-1 |
 | | `cost: null`(PC만) | 원가 대기 | 7 |
@@ -611,7 +611,7 @@ POST /pc/api/login  {"as":"office","name":"박시험","pin":"123456"}     또는
 
 - `supplier`가 `null`이고 `supplier_name`이 있으면 매장이 [목록에 없어요]로 적은 이름이에요. `unit_count`는 찍은 대수, `declared_count`는 넣은 대수예요.
 - `confirm_blockers`가 비어 있어야 [확인]이 눌려요. 여기에는 다섯 값이 다 올 수 있어요(`own_batch`·`not_pending`·`supplier_missing`·`model_missing`·`carrier_unknown`. 단추를 흐리게 하는 데 써요). [번호 복사]는 화면이 `units`로 만들어요.
-- 폰의 `via` · `name_text`(어떻게 넣었는지 · 그 줄에 적힌 이름), 묶음 보기의 `to_name`(이름 붙일 폰을 같은 글끼리) · `text_differs`(글과 다른 모델이 붙은 폰), `marks`의 `name_kinds` · `text_differs` · `cost_left`(확인해도 비어 있을 입고가 수)는 2026-12-23 붙여넣기 입고 3-8·4-6에 있어요.
+- 폰의 `via` · `name_text`(어떻게 넣었는지 · 그 줄에 적힌 이름), 묶음 보기의 `to_name`(이름 붙일 폰을 같은 글끼리) · `text_differs`(글과 다른 모델이 붙은 폰) · `key_differs`(바코드와 다른 모델이 붙은 폰), `marks`의 `name_kinds` · `text_differs` · `key_differs` · `cost_left`(확인해도 비어 있을 입고가 수)는 2026-12-23 붙여넣기 입고 3-8·4-6에 있어요.
 - 폰의 `payment`는 **지금 값**이에요. 그 폰에 따로 넣은 결제가 있으면 그것이고(`payment_own: true`), 없으면 묶음의 결제예요(`payment_own: false`. 묶음에 결제가 아직 없으면 `null`). 폰은 묶음의 결제를 복사하지 않아요. 그래서 묶음의 결제를 바꾸면 따로 넣지 않은 폰이 모두 같이 바뀌어요(확인한 뒤에도, 6장 21번).
 - 묶음의 `payment_own`은 묶음의 결제를 사람이 넣었는지예요. 거짓이면 거래처의 기본 결제에서 온 값이라(거래처가 없으면 `null`) 거래처를 바꿀 때 같이 바뀌고, 참이면 거래처를 바꿔도 그대로예요(2-7의 '묶음의 결제').
 - `payment_set` 기록의 `data`는 `{before, after, auto}`예요. 폰의 기록이면 그 폰에 따로 넣은 값이고(`null` = 묶음을 따라감. `auto`는 늘 거짓), 묶음의 기록이면(`unit_id` 없이 `batch_id`만) 묶음의 결제예요(`auto`는 새 값이 거래처의 기본 결제에서 왔으면 참, 사람이 넣었으면 거짓). 묶음의 결제가 바뀔 때 폰마다의 기록은 남기지 않아요(2-7의 '바뀐 폰마다 하나씩'의 예외예요). 묶음의 기록은 그 묶음 폰들의 기록에 같이 보여요.

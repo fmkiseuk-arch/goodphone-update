@@ -61,6 +61,20 @@ describe('붙인 폰 알아보기(붙여넣기 입고 PS3)', () => {
     assert.deepEqual(X.modelNotes({ ...u, name_text: '17프로 실버' }, false), [{ text: '붙인 글: 17프로 실버', kind: 'said' }]);
   });
 
+  test('바코드와 다른 모델이 붙은 폰은 글이 없어도 눈에 띄게 말해요', () => {
+    // 바코드만 찍은 폰은 견줄 글이 없어서, 앞 묶음에서 바코드의 모델을 고쳐도 틀린 모델 그대로 조용했어요
+    const notes = (o, text, key) => X.modelNotes(from('table', { model: PRO, ...o }), text, key);
+    const key = { text: '바코드와 다른 모델이에요', kind: 'key' };
+    assert.deepEqual(notes({ via: 'scan' }, false, true), [key]);
+    assert.deepEqual(notes({}, false, true), [key, { text: '서버 표', kind: '' }]);
+    // 붙인 글이 하는 말은 그대로 같이 보여요
+    const said = { via: 'paste', name_text: 'UIP17PR-256 블루' };
+    assert.deepEqual(notes(said, true, true), [key, { text: '글과 다른 모델이에요 · 붙인 글: UIP17PR-256 블루', kind: 'differs' }]);
+    assert.deepEqual(notes(said, false, true), [key, { text: '붙인 글: UIP17PR-256 블루', kind: 'said' }]);
+    assert.deepEqual(notes({ via: 'paste', name_text: 'UIP17PR-256 실버' }, false, true), [key]);
+    assert.deepEqual(notes({ via: 'scan' }, false, false), []);
+  });
+
   test('손입력은 손으로 친 것과 고친 것뿐이에요. 다른 폰은 들어온 길을 말해요', () => {
     const say = (read, via) => X.readText({ read, via });
     assert.deepEqual([say('manual', null), say('manual', undefined), say('manual', 'typed'), say('corrected', 'paste')], Array(4).fill('손입력'));
@@ -136,13 +150,13 @@ describe('붙인 폰 알아보기(붙여넣기 입고 PS3)', () => {
   test('손댈 것이 하나도 없는 확인 대기 묶음', () => {
     const row = (o = {}, marks = {}) => ({
       mine: false, supplier: { supplier_id: 1, name: '가상대리점' }, flags: [], declared_count: 2, unit_count: 2, ...o,
-      marks: { new_model: 0, name_kinds: 0, text_differs: 0, manual: 0, carrier_unknown: 0, carrier_odd: 0, carrier_guess: 0, cost_wait: 0, cost_left: 0, photos_want: 0, photos_have: 0, sold_unconfirmed: 0, out_before: 0, ...marks },
+      marks: { new_model: 0, name_kinds: 0, text_differs: 0, key_differs: 0, manual: 0, carrier_unknown: 0, carrier_odd: 0, carrier_guess: 0, cost_wait: 0, cost_left: 0, photos_want: 0, photos_have: 0, sold_unconfirmed: 0, out_before: 0, ...marks },
     });
     assert.equal(X.nothingLeft(row()), true);
     // [확인]이 채울 입고가와 다 온 사진은 손댈 것이 아니에요
     assert.equal(X.nothingLeft(row({}, { cost_wait: 2, photos_want: 2, photos_have: 2 })), true);
     for (const o of [{ mine: true }, { supplier: null }, { flags: ['place_guess'] }, { unit_count: 1 }]) assert.equal(X.nothingLeft(row(o)), false, JSON.stringify(o));
-    for (const m of [{ new_model: 1, name_kinds: 1 }, { text_differs: 1 }, { manual: 1 }, { carrier_unknown: 1 }, { carrier_odd: 1 }, { carrier_guess: 1 }, { cost_wait: 2, cost_left: 1 }, { photos_want: 2, photos_have: 1 }, { sold_unconfirmed: 1 }, { out_before: 1 }]) {
+    for (const m of [{ new_model: 1, name_kinds: 1 }, { text_differs: 1 }, { key_differs: 1 }, { manual: 1 }, { carrier_unknown: 1 }, { carrier_odd: 1 }, { carrier_guess: 1 }, { cost_wait: 2, cost_left: 1 }, { photos_want: 2, photos_have: 1 }, { sold_unconfirmed: 1 }, { out_before: 1 }]) {
       assert.equal(X.nothingLeft(row({}, m)), false, JSON.stringify(m));
     }
   });
@@ -316,6 +330,21 @@ describe('통신사 한꺼번에 · 다음 묶음 · 폰클', () => {
     assert.equal(X.bulkCarrier({ default_carrier: '없는것' }, ['SKT', 'KT']), 'SKT');
     assert.equal(X.bulkCarrier(null, ['SKT']), 'SKT');
     assert.equal(X.bulkCarrier({ default_carrier: 'KT' }, []), '');
+  });
+  test('사람이 정한 기본이 없으면 넣을 폰들의 평소 통신사, 말이 갈리면 목록 첫 값', () => {
+    // 줄마다 '늘 KT였어요'라고 하면서 [통신사 넣기]에는 SKT가 골라져 있어서, 그대로 누르면 모두 SKT가 됐어요
+    const blank = (carrier_usual, o = {}) => unit(1, { carrier: 'unknown', carrier_usual, ...o });
+    const first = (units, own = null) => X.bulkCarrier({ default_carrier: own }, ['SKT', 'KT'], units);
+    assert.equal(first([blank('KT')]), 'KT');
+    assert.equal(first([blank('KT'), blank('KT')]), 'KT');
+    assert.equal(X.bulkCarrier(null, ['SKT', 'KT'], [blank('KT')]), 'KT', '거래처를 몰라도 모델의 평소가 있어요');
+    assert.equal(first([blank('KT')], 'SKT'), 'SKT', '사람이 정한 기본이 먼저예요');
+    for (const units of [[blank('KT'), blank('SKT')], [blank('KT'), blank(undefined)], [blank('LG U+')], [blank(undefined)], []]) {
+      assert.equal(first(units), 'SKT', JSON.stringify(units));
+    }
+    // '모름만'이 채울 폰만 봐요: 통신사가 있거나 뺀 폰은 상관없고, 확인 전에 팔린 폰도 채워요
+    assert.equal(first([blank('KT'), unit(2, { carrier: 'KT', carrier_usual: 'SKT' }), blank('SKT', { state: 'rejected' })]), 'KT');
+    assert.equal(first([blank('KT'), blank('SKT', { state: 'out', confirmed: false })]), 'SKT');
   });
   test('내 묶음과 지금 묶음은 건너뛰어요', () => {
     const rows = [{ batch_id: 'a', mine: true }, { batch_id: 'b', mine: false }, { batch_id: 'c', mine: false }];

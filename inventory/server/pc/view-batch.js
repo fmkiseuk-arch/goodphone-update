@@ -23,7 +23,7 @@ const BATCH_STATE_TEXT = { pending: '확인 대기', confirmed: '확인', reject
 const BRAND_TEXT = { samsung: '삼성', apple: '애플' };
 const SHA256 = /^[0-9a-f]{64}$/;
 /** 모델 칸의 작은 글(modelNotes)의 모양. 붙인 글이 있는 표만 비고 칸을 줄여요(style.css). */
-const NOTE_CLASS = { '': 'muted', said: 'muted unit-paste', differs: 'unit-paste differs' };
+const NOTE_CLASS = { '': 'muted', said: 'muted unit-paste', differs: 'unit-paste differs', key: 'differs' };
 
 /** 통신사 칸 밑의 노란 글: 서버가 평소와 다르거나 짐작으로 넣은 것이라고 한 폰만이에요. */
 function usualNote(u) {
@@ -490,6 +490,7 @@ export async function renderBatch(root, ctx) {
    */
   async function named(u, price) {
     const before = view;
+    const had = new Map(before.units.map(x => [x.unit_id, x.model?.model_id]));
     await reload();
     ctx.refreshTitle();
     // 다시 읽지 못했으면(까닭은 reload가 알렸어요) 화면에는 바꾸기 전 모델이 남아 있어요. 새 모델 출고가를 그 모델에 넣지 않게 멈춰요.
@@ -510,9 +511,11 @@ export async function renderBatch(root, ctx) {
         says.push(`이 모델은 출고가가 이미 ${fmtWon(m.release_price)}이에요. 모델 표에서 고쳐 주세요`);
       }
     }
-    // 이름을 바꿔도 저절로 들어간 입고가는 그대로예요. 새 모델 출고가와 다르면 알려요(점검).
-    const stale = staleAutoCost(now());
-    if (stale) says.push(stale);
+    // 이름을 바꿔도 저절로 들어간 입고가는 그대로예요. 새 모델 출고가와 다르면 알려요(점검). 같은 글 · 바코드의 폰은 한 번에 바뀌어서, 누른 폰만이
+    // 아니라 이번에 모델이 바뀐 폰을 다 봐요.
+    const stale = view.units.filter(x => x.model?.model_id !== had.get(x.unit_id)).map(staleAutoCost).filter(Boolean);
+    if (stale.length > 1) says.push(`${stale.length}대의 입고가는 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요`);
+    else says.push(...stale);
     if (says.length) toast(says.join(' · '));
     landNext();
   }
@@ -652,7 +655,7 @@ export async function renderBatch(root, ctx) {
 
     const modelCell = h('td', {},
       h('div', {}, modelText(u.model)),
-      modelNotes(u, (view.text_differs || []).includes(u.unit_id))
+      modelNotes(u, (view.text_differs || []).includes(u.unit_id), (view.key_differs || []).includes(u.unit_id))
         .map(({ text, kind }) => h('div', { class: `unit-said ${NOTE_CLASS[kind]}`, title: text }, text)),
       nameable ? h('button', {
         type: 'button',
@@ -778,7 +781,7 @@ export async function renderBatch(root, ctx) {
     const [ids] = v.to_name || [];
     const u = ids && v.units.find(x => x.unit_id === ids[0]);
     return u ? h('button', {
-      type: 'button', class: 'name-next', on: { click: () => openNaming(u, ({ price }) => named(u, price)) },
+      type: 'button', class: 'name-next', on: { click: () => openNaming(u, ({ price }) => track(named(u, price))) },
     }, nameNextText(u, ids.length)) : null;
   }
 
@@ -1047,7 +1050,7 @@ export async function renderBatch(root, ctx) {
     let bulk = null;
     if (fixable && (lists.carriers || []).length) {
       const sel = selectBox('b-bulk-carrier', lists.carriers.map(c => [c, c]),
-        bulkPick ?? bulkCarrier(supplierOf(v), lists.carriers), value => { bulkPick = value; });
+        bulkPick ?? bulkCarrier(supplierOf(v), lists.carriers, v.units), value => { bulkPick = value; });
       const only = h('input', {
         id: 'b-bulk-only', type: 'checkbox', checked: !bulkAll, on: { change: () => { bulkAll = !only.checked; } },
       });

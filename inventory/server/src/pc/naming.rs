@@ -524,6 +524,51 @@ pub(crate) fn text_differs(
     Ok(out)
 }
 
+/// 그 묶음에서 바코드와 다른 모델이 붙은 폰들(확인하기 전인 폰만): 그 바코드가 지금은 다른 모델이거나, 이 모델이라고 기억했던 것을 이
+/// 묶음이 온 뒤에 잊었어요. 다른 묶음에서 바코드를 고쳐도 먼저 들어온 폰의 모델은 그대로예요. 바코드와 다른 모델을 [이번만] 고른 폰은
+/// 그렇다는 기록이 없어서 같이 말해요.
+pub(crate) fn key_differs(conn: &Connection, batch_id: &str) -> rusqlite::Result<Vec<i64>> {
+    let units = held(
+        conn,
+        "batch_id = ?1 AND deleted = 0 AND model_id IS NOT NULL
+         AND (state = 'pending' OR (state = 'out' AND confirmed_at IS NULL))",
+        [batch_id],
+    )?;
+    let mut forgotten = conn.prepare(
+        "SELECT 1 FROM model_keys WHERE kind = ?1 AND key = ?2 AND model_id = ?3 AND deleted = 1
+             AND at >= (SELECT received_at FROM batches WHERE batch_id = ?4)",
+    )?;
+    let mut out = Vec::new();
+    // 한 묶음에는 같은 바코드가 많아요
+    let mut done: HashMap<(Vec<(String, String)>, i64), bool> = HashMap::new();
+    for u in units {
+        let Some(model_id) = u.model_id else {
+            continue;
+        };
+        let mut keys = u.unit_keys();
+        keys.retain(|(kind, _)| kind != TEXT);
+        let same = (keys, model_id);
+        let differs = match done.get(&same) {
+            Some(differs) => *differs,
+            None => match models::find_by_keys(conn, &u.barcodes())? {
+                Some(hit) => hit.model_id != model_id,
+                None => {
+                    let mut lost = false;
+                    for (kind, key) in &same.0 {
+                        lost |= forgotten.exists(params![kind, key, model_id, batch_id])?;
+                    }
+                    lost
+                }
+            },
+        };
+        done.insert(same, differs);
+        if differs {
+            out.push(u.unit_id);
+        }
+    }
+    Ok(out)
+}
+
 /// 개통실 · 관리자가 [입고하기]에서 고른 폰들(`unit_id` → 다른 모델에 붙은 것도 바꿀지)을 기억해요.
 pub(crate) fn remember_picked(
     tx: &Transaction,

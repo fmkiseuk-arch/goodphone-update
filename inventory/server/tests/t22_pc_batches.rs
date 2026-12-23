@@ -50,7 +50,7 @@ const ROW_KEYS: [&str; 20] = [
     "mine",
 ];
 
-const VIEW_EXTRA: [&str; 13] = [
+const VIEW_EXTRA: [&str; 14] = [
     "payment",
     "payment_own",
     "note",
@@ -62,8 +62,9 @@ const VIEW_EXTRA: [&str; 13] = [
     "units",
     "events",
     "last_costs",
-    // 붙여넣기 입고: 이름 붙일 폰들(한 가지 글끼리).
+    // 붙여넣기 입고: 이름 붙일 폰들(한 가지 글끼리), 글 · 바코드와 다른 모델이 붙은 폰들.
     "text_differs",
+    "key_differs",
     "to_name",
 ];
 
@@ -231,7 +232,7 @@ fn row_shape() {
         // 2단계 원가 대기 = 원가 없음 + 반려 아님이라 확인 대기 폰 둘도 세요. `out_before`는 Task 3.
         // `name_kinds`(붙여넣기 입고)는 이름 붙일 글의 가짓수, `cost_left`는 [확인]이 채우지 못할 입고가예요.
         // `carrier_odd`(평소와 다른 통신사) · `carrier_guess`(짐작으로 넣은 통신사)는 t104가 봐요.
-        json!({"new_model": 1, "name_kinds": 1, "text_differs": 0, "manual": 1, "carrier_unknown": 0,
+        json!({"new_model": 1, "name_kinds": 1, "text_differs": 0, "key_differs": 0, "manual": 1, "carrier_unknown": 0,
                "carrier_odd": 0, "carrier_guess": 0,
                "photos_have": 0, "photos_want": 0, "cost_wait": 2, "cost_left": 2,
                "sold_unconfirmed": 0, "out_before": 0})

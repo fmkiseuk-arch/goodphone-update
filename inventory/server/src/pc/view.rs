@@ -319,7 +319,8 @@ pub fn batch_row(
 }
 
 /// 줄마다 붙인 글로 세는 표시를 더해요: `marks.name_kinds`(이름 붙일 글의 가짓수: 폰이 네 대여도 글이 두 가지면 두 번만 붙이면
-/// 돼요) · `marks.text_differs`(글과 다른 모델이 붙은 폰 수. [확인]한 묶음은 사람이 본 것이라 0이에요).
+/// 돼요) · `marks.text_differs`(글과 다른 모델이 붙은 폰 수. [확인]한 묶음은 사람이 본 것이라 0이에요) · `marks.key_differs`(바코드와
+/// 다른 모델이 붙은 폰 수. 이것도 확인 대기만이에요).
 fn count_texts(
     conn: &Connection,
     finder: &mut Finder,
@@ -337,8 +338,13 @@ fn count_texts(
             Some("pending") => naming::text_differs(conn, finder, &id)?.len(),
             _ => 0,
         };
+        let by_key = match row["state"].as_str() {
+            Some("pending") => naming::key_differs(conn, &id)?.len(),
+            _ => 0,
+        };
         row["marks"]["name_kinds"] = json!(kinds);
         row["marks"]["text_differs"] = json!(differs);
+        row["marks"]["key_differs"] = json!(by_key);
     }
     Ok(())
 }
@@ -417,7 +423,7 @@ pub fn confirm_blockers(
 }
 
 /// 묶음 보기(약속 2-9) = 목록 줄 + 결제·메모·시각·막는 것·폰(`unit_id` 차례)·기록·지난 입고가·이름 붙일 폰들
-/// (`to_name`, 한 가지끼리)·글과 다른 모델이 붙은 폰들(`text_differs`). 없으면 404.
+/// (`to_name`, 한 가지끼리)·글과 다른 모델이 붙은 폰들(`text_differs`)·바코드와 다른 모델이 붙은 폰들(`key_differs`). 없으면 404.
 pub fn batch_view(
     conn: &Connection,
     cfg: &ServerConfig,
@@ -479,6 +485,10 @@ pub fn batch_view(
     map.insert(
         "text_differs".to_string(),
         json!(naming::text_differs(conn, &mut finder, batch_id)?),
+    );
+    map.insert(
+        "key_differs".to_string(),
+        json!(naming::key_differs(conn, batch_id)?),
     );
     map.insert(
         "events".to_string(),

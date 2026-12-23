@@ -4815,7 +4815,7 @@ async function main() {
         + ' · 7700104 SM-S942N_256G 블랙 stock 930000 · GPTEST0001 UIP17PR-256 실버 stock 1200000 · GPTEST0002 UIP17PR-256 실버 stock 1210000', `확인한 묶음이 ${done}예요`);
 
       step = '12-4-2. 붙여넣기 입고: 확인된 폰이 있는 거래처면 통신사까지 저절로 채워져서 붙이고 Ctrl+Enter로 끝, 짐작했거나 평소와 다르면 노란 글';
-      const call = (method, at, body) => ob.evaluate(async a => {
+      const call = (method, at, body, who = ob) => who.evaluate(async a => {
         const r = await fetch(`/pc/api${a.at}`, {
           method: a.method, cache: 'no-store', ...(a.body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(a.body) } : {}),
         });
@@ -4863,9 +4863,9 @@ async function main() {
       await marksOf('가상짐작거래처').waitFor();
       const marks = [...await marksOf('가상짐작거래처').allTextContents(), ...await marksOf('가상평소거래처').allTextContents()].join('/');
       check(marks === `통신사를 짐작으로 넣었어요 1대 · 원가 대기 1${'/통신사가 평소와 달라요 1대 · 원가 대기 1'.repeat(2)}`, `확인 대기 목록의 표시가 '${marks}'예요`);
-      /** 확인 화면의 통신사 칸 밑에 그 노란 글이 있고, 흔한 화면 폭에서 표가 옆으로 밀리지 않는지. */
-      const noted = async text => {
-        await ob.locator('table.units .unit-usual .it-note.warn', { hasText: text }).waitFor();
+      /** 확인 화면의 통신사 칸 밑에(`css`면 그 자리에) 그 노란 글이 있고, 흔한 화면 폭에서 표가 옆으로 밀리지 않는지. */
+      const noted = async (text, css = '.unit-usual .it-note.warn') => {
+        await ob.locator(`table.units ${css}`, { hasText: text }).waitFor();
         for (const width of [1280, 1366]) {
           await ob.setViewportSize({ width, height: 900 });
           check(!(await ob.evaluate(() => document.documentElement.scrollWidth > innerWidth || document.querySelector('.scroll').scrollWidth > document.querySelector('.scroll').clientWidth)),
@@ -4905,6 +4905,38 @@ async function main() {
       await anyNote.waitFor({ state: 'detached' });
       await markLine.waitFor({ state: 'detached' });
       for (const b of quickly) await call('POST', `/batches/${b.batch_id}/reject`, { reason: '시험' });
+
+      step = '12-4-3. 바코드로 들어온 폰: 앞 묶음에서 그 바코드의 모델을 고치면 먼저 와 있던 폰은 목록과 그 줄이 말하고, 통신사 한꺼번에는 평소 통신사부터';
+      const { model_names: [iphone] } = await call('GET', '/models?q=UIP17PR-256');
+      const { supplier: shop } = await call('GET', `/batches/${batch}`);
+      /** 직원이 상품 바코드만 찍어(적힌 이름이 없어요) 넣은 폰 한 대의 묶음. */
+      const boxed = async (supplier, number, carrier) => {
+        const { batch_id: id } = await call('POST', '/intake', {
+          batch_id: await ob.evaluate(() => crypto.randomUUID()), supplier_id: supplier.supplier_id, receive_method: 'parcel',
+          units: [{ brand: 'apple', number, via: 'scan', gtin: '0190000000015', gtin_doubt: false, carrier }],
+        }, staff.page);
+        return call('GET', `/batches/${id}`);
+      };
+      const nameIt = (b, colour) => call('POST', `/units/${b.units[0].unit_id}/model`, { model_id: iphone.colours.find(c => c.colour === colour).model_id, rebind: true });
+      const wrong = await boxed(shop, 'GPTEST0008', 'KT');
+      await nameIt(wrong, '실버');
+      const waiting = await boxed(quickly[0].supplier, 'GPTEST0009', 'unknown');
+      check(waiting.units[0].model && waiting.units[0].model.colour === '실버', '같은 바코드의 폰에 앞 묶음에서 붙인 모델이 저절로 붙지 않았어요');
+      await nameIt(wrong, '딥블루');
+      await ob.goto(`${base}/pc/#pending`);
+      const saidOf = b => ob.locator('table.list tbody tr', { has: ob.locator(`a.row-link[href="#batch/${b.batch_id}"]`) }).locator('td').last();
+      await saidOf(waiting).waitFor();
+      // 앞 묶음은 [확인]이 출고가를 넣으니 '원가 대기'가 없고, 거래처가 '원가 대기'인 뒤 묶음에는 있어요.
+      const said = [await saidOf(wrong).textContent(), await saidOf(waiting).textContent()].join('/');
+      check(said === '통신사가 평소와 달라요 1대/바코드와 다른 모델 1대 · 통신사 모름 1대 · 원가 대기 1', `확인 대기 목록의 표시가 '${said}'예요`);
+      await ob.goto(`${base}/pc/#batch/${encodeURIComponent(waiting.batch_id)}`);
+      await noted('바코드와 다른 모델이에요', '.unit-said.differs');
+      await noted('이 거래처는 지난번에 LG U+였어요');
+      check((await ob.locator('#b-bulk-carrier').inputValue()) === 'LG U+', `통신사 한꺼번에가 '${await ob.locator('#b-bulk-carrier').inputValue()}'부터예요`);
+      await ob.getByRole('button', { name: '통신사 넣기', exact: true }).click();
+      await anyNote.waitFor({ state: 'detached' });
+      check((await carrierSel.inputValue()) === 'LG U+', `[통신사 넣기]가 '${await carrierSel.inputValue()}'를 넣었어요`);
+      for (const b of [wrong, waiting]) await call('POST', `/batches/${b.batch_id}/reject`, { reason: '시험' });
       await ob.close();
     }
 

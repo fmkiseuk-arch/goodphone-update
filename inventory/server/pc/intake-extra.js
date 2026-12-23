@@ -55,8 +55,10 @@ function readName(u) {
 /**
  * 모델 칸의 작은 글들 `[{text, kind}]`. 모델이 없으면 무슨 글로 온 폰인지, 있으면 견줄 붙인 글이에요(그 모델과 같은 말이면 견줄 것이 없어서
  * 빼요). kind는 붙인 글이면 'said', 글과 다른 모델이 붙었으면(differs, 묶음의 `text_differs`) 눈에 띄게 'differs', 나머지는 ''예요.
+ * 바코드와 다른 모델이 붙었으면(byKey, 묶음의 `key_differs`) 맨 앞에 'key'로 말해요.
  */
-export function modelNotes(u, differs = false) {
+export function modelNotes(u, differs = false, byKey = false) {
+  if (u.model && byKey) return [{ text: '바코드와 다른 모델이에요', kind: 'key' }, ...modelNotes(u, differs)];
   const said = (u.name_text || '').trim();
   const from = SOURCE_TEXT[u.model_source] || u.model_source;
   if (!u.model) return [said ? { text: `붙인 글: ${said}`, kind: 'said' } : { text: [from, readName(u)].filter(Boolean).join(' · '), kind: '' }];
@@ -127,7 +129,7 @@ export function newModelOf(u, hints) {
  */
 export function nothingLeft(row) {
   const m = row.marks || {};
-  const hand = ['new_model', 'text_differs', 'manual', 'carrier_unknown', 'carrier_odd', 'carrier_guess', 'cost_left', 'sold_unconfirmed', 'out_before'];
+  const hand = ['new_model', 'text_differs', 'key_differs', 'manual', 'carrier_unknown', 'carrier_odd', 'carrier_guess', 'cost_left', 'sold_unconfirmed', 'out_before'];
   return !row.mine && Boolean(row.supplier) && !(row.flags || []).length && row.unit_count === row.declared_count
     && hand.every(key => !m[key]) && (m.photos_have || 0) >= (m.photos_want || 0);
 }
@@ -248,11 +250,17 @@ export function copyTable(units) {
   ].join('\t')).join('\n');
 }
 
-/** 통신사 한꺼번에의 처음 값: 거래처 기본 통신사가 목록에 있으면 그것, 아니면 목록 첫 값(빈 목록이면 ''). */
-export function bulkCarrier(supplier, carriers) {
+/**
+ * 통신사 한꺼번에의 처음 값: 거래처 기본 통신사가 목록에 있으면 그것, 없으면 '모름만'이 채울 폰들의 평소 통신사(줄의 노란 글이 말하는 것이고,
+ * 모두 같을 때만), 그것도 아니면 목록 첫 값(빈 목록이면 '').
+ */
+export function bulkCarrier(supplier, carriers, units = []) {
   const list = carriers || [];
   const own = supplier ? supplier.default_carrier : null;
   if (own && list.includes(own)) return own;
+  const usual = new Set(units.filter(u => u.carrier === 'unknown' && unitNameable(u)).map(u => u.carrier_usual));
+  const [same] = usual;
+  if (usual.size === 1 && list.includes(same)) return same;
   return list.length ? list[0] : '';
 }
 

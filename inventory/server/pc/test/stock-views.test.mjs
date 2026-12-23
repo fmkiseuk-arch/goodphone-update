@@ -952,6 +952,57 @@ test('naming_says_price_and_auto_cost_in_one_toast', async () => {
   assert.deepEqual(patched, ['/model-names/4']);
 });
 
+test('renaming_many_counts_every_automatic_cost', async () => {
+  // 같은 글의 네 대를 한 번에 바꾸면 모두 새 모델인데, 누른 폰의 입고가만 봐서 나머지가 앞 모델 출고가로 남아도 아무 말이 없었어요.
+  const { renderBatch } = await import('../view-batch.js');
+  const said = async autos => {
+    const model = { 1: MODEL_A, 2: MODEL_A, 3: MODEL_A, 4: MODEL_A, 5: MODEL_B };
+    const units = () => Object.keys(model).map(Number).map(id => pendingUnit(id, model[id], {
+      state: 'stock', confirmed: true, name_text: id < 5 ? '가상폰 블랙' : null, cost: 290000, cost_auto: autos.includes(id),
+    }));
+    const route = liveBatch(() => ({ ...confirmedBatch([]), units: units() }), (method, path, sent) => {
+      assert.deepEqual([method, path], ['POST', '/units/1/model']);
+      const ids = sent.same ? [1, 2, 3, 4] : [1];
+      for (const id of ids) model[id] = MODEL_B;
+      return { status: 200, data: { model_id: 8, applied_unit_ids: ids, same_text_unit_ids: sent.same ? [] : [2, 3, 4], same_text_model_id: sent.same ? null : 7 } };
+    });
+    let left = null;
+    await withPage((method, path, sent) => {
+      if (method === 'GET' && path === '/units/1/model') {
+        const hit = { model_id: 8, model_name: 'SM-T002N', pet_name: '가상폰 B', colour: '블랙', capacity: null };
+        return { status: 200, data: { candidates: [hit], suggest: null, pet_name: null, warn: null } };
+      }
+      if (method === 'GET' && path.startsWith('/models?')) return { status: 200, data: { model_names: [] } };
+      return route(method, path, sent);
+    }, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      await page.click(page.root.querySelector('tr[data-unit="1"]').querySelectorAll('button').find(b => b.textContent === '이름 바꾸기'));
+      const dlg = page.dialog();
+      await page.settle();
+      page.click(page.button('블랙', dlg));
+      await page.settle();
+      const ask = page.body.children.filter(el => el.tag === 'dialog' && el !== dlg).pop();
+      assert.equal(ask.children[0].textContent, '같은 글의 폰 3대도 지금 같은 모델이에요. 4대를 모두 바꿀까요?');
+      page.click(page.button('예', ask));
+      await page.settle();
+      assert.equal(page.sends().length, 2, '입고가는 저절로 바꾸지 않아요');
+      const [first, ...rest] = page.toasts();
+      assert.equal(first, '4대에 이름을 붙였어요');
+      left = rest;
+    });
+    return left;
+  };
+  const many = n => `${n}대의 입고가는 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요`;
+  // 누른 폰은 손으로 넣은 입고가예요. 이번에 바뀌지 않은 5번은 세지 않아요.
+  assert.deepEqual(await said([2, 3, 4, 5]), [many(3)]);
+  assert.deepEqual(await said([1, 2, 3, 4]), [many(4)]);
+  // 한 대면 지금까지의 글 그대로예요.
+  const one = '입고가 290,000원은 바꾸기 전 모델 출고가로 저절로 들어간 값이에요. 맞는지 봐 주세요';
+  assert.deepEqual(await said([1]), [one]);
+  assert.deepEqual(await said([3]), [one]);
+  assert.deepEqual(await said([5]), []);
+});
+
 test('naming_reread_fail_leaves_old_model_price', async () => {
   // 이름을 붙인 뒤 묶음을 다시 읽지 못하면 화면에는 바꾸기 전 모델이 남아 있어요. 새 모델 출고가를 그 모델에 넣지 않고, 못 읽은 까닭이 남아요.
   const patched = [];
@@ -1515,6 +1566,7 @@ test('batch_carrier_note_says_the_usual_one', async () => {
       return sel;
     };
     const marks = () => page.root.querySelector('.marks').textContent;
+    assert.equal(page.root.querySelector('#b-bulk-carrier').value, 'KT', '[통신사 한꺼번에]가 모름인 3번 줄의 노란 글과 다르게 시작해요');
     const rest = [[], [['이 모델은 지난번에 KT였어요', true]], [['거래처로는 몰라서 짐작으로 넣은 통신사예요. 맞나요?', true]]];
     assert.deepEqual(notes(), [[['이 거래처는 지금까지 늘 LG U+였어요', true]], ...rest]);
     assert.equal(marks(), '표시: 통신사가 평소와 달라요 1대 · 통신사를 짐작으로 넣었어요 1대');
@@ -1654,6 +1706,22 @@ test('batch_table_shows_what_was_pasted', async () => {
   assert.deepEqual([1280, 1340, 1341, 1366, 1440].map(w => note(w, false)), ['180', '180', '그대로', '그대로', '그대로']);
   assert.deepEqual([1280, 1340, 1366, 1440, 1441].map(w => note(w, true)), ['120', '120', '180', '180', '그대로']);
   assert.ok(!css.includes(':has(.unit-said)'));
+});
+
+test('batch_table_says_when_the_barcode_means_another_model', async () => {
+  // 바코드만 찍은 폰은 견줄 글이 없어요. 앞 묶음에서 그 바코드의 모델을 고쳤으면 그 줄과 표시 줄이 말하고, [확인]은 막지 않아요.
+  const { renderBatch } = await import('../view-batch.js');
+  const now = () => pendingBatch([pendingUnit(1, MODEL_A, { via: 'scan' }), pendingUnit(2, MODEL_A, { via: 'scan' })],
+    { key_differs: [2], marks: { key_differs: 1 } });
+  await withPage(liveBatch(now, () => { throw new Error('보내는 요청이 없어야 해요'); }), async page => {
+    await renderBatch(page.root, BATCH_CTX);
+    const notes = unitId => page.root.querySelector(`tr[data-unit="${unitId}"]`).querySelectorAll('.unit-said')
+      .map(el => [el.textContent, ...['muted', 'unit-paste', 'differs'].filter(c => el.classList.contains(c))]);
+    // 붙인 글이 없는 표라서 비고 칸은 줄이지 않아요(unit-paste).
+    assert.deepEqual([notes(1), notes(2)], [[], [['바코드와 다른 모델이에요', 'differs']]]);
+    assert.equal(page.root.querySelector('.marks').textContent, '표시: 바코드와 다른 모델 1대');
+    assert.equal(page.root.querySelector('.batch-bar button.primary').disabled, false);
+  });
 });
 
 const PRO_NAME = 'UIP17PR-256 (아이폰 17 프로 256G)';
@@ -3020,6 +3088,51 @@ test('confirm_waits_for_the_saves_under_way', async () => {
   }
 });
 
+test('confirm_waits_for_the_price_of_a_new_model', async () => {
+  // [다음 이름 붙이기]로 새 모델을 만들고 바로 [확인]을 누르면 출고가보다 확인이 먼저 닿아서, 값을 아는데도 원가 대기로 들어갔어요. 줄의 단추는
+  // 전부터 기다렸어요.
+  const { renderBatch } = await import('../view-batch.js');
+  for (const opener of ['.batch-bar .name-next', 'tr[data-unit="1"] button']) {
+    const late = heldAnswer();
+    let model = null;
+    const now = () => pendingBatch([pendingUnit(1, model, { name_text: 'SM-T001N 블랙', via: 'paste' })], model ? {} : { to_name: [[1]], confirm_blockers: ['model_missing'] });
+    const route = liveBatch(now, (method, to) => {
+      if (to === '/units/1/model') {
+        model = { ...MODEL_A, release_price: null };
+        return { status: 200, data: { model_id: 7, applied_unit_ids: [1], same_text_unit_ids: [] } };
+      }
+      return to === '/model-names/3' ? late.wait : { status: 200, data: { state: 'confirmed', stock_count: 1, sold_count: 0, cost_wait_count: 0 } };
+    });
+    await withPage((method, path, sent) => {
+      if (method === 'GET' && path === '/units/1/model') return { status: 200, data: { candidates: [], suggest: null, pet_name: null, warn: null } };
+      if (method === 'GET' && path.startsWith('/models?')) return { status: 200, data: { model_names: [] } };
+      return route(method, path, sent);
+    }, async page => {
+      await renderBatch(page.root, BATCH_CTX);
+      const open = page.root.querySelectorAll(opener).find(b => /이름 붙이기/.test(b.textContent));
+      await page.click(open);
+      const dlg = page.dialog();
+      await page.settle();
+      dlg.querySelector('#naming-new-name').value = 'SM-T001N';
+      dlg.querySelector('#naming-new-colour').value = '블랙';
+      dlg.querySelector('#naming-new-price').value = '1300000';
+      page.click(page.button('만들고 붙이기', dlg));
+      await page.settle();
+      const sent = () => page.sends().map(c => `${c.method} ${c.path}`);
+      const named = ['POST /units/1/model', 'PATCH /model-names/3'];
+      assert.deepEqual(sent(), named, opener);
+      const button = () => page.root.querySelector('.batch-bar').querySelector('button.primary');
+      page.click(button());
+      await page.settle();
+      assert.deepEqual(sent(), named, `${opener}: 출고가가 들어가기 전에 [확인]을 보냈어요`);
+      assert.deepEqual([button().textContent, button().disabled], ['저장을 기다리는 중…', true], opener);
+      late.give({ status: 200, data: { ...model, release_price: 1300000 } });
+      await page.settle();
+      assert.deepEqual(sent(), [...named, 'POST /batches/b-1/confirm'], opener);
+    });
+  }
+});
+
 test('confirm_stops_when_a_save_failed', async () => {
   // 앞의 저장이 실패했으면 확인하지 않아요. 까닭을 알리고, 다시 누르면 그대로 확인해요.
   const { renderBatch } = await import('../view-batch.js');
@@ -3607,9 +3720,12 @@ test('pending_list_says_when_nothing_is_left_to_do', async () => {
   const rows = [
     listRow('a', { supplier, marks: { new_model: 4, name_kinds: 2, cost_wait: 4, cost_left: 4 } }),
     listRow('b', { supplier, marks: { cost_wait: 1, cost_left: 0, photos_want: 1, photos_have: 1 } }),
+    // 표시가 있어서 열어 볼 묶음이어도, [확인]이 넣을 입고가는 말하지 않아요
+    listRow('h', { supplier, marks: { carrier_odd: 1, cost_wait: 1, cost_left: 0 } }),
     listRow('c', { supplier, marks: {}, flags: ['place_guess'] }),
     // 모델은 다 붙었어도 글과 다른 것이 있으면 바로 확인하라고 하지 않아요
     listRow('d', { supplier, marks: { text_differs: 3 } }),
+    listRow('g', { supplier, marks: { key_differs: 2 } }),
     // 열어 보면 노란 글이 있는 묶음이에요
     listRow('e', { supplier, marks: { carrier_odd: 1 } }),
     listRow('f', { supplier, marks: { carrier_guess: 2 } }),
@@ -3618,13 +3734,14 @@ test('pending_list_says_when_nothing_is_left_to_do', async () => {
   await withPage(listRoute(() => rows), async page => {
     await renderList(page.root, { ...LIST_CTX, tab: 'pending' });
     assert.deepEqual(marks(page), [
-      '모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '짐작', '글과 다른 모델 3대', '통신사가 평소와 달라요 1대', '통신사를 짐작으로 넣었어요 2대',
+      '모델 이름 붙일 것 2가지 · 원가 대기 4', '바로 확인하면 돼요', '통신사가 평소와 달라요 1대', '짐작', '글과 다른 모델 3대', '바코드와 다른 모델 2대', '통신사가 평소와 달라요 1대', '통신사를 짐작으로 넣었어요 2대',
     ]);
   });
-  // 이미 확인한 묶음에는 그 말이 없어요.
-  await withPage(listRoute(() => rows), async page => {
+  // 이미 확인한 묶음에는 그 말이 없어요. 남은 입고가는 모두 사람이 넣을 것이에요.
+  const done = [listRow('b', { supplier, marks: { cost_wait: 1, cost_left: 1, photos_want: 1, photos_have: 1 } })];
+  await withPage(listRoute(() => done), async page => {
     await renderList(page.root, LIST_CTX);
-    assert.equal(marks(page)[1], '사진 1/1 · 원가 대기 1');
+    assert.deepEqual(marks(page), ['사진 1/1 · 원가 대기 1']);
   });
 });
 

@@ -541,12 +541,17 @@ test('markText: 0이 아닌 표시만', () => {
   // 이름은 폰 수가 아니라 글의 가짓수예요: 네 대여도 글이 두 가지면 두 번만 붙이면 돼요.
   assert.equal(markText({ new_model: 4, name_kinds: 2, text_differs: 3, manual: 1, carrier_unknown: 2, photos_have: 1, photos_want: 2, cost_wait: 0 }),
     '모델 이름 붙일 것 2가지 · 글과 다른 모델 3대 · 손입력 1 · 통신사 모름 2대 · 사진 1/2');
+  assert.equal(markText({ text_differs: 1, key_differs: 2, manual: 1 }), '글과 다른 모델 1대 · 바코드와 다른 모델 2대 · 손입력 1');
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 0 }), '');
   assert.equal(markText({ new_model: 0, manual: 0, carrier_unknown: 0, photos_have: 0, photos_want: 0, cost_wait: 3 }),
     '원가 대기 3');
   assert.equal(markText({ carrier_unknown: 1, carrier_odd: 1, carrier_guess: 2, cost_wait: 3 }),
     '통신사 모름 1대 · 통신사가 평소와 달라요 1대 · 통신사를 짐작으로 넣었어요 2대 · 원가 대기 3');
   assert.equal(markText({ carrier_odd: 0, carrier_guess: 0 }), '');
+  // [확인]하면 출고가가 들어갈 폰은 사람이 넣을 것이 아니에요. 확인한 묶음에서는 두 수가 같아요.
+  assert.equal(markText({ carrier_odd: 1, cost_wait: 2, cost_left: 0 }), '통신사가 평소와 달라요 1대');
+  assert.equal(markText({ cost_wait: 3, cost_left: 1 }), '원가 대기 1');
+  assert.equal(markText({ cost_wait: 2, cost_left: 2 }), '원가 대기 2');
 });
 
 test('flagText·countText·supplierText·receiveText·stateText', () => {
