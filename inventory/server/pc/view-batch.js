@@ -227,7 +227,8 @@ export async function renderBatch(root, ctx) {
   let bulkPick = null;
   let bulkAll = false;
   // 입고가 칸에 붙인 시트: 넣거나 되돌리는 중인지, 아직 안 보낸 수(떠나기 전에 물어요), 작업 줄에 남기는 결과. 결과의 bad는 멈췄다는 뜻이고 put은
-  // 바꾼 것들 {u: 바꾸기 전의 폰, cost: 넣은 값, state: 그때 폰의 상태}, stuck은 답을 못 받은 것, at은 붙인 칸의 폰, state는 그때 묶음의 상태예요.
+  // 바꾼 것들 {u: 바꾸기 전의 폰, cost: 넣은 값, state: 그때 폰의 상태}, on은 멈춘 시트를 이어 붙이면 put에 이어질 것들(답을 못 받은 것도), at은
+  // 붙인 칸의 폰, state는 그때 묶음의 상태예요.
   let putting = false;
   let toPut = 0;
   let costNote = null;
@@ -350,9 +351,12 @@ export async function renderBatch(root, ctx) {
    * 아무것도 안 넣었으면 null, reread}.
    */
   async function putSheet(text, u, sent) {
-    // 멈춘 것에 이어서 붙였으면 [되돌리기]는 앞에 넣은 것까지예요.
-    const old = costNote && costNote.bad ? costNote : { put: [], stuck: null };
-    const not = why => ({ note: { ...old, text: `입고가를 넣지 못했어요: ${why}`, bad: true, at: u.unit_id, state: view.state }, reread: true });
+    // 하나도 안 바꿨으면 앞 시트의 [되돌리기]를 그대로 둬요: 같은 시트를 또 붙였다고 없어지면 틀린 입고가를 한 대씩 지워야 해요.
+    const last = costNote || { put: [], on: [] };
+    const noteOf = (text, bad, put, on) => ({
+      text, bad, on, state: view.state, ...(put.length ? { put, at: u.unit_id } : { put: last.put.filter(landed), at: last.at }),
+    });
+    const not = why => ({ note: noteOf(`입고가를 넣지 못했어요: ${why}`, true, [], last.on), reread: true });
     try {
       draw(await api('GET', path), sent);
     } catch (e) {
@@ -371,7 +375,7 @@ export async function renderBatch(root, ctx) {
         return { note: null };
       }
     }
-    const before = [...old.put, ...(old.stuck ? [old.stuck] : [])].filter(landed);
+    const before = last.on.filter(landed); // 멈춘 것에 이어서 붙였으면 [되돌리기]는 앞에 넣은 것까지예요.
     const list = read.puts.filter(p => p.u.cost !== p.cost).map(p => ({ ...p, was: p.u.cost, state: p.u.state }));
     const { done, kept, failed, stuck, reread } = await putCosts(list, sent);
     const n = done.length;
@@ -386,7 +390,7 @@ export async function renderBatch(root, ctx) {
       said = n ? `${list.length}대 가운데 ${n}대(${done[n - 1].u.number}까지)에 넣고 멈췄어요: ${failed}. 다시 붙여 넣으면 이어서 넣어요`
         : `입고가를 넣지 못했어요: ${failed}`;
     }
-    return { note: { text: said, bad: Boolean(failed), put, stuck, at: u.unit_id, state: view.state }, reread };
+    return { note: noteOf(said, Boolean(failed), put, failed ? [...put, ...(stuck ? [stuck] : [])] : []), reread };
   }
 
   /** 표보다 위에 있는 모델별 입고가 칸(box)에 붙인 글: 시트면 폰 표의 칸에 붙인 것처럼 번호마다 나눠 넣어요. 값 하나는 브라우저가 이 칸에 넣어요. */

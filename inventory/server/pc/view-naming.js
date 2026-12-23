@@ -16,15 +16,21 @@ const TWICE_MS = 500;
 
 /**
  * 단추로 저절로 초점을 옮겨요. 사람이 옮긴 것이 아니라서, 다른 뜻으로 누른 것은 이 단추를 누른 것으로 보지 않아요: 앞의 창을 끝낸 Enter가
- * 두 번 눌리거나 아직 눌려 있는 것, 상자를 찍은 것(글자를 잇달아 친 뒤의 Enter), 화면을 내리는 스페이스(창의 단추는 눌러요).
+ * 두 번 눌리거나 아직 눌려 있는 것, 상자를 찍은 것(글자를 잇달아 친 뒤의 Enter), 화면을 내리는 스페이스(창의 단추는 눌러요). 사람이 떠났다가
+ * 돌아오면 여느 단추예요.
  */
 export function landOn(btn) {
   let last = performance.now();
-  btn.addEventListener('keydown', ev => {
+  const guard = ev => {
     const now = performance.now();
     if (ev.key === ' ' && !btn.closest('dialog')) btn.blur();
     else if (ev.key?.length === 1) last = now;
     else if (ev.key === 'Enter' && (ev.repeat || now - last < TWICE_MS)) ev.preventDefault();
+  };
+  btn.addEventListener('keydown', guard);
+  btn.addEventListener('blur', () => {
+    // 다른 창으로 갈 때도 blur가 와요. 그때 커서는 이 단추에 그대로 있어요.
+    if (document.activeElement !== btn) btn.removeEventListener('keydown', guard);
   });
   btn.focus();
 }

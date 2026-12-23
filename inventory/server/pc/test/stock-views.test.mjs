@@ -64,6 +64,7 @@ class FakeNode {
   setAttribute(key, value) { this.attrs[key] = String(value); }
   getAttribute(key) { return this.attrs[key] ?? null; }
   addEventListener(type, fn) { (this.handlers[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { this.handlers[type] = (this.handlers[type] || []).filter(f => f !== fn); }
   dispatchEvent(ev) {
     if (!('target' in ev)) ev.target = this;
     for (const fn of this.handlers[ev.type] || []) fn(ev);
@@ -135,10 +136,16 @@ class FakeNode {
     for (const n of nodes) this.appendChild(n);
   }
   focus() {
+    const from = globalThis.document.activeElement;
+    if (from !== this) from?.blur();
     this.focused = true;
     globalThis.document.activeElement = this;
   }
-  blur() { if (globalThis.document.activeElement === this) globalThis.document.activeElement = null; }
+  blur() {
+    if (globalThis.document.activeElement !== this) return;
+    globalThis.document.activeElement = null;
+    this.dispatchEvent({ type: 'blur' });
+  }
   select() { this.picked = this.value; }
   click() { if (!this.disabled) this.dispatchEvent({ type: 'click', currentTarget: this, preventDefault() {}, bubbles: true }); }
   showModal() { this.open = true; }
@@ -1997,6 +2004,16 @@ test('batch_opens_with_the_cursor_on_what_to_press_next', async () => {
     confirm.dispatchEvent({ type: 'keydown', key: ' ' });
     assert.equal(here(), null, '스페이스가 [확인]을 눌러요');
   });
+  // 사람이 떠났다가 돌아온 단추는 여느 단추라 스페이스로도 눌러요. 다른 창에 다녀온 것은 커서를 옮긴 것이 아니에요.
+  await open(ready, ({ confirm }) => {
+    confirm.dispatchEvent({ type: 'blur' }); // 다른 창으로 가도 activeElement는 그대로예요.
+    assert.equal(pressEnter(confirm), true, '다른 창에 다녀오니 두 번 눌린 Enter로 확인했어요');
+    new FakeNode('button').focus();
+    confirm.focus();
+    confirm.dispatchEvent({ type: 'keydown', key: ' ' });
+    assert.equal(here(), confirm, '돌아온 단추에서 스페이스가 커서만 떼요');
+    assert.equal(pressEnter(confirm), false);
+  });
   const said = { name_text: 'S26 블랙', via: 'paste' };
   await open(pendingBatch([pendingUnit(1, null, said)], { to_name: [[1]], confirm_blockers: ['model_missing'] }), ({ name }) => assert.equal(here(), name));
   // [확인]이 막혀 있으면 가지 않고, 다른 칸(화면 위의 번호 찾기)을 치고 있으면 빼앗지 않아요.
@@ -2491,6 +2508,34 @@ test('cost_sheet_paste_stops_at_a_failure_and_says_how_far', async () => {
     assert.deepEqual(server.costs, [905000, 910000, 920000, 930000]);
     await takeBack();
     assert.deepEqual(server.costs, [null, null, null, null]);
+  });
+});
+
+test('cost_sheet_paste_keeps_taking_back_when_nothing_changed', async () => {
+  // 넣은 시트를 한 번 더 붙이면 바뀐 것이 없는데 [되돌리기]가 없어져서, 틀린 시트였으면 한 대씩 손으로 지워야 했어요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, takeBack }) => {
+    const four = '900000\n910000\n920000\n930000';
+    await paste(1, four);
+    await paste(1, four);
+    assert.equal(note().textContent, '모두 이미 같은 금액이에요되돌리기');
+    await takeBack();
+    assert.deepEqual([server.costs, note()], [[null, null, null, null], null]);
+  });
+  // 하나도 못 넣고 멈춘 것도 같아요. 다 넣은 시트에 이어 붙인 것은 아니라서, 새로 넣고 나면 [되돌리기]는 새로 넣은 것만이에요.
+  await withCosts([null, null, null, null], async (page, server, { paste, note, takeBack }) => {
+    await paste(1, '900000\n910000');
+    const again = () => paste(3, '920000\n930000');
+    server.off = true;
+    await again();
+    assert.equal(note().textContent, '입고가를 넣지 못했어요: 서버에 닿지 않아요. 잠깐 뒤 다시 해 주세요되돌리기');
+    Object.assign(server, { off: false, fail: 3 });
+    await again();
+    assert.equal(note().textContent, '입고가를 넣지 못했어요: 잠깐 뒤 다시 해 주세요되돌리기');
+    server.fail = null;
+    await again();
+    assert.equal(note().textContent, '2대에 넣었어요되돌리기');
+    await takeBack();
+    assert.deepEqual(server.costs, [900000, 910000, null, null]);
   });
 });
 
