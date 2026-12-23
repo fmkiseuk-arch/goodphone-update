@@ -238,12 +238,27 @@ class Phone {
     return !!(ime && ime.shown && ime.b > ime.t);
   }
 
-  /** 키보드가 떠 있으면 뒤로 가기로 내려요(없을 때 누르면 앱이 뒤로 가니 꼭 보고 눌러요). */
+  /**
+   * 키보드가 떠 있으면 뒤로 가기로 내려요(없을 때 누르면 앱이 뒤로 가니 꼭 보고 눌러요). 로그인이 끝난 때처럼 스스로 내려가는 중이면 기다리고,
+   * 느린 가상 폰에서 그래도 엇갈려 앱이 물러났으면 다시 앞으로 불러요.
+   */
   async hideKeyboard() {
-    if (!(await this.keyboard())) return false;
-    await this.key('KEYCODE_BACK');
-    await until('키보드가 내려감', async () => !(await this.keyboard()), 15_000);
-    return true;
+    const end = Date.now() + 2000;
+    while (await this.keyboard()) {
+      if (Date.now() < end) {
+        await sleep(250);
+        continue;
+      }
+      await this.key('KEYCODE_BACK');
+      await until('키보드가 내려감', async () => !(await this.keyboard()), 15_000);
+      await sleep(500);
+      if (await this.away()) {
+        await this.launch('home');
+        await until('물러난 앱이 다시 앞에 나옴', async () => (await this.top()).startsWith(`${this.pkg}/`), 30_000);
+      }
+      return true;
+    }
+    return false;
   }
 
   async share(area, fits, every = 7) {
