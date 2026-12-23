@@ -2787,9 +2787,42 @@ test('찍기: 끝 글쇠를 기다리는 사이에 다른 곳을 누르거나 [�
         page.clock += 200;
         await press();
         await page.settle();
+        // 아직 멈칫한 것일 수 있어서 기다려요. 조금 뒤에 저절로 들어가요
+        assert.deepEqual([page.text('#intake-status'), listed(), page.posts('/intake').length], ['찍은 것을 읽고 있어요. 잠깐 뒤에 다시 눌러 주세요', ['GPTEST0001'], 0], text);
+        await page.ring(120);
+        await page.ring(1000);
         assert.deepEqual([listed(), page.$('#intake-text').value], [['GPTEST0001', text], ''], text);
         assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, text);
-        assert.doesNotMatch(page.text('#intake-status'), /큰 칸에 남은 글을 먼저/, text);
+        // 다 조용해진 뒤면 바로 끝내고 이어 가요
+        await openBox();
+        await shoot('GPTEST0001');
+        page.scan(text, null);
+        page.clock += 1200;
+        await press();
+        await page.settle();
+        assert.deepEqual([listed(), page.$('#intake-text').value], [['GPTEST0001', text], ''], text);
+        assert.doesNotMatch(page.text('.it-table'), /직접 친 번호예요/, text);
+        assert.doesNotMatch(page.text('#intake-status'), /찍은 것을 읽고|큰 칸에 남은 글을 먼저/, text);
+      }
+    }
+    // 송장이 멈칫한 사이에 눌러도 앞의 일곱 자리가 폰으로 들어가지 않아요
+    for (const press of [() => page.click(page.$('#intake-go')), async () => { page.key('Enter', 5, { ctrlKey: true }); }]) {
+      for (const wait of [450, 700, 950]) {
+        await openBox();
+        await shoot('GPTEST0001');
+        page.$('#intake-text').focus();
+        ears();
+        page.scan('5123456', null);
+        page.clock += 200;
+        await press();
+        assert.match(page.text('#intake-status'), /^찍은 것을 읽고 있어요/, `${wait}`);
+        await page.ring(120);
+        await page.ring(wait - 320);
+        page.clock -= 5;
+        [...'78904'].forEach(c => page.key(c, 5));
+        await page.ring(1000);
+        await page.settle();
+        assert.deepEqual([listed(), page.$('#intake-text').value, page.posts('/intake').length, ears() > 0], [['GPTEST0001'], '', 0, true], `${wait}`);
       }
     }
     // 손으로 친 글은 지금처럼 먼저 읽고 한 번 더 누르게 해요
@@ -3034,20 +3067,22 @@ test('찍기: 끝 글쇠를 안 보내는 찍개로 모르는 바코드를 찍�
   await withEar(async ears => {
     for (const at of ['#intake-text', '#intake-supplier', null]) {
       for (const odd of ['R3CXTEST12B', 'R3CXTEST-0012', '512345678904']) {
-        for (const gap of [500, 700, 950]) {
-          await openBox();
-          await shoot('GPTEST0001');
-          if (at) page.$(at).focus(); else away();
-          ears();
-          page.scan(odd, null);
-          await page.ring(120);
-          await page.ring(gap - 120);
-          page.clock -= 1000;
-          page.scan('SQW3RT5YU8P', null);
-          await page.ring(1100);
-          await page.settle();
-          await page.ring(1100);
-          assert.deepEqual([listed(), ears() > 0], [['GPTEST0001', 'QW3RT5YU8P'], true], `${at} ${odd} ${gap}ms`);
+        for (const gap of [450, 700, 950]) {
+          for (const next of ['SQW3RT5YU8P', '7654321', 'GPTEST0002']) {
+            await openBox();
+            await shoot('GPTEST0001');
+            if (at) page.$(at).focus(); else away();
+            ears();
+            page.scan(odd, null);
+            await page.ring(120);
+            await page.ring(gap - 120);
+            page.clock -= 1000;
+            page.scan(next, null);
+            await page.ring(1100);
+            await page.settle();
+            await page.ring(1100);
+            assert.deepEqual([listed(), ears() > 0], [['GPTEST0001', next.replace(/^SQ/, 'Q')], true], `${at} ${odd} ${gap}ms ${next}`);
+          }
         }
       }
     }
@@ -3068,6 +3103,291 @@ test('찍기: 끝 글쇠를 안 보내는 찍개로 모르는 바코드를 찍�
       await page.settle();
       assert.deepEqual([page.hash(), listed(), ears() > 0], ['#intake', ['QW3RT5YU8P'], true], odd);
     }
+    // [번호 찾기] · 접수의 일련번호 칸 · 글 칸 밖에서 [번호 찾기]로 갈 때도, 잘못 찍은 것 뒤의 맞는 번호가 들어가요
+    for (const odd of ['512345678904', '1PMTXA3KH/A']) {
+      for (const next of ['7654321', 'GPTEST0002']) {
+        const two = async () => {
+          newScanner();
+          ears();
+          page.scan(odd, null);
+          await page.ring(120);
+          await page.ring(580);
+          page.clock -= 1000;
+          page.scan(next, null);
+          await page.ring(1100);
+          await page.settle();
+          await page.ring(1100);
+          await page.settle();
+        };
+        await enter('office', '#lookup', [next]);
+        page.$('#lookup-text').focus();
+        await two();
+        assert.deepEqual([headed(), ears() > 0], [[next], true], `번호 찾기 ${odd} ${next}`);
+        await enter('office', '#stocktakes', [next]);
+        away();
+        await two();
+        assert.deepEqual([page.hash(), ears() > 0], [`#lookup/${next}`, true], `칸 밖 ${odd} ${next}`);
+        await slip();
+        serial().focus();
+        await two();
+        assert.equal(serial().value, next, `접수 ${odd} ${next}`);
+      }
+    }
+    // 그래도 붙은 채 못 나눈 것은 둘 다 다시 찍으라고 해요
+    await openBox();
+    ears();
+    await shoot('R3CXTESTGPTEST0002');
+    assert.deepEqual([listed(), badLines().length, page.text('#intake-status'), ears()], [[], 1, '둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요', 1]);
+    assert.deepEqual([E.readScan('R3CXTESTGPTEST0002').say, E.readScan('5123456789047654321').say], ['둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요', '둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요']);
+    // 하나가 이만큼 긴 바코드(유심 번호 · 상품 바코드와 날짜)는 붙은 것이 아니에요
+    for (const one of ['8982301234567890123', '01088060976794311', 'SMA175AA12345678Z9']) assert.doesNotMatch(E.readScan(one).say, /둘이 붙어서/, one);
+  });
+});
+
+test('찍기: 운송장 칸에 송장을 찍고 1초 안에 다음 것을 찍어도, 둘이 한 덩어리 운송장으로 붙지 않아요', async () => {
+  await withEar(async () => {
+    const paper = () => page.$('#intake-tracking').value;
+    for (const pace of [8, 30]) {
+      for (const ship of ['512345678904', '5123456789', '51234567890123']) {
+        for (const wait of [450, 700, 900]) {
+          for (const next of ['7654321', 'GPTEST0002', 'SQW3RT5YU8P', EAN]) {
+            await openBox();
+            await shoot('1234567');
+            page.$('#intake-tracking').focus();
+            page.scan(ship, null, pace);
+            page.clock += wait - 1000 - pace;
+            page.scan(next, null, pace);
+            await page.ring(1100);
+            await page.settle();
+            await page.ring(1100);
+            const why = `${pace}ms ${ship.length}자리 ${wait}ms ${next}`;
+            assert.deepEqual([paper(), listed()], [ship, next === EAN ? ['1234567'] : ['1234567', next.replace(/^SQ/, 'Q')]], why);
+            if (next === EAN) assert.match(page.text('#intake-status'), /상품 바코드/, why);
+          }
+        }
+      }
+    }
+    // 송장 둘을 이어 찍으면 둘 다 운송장이에요
+    await openBox();
+    page.$('#intake-tracking').focus();
+    page.scan('512345678904', null);
+    page.clock += 700 - 1000;
+    page.scan('612345678904', null);
+    await page.ring(1100);
+    await page.ring(1100);
+    assert.deepEqual([paper().split(/[, ]+/), listed()], [['512345678904', '612345678904'], []]);
+  });
+});
+
+/** 끝 글쇠 없는 찍개: text의 cut자 뒤에서 stall만큼 멈칫하고, 마지막 글자 뒤 rest만큼 조용해요. */
+const torn = async (text, pace, cut = 0, stall = 0, rest = 0) => {
+  page.clock -= 1000;
+  if (cut) {
+    page.scan(text.slice(0, cut), null, pace);
+    for (const ms of [120, Math.min(480, stall - 120), stall - 600].filter(ms => ms > 0)) await page.ring(ms);
+    page.clock -= 1000;
+  }
+  page.scan(text.slice(cut), null, pace);
+  if (!rest) return;
+  for (const ms of [120, Math.min(480, rest - 120), rest - 600].filter(ms => ms > 0)) await page.ring(ms);
+};
+
+test('찍기: 멈칫해서 갈라진 바코드 뒤 1초 안에 다음 것을 찍어도, 조각이 번호로 들어가지 않아요', async () => {
+  await withEar(async ears => {
+    const next = 'SQW3RT5YU8P';
+    for (const [text, pace, cuts] of [['512345678904', 8, [5, 7]], [IMEI, 8, [7, 8]], [EAN, 8, [6, 7]], ['512345678904', 75, [5, 7]], [IMEI, 75, [7]], [EAN, 75, [6, 7]]]) {
+      for (const cut of cuts) {
+        for (const stall of [450, 700, 950]) {
+          for (const rest of [450, 700, 950]) {
+            await openBox();
+            await shoot('GPTEST0001');
+            page.$('#intake-text').focus();
+            page.clock += 1500;
+            ears();
+            await torn(text, pace, cut, stall, rest);
+            await torn(next, pace);
+            await page.ring(1100);
+            await page.settle();
+            await page.ring(1100);
+            const why = `${text.length}자리 ${pace}ms ${cut}자 뒤 ${stall}ms · 다음 것까지 ${rest}ms`;
+            assert.deepEqual([listed(), page.$('#intake-text').value], [['GPTEST0001', 'QW3RT5YU8P'], ''], why);
+            if (text !== EAN) assert.ok(ears() > 0, why);
+            // 먼저 넣었다가 뺀 번호는, 다음 것의 말에 덮여도 알림에 남아요
+            if (text === '512345678904' && pace === 8 && cut === 7 && stall === 700) assert.match(page.text('#intake-bad'), /5123456은\(는\) 덜 읽힌 번호라 뺐어요/, why);
+          }
+        }
+      }
+    }
+    // 먼저 넣은 것이 맞는 번호이고 다음 상품 바코드가 멈칫한 것이면 그대로예요
+    for (const first of [next, '7654321']) {
+      for (const cut of [5, 6, 7]) {
+        for (const stall of [450, 950]) {
+          await openBox();
+          page.$('#intake-text').focus();
+          page.clock += 1500;
+          ears();
+          await torn(first, 8, 0, 0, 700);
+          await torn(EAN, 8, cut, stall);
+          await page.ring(1100);
+          await page.settle();
+          await page.ring(1100);
+          assert.deepEqual([listed(), ears(), page.$('#intake-text').value], [[first.replace(/^SQ/, 'Q')], 0, ''], `${first} ${cut} ${stall}`);
+          assert.match(page.text('#intake-status'), /상품 바코드를 (?:읽었어요|붙였어요)/);
+        }
+      }
+    }
+    // 어느 쪽이 갈라진 것인지 모르면 하나도 안 넣고 말해요
+    await openBox();
+    page.$('#intake-text').focus();
+    page.clock += 1500;
+    ears();
+    await torn('5123456', 8, 0, 0, 700);
+    await torn('78904', 8, 0, 0, 500);
+    await torn('7654321', 8);
+    await page.ring(1100);
+    await page.settle();
+    await page.ring(1100);
+    assert.deepEqual([listed(), page.$('#intake-text').value, ears() > 0], [[], '', true]);
+    assert.match(page.text('#intake-status'), /^덜 읽혔어요\. 다시 찍어 주세요/);
+    // 글 칸 밖: 재고 조사 · 내 접수
+    for (const [role, hash] of [['office', '#stocktakes'], ['staff', '#myslips']]) {
+      for (const [cut, stall] of [[5, 450], [5, 950], [7, 450], [7, 700]]) {
+        await enter(role, hash, []);
+        newScanner();
+        away();
+        page.clock += 1500;
+        ears();
+        await torn('512345678904', 8, cut, stall, 700);
+        await torn(next, 8);
+        await page.ring(1100);
+        await page.settle();
+        await page.ring(1100);
+        await page.settle();
+        assert.deepEqual([page.hash(), listed(), ears() > 0], ['#intake', ['QW3RT5YU8P'], true], `${hash} ${cut} ${stall}`);
+      }
+    }
+  });
+});
+
+test('찍기: 글 칸 밖에서 송장이 멈칫해서 앞 일곱 자리가 먼저 들어갔으면, 나머지가 왔을 때 도로 빼요. 서버의 답이나 목록을 기다리는 때도요', async () => {
+  await withEar(async ears => {
+    for (const [role, hash] of [['staff', '#myslips'], ['office', '#stocktakes']]) {
+      await enter(role, hash, []);
+      newScanner();
+      away();
+      page.clock += 1500;
+      ears();
+      await torn('5123456', 8, 0, 0, 700);
+      assert.deepEqual([page.hash(), listed()], ['#intake', ['5123456']], '이 시험은 앞부분이 먼저 들어간 때를 봐요');
+      await torn('78904', 8);
+      await page.ring(1100);
+      await page.settle();
+      assert.deepEqual([listed(), ears()], [[], 1], hash);
+      assert.match(page.text('#intake-status'), /^덜 읽혔어요\. 다시 찍어 주세요/, hash);
+    }
+    // 번호를 서버에 묻는 사이에 나머지가 왔어요
+    await enter('office', '#stocktakes', []);
+    newScanner();
+    away();
+    let answer = null;
+    Object.assign(more, { 'POST /lookup': body => new Promise(done => { answer = () => done(ok({ results: body.numbers.map(number => ({ number, units: [] })) })); }) });
+    page.clock += 1500;
+    ears();
+    await torn('5123456', 8, 0, 0, 700);
+    await torn('78904', 8);
+    await page.ring(1100);
+    assert.deepEqual([tellings().at(-1), ears()], ['덜 읽혔어요. 다시 찍어 주세요', 1]);
+    answer();
+    await page.settle();
+    assert.equal(page.hash(), '#stocktakes', '덜 읽힌 번호를 가지고 옮겨 갔어요');
+    // [입고하기]가 목록을 받는 사이에도요
+    let lists = null;
+    await enter('office', '#stocktakes', []);
+    newScanner();
+    more['GET /intake/lists'] = () => new Promise(done => { lists = () => done(ok(LISTS)); });
+    globalThis.location.hash = '#intake';
+    await page.settle();
+    page.$('#intake-text').focus();
+    page.clock += 1500;
+    ears();
+    await torn('1234567', 8, 0, 0, 1200);
+    await torn('5123456', 8, 0, 0, 700);
+    await torn('78904', 8);
+    await page.ring(1100);
+    assert.deepEqual([page.text('#intake-status'), ears()], ['덜 읽혔어요. 다시 찍어 주세요 · 5123456은(는) 뺐어요', 1]);
+    lists();
+    await page.settle();
+    assert.deepEqual(listed(), ['1234567']);
+  });
+});
+
+test('찍기: 글 칸 밖에서 느린 찍개로 일곱 자리를 이어 찍으면, 둘째부터 찍은 것인 줄 알고 첫째도 같이 넘겨요', async () => {
+  await withEar(async () => {
+    for (const [role, hash] of [['office', '#stocktakes'], ['staff', '#myslips']]) {
+      for (const list of [['1234567', '7654321'], ['1234567', '7654321', 'SQW3RT5YU8P'], ['1234567', 'SQW3RT5YU8P']]) {
+        await enter(role, hash, []);
+        newScanner();
+        away();
+        page.clock += 3000;
+        for (const text of list) {
+          page.scan(text, null, 70);
+          for (const ms of [120, 500, 880]) await page.ring(ms);
+          page.clock -= 1000;
+        }
+        await page.ring(1100);
+        await page.settle();
+        assert.deepEqual([page.hash(), listed()], ['#intake', list.map(t => t.replace(/^SQ/, 'Q'))], `${hash} ${list}`);
+      }
+    }
+    // 하나뿐이면 사람이 빨리 친 것과 같아서 아무것도 안 해요. 한참 뒤의 것과도 안 이어요
+    await enter('office', '#stocktakes', []);
+    newScanner();
+    away();
+    page.scan('1234567', null, 70);
+    await page.ring(1100);
+    page.clock += 15_000;
+    page.scan('SQW3RT5YU8P', null, 70);
+    await page.ring(1100);
+    await page.settle();
+    assert.deepEqual(listed(), ['QW3RT5YU8P']);
+  });
+});
+
+test('찍기: 찍는 가운데 커서가 다른 칸으로 가서 바코드가 둘로 갈라지면, 어느 쪽도 번호로 안 넣고 다시 찍으라고 해요', async () => {
+  await withEar(async ears => {
+    for (const [from, to] of [['#intake-text', '#intake-note'], ['#intake-note', '#intake-text'], ['#intake-text', '#intake-tracking']]) {
+      for (const [text, cut] of [['512345678904', 7], ['512345678904', 5], [IMEI, 8]]) {
+        await openBox();
+        await shoot('GPTEST0001');
+        await page.click(page.button('더 적기'));
+        page.$(from).focus();
+        page.clock += 1500;
+        ears();
+        page.scan(text.slice(0, cut), null);
+        page.clock += 300;
+        page.$(to).focus();
+        [...text.slice(cut)].forEach(c => page.key(c, 5));
+        await page.ring(1100);
+        await page.settle();
+        await page.ring(1100);
+        const why = `${from} → ${to} ${cut}자`;
+        assert.deepEqual([listed(), page.$(from).value, page.$(to).value, ears()], [['GPTEST0001'], '', '', 1], why);
+        assert.equal(tellings().at(-1), '덜 읽혔어요. 다시 찍어 주세요', why);
+        // 다시 찍으면 그대로예요
+        page.clock += 2000;
+        page.$('#intake-text').focus();
+        await shoot('7654321');
+        assert.deepEqual(listed(), ['GPTEST0001', '7654321'], why);
+      }
+    }
+    // 사람이 치다가 칸을 옮긴 것은 그대로예요
+    await openBox();
+    await page.click(page.button('더 적기'));
+    page.$('#intake-note').focus();
+    page.hand('1250000');
+    page.$('#intake-text').focus();
+    page.hand('12');
+    assert.deepEqual([page.$('#intake-note').value, page.$('#intake-text').value], ['1250000', '12']);
   });
 });
 

@@ -19,11 +19,11 @@ import { costHand } from './view-cost.js';
 import { lookupHand } from './view-lookup.js';
 import { manySending } from './lookup-many.js';
 import { intakeBusy, intakeClear, intakeForget, intakeHand, intakeLeft, intakeTorn } from './view-intake.js';
-import { HAND_MS, REST_MS, SEAM_MS } from './intake-list.js';
+import { HAND_MS, REST_MS, endKey, seamOf } from './intake-list.js';
 import { unHangul } from './paste-read.js';
 import {
   LOOK_CELL, LOOK_MS, NO_ENTER, TORN, foundText, guestStayText, isGuest, isPhotoFile, isStock, isWaiting, keyChar, noScanText, readPaste, readScan, restFor, scanSpotter, stayText, stockPart, stockPartText,
-  toIntakeText, tornScan, typeAhead, wholeScan,
+  toIntakeText, tornBy, typeAhead, wholeScan,
 } from './paste-everywhere.js';
 
 const REFRESH_MS = 30_000;
@@ -696,7 +696,7 @@ function pickNow() {
   if (!p) return;
   clearTimeout(p.timer);
   // 느린 찍개가 친 번호예요: 고를 말이 아니라, 끝 글쇠가 오거나 조용해지면 넣어요(scanEnded)
-  if (wholeScan(p.word) === 2) return;
+  if (wholeScan(p.word) > 1) return;
   let at = p.el.selectedIndex;
   while (p.done < p.word.length) {
     p.done += 1;
@@ -734,6 +734,12 @@ window.addEventListener('keydown', ev => {
     const look = due;
     noWait();
     look(quiet);
+  }
+  if (frame && goneAstray(ev)) {
+    noWait();
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    return;
   }
   if (frame) hearRest(ev);
   const cell = noScanCell(ev.target);
@@ -784,33 +790,79 @@ function waitEnd(look, ms = LOOK_MS) {
 const unheard = () => Boolean(navigator.scheduling && navigator.scheduling.isInputPending && navigator.scheduling.isInputPending());
 
 /**
- * 끝 글쇠 없이 우리가 끝낸 찍기 {text, at: 마지막 글자의 때, more: 그 뒤에 이어 온 글자들}. 멈칫한 찍개의 나머지가 뒤늦게 오면 먼저 넣은 것은 긴
+ * 끝 글쇠 없이 우리가 끝낸 찍기 {text, at: 마지막 글자의 때, rest: 그 뒤에 이어 온 조각들}. 멈칫한 찍개의 나머지가 뒤늦게 오면 먼저 넣은 것은 긴
  * 바코드의 앞부분이라 틀린 번호예요: 도로 빼고 다시 찍으라고 해요.
  */
 let ended = null;
 let tearing = null;
-function endedWith(text, quiet) {
+function endedWith(text, at, pace) {
+  torn();
   clearTimeout(tearing);
-  ended = { text: unHangul(text), at: armed - quiet, more: '' };
+  ended = { text: unHangul(text), at, rest: [], seam: seamOf(pace) };
+  Object.assign(endKey, { front: ended.text, at, seam: ended.seam });
 }
-/** 끝낸 찍기에 찍개 빠르기로 이어 온 글쇠를 모아요. 사람의 글쇠나 1초 넘게 지난 것이면 그만 봐요. */
+// 칸에 찍은 것은 조용해졌을 때도, [입고 완료]를 눌렀을 때도 그 칸이 끝내요(intake-pick.js의 hearLate)
+endKey.told = endedWith;
+/** 끝낸 찍기에 찍개 빠르기로 이어 온 글쇠를 조각마다 모아요. 사람의 글쇠나 1초 넘게 지난 것이면 그만 봐요. */
 function hearRest(ev) {
   if (!ended || ['Shift', 'CapsLock', 'Control', 'Alt', 'Meta'].includes(ev.key)) return;
   clearTimeout(tearing);
   const char = ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat ? '' : keyChar(ev);
-  const near = ev.timeStamp - ended.at < (ended.more ? HAND_MS : SEAM_MS);
-  if (char && near) {
-    Object.assign(ended, { more: ended.more + char, at: ev.timeStamp });
-    tearing = setTimeout(torn, SEAM_MS);
-  } else if (near && ended.more && ['Enter', 'Tab'].includes(ev.key)) torn();
+  const { rest, seam } = ended;
+  const gap = ev.timeStamp - ended.at;
+  // 0.3초 넘게 쉬었으면 또 멈칫했거나 다음 것이에요. 한 글자씩 쉬며 치는 것은 사람이에요
+  const next = !rest.length || (gap > REST_MS && rest.at(-1).length > 1);
+  if (char && gap <= seam && (next || gap < HAND_MS)) {
+    if (next) rest.push('');
+    rest[rest.length - 1] += char;
+    ended.at = ev.timeStamp;
+    tearing = setTimeout(torn, seam);
+  } else if (gap <= seam && rest.length && ['Enter', 'Tab'].includes(ev.key)) torn();
   else ended = null;
 }
+/** 끝낸 찍기가 덜 읽힌 것이었으면 도로 빼요. 다음 것을 넣기 전에 불러요: 넣은 뒤에는 방금 넣은 줄이 그것이 아니에요. */
 function torn() {
-  const { text, more } = ended || {};
+  const { text, rest = [] } = ended || {};
   ended = null;
-  if (!frame || !text || !tornScan(text, more)) return;
-  if (!intakeHears() || !intakeTorn(text, more)) toast(TORN);
+  const n = frame && text ? tornBy(text, rest) : 0;
+  if (!n) return;
+  endKey.front = '';
+  // 서버의 답을 기다리는 번호면 아직 안 간 것이에요
+  const at = trip ? trip.items.findLastIndex(x => x.how === 'scan' && unHangul(x.text) === text) : -1;
+  if (at >= 0) trip.items.splice(at, 1);
+  if (!intakeHears() || !intakeTorn(text, rest.slice(0, n).join(''), n < rest.length)) toast(TORN);
   buzz();
+}
+
+/**
+ * 찍는 가운데 커서가 다른 칸으로 가면 바코드가 두 칸으로 갈라져서, 앞부분도 뒷부분도 번호처럼 보여요. 옮겨 간 칸에 찍개 빠르기로 둘째 글쇠가 오면 두 칸의
+ * 것을 모두 버리고 다시 찍으라고 해요. {from: 찍던 칸, start: 찍기가 시작된 자리, at: 마지막 글쇠의 때, lost: 이미 버렸는지}
+ */
+let astray = null;
+function goneAstray(ev) {
+  if (['Shift', 'CapsLock'].includes(ev.key)) return Boolean(astray && astray.lost);
+  const time = ev.timeStamp;
+  const char = ev.ctrlKey || ev.altKey || ev.metaKey || ev.repeat ? '' : keyChar(ev);
+  // [입고하기]는 칸 밖의 글자를 큰 칸으로 옮겨요
+  const to = typingIn(ev.target) || !intakeHears() ? ev.target : document.getElementById('intake-text');
+  if (!astray || to === astray.from || time - astray.at >= HAND_MS || !(char || (astray.lost && ['Enter', 'Tab'].includes(ev.key)))) {
+    const start = char && typedAt && typedAt !== to && typedAt.isConnected ? typedAt.meter.open(time) : null;
+    astray = start === null ? null : { from: typedAt, start, at: time, lost: false };
+    return false;
+  }
+  astray.at = time;
+  if (astray.lost) return true;
+  astray.lost = true;
+  const cut = (el, from) => {
+    if (el.meter) el.meter.reset();
+    el.setRangeText('', from, el.selectionStart);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  cut(astray.from, astray.start);
+  if (typingIn(to)) cut(to, Math.max(0, to.selectionStart - 1));
+  toast(TORN);
+  buzz();
+  return true;
 }
 
 /** 끝 글쇠를 안 보내는 찍개예요: 조용해지면 끝 글쇠가 온 것과 똑같이 해요. quiet: 다음 글쇠가 이미 와서 아는, 그동안 조용했던 시간이에요. */
@@ -823,13 +875,14 @@ function scanEnded(quiet = 0) {
     waitEnd(scanEnded, left);
     return;
   }
+  const pace = spotter.pace();
   const got = spotter.late(quiet);
   if (!got) return;
   if (got.keep) {
     toast(LOOK_CELL);
     buzz();
   } else {
-    endedWith(got.text, quiet);
+    endedWith(got.text, armed - quiet, pace);
     scanned(got, composed);
   }
   tellNoEnter();
@@ -840,12 +893,11 @@ function boxEnded(quiet = 0) {
   const { meter } = [document.activeElement, typedAt, document.getElementById('intake-text')].find(el => el && el.isConnected && el.meter && el.meter.late && el.meter.late()) || {};
   if (!meter) return;
   const got = meter.late();
-  const left = !quiet && unheard() ? LOOK_MS : restFor(got.text, meter.pace(), got.again) - Math.max(meter.quiet(), quiet);
+  const left = !quiet && unheard() ? LOOK_MS : restFor(got.text, meter.pace(), got.again, got.joined) - Math.max(meter.quiet(), quiet);
   if (left > 0) {
     waitEnd(boxEnded, left);
     return;
   }
-  endedWith(got.text, quiet);
   meter.end();
   tellNoEnter();
 }
@@ -975,6 +1027,8 @@ async function carry(item) {
     clearTimeout(slow);
   }
   trip = null;
+  // 묻는 사이에 덜 읽힌 것으로 밝혀져서 뺐어요
+  if (!mine.items.length) return;
   // 묻는 사이에 앞의 것이 [입고하기]로 데려왔어요. 이어 찍은 것도 그 화면이 들어요
   if (intakeHears()) {
     toIntake(mine.items, true);

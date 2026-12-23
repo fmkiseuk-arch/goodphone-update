@@ -9,7 +9,7 @@ import { readStock, scan } from './paste-read.js';
 import { readPhotos } from './barcode.js';
 import * as L from './intake-list.js';
 import { button, cutScan, findModels, letter, onEnter, onLetters, pickBox } from './intake-pick.js';
-import { TORN } from './paste-everywhere.js';
+import { GLUED, TORN, gluedScan, restFor } from './paste-everywhere.js';
 import { copyOut, zeroNote } from './view-batch.js';
 
 const LISTS_MS = 15_000;
@@ -55,7 +55,7 @@ const GONE_MAX = 5;
 const LOST_MAX = 30;
 const NO_LISTS = '목록을 못 받았어요';
 const BAD_TEXT = {
-  length: '자릿수가 달라요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요`,
+  length: '자릿수가 달라요', glued: '둘이 붙어서 못 읽었어요', none: '번호가 없어요', out: '이미 나간 폰이에요', rrn: '주민번호처럼 보여서 뺐어요. 폰 번호면 뒤의 일곱 자리만 다시 붙여 주세요', full: `한 번에 ${L.LIST_MAX}대까지예요`,
   ship: '못 읽었어요. 운송장 칸에 직접 적어 주세요', cell: '엑셀이 번호를 줄여 놨어요. 칸을 숫자 서식으로 바꿔 다시 복사해 주세요',
 };
 /** 붙인 글 그대로가 아니라서 칸에 다시 넣어도 고칠 것이 없는 까닭. */
@@ -303,11 +303,13 @@ function build(root, ctx) {
     const el = h('input', { id, type: 'text', maxlength: max, autocomplete: 'off', on: { input: () => onInput(el.value) } });
     // 이 칸에 커서를 둔 채 찍은 폰은 목록으로 보내요. 운송장 칸에서는 폰이 아니면 송장이에요(열에 하나는 상품 바코드처럼 보여요): 이어서 찍은 것이 앞의
     // 번호에 붙어 한 덩어리가 되지 않게 따로 더해요
-    onEnter(el, L.keyMeter(), (fast, at) => {
+    onEnter(el, L.keyMeter(), (fast, at, nth) => {
       if (!fast) return;
-      const hit = scan(el.value.slice(at, el.selectionStart));
-      const paper = el === cur.tracking && !(hit && (hit.kind === 'unit' || hit.why === 'imei'));
-      if (!paper && (!hit || hit.why === 'long')) return;
+      const shot = el.value.slice(at, el.selectionStart);
+      const hit = scan(shot);
+      // 바로 앞의 것에 이어 찍은 것은(nth) 송장일 때만 여기 두고, 나머지는 큰 칸에 찍은 것처럼 읽어요
+      const paper = el === cur.tracking && !gluedScan(shot) && (nth ? /^\d{10,14}$/.test(shot.trim()) && hit.why === 'long' : !(hit && (hit.kind === 'unit' || hit.why === 'imei')));
+      if (el !== cur.tracking && (!hit || hit.why === 'long')) return;
       const said = cutScan(el, at);
       onInput(el.value);
       if (paper) putTracking(said.trim());
@@ -1600,11 +1602,21 @@ function readText(text, how) {
   if (typeof text !== 'string') return readLines(text, how, []);
   const lines = text.split(/\r\n?|\n/).filter(x => x.trim());
   const hit = lines.length === 1 ? scan(lines[0]) : null;
-  if (hit && hit.kind === 'skip') readSkip(hit, lines[0].trim(), how);
+  if (how === 'scan' && lines.length === 1 && gluedScan(lines[0])) readGlued(lines[0].trim());
+  else if (hit && hit.kind === 'skip') readSkip(hit, lines[0].trim(), how);
   else if (hit && hit.kind === 'ean') readEan(hit.gtin, how);
   else if (hit && how !== 'paste') readUnit(hit, how === 'scan' || hit.raw ? 'scan' : 'typed');
   else return readLines(text, how, lines);
   return null;
+}
+
+/** 이어 찍은 둘이 한 덩어리로 붙어서 못 나눈 글이에요. 어느 것들인지 보이게 못 읽은 줄에도 둬요. */
+function readGlued(text) {
+  buzz();
+  L.scanOther(S.list);
+  L.addBad(S.list, text, 'glued');
+  say(GLUED);
+  changed();
 }
 
 function readSkip(hit, digits, how) {
@@ -1653,15 +1665,22 @@ function movedText(ids) {
 }
 
 /**
- * 끝 글쇠 없이 저절로 넣은 글(text)이 긴 바코드의 앞부분이었어요(그 뒤에 more가 이어 왔어요). 방금 그것으로 넣은 줄이면 빼고 참이에요. 큰 칸에 남은
- * more도 지워요.
+ * 끝 글쇠 없이 저절로 넣은 글(text)이 긴 바코드의 앞부분이었어요(그 뒤에 more가 이어 왔어요). 방금 그것으로 넣은 줄이거나 아직 읽기를 기다리는
+ * 글이면 빼고 참이에요. 큰 칸에 남은 more도 지워요. next: 그 뒤에 다음 것까지 와 있어요(곧 그것의 말이 떠서, 뺀 말은 알림으로도 남겨요).
  */
-export function intakeTorn(text, more) {
-  if (cur.box.value.endsWith(more)) cur.box.value = cur.box.value.slice(0, -more.length);
-  keys.reset();
+export function intakeTorn(text, more, next = false) {
+  if (!next) {
+    if (cur.box.value.endsWith(more)) cur.box.value = cur.box.value.slice(0, -more.length);
+    keys.reset();
+  }
   const { number } = scan(text) || {};
+  const [said, how] = S.waiting.at(-1) || [];
   const row = S.newest && S.newest.number === number ? rowOf(S.newest.id) : null;
-  if (!row || !L.removeRow(S.list, row.id)) return false;
+  if (number && how === 'scan' && (scan(said) || {}).number === number) {
+    S.waiting.pop();
+    save();
+  } else if (!row || !L.removeRow(S.list, row.id)) return false;
+  if (next) L.addTip(S.list, `${number}은(는) 덜 읽힌 번호라 뺐어요. 그 바코드를 다시 찍어 주세요`);
   say(`${TORN} · ${number}은(는) 뺐어요`);
   changed();
   return true;
@@ -2126,8 +2145,16 @@ function askPairs() {
 /** [입고 완료] · Ctrl+Enter. 답을 못 받은 묶음이 있으면 그것부터 같은 batch_id로 다시 보내요. */
 function go() {
   if (S.sending) return;
-  // 끝 글쇠 없이 막 찍은 것이면 먼저 끝내요: 큰 칸에 남은 글로 읽으면 손으로 친 번호가 돼요
-  for (const el of cur.root.querySelectorAll('input, textarea')) if (el.meter && el.meter.late()) el.meter.end();
+  // 끝 글쇠 없이 막 찍은 것이면 먼저 끝내요: 큰 칸에 남은 글로 읽으면 손으로 친 번호가 돼요. 아직 멈칫한 것일 수 있으면 조각이 서버까지 가지 않게
+  // 기다려요
+  for (const { meter } of cur.root.querySelectorAll('input, textarea')) {
+    const got = meter && meter.late ? meter.late() : null;
+    if (got && restFor(got.text, meter.pace(), got.again, got.joined) > meter.quiet()) {
+      say('찍은 것을 읽고 있어요. 잠깐 뒤에 다시 눌러 주세요');
+      return;
+    }
+    if (got) meter.end();
+  }
   // 적던 칸에서 눌렀어도, 다음에 붙이는 것이 그 칸에 들어가지 않게 커서가 큰 칸으로 와요
   if (typing(document.activeElement)) cur.box.focus();
   const unsure = unsureSends();

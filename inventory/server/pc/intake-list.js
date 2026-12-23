@@ -1375,14 +1375,21 @@ export const HAND_MS = 100;
 const SLOW_MS = 90;
 const SLOW_LEN = 8;
 const EVEN_MS = 40;
-/** 0.3초 넘게 쉬었어도 이만큼 안에 이어지면 한 번 찍은 것이 갈라진 것일 수 있어요. */
+/** 0.3초 넘게 쉬었어도 이만큼 안에 이어지면 한 번 찍은 것이 갈라진 것일 수 있어요. 느린 찍개는 멈칫한 것에 글쇠 사이(pace)가 더해져요. */
 export const SEAM_MS = 1_000;
+export const seamOf = pace => SEAM_MS + (pace < FAST_MS ? 0 : pace);
+/** 이어진 조각은 이만큼만 봐요: 글자마다 0.3초씩 쉬며 치는 사람의 글은 모두 조각이에요. */
+const CHAIN_MAX = 7;
+/** cutShots의 값: 사람이 친 것일 수 있는 맨 앞의 한두 글자 · 느린 찍개의 일곱 자리(둘이면 열네 자리 송장이 갈라진 것일 수 있어요). */
+const TYPED = 0.3;
+const SLOW_SEVEN = 0.6;
 
 /**
  * 끝 글쇠(Enter · Tab)에 대해 아는 것. 글 칸 밖과 칸들이 같이 써요. sends: 마지막에 찍은 것이 끝 글쇠를 보냈는지(아직 모르면 null) ·
- * from ~ till: 이때 더 오는 끝 글쇠는 방금 끝난 찍기의 덤이에요.
+ * from ~ till: 이때 더 오는 끝 글쇠는 방금 끝난 찍기의 덤이에요 · front: 끝 글쇠 없이 저절로 넣은 글(마지막 글자의 때 at). 바로 뒤에 이어 오는
+ * 조각은 그것의 나머지일 수 있어요(seam: 이만큼 안에) · told(글, at, pace): 칸이 그렇게 넣기 바로 앞에 알려요(app.js).
  */
-export const endKey = { sends: null, from: 0, till: -1 };
+export const endKey = { sends: null, from: 0, till: -1, front: '', at: -Infinity, seam: 0, told: () => {} };
 /** 끝의 Enter 뒤에 Enter나 Ctrl+J를 한 번 더 치는 찍개가 있어요. 끝 글쇠를 기다리다 넣은 뒤에는, 멈칫한 그 글쇠가 늦게 와요. */
 const TRAIL_MS = 100;
 const LATE_MS = 700;
@@ -1397,8 +1404,43 @@ export function shotEnded(last, time, pace = 0) {
 }
 
 /**
+ * 1초 안에 이어진 조각들(parts: 글자 수 n)을 한 번씩 찍은 것으로 나눠요: [첫 조각, 끝 조각]들이에요. 멈칫해서 갈라진 것인지 따로 찍은 것인지는 때로는
+ * 몰라서, 가장 그럴듯하게 읽히는 나누기(값이 가장 작은 것)를 골라요. ok(첫 조각, 끝 조각): 붙인 글이 무엇인지(wholeScan)예요. -1은 못 붙이는 것이에요. 똑같이 그럴듯한 나누기가 둘이면 거기부터 끝까지 한 덩어리로 둬요: 하나를 고르면 틀린 번호일 수 있어요.
+ */
+export function cutShots(parts, ok) {
+  const worth = (i, j, n, front) => {
+    if (i === j && parts[i].cost) return parts[i].cost;
+    const v = Number(ok(i, j));
+    // 검사 글자가 없는 일곱 자리 · 열 자는 남의 조각끼리 붙어도 번호처럼 보여요. 송장도 열에 하나는 상품 바코드로 읽혀요
+    if (v === 2) return n < 12 ? (i < j && n < 11 ? 1.2 : 0.2) : n < 14 ? 0.5 : 0;
+    if (i < j) {
+      // 열 자가 넘는 것 뒤에 이어져서 이렇게 긴 바코드는 없어요: 모르는 바코드를 찍고 바로 다음 것을 찍었어요
+      if (v < 0 || (!v && front && n > 16)) return Infinity;
+      // S가 붙은 아이폰 번호나 검사 숫자가 맞는 긴 바코드는 그것으로 하나예요
+      if ((!v || n < 17) && parts.slice(i, j + 1).some((r, k) => r.n > 10 && ok(i + k, i + k) === 2)) return Infinity;
+    }
+    return n < 10 ? 3 : v ? 1 : n < 17 ? 1.5 : 2.9;
+  };
+  const best = [];
+  best[parts.length] = { cost: 0, cuts: [] };
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    let [top, n, front] = [{ cost: Infinity }, 0, false];
+    for (let j = i; j < parts.length; j += 1) {
+      n += parts[j].n;
+      const cost = worth(i, j, n, front) + best[j + 1].cost;
+      if (cost < top.cost - 0.01) top = { cost, cuts: [[i, j], ...best[j + 1].cuts] };
+      else if (cost < top.cost + 0.01) top.cuts = [[i, parts.length - 1]];
+      front = n > 9;
+    }
+    best[i] = top;
+  }
+  return best[0].cuts;
+}
+
+/**
  * 글쇠 사이를 재요. hit(때, 그때의 커서 자리)를 글쇠마다 부르면, fast(Enter를 친 때, ok)는 찍개로 친 것인지, at(ok)은 찍은 글이 시작된
- * 자리예요. ok(자리)는 그 자리부터가 통째로 번호인지예요: 2면 아는 바코드, 1이면 숫자뿐이라 몰라요.
+ * 자리예요. ok(자리)는 그 자리부터가 통째로 번호인지예요: 2면 아는 바코드, 1이면 숫자뿐이라 몰라요. ok(자리, 끝, front)는 저절로 먼저 넣은 글(front)의
+ * 나머지일 수 있는지예요(아니면 -1).
  */
 export function keyMeter() {
   let last = 0;
@@ -1409,6 +1451,8 @@ export function keyMeter() {
   /** 바로 앞에 끝 글쇠 없이 끝난 찍개의 글들(이른 것부터). slows: 그보다 앞에(1초 넘게 쉬고) 느린 찍개가 찍어 둔 일곱 자리들. */
   let seams = [];
   let slows = [];
+  /** 이 조각들의 바로 앞에(1초 안) 저절로 넣은 글. 없으면 ''. */
+  let front = '';
   /** 끝 글쇠가 마지막 글자 뒤 얼마 만에 왔는지. 안 왔으면 null. */
   let tap = null;
   // 가운데서 한 번 멈칫한 것은 빼고 봐요
@@ -1436,28 +1480,36 @@ export function keyMeter() {
   const seven = (r, ...end) => r.n === FAST_LEN && r.alone && level([...r.gaps, ...end]);
   /** 멈칫하기 앞의 한두 자이거나 느린 찍개의 서너 자일 수 있는지. 사람이 친 것일 수도 있어서, 그 뒤의 것이 찍개일 때만 이어 봐요. */
   const bit = r => r.n < 3 || (r.n < FAST_LEN && !quick(r) && level(r.gaps));
+  const pace = () => Math.max(0, ...all.gaps.filter(g => g < HAND_MS));
+  /** 이때의 글쇠가, 쉬었어도 앞의 글에 이어질 만큼 가까운지. 느린 찍개가 꼭 1초를 쉰 것은 따로 찍은 것이에요. */
+  const near = time => time - last <= SEAM_MS || time - last < seamOf(pace());
+  /** 한 번 찍은 것일 수 있는 일곱 자리인지(느린 찍개). 앞뒤에 이어진 것이 있으면 긴 바코드의 조각일 수 있어요. */
+  const seven7 = r => r.n === FAST_LEN && !quick(r) && level(r.gaps);
+  /** 앞에 이어진 조각들까지 한 번씩 찍은 것으로 나눠요(cutShots). parts의 ghost는 저절로 먼저 넣은 글이에요. */
+  const cutAll = ok => {
+    const parts = [...(front ? [{ n: front.length, cost: 0.2, ghost: true }] : []), ...seams.slice(-CHAIN_MAX), { ...all, end: undefined }];
+    if (parts.length < 2) return { parts, cuts: [[0, 0]] };
+    return { parts, cuts: cutShots(parts, (i, j) => (parts[i].ghost ? ok(parts[1].start, parts[j].end, front) : ok(parts[i].start, parts[j].end))) };
+  };
   // 쉰 곳이 있으면 멈칫한 찍개인지, 손으로 한두 글자 친 바로 뒤에 찍은 것인지 몰라요. 통째로 번호면 멈칫한 것이에요: 끝의 것부터 보면
   // 바쁜 PC에서 잘린 상품 바코드의 뒤 7자리가 갤럭시 번호로 들어가요
   const shot = ok => {
     const long = r => r.n >= FAST_LEN && speedy(r);
     if (!all) return null;
-    // 오래 멈칫해서 갈라졌던 것이 앞의 조각까지 합치면 아는 바코드예요
-    const whole = seams.find(r => ok(r.start) === 2 && (!r.bit || steady(all) || long(all)));
-    if (whole) return whole;
     const sure = ok(all.start);
     const calm = sure && steady(all) && (sure === 2 || all.n >= 12);
-    const slow = sure === 2 && (tap === null ? slows.length > 0 && seven(all) : seven(all, tap));
-    if (!(calm || slow || long(all) || long(tail))) return null;
-    // 앞의 조각이 번호가 아니고 합쳐도 숫자뿐이면 어디서 잘린 것인지 몰라요: 뒤의 7자리만 넣지 않게 통째로 돌려줘요. 검사 글자가 없는 갤럭시의
-    // 일곱 자리와 아이폰의 열 자는, 앞의 것이 혼자서는 바코드가 못 되는 조각이거나 글자가 섞인 것이어도 그래요
-    const bare = [FAST_LEN, 10].includes(all.n);
-    // 한두 글자뿐이면 사람이 친 것일 수 있어요. 둘이 찍개 빠르기로 왔으면 찍개예요
-    const shotBit = r => r.n > 2 || (r.n === 2 && r.gaps[0] < FAST_MS);
-    const cut = seams.find(r => {
-      const head = ok(r.start, r.end);
-      return shotBit(r) && head !== 2 && ((!calm && ok(r.start)) || (bare && (!head || r.n < FAST_LEN)));
-    });
-    if (cut) return cut;
+    const slow = sure === 2 && (tap === null ? (slows.length > 0 || front !== '') && seven(all) : seven(all, tap));
+    const own = calm || slow || long(all) || long(tail);
+    const { parts, cuts } = cutAll(ok);
+    const [i, j] = cuts.at(-1);
+    // 저절로 먼저 넣은 글의 나머지예요. 새로 찍은 것이 아니에요(app.js가 앞의 것을 도로 빼요)
+    if (i < j && parts[i].ghost) return null;
+    if (i < j) {
+      const r = parts[i];
+      const known = ok(r.start) > 1 && (!r.bit || steady(all) || long(all));
+      return known || own || front || parts.slice(i, j).some(p => p.sure) ? { ...r, joined: true } : null;
+    }
+    if (!own) return null;
     if (sure) return all;
     if (long(tail) && ok(tail.start)) return tail;
     return long(run()) ? run() : null;
@@ -1467,11 +1519,18 @@ export function keyMeter() {
       const first = { n: 0, slow: 0, from: time, start: caret, gaps: [] };
       const gap = all ? time - last : Infinity;
       if (gap > REST_MS) {
-        const alone = gap > SEAM_MS;
+        const alone = !all || !near(time);
         // 그사이 커서가 옮겨졌으면 앞의 자리를 못 믿어요
         if (all && caret !== all.start + all.n) slows = [];
         else if (all && alone && seven(all)) slows.push({ start: all.start, end: caret });
-        seams = this.seam(time) ? [...seams, { ...all, end: caret, bit: bit(all) }] : [];
+        if (this.seam(time)) {
+          // 맨 앞의 한두 글자는 사람이 친 것일 수 있어요. 둘이 찍개 빠르기로 왔으면 찍개예요
+          const typed = all.n < 3 && !(all.n === 2 && all.gaps[0] < FAST_MS) && seams.every(r => r.cost === TYPED);
+          seams = [...seams, { ...all, end: caret, bit: bit(all), sure: all.n >= FAST_LEN && (quick(all) || steady(all)), cost: typed ? TYPED : seven7(all) ? SLOW_SEVEN : 0 }];
+        } else {
+          seams = [];
+          front = time >= endKey.at && time - endKey.at <= endKey.seam ? endKey.front : '';
+        }
         all = { ...first, gaps: [], alone };
       } else {
         all.gaps.push(gap);
@@ -1490,25 +1549,37 @@ export function keyMeter() {
       return time - last <= REST_MS && Boolean(shot(ok));
     },
     at: (ok = no) => (shot(ok) || { start: 0 }).start,
-    /** 이번 글과 따로인, 바로 앞에 끝 글쇠 없이 찍은 바코드들 [시작, 끝]. */
+    /** 이번 글이 멈칫해서 갈라진 조각들을 이은 것인지. */
+    joined: (ok = no) => Boolean((shot(ok) || {}).joined),
+    /** 이번 글과 따로인, 바로 앞에 끝 글쇠 없이 찍은 것들 [시작, 끝, 저절로 먼저 넣은 글의 나머지인지]. 무엇인지는 부르는 쪽이 말해요. */
     left(ok = no) {
       const now = shot(ok);
       if (!now) return [];
-      // 송장이나 모르는 바코드도 따로 찍은 하나예요. 무엇인지는 부르는 쪽이 말해요
-      const one = r => ok(r.start, r.end) === 2 || (!r.bit && r.end - r.start > FAST_LEN);
-      return [...slows.filter(r => r.end <= now.start), ...(seams.includes(now) ? [] : seams)].filter(one).map(r => [r.start, r.end]);
+      const { parts, cuts } = cutAll(ok);
+      return [
+        ...slows.filter(r => r.end <= now.start).map(r => [r.start, r.end, false]),
+        ...cuts.slice(0, -1).flatMap(([i, j]) => {
+          if (parts[i].ghost) return j ? [[parts[1].start, parts[j].end, true]] : [];
+          // 사람이 친 것일 수 있는 짧은 것은 칸에 둬요
+          return i === j && parts[i].bit && ok(parts[i].start, parts[i].end) !== 2 ? [] : [[parts[i].start, parts[j].end, false]];
+        }),
+      ];
     },
     /** 그 자리의 찍기 앞에 쉬지 않고 이어 찍은 것이 있으면 그 맨 처음 자리. */
     head: at => Math.min(at, ...seams.filter(r => !r.bit).map(r => r.start)),
+    /** 느린 찍개의 일곱 자리일 수 있는 글로 끝났는지: 그런 것이 하나 더 와야 찍은 것인 줄 알아요. */
+    halfSure: () => Boolean(all) && !quick(all) && seven(all),
+    /** 이때까지 안 끝난, 찍개 빠르기로 친 것이 시작된 자리. 없으면 null이에요. */
+    open: time => (all && time - last <= SEAM_MS && ((all.n > 2 && quick(all)) || steady(all)) ? Math.min(all.start, ...seams.map(r => r.start)) : null),
     /** 이때 온 글쇠가 찍는 가운데의 것인지(사람은 글자 뒤에 이렇게 빨리 바로 가기를 못 눌러요). */
     going: time => Boolean(all) && all.n > 2 && time - last < HAND_MS,
     /** 이때 친 글쇠가, 0.3초 넘게 쉬었어도 앞의 찍은 글에 이어질 수 있는지. */
-    seam: time => Boolean(all) && time - last <= SEAM_MS && (quick(all) || steady(all) || bit(all)),
+    seam: time => Boolean(all) && near(time) && (quick(all) || steady(all) || bit(all) || seven7(all)),
     /** 마지막 글자의 때 · 그 뒤로 조용한 시간(ms) · 지금 이어 친 글의 가장 긴 글쇠 사이. */
     last: () => last,
     quiet: () => (all ? performance.now() - heard : Infinity),
-    pace: () => (all ? Math.max(0, ...all.gaps.filter(g => g < HAND_MS)) : 0),
-    reset() { all = tail = null; seams = []; slows = []; },
+    pace: () => (all ? pace() : 0),
+    reset() { all = tail = null; seams = []; slows = []; front = ''; },
     /** 지금 찍는 중이면(첫 글자뿐이라 아직 몰라도) 센 것을 다른 칸의 to에 caret 자리부터로 넘기고, 이 칸에서 시작된 자리를 돌려줘요. 아니면 null. */
     pass(to, caret) {
       const r = all && performance.now() - heard <= REST_MS ? run() : null;
@@ -1524,6 +1595,7 @@ export function keyMeter() {
       heard = performance.now();
       seams = [];
       slows = [];
+      front = '';
     },
   };
 }

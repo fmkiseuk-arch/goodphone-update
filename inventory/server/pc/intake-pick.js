@@ -3,8 +3,8 @@
 import { api } from './api.js';
 import { h, clear } from './dom.js';
 import { listStep } from './consult-extra.js';
-import { FAST_MS, REST_MS, exactModel, keyMeter, modelLine, personal, shotEnded } from './intake-list.js';
-import { wholeScan } from './paste-everywhere.js';
+import { FAST_MS, REST_MS, endKey, exactModel, keyMeter, modelLine, personal, shotEnded } from './intake-list.js';
+import { again, wholeScan } from './paste-everywhere.js';
 
 const WAIT_MS = 120;
 const FIND_MS = 10_000;
@@ -21,7 +21,7 @@ export const button = (text, attrs, click) => h('button', { type: 'button', ...a
 export const letter = ev => (ev.key === 'Process' || ev.key.length === 1) && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
 
 /** 칸의 그 자리부터 커서(to)까지가 통째로 한 번 찍은 글인지(wholeScan). */
-export const wholeIn = el => (from, to = el.selectionStart) => wholeScan(el.value.slice(from, to));
+export const wholeIn = el => (from, to = el.selectionStart, front = '') => wholeScan(el.value.slice(from, to), front);
 
 /**
  * 끝 글쇠가 안 와도 넣게 해요: 조용해지면 app.js가 late()로 찍은 글을 보고(없으면 null), 다 온 글이면 end()를 불러요. 통째로 바코드가 아닌 글은
@@ -31,29 +31,42 @@ export function hearLate(keys, el, whole, end, only = false) {
   keys.late = () => {
     const at = keys.fast(keys.last(), whole) ? keys.at(whole) : -1;
     const text = at < 0 ? '' : el.value.slice(at, el.selectionStart);
-    return text && (whole(at) || (only && /^\S{7,}$/.test(text))) ? { text, again: keys.left(whole).length > 0 } : null;
+    return text && (whole(at) || (only && /^\S{7,}$/.test(text))) ? { text, again: again(keys, whole), joined: keys.joined(whole) } : null;
   };
-  keys.end = end;
+  keys.end = () => {
+    const got = keys.late();
+    if (got) endKey.told(got.text, keys.last(), keys.pace());
+    end();
+  };
 }
 
 /**
- * 칸에 찍은 것(at부터 커서까지)을 done(true, 시작된 자리)로 넘겨요. 바로 앞에 끝 글쇠 없이 찍은 것들(left: [시작, 끝])이 붙어 있으면 그것부터 하나씩
- * 따로 넘겨요: 한 줄로 붙은 번호는 못 읽고 말없이 없어져요.
+ * 칸에 찍은 것(at부터 커서까지)을 done(true, 시작된 자리, 몇째인지)로 넘겨요. 바로 앞에 끝 글쇠 없이 찍은 것들(left: [시작, 끝, 나머지인지])이 붙어
+ * 있으면 그것부터 하나씩 따로 넘겨요: 한 줄로 붙은 번호는 못 읽고 말없이 없어져요. 저절로 먼저 넣은 글의 나머지는 지우기만 해요.
  */
 export function eachScan(el, at, left, done) {
+  if (!left.length) {
+    done(true, at);
+    return;
+  }
   const caret = to => el.setSelectionRange(to, to);
   const end = el.selectionStart;
   let moved = 0;
-  for (const [from, to] of left) {
+  let nth = 0;
+  for (const [from, to, torn] of left) {
     const rest = el.value.slice(to + moved);
     el.value = el.value.slice(0, to + moved);
     caret(to + moved);
-    done(true, from + moved);
+    if (torn) cutScan(el, from + moved);
+    else {
+      done(true, from + moved, nth);
+      nth += 1;
+    }
     moved = el.value.length - to;
     el.value += rest;
   }
-  if (left.length) caret(end + moved);
-  done(true, at + moved);
+  caret(end + moved);
+  done(true, at + moved, nth);
 }
 
 /**

@@ -1,5 +1,5 @@
 // PC 어디서나 붙이기 · 찍기(설계 4-2 ~ 4-4)의 셈. 화면도 서버도 부르지 않아요: 글쇠와 붙이기를 듣는 것은 app.js예요.
-import { FAST_MS, HAND_MS, REST_MS, endKey, keyMeter, readLong, shotEnded } from './intake-list.js';
+import { FAST_MS, HAND_MS, REST_MS, cutShots, endKey, keyMeter, readLong, seamOf, shotEnded } from './intake-list.js';
 import { SERIAL_WORD, inSerial, joinIds, serialCols, shortName } from './customer-split.js';
 import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './paste-read.js';
 
@@ -7,37 +7,45 @@ import { numbersIn, readStock, scan, splitCustomer, tidy, unHangul } from './pas
 
 /** 50ms 안에 이만큼 이어 친 글쇠는 사람 손이 아니에요: 여기서부터 붙잡아서 단추 · 바로 가기로 안 가게 해요. */
 const SURE_KEYS = 3;
+/** 찍은 것인지 아직 모르는 느린 일곱 자리를, 글 칸 밖에서 이만큼 남겨 둬요. */
+const HALF_MS = 10_000;
 const SIGNS = { Space: ' ', Minus: '-', Period: '.', Slash: '/', BracketRight: ']', NumpadSubtract: '-', NumpadDecimal: '.', NumpadDivide: '/', NumpadAdd: '+' };
 const SHIFTED = { Digit4: '$', Digit5: '%', Digit8: '*', Equal: '+' };
 
 /** 찍개가 친 글이 무엇인지(scan). 한글 자판에서 친 번호도 글쇠의 영어 글자로 봐요. */
 const kindOf = text => scan(text) || scan(unHangul(text));
+/** 이렇게 긴 숫자 바코드는 유심 번호 · EID(89), 상품 바코드와 날짜를 같이 적은 것(01), 택배(99)뿐이에요. 나머지는 둘이 붙은 글이에요. */
+const twoDigits = text => /^\d{17,}$/.test(text) && !/^(?:89|01|99)/.test(text);
+/** 우리가 찍는 상품 바코드(한국 · 애플 · 샤오미)와 IMEI의 앞자리. 송장도 열에 하나는 검사 숫자가 맞아요. */
+const ODD_FRONT = /^(?!0?(?:880|019|088[58]|69|19|88[58])|(?:35|86|01|49|99)\d{13}$)\d{12,}$/;
 /**
- * 통째로 한 번 찍은 글인지: 2 아는 바코드(번호 · 상품 바코드 · IMEI) · 1 숫자뿐이라 모르는 것 · 0 아니에요. 숫자만 든 것도 하나로 봐요: 긴
- * 바코드의 뒤 7자리만 떼면 갤럭시 번호처럼 보여요.
+ * 통째로 한 번 찍은 글인지: 2 아는 바코드(번호 · 상품 바코드 · IMEI) · 1.5 앞자리가 낯선 상품 바코드와 IMEI · 1 숫자뿐이라 모르는 것 · 0 아니에요. 숫자만 든 것도 하나로 봐요: 긴
+ * 바코드의 뒤 7자리만 떼면 갤럭시 번호처럼 보여요. front를 주면, 저절로 먼저 넣은 그 글의 나머지일 수 있는지예요(아니면 -1).
  */
-export function wholeScan(text) {
+export function wholeScan(text, front = '') {
+  if (front) return tornScan(front, text) ? Number(/^\d+$/.test(front + text)) : -1;
   const got = kindOf(text);
-  if (got) return got.why === 'long' ? 1 : 2;
-  return /^\d+$/.test(text) ? 1 : 0;
+  if (got) return got.why === 'long' ? Number(!twoDigits(text)) : ODD_FRONT.test(text) ? 1.5 : 2;
+  return /^\d+$/.test(text) && !twoDigits(text) ? 1 : 0;
 }
 
 /** 끝 글쇠가 안 온 찍기를 처음 살펴보는 때이자 가장 짧은 기다림이에요. */
 export const LOOK_MS = 120;
-/** 더 긴 바코드의 앞부분일 수 있는 글: 상품 바코드(880 · 019 · 088[58] · 69, 앞의 0이 빠지기도 해요) · IMEI · 유심 번호의 앞 일곱 자리 · 애플 'S' + 아홉 자 · 갤럭시 원문의 앞. */
-const FRONT = /^(?:(?=\d{7}$)(?:0?880|0?19|0?88[58]|69|35|86|01|49|99|89)\d+|S.{9}|SM[A-Z]\d.*)$/;
+/** 더 긴 바코드의 앞부분일 수 있는 글: 상품 바코드(880 · 019 · 088[58] · 69, 앞의 0이 빠지기도 해요) · IMEI · 유심 번호의 앞 일곱 자리 · 상품 바코드처럼 보이는 IMEI의 앞 열두세 자리 · 애플 'S' + 아홉 자 · 갤럭시 원문의 앞. */
+const FRONT = /^(?:(?:35|86|01|49|99)\d{10,11}|(?=\d{7}$)(?:0?880|0?19|0?88[58]|69|35|86|01|49|99|89)\d+|S.{9}|SM[A-Z]\d.*)$/;
 /**
  * 끝 글쇠가 안 온 글을 얼마나 조용할 때 넣을지(ms). 끝의 검사 글자까지 온 갤럭시 원문은 잘린 것일 수 없어서 짧게, 나머지는 0.4초, 숫자 일곱
  * 자리는 0.6초예요. 더 긴 바코드의 앞부분일 수 있는 글은 한 번 찍은 것이 갈라질 수 있는 1초까지 기다려요: 먼저 넣으면 틀린 번호예요. 끝 글쇠를
- * 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요).
+ * 보내는 찍개였으면 안 온 것이 멈칫한 것이에요. again: 바로 앞에도 끝 글쇠 없이 찍은 것이 있어요(다른 찍개로 바꿨어요). joined: 멈칫해서 갈라진
+ * 조각들을 이은 글이에요: 검사 글자가 없는 번호는 남의 조각끼리 붙어도 번호처럼 보여서, 더 이어지는지 끝까지 기다려요.
  */
-export function restFor(text, pace, again = false) {
-  if (endKey.sends && !again) return 1_000;
+export function restFor(text, pace, again = false, joined = false) {
+  if ((endKey.sends && !again) || (joined && !(/^\d{12,15}$/.test(text) && wholeScan(text) === 2))) return seamOf(pace);
   const got = kindOf(text) || {};
   // 앞뒤의 별표(Code 39)까지 온 것도 다 온 글이에요. 검사 글자가 빈칸이라 안 보이는 원문은 아직 안 온 것일 수도 있어요
   if ((got.brand === 'samsung' && /[A-Z]\d{7}\S$/i.test(got.raw || '')) || /\*.+\*$/.test(text)) return Math.min(REST_MS, Math.max(LOOK_MS, pace * 4));
   const bare = unHangul(text).toUpperCase().replace(/^\][A-Z]\d/, '');
-  if (FRONT.test(bare) || wholeScan(text) < 2) return 1_000;
+  if (FRONT.test(bare) || wholeScan(text) <= 1) return seamOf(pace);
   return /^\d{7}$/.test(bare) ? 600 : 400;
 }
 
@@ -47,6 +55,22 @@ export function restFor(text, pace, again = false) {
  */
 export const tornScan = (front, more) => (/^\d{7}$/.test(front) ? /^\d{1,6}$/ : /^S?[A-Z0-9]{10}$/i.test(front) ? /^[A-Z0-9]{1,6}$/i : /^$/).test(more) && more !== '';
 export const TORN = '덜 읽혔어요. 다시 찍어 주세요';
+/**
+ * 저절로 넣은 글(front) 뒤에 1초 안씩 이어 온 조각들(rest)에서, 앞의 몇이 front의 나머지인지(0이면 따로 찍은 것이에요). 다음 것까지 온 뒤에 봐요:
+ * 오자마자 보면, 막 찍고 있는 다음 바코드의 앞 여섯 자가 나머지처럼 보여요.
+ */
+export function tornBy(front, rest) {
+  if (rest.length < 2) return Number(tornScan(front, rest[0] || ''));
+  const text = (i, j) => rest.slice(i, j + 1).join('');
+  const parts = [{ n: front.length, cost: 0.2 }, ...rest.map(t => ({ n: t.length }))];
+  return cutShots(parts, (i, j) => (i ? wholeScan(text(i - 1, j - 1)) : wholeScan(text(0, j - 1), front)))[0][1];
+}
+/** 끝 글쇠 없이 이어 찍은 둘을 못 나눈 글인지. 원문(SM)과 유심 번호 · 상품 바코드(89 · 01 · 99)는 하나가 이만큼 길어요. */
+export const gluedScan = text => /^(?!SM[A-Z]\d|89|01|99|HTTP)[A-Z0-9/-]{17,}$/i.test(unHangul(String(text)).trim()) && wholeScan(text) < 2;
+export const GLUED = '둘이 붙어서 못 읽었어요. 둘 다 다시 찍어 주세요';
+
+/** 이번 글(meter) 바로 앞에도 끝 글쇠 없이 통째로 찍은 것이 있는지. */
+export const again = (meter, whole) => meter.left(whole).some(([from, to, rest]) => !rest && to - from > 6);
 
 /** 글쇠의 글자. 한글 자판이면(자모나 'Process'로 와요) 눌린 자리의 영어 글자예요. 글자가 아니면 ''. */
 export function keyChar(ev) {
@@ -78,7 +102,7 @@ export function scanSpotter() {
     cells = [];
     quick = 0;
   };
-  const whole = (at, end) => wholeScan(text.slice(at, end));
+  const whole = (at, end, front) => wholeScan(text.slice(at, end), front);
   const keyOf = ev => (ev.key === 'Process' ? ev.code : ev.key);
   const isMod = ev => ['Shift', 'CapsLock', 'Control'].includes(ev.key);
   /**
@@ -94,7 +118,7 @@ export function scanSpotter() {
     if (at < 0 || !ok(at)) return null;
     // 칸에 들어간 것은 넣을 것이 아니라 되돌릴 것이라, 앞에 이어 찍은 것까지 한꺼번에 줘요
     if (cells[0]) return { ...part(at), cells: cells.slice(meter.head(at)).filter(Boolean) };
-    const before = meter.left(whole).map(([from, to]) => part(from, to));
+    const before = meter.left(whole).filter(([, , rest]) => !rest).map(([from, to]) => part(from, to));
     return { ...part(at), ...(before.length ? { before } : {}) };
   };
 
@@ -117,7 +141,10 @@ export function scanSpotter() {
     if (ev.ctrlKey && !ev.altKey && !ev.metaKey && keyOf(ev) !== 'Enter' && meter.going(time)) return { stop: true };
     const char = plain ? keyChar(ev) : '';
     // 한두 글자 치고 쉰 뒤의 빈칸은 찍은 글에 이어진 것이 아니라 사람이 단추를 누른 것이에요
-    if (time - last > REST_MS && !(meter.seam(time) && Boolean(cell) === Boolean(cells[0]) && (char !== ' ' || text.length > 2))) reset();
+    const on = meter.seam(time) && Boolean(cell) === Boolean(cells[0]) && (char !== ' ' || text.length > 2);
+    // 느린 찍개의 일곱 자리는 하나 더 와야 찍은 것인 줄 알아요. 그때 같이 넘기게 남겨 둬요
+    const kept = char && !cell && !cells[0] && meter.halfSure() && time - last < HALF_MS;
+    if (time - last > REST_MS && !on && !kept) reset();
     // 찍은 글은 빈칸으로 시작하지 않아요: 쪽 넘기기 · 단추 누르기예요
     if (!char || (char === ' ' && !text)) {
       reset();
@@ -129,7 +156,8 @@ export function scanSpotter() {
     const inCell = text ? Boolean(cells[0]) : Boolean(cell);
     meter.hit(time, text.length);
     text += char;
-    cells.push(inCell ? cell : null);
+    // 한글 한 글자는 영어 글자 여럿이에요
+    for (const _ of char) cells.push(inCell ? cell : null);
     last = time;
     heard = performance.now();
     return !inCell && (own || cell || more || quick >= SURE_KEYS) ? { stop: true } : {};
@@ -139,10 +167,11 @@ export function scanSpotter() {
   const rest = (quiet = 0) => {
     if (!text) return null;
     const got = shot(last) || { text };
-    return restFor(got.text, meter.pace(), meter.left(whole).length > 0) - Math.max(performance.now() - heard, quiet);
+    return restFor(got.text, meter.pace(), again(meter, whole), meter.joined(whole)) - Math.max(performance.now() - heard, quiet);
   };
   return {
     rest,
+    pace: () => meter.pace(),
     down(ev, cell = null, own = false) {
       const got = judge(ev, cell, own);
       if (got.stop) stopped.add(ev.code || ev.key);
@@ -220,7 +249,7 @@ export function readScan(text) {
   return {
     number: null,
     code: !got && /^[A-Z0-9]{4,20}$/.test(plain) ? plain : null,
-    say: notSerial(plain) || '번호를 못 읽었어요. 일련번호 바코드를 찍어 주세요',
+    say: notSerial(plain) || (gluedScan(plain) ? GLUED : '번호를 못 읽었어요. 일련번호 바코드를 찍어 주세요'),
   };
 }
 
