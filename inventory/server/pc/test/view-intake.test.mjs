@@ -382,7 +382,8 @@ test('open: 화면을 열면 큰 칸에 커서가 있고 목록을 한 번 받�
     assert.equal(page.box().tag, 'textarea');
     assert.equal(page.box().attrs.placeholder, '여기에 붙여넣기(Ctrl+V) · 바코드 찍기 · 라벨 사진 끌어다 놓기');
     assert.deepEqual(page.calls.map(c => `${c.method} ${c.path}`), ['GET /intake/lists']);
-    assert.ok(page.button('사진에서 읽기'));
+    assert.ok(page.button('사진으로 입고'));
+    assert.match(page.text('.it-empty'), /상자 사진은 상자를 가지런히 놓고 정면에서 찍은 것이 잘 읽혀요/);
     assert.ok(page.button('비우기'));
     assert.ok(page.go().disabled, '넣을 것이 없는데 [입고 완료]가 눌려요');
     assert.equal(page.$('#intake-text').closest('div').querySelector('label').attrs.for, 'intake-text');
@@ -3395,7 +3396,7 @@ test('photo: 사진에서 읽은 번호가 목록에 들어가고, 읽는 동안
     await page.settle();
     assert.deepEqual(page.numbers(), [APPLE2, APPLE1, '1234567']);
     assert.match(page.status(), /2대를 읽었어요/);
-    assert.ok(page.button('사진에서 읽기'));
+    assert.ok(page.button('사진으로 입고'));
     assert.match(page.text('#intake-bad'), /흔들림.jpg: 20초를 넘어 그만뒀어요/);
     assert.deepEqual(asked[0].photos.map(p => p.map(c => c.raw)), [[`S${APPLE1}`, EAN2], ['1234567']], '서버가 받지 않는 긴 글까지 보냈어요');
   });
@@ -3506,7 +3507,7 @@ test('photo: 그만 읽은 사진의 늦은 답은 안된 것도 안 쓰고 나�
       assert.deepEqual([page.numbers(), page.$('#intake-bad').hidden, page.status(), Boolean(page.button('사진 읽는 중 0/1'))], [[], true, '사진 1장에서 바코드를 읽고 있어요', true], how);
       gates.shift()();
       await page.settle();
-      assert.deepEqual([page.numbers(), reads, Boolean(page.button('사진에서 읽기')), page.$('#intake-bad').hidden], [['1234567'], ['0.png', '새것.png'], true, true], how);
+      assert.deepEqual([page.numbers(), reads, Boolean(page.button('사진으로 입고')), page.$('#intake-bad').hidden], [['1234567'], ['0.png', '새것.png'], true, true], how);
     });
   }
 });

@@ -289,7 +289,7 @@ function build(root, ctx) {
     parts: h('p', { class: 'it-parts' }),
     // 두 번 이어 눌러도 한 번이에요: 막힌 번호를 뺀 나머지가 묻지 않고 들어가지 않게요
     go: button('입고 완료', { id: 'intake-go', class: 'primary' }, ev => { if (ev.detail < 2) go(); }),
-    photo: button('사진에서 읽기', { class: 'it-photo' }, () => cur.file.click()),
+    photo: button('사진으로 입고', { class: 'it-photo' }, () => cur.file.click()),
     file: h('input', { id: 'intake-file', type: 'file', on: { change: e => { const files = [...e.target.files]; e.target.value = ''; takePhotos(files); } } }),
   };
   Object.assign(cur.file, { multiple: true, hidden: true });
@@ -312,7 +312,7 @@ function build(root, ctx) {
     h('h3', {}, '골라 주세요'),
     h('p', { class: 'muted' }, office() ? '한 번 고르면 같은 글 · 바코드는 다음부터 저절로 붙어요. 안 고르고 넣어도 [확인]할 때 정할 수 있어요.' : '안 골라도 돼요. 개통실이 확인할 때 정해요.'),
     cur.groupRows, cur.groupsMore);
-  cur.empty = h('p', { class: 'empty it-empty' }, '아직 넣을 폰이 없어요. 시트나 카톡에서 복사한 글을 그대로 붙여도 돼요.');
+  cur.empty = h('p', { class: 'empty it-empty' }, '아직 넣을 폰이 없어요. 시트나 카톡에서 복사한 글을 그대로 붙여도 돼요. 상자 사진은 상자를 가지런히 놓고 정면에서 찍은 것이 잘 읽혀요.');
   cur.in = h('div', { class: 'it-in' },
     h('div', { class: 'it-box' }, h('label', { for: 'intake-text' }, '붙여넣기 · 찍기'), box),
     h('div', { class: 'it-tools' }, cur.photo, cur.file, button('모델 고정', {}, () => openPin('', null)), button('비우기', {}, clearList)));
@@ -903,7 +903,7 @@ function results() {
 
 function drawBar() {
   const { on, done, total } = S.shots;
-  cur.photo.textContent = on ? `사진 읽는 중 ${done}/${total}` : '사진에서 읽기';
+  cur.photo.textContent = on ? `사진 읽는 중 ${done}/${total}` : '사진으로 입고';
   const sum = L.tally(S.list);
   const unsure = unsureSends();
   cur.go.textContent = S.sending ? `넣는 중이에요… (${count(S.list.sends)}대)` : unsure.length ? `다시 보내기 (${count(unsure)}대)` : sum.send ? `입고 완료 (${sum.send}대)` : '입고 완료';
