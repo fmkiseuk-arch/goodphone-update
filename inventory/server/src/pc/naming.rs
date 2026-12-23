@@ -617,7 +617,8 @@ fn learn(
 
 /// 상품 바코드만 다른 모델의 것이면 그 바코드가 이 상자의 것인지 물어요(409 `key_bound` · `gtin_only`): 앞에서 잘못 기억했을 수도 있고, 옆
 /// 상자의 것이 붙어 왔을 수도 있어요. 라벨이나 코드까지 그 모델의 것이면 옆 상자의 것이 아니라서 `bind_keys`가 한 번에 물어요. 기억하지 않은
-/// 바코드도 다른 회사나 기종의 폰에만 붙어 왔으면 물어요: 말없이 이 폰만 붙이면 먼저 온 폰이 틀렸을 때 고칠 길이 없어요.
+/// 바코드도 다른 회사나 기종의 폰에만 붙어 왔으면 물어요: 말없이 이 폰만 붙이면 먼저 온 폰이 틀렸을 때 고칠 길이 없어요. 그 바코드로 고른 모델의
+/// 폰이 벌써 왔으면 몇 대인지도 말해요: [이 폰만 이름 붙이기]만 되풀이하고 있으면 바코드가 잘못 기억된 거예요.
 fn ask_whose(
     conn: &Connection,
     finder: &mut Finder,
@@ -653,8 +654,18 @@ fn ask_whose(
             (what, m.model_id)
         }
     };
+    let came: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM units WHERE gtin = ?1 AND model_id = ?2 AND unit_id <> ?3
+             AND test = 0 AND deleted = 0 AND state <> 'rejected'",
+        params![gtin, model_id, unit.unit_id],
+        |r| r.get(0),
+    )?;
+    let again = models::by_id(conn, model_id)?.filter(|_| came > 0);
+    let again = again.map_or(String::new(), |m| {
+        format!(". 이 바코드로 온 {} {} 폰이 벌써 {came}대예요", m.model_name, m.colour)
+    });
     let message = format!(
-        "{what}. 이 상자의 바코드가 맞으면 [바코드도 바꾸기], 옆 상자의 것이면 [이 폰만 이름 붙이기]를 눌러 주세요"
+        "{what}. 이 상자의 바코드가 맞으면 [바코드도 바꾸기], 옆 상자의 것이면 [이 폰만 이름 붙이기]를 눌러 주세요{again}"
     );
     Err(ApiError::of(Code::KeyBound)
         .msg(message)

@@ -426,6 +426,37 @@ fn a_barcode_learned_wrong_is_fixed_by_naming_once() {
     assert_eq!(v["units"][0]["model"]["model_name"], "SM-S938N_256G");
 }
 
+/// 잘못 기억된 바코드에 [이 폰만 이름 붙이기]라고만 답하면 폰이 올 때마다 같은 물음이에요. 같은 답이 벌써 몇 대인지 물음 끝에 말해서, 바코드가 이 폰의
+/// 것인 줄 알게 해요. 반려한 폰은 안 세요.
+#[test]
+fn the_question_tells_how_often_it_was_answered_the_same() {
+    let ts = TestServer::start();
+    let s25 = seed::model(&ts, "SM-S931N_256G", "네이비", None, None);
+    let fe = seed::model(&ts, "SM-S731N_256G", "네이비", None, None);
+    let white = seed::model(&ts, "SM-S731N_256G", "화이트", None, None);
+    seed::model_key(&ts, "gtin", GTIN, s25);
+    let numbers = ["0000001", "0000002", "0000003", "0000004", "0000005"];
+    ts.app_batch("김시험", "0420", numbers.map(|n| boxed(n, json!("SMS731WB"))).to_vec());
+    let ids = numbers.map(|n| unit_id(&ts, n));
+    let h = ts.pc_office("박시험");
+    let ask = |unit: i64, model: i64| {
+        let r = name(&h, unit, &json!({ "model_id": model }));
+        assert_eq!((r.status, r.code().as_str()), (409, "key_bound"));
+        r.json()["error"]["message"].as_str().unwrap().to_string()
+    };
+    let first = "이 상품 바코드는 지금 SM-S931N_256G 네이비로 기억돼 있어요. 이 상자의 바코드가 맞으면 [바코드도 바꾸기], 옆 상자의 것이면 [이 폰만 이름 붙이기]를 눌러 주세요";
+    let again = |n: i64| format!("{first}. 이 바코드로 온 SM-S731N_256G 네이비 폰이 벌써 {n}대예요");
+    for (n, unit) in ids[..3].iter().enumerate() {
+        let said = ask(*unit, fe);
+        assert_eq!(said, if n == 0 { first.to_string() } else { again(n as i64) });
+        assert_eq!(name(&h, *unit, &json!({ "model_id": fe, "gtin": "leave" })).status, 200);
+    }
+    assert_eq!(ask(ids[3], white), first, "다른 답을 한 폰은 안 세요");
+    let r = h.post(&format!("/pc/api/units/{}/remove", ids[0]), &json!({ "reason": "박스 없음" }));
+    assert_eq!(r.status, 200, "{}", r.code());
+    assert_eq!(ask(ids[3], fe), again(2));
+}
+
 /// 앞의 폰에 이름을 잘못 붙이면 상품 바코드와 같이 그 폰의 코드나 라벨도 배워요. 그것들은 상품 바코드를 이겨요. 그래서 코드가 한 색뿐인지 모르고 라벨도
 /// 없는 폰(PC 사진 · 붙여넣기)에서 상품 바코드를 바로잡을 때도 같이 바로잡아요: 남겨 두면 뒤에 오는 같은 폰이 도로 틀린 이름이 돼요.
 #[test]
