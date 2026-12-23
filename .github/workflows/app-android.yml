@@ -129,6 +129,14 @@ jobs:
           rustup target add x86_64-linux-android
           cargo tauri android build --apk --target x86_64 --debug
           cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk "$GITHUB_WORKSPACE/gp-built/app-debug.apk"
+      - name: '[재 보기] 비밀번호 칸이 form 밖이던 옛 모양의 시험 판(남기지 않아요)'
+        working-directory: inventory/app
+        run: |
+          sed -i 's#<form class="field"><label>#<label class="field">#; s#</label></form>#</label>#' ui/index.html
+          if grep -q '<form class' ui/index.html; then echo '옛 모양으로 못 바꿨어요'; exit 1; fi
+          cargo tauri android build --apk --target x86_64 --debug
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk "$GITHUB_WORKSPACE/gp-built/app-old.apk"
+          git checkout ui/index.html
       - name: 내보내는 판(R8) · 임시 열쇠로 서명
         # 순서는 inventory/scripts/build-apk.sh의 2번 · 4번과 같아요(그 스크립트는 https 주소와 진짜 열쇠만 받아요).
         working-directory: inventory/app
