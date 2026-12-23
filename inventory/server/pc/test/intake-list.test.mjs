@@ -4731,6 +4731,57 @@ test('done: 확인 대기의 폰만 남아도, 답을 기다리는 사이 다음
   assert.deepEqual([nums(bad), bad.head.place, bad.head.supplierSure], [['1234567'], 2, true], '고쳐서 같은 묶음에 넣을 번호예요');
 });
 
+test('done: 재고 · 이동 중 · 판매처럼 다시는 못 넣는 줄이 남아도 이번 것은 끝났어요. 위에서 고른 통신사 · 매장 · 비고가 다음 거래처의 폰에 말없이 안 이어져요', () => {
+  const no = state => ({ verdict: 'blocked', message: '가상2호점에 이미 있어요', where: { state, place_name: '가상2호점', in_date: '2026-12-05' } });
+  const start = more => {
+    const list = L.newList();
+    L.defaults(list, ENV);
+    paste(list, `거래처: 가상거래처\nUIP17PR-256 실버 ${APPLE1}\nUIP17PR-256 실버 ${APPLE2}`);
+    look(list, r => ({ ...NAMED, ...(r.number === APPLE1 ? waits(11, ALL) : more) }));
+    L.setHead(list, 'carrier', 'KT', ENV);
+    L.setHead(list, 'place', 2, ENV);
+    list.head.note = '급한 것';
+    return list;
+  };
+  const filled = list => {
+    const [{ puts: sent }] = L.startFill(list, ENV);
+    return () => {
+      L.putFilled(list, sent, { filled: [{ unit_id: 11, model: true, carrier: true, cost: false }], batches: ['b1'] }, ENV);
+      L.ended(list);
+      L.defaults(list, ENV);
+    };
+  };
+  const top = ({ head }) => [head.carrier, head.place, head.note, head.supplierSure];
+  for (const [state, verdict] of [['stock'], ['transit'], ['customer_out'], [null], ['stock', 'blocked_other_model']]) {
+    const list = start({ ...no(state), ...(verdict ? { verdict } : {}) });
+    filled(list)();
+    assert.deepEqual([nums(list), top(list)], [[APPLE2], ['', 1, '', false]], state);
+    // 다음 거래처의 글: 통신사도 매장도 안 적혔어요
+    paste(list, '거래처: 시험 도매\nUIP17PR-256 실버 GPTEST0008');
+    look(list, () => NAMED);
+    assert.deepEqual([L.placeOf(list, row(list, 'GPTEST0008'), ENV), L.lacking(list, ENV).at], [1, 'carrier'], state);
+  }
+  // 고쳐서 이번 묶음에 넣을 번호 · 아직 넣을 번호가 남았으면 그대로예요
+  for (const more of [{ verdict: 'invalid', message: '자릿수가 달라요' }, {}]) {
+    const list = start(more);
+    filled(list)();
+    assert.deepEqual([nums(list), top(list)], [[APPLE2], ['KT', 2, '급한 것', true]]);
+  }
+  // 누른 뒤에 고른 것은 다음 것이에요
+  const next = start(no('stock'));
+  const done = filled(next);
+  L.setHead(next, 'supplier', { id: 2 }, ENV);
+  L.setHead(next, 'carrier', 'LG U+', ENV);
+  done();
+  assert.deepEqual([top(next), next.head.supplier], [['LG U+', 1, '', true], { id: 2 }]);
+  // 그사이 바뀌어서 다시 묻는 폰도 안 기다려요. 반려돼서 새 번호가 됐으면 이번 거래처 · 매장 · 통신사로 들어가요
+  const back = start(waits(12, ALL));
+  filled(back)();
+  assert.deepEqual([nums(back), row(back, APPLE2).look, top(back)], [[APPLE2], 'wait', ['', 1, '', false]]);
+  look(back, () => NAMED);
+  assert.deepEqual(L.startSends(back, ENV, uuid).map(({ body }) => [body.supplier_id, body.place_id, body.units.map(u => u.carrier)]), [[1, 2, ['KT']]]);
+});
+
 test('there: 취소 · 반품 이야기가 있는 폰은 확인 대기에 넣기 전에도 물을 폰이에요. 답하면 다시 안 물어요', () => {
   const list = L.newList();
   L.defaults(list, ENV);

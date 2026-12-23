@@ -2193,17 +2193,18 @@ export function doneSend(list, id) {
 }
 
 /**
- * 넣은 뒤에 이미 확인 대기에 있는 폰만 남았으면(하나도 안 남았어도) 이번 것은 끝났어요. 그 폰을 언제 채우든, 위 칸의 매장 · 통신사와 [이번만] 고른 모델이 다음 것에
- * 말없이 이어지면 안 돼요. 남은 폰의 것은 그 줄에 적어 둬요. 고쳐서 같은 묶음에 넣을 번호(번호 규칙에 안 맞는 것)가 있으면 아직이에요.
+ * 넣은 뒤에 새로 넣을 수 없는 줄(이미 확인 대기 · 재고에 있는 폰 등)만 남았으면(하나도 안 남았어도) 이번 것은 끝났어요. 그 줄을 언제 치우든, 위 칸의 매장 · 통신사와
+ * [이번만] 고른 모델이 다음 것에 말없이 이어지면 안 돼요. 남은 폰의 것은 그 줄에 적어 둬요. 고쳐서 같은 묶음에 넣을 번호(번호 규칙에 안 맞는 것)가 있으면 아직이에요.
+ * 막혔던 줄을 다시 묻는 중이어도 안 기다려요: 그사이 반려돼서 새 번호가 되면 그 줄에 적어 둔 거래처 · 매장으로 들어가요.
  */
 export function ended(list) {
   const { was, rows, picks } = list;
-  if (!was || rows.some(r => r.send || canSend(r) || r.seen.state !== 'pending')) return;
+  if (!was || rows.some(r => r.send || canSend(r) || r.seen.verdict === 'invalid')) return;
   for (const r of rows) {
     const { from, bind, held, ...choice } = modelOf(list, r) || {};
     if (from === 'group' && !bind) r.pick = choice;
     if (lacks(r, 'carrier') && !r.carrier) r.carrier = headCarrier(list, r);
-    if (!r.supplier && was.supplierSure && r.id <= was.seq) r.supplier = was.supplier;
+    for (const k of r.id <= was.seq ? ['supplier', 'place'] : []) if (was[`${k}Sure`]) r[k] ??= was[k];
   }
   const mine = new Set(rows.flatMap(r => [groupOf(r), r.held]));
   const rebind = list.rebind.filter(g => mine.has(g));

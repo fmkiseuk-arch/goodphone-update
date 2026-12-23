@@ -5562,6 +5562,25 @@ test('fill: 모델을 못 정한 확인 대기의 폰이 남아도 새 폰을 �
   });
 });
 
+test('fill: 재고에 이미 있는 폰이 한 대 섞여 있어도, 확인 대기에 넣고 나면 위에서 고른 통신사와 매장이 다음 거래처의 폰에 안 남아요', async () => {
+  const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { see: r => ({ ...byName(r), ...(r.number === APPLE3 ? { verdict: 'blocked', message: '본점 재고에 이미 있어요', where: { state: 'stock', place_name: '본점', in_date: '2026-12-01' } } : {}) }) });
+  await withPage(at.route, async page => {
+    await page.paste(`거래처: 가상거래처\n${[APPLE1, APPLE2, APPLE3].map(x => `UIP17PR-256 실버 ${x}`).join('\n')}`);
+    await page.choose(page.$('#intake-carrier'), 'KT');
+    await page.choose(page.$('#intake-place'), '2');
+    await page.click(fillGo(page));
+    assert.deepEqual([fills(page)[0].body.rows.map(r => [r.number, r.carrier]), page.numbers(), page.$('#intake-place').value], [[[APPLE1, 'KT'], [APPLE2, 'KT']], [APPLE3], '1']);
+    await page.paste('거래처: 시험도매\nUIP17PR-256 실버 GPTEST0008\nUIP17PR-256 실버 GPTEST0009');
+    assert.deepEqual([page.$('#intake-carrier').value, page.$('#intake-place').value], ['', '1']);
+    // 통신사를 물어요: 앞 거래처의 KT로 말없이 들어가지 않아요
+    await page.click(page.go());
+    assert.equal(page.posts('/intake').length, 0);
+    await page.choose(page.$('#intake-carrier'), 'SKT');
+    await page.click(page.go());
+    assert.deepEqual(page.posts('/intake').map(({ body }) => [body.supplier_id, body.place_id, body.units.map(u => [u.number, u.carrier])]), [[2, 1, [['GPTEST0008', 'SKT'], ['GPTEST0009', 'SKT']]]]);
+  });
+});
+
 test('fill: 그 폰에 적힌 입고가나 그 묶음의 거래처가 글과 다르면 이미 다 들어 있다고 하지 않아요', async () => {
   const OF = { [APPLE1]: { carrier: 'KT', cost: 950000 }, [APPLE2]: { carrier: 'KT', cost: 1170000 } };
   const at = waiting({ [APPLE1]: [], [APPLE2]: [] }, { at: number => OF[number] });
