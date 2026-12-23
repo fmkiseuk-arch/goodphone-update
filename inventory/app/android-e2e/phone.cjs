@@ -413,6 +413,7 @@ class RawPage {
   async eval(fn, arg) {
     const r = await this.send('Runtime.evaluate', {
       expression: `(${fn})(${arg === undefined ? '' : JSON.stringify(arg)})`, awaitPromise: true, returnByValue: true,
+      userGesture: true, // Playwright의 evaluate와 같게: 사람이 누른 때처럼 복사가 돼요
     });
     if (r.exceptionDetails) throw new Error((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text);
     return r.result.value;

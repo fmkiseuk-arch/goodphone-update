@@ -478,6 +478,16 @@ async function scanDone() {
   await until('찍는 화면이 닫힘', async () => (await phone.top()) === `${PKG}/.MainActivity`, 40_000);
 }
 
+/** 거래처 칸을 시험 거래처로. */
+async function pickSupplier() {
+  await web.page.eval((name) => {
+    const s = document.querySelector('#in-supplier');
+    s.value = [...s.options].find((o) => o.textContent === name).value;
+    s.dispatchEvent(new Event('change', { bubbles: true }));
+  }, SUPPLIER);
+  await until('거래처가 골라짐', () => web.page.eval((name) => document.querySelector('#in-supplier').selectedOptions[0].textContent === name, SUPPLIER), 10_000);
+}
+
 /** 1/3: 거래처를 고르고 1대라고 적고 [찍기]. picker면 폰의 고르는 창에서 손으로 골라요. */
 async function intake1({ picker = false } = {}) {
   await go('#btn-intake', '[입고]', 'inv-intake1');
@@ -487,14 +497,8 @@ async function intake1({ picker = false } = {}) {
     const item = await phone.node(`거래처 고르는 창의 ${SUPPLIER}`, saying(SUPPLIER), 20_000);
     await phone.shot('거래처 고르는 창');
     await phone.tap(item);
-  } else {
-    await web.page.eval((name) => {
-      const s = document.querySelector('#in-supplier');
-      s.value = [...s.options].find((o) => o.textContent === name).value;
-      s.dispatchEvent(new Event('change', { bubbles: true }));
-    }, SUPPLIER);
-  }
-  await until('거래처가 골라짐', () => web.page.eval((name) => document.querySelector('#in-supplier').selectedOptions[0].textContent === name, SUPPLIER), 10_000);
+    await until('거래처가 골라짐', () => web.page.eval((name) => document.querySelector('#in-supplier').selectedOptions[0].textContent === name, SUPPLIER), 10_000);
+  } else await pickSupplier();
   await typeWeb('#in-declared', '몇 대 칸', '1');
   if (picker) await bars('입고 1단계');
 }
@@ -577,6 +581,53 @@ async function shareLabel(number, tag) {
   await until('사진 화면이 닫힘', async () => !(await phone.top()).includes('PhotoImportActivity'), 20_000);
 }
 
+// ---- 붙여넣기: 카톡의 [공유]와 복사한 글 ----
+
+/** 카톡에서 [공유] → '굳폰 재고: 붙여넣기로 입고'를 고른 것처럼 글을 보내요. */
+async function shareText(text) {
+  const out = await phone.sh(`am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '${text}' -n ${PKG}/kr.goodphone.boxscan.TextShareActivity`, { limit: 60_000 });
+  check(!/Error|Exception/.test(out), `공유한 글을 앱이 못 받아요: ${out.trim().slice(0, 300)}`);
+}
+
+/** 시험 판에 뜬 붙여넣기 창. */
+const pasteSheet = (title) => until(`붙여넣기 창(${title})`, () => web.page.eval((t) => !document.querySelector('#paste-sheet').hidden
+  && document.querySelector('#paste-title').textContent === t, title), 30_000)
+  .catch(async (e) => { throw new Error(`${e.message} · 창의 글: ${await textOf('#paste-title')} · 화면 ${await showing()}`); });
+
+/** 창을 닫는 단추를 눌러요. */
+async function closeSheet(sel, name) {
+  await tapWeb(sel, name);
+  await until('붙여넣기 창이 닫힘', () => web.page.eval(() => document.querySelector('#paste-sheet').hidden), 20_000);
+}
+
+/** 만들던 입고의 번호들. */
+const inDraft = async () => (((await invoke('inv_draft_get')) || {}).phones || []).map((dp) => dp.phone.number).join(' ');
+
+/** 홈 단추로 나갔다가 카톡에서 공유해요. 떠 있던 앱이 새로 뜨지 않고 보던 화면(at) 그대로 앞에 나와야 해요. */
+async function shareFromAway(text, at) {
+  const pid = await phone.pid();
+  await phone.key('KEYCODE_HOME');
+  await until('앱이 물러남', () => phone.away(), 20_000);
+  await shareText(text);
+  await until(`보던 화면(${at})이 앞에 나옴`, async () => (await phone.top()).endsWith(at), 30_000)
+    .catch(async (e) => { throw new Error(`${e.message} · 앞에 있는 것: ${await phone.top()}`); });
+  check((await phone.pid()) === pid, '떠 있던 앱이 새로 떴어요');
+}
+
+/** 화면 안에서 글을 복사해 둬요(카톡에서 길게 눌러 [복사]한 것처럼 폰의 클립보드에 들어가요). */
+async function copyText(text) {
+  const ok = await web.page.eval((t) => {
+    const e = document.createElement('textarea');
+    e.value = t;
+    document.body.append(e);
+    e.select();
+    const did = document.execCommand('copy');
+    e.remove();
+    return did;
+  }, text);
+  check(ok, '화면에서 글을 복사하지 못했어요');
+}
+
 /** 앱을 깔아요(먼저 있던 것은 지워요: 두 판은 서명이 달라요). */
 async function install(apk) {
   await phone.adb(['uninstall', PKG], { loose: true });
@@ -635,12 +686,20 @@ async function releaseStage() {
     }
   });
   const shared = () => step('가6 라벨 사진을 공유하면 내보내는 판도 읽어요(줄일 때 바코드 읽기가 안 지워졌어요)', () => shareLabel('GPTEST0006', 'release'));
+  /** 줄인 판도 공유한 글을 받아요. 로그인 전이면 로그인 화면이 글이 있다고 말하고, 로그인했으면 창이 열려요. */
+  const sharedText = (want, done) => step('가8 카톡에서 공유한 글을 내보내는 판도 받아요', async () => {
+    await shareText('1234567');
+    await phone.node(want, saysNumber(want), 60_000);
+    await phone.shot('내보내는 판 공유한 글');
+    await done();
+  });
   if (sdk >= 37) {
     // 안드로이드 17부터는 가게 안 주소(10.… · 192.168.…)로 가려면 허락을 선언해야 해요. 시험 서버가 그런 주소(10.0.2.2)라 내보내는 판은 못 닿아요.
     // 진짜 서버는 인터넷 주소라 상관없어요. 시험 판에는 그 선언이 있어서 로그인부터는 나에서 봐요.
     unseen.push('가2 · 가4 · 가5: 안드로이드 17에서는 내보내는 판이 시험 서버(가게 안 주소)에 못 닿아요. 로그인과 찍기는 시험 판(나)으로 봤고, 카메라 허락 물음은 못 봤어요');
     await step('가3 로그인 화면에서 뒤로 가기로 나갔다 바로 다시 켜기를 5번씩 해도 앱이 안 죽어요', () => inAndOut(loginUp));
     await shared();
+    await sharedText('받은 글이 있어요. 로그인하면 붙여넣기 창이 열려요', async () => {});
     return;
   }
   if (!await step('가2 이름 · 비밀번호를 치고 로그인하면 첫 화면이 보여요', async () => {
@@ -678,6 +737,10 @@ async function releaseStage() {
     await homeUp();
   });
   await shared();
+  await sharedText('1대를 읽었어요', async () => {
+    await phone.tap(await phone.node('[취소]', saying('취소')));
+    await homeUp();
+  });
 }
 
 // ---- 나. 시험 판(웹뷰에 붙어서) ----
@@ -758,6 +821,59 @@ async function debugStage() {
   await step('나4 라벨 사진을 공유하면 앱이 읽어 목록에 넣어요', async () => {
     await home();
     await shareLabel('GPTEST0002', 'debug');
+  });
+
+  await step('나14 카톡에서 공유한 글과 복사한 글로 입고해요: 꺼진 앱 · 물러난 앱 · 찍는 화면에서도 하던 것이 안 끊겨요', async () => {
+    await home();
+    // 앱이 꺼져 있을 때: 켜지면서 창이 열려요. 넣는 것은 [넣기]를 누를 때뿐이에요
+    await phone.stop();
+    await shareText('UIP17PR-256  실버  GPTEST0021\nUIP17PR-256  실버  GPTEST0022');
+    await attach();
+    await pasteSheet('2대를 읽었어요');
+    await phone.shot('카톡에서 공유한 글');
+    check((await inDraft()) === '', `[넣기]를 누르기 전인데 들어갔어요: ${await inDraft()}`);
+    await closeSheet('#btn-paste-ok', '[넣기]');
+    await until('만들던 입고에 두 대', async () => (await inDraft()) === 'GPTEST0021 GPTEST0022' && (await showing()) === 'inv-intake1', 20_000);
+    // 물러나 있을 때: 보던 화면 위에 열리고, [취소]하면 그대로예요
+    await shareFromAway('1234567', '.MainActivity');
+    await pasteSheet('1대를 읽었어요');
+    await closeSheet('#btn-paste-cancel', '[취소]');
+    check((await inDraft()) === 'GPTEST0021 GPTEST0022' && (await showing()) === 'inv-intake1', `[취소]했는데 달라졌어요: ${await inDraft()} · ${await showing()}`);
+    await until('거래처 목록', () => web.page.eval(() => document.querySelector('#in-supplier').options.length > 1), 30_000);
+    await pickSupplier();
+    check((await web.page.eval(() => document.querySelector('#in-declared').value)) === '2', '붙인 대수가 [몇 대 왔나요]에 안 들어갔어요');
+    await go('#btn-to-2', '[2/3으로]', 'inv-intake2');
+    // 찍는 중일 때: 찍던 목록이 안 끊기고, [완료]하면 창이 열려요
+    await tapWeb('#btn-more', '[더 찍기]');
+    await byHand('GPTEST0023');
+    await shareFromAway('GPTEST0024', '.LiveScanActivity');
+    await phone.node('찍던 목록에 GPTEST0023', saysNumber('GPTEST0023'), 30_000);
+    await scanDone();
+    await pasteSheet('1대를 읽었어요');
+    await closeSheet('#btn-paste-ok', '[넣기]');
+    await until('찍은 것과 공유한 것이 모두 있음', async () => (await inDraft()) === 'GPTEST0021 GPTEST0022 GPTEST0023 GPTEST0024', 20_000)
+      .catch(async (e) => { throw new Error(`${e.message}: ${await inDraft()}`); });
+    // 복사한 글: [붙여넣기]를 누를 때만 읽어요
+    await copyText('7654321');
+    await tapWeb('#btn-paste2', '[붙여넣기]');
+    await pasteSheet('1대를 읽었어요');
+    await phone.shot('복사한 글 붙여넣기');
+    await closeSheet('#btn-paste-ok', '[넣기]');
+    await until('붙인 번호까지 다섯 대', async () => (await inDraft()) === 'GPTEST0021 GPTEST0022 GPTEST0023 GPTEST0024 7654321', 20_000);
+    // [등록]: 붙인 번호는 다시 안 치고, 손으로 넣은 하나만 다시 쳐요
+    const { batch_id: id } = await invoke('inv_draft_get');
+    check((await web.page.eval(() => document.querySelectorAll('.retype-box').length)) === 1, '다시 치라는 칸이 하나가 아니에요');
+    await typeWeb('.retype-box', '한 번 더 치는 칸', 'GPTEST0023');
+    await until('미리 검사 5대', async () => (await textOf('#check-line')).startsWith('새로 들어옴 5대'), 40_000);
+    await phone.shot('붙여 넣은 입고');
+    if (await web.page.eval(() => !document.querySelector('#count-reason-box').hidden)) await typeWeb('#in-count-reason', '대수가 다른 사유 칸', 'test');
+    await go('#btn-to-register', '[등록 단계로]', 'inv-intake3');
+    await tapWeb('#btn-register', '[등록]');
+    await until('등록했어요', async () => /^등록했어요 · 확인 대기 5대/.test(await textOf('#register-done-line')), 60_000)
+      .catch(async (e) => { throw new Error(`${e.message} · 화면 글: ${await textOf('#register-msg')} ${await textOf('#register-done-line')}`); });
+    const got = (await pc.batch(id)).units.map((u) => u.number).sort().join(' ');
+    check(got === '7654321 GPTEST0021 GPTEST0022 GPTEST0023 GPTEST0024', `서버에 들어간 번호가 달라요: ${got}`);
+    await go('#btn-done-home', '[첫 화면으로]', 'inv-home');
   });
 
   await step('나5 비행기 모드에서 [등록]하면 대기에 두고, 끄면 저절로 한 번만 서버에 들어가요', async () => {
