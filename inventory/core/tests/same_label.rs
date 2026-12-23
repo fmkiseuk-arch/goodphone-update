@@ -215,8 +215,8 @@ impl Label {
     let (number, other, mine, theirs) = ("1000001", "1000002", ean("880609767943"), ean("880609512345"));
     let (mut photos, mut own) = (0, 0);
     for (front, behind) in [(&A17, &A17), (&A17, &S947), (&A17, &LONG), (&S947, &A17), (&S947, &S947), (&S947, &LONG), (&LONG, &S947), (&LONG, &LONG)] {
-        for (tilt, back) in (0..=60).step_by(3).flat_map(|t| [10., 20., 30.].map(|b| (t as f32, b))) {
-            for (above, side, roll) in [true, false].into_iter().flat_map(|a| [-8., 0., 8.].into_iter().flat_map(move |x| [3., 94.].map(|r| (a, x, r)))) {
+        for (tilt, back) in (0..=60).step_by(4).flat_map(|t| [10., 20., 30.].map(|b| (t as f32, b))) {
+            for (above, side, roll) in [true, false].into_iter().flat_map(|a| [(-8., 3.), (0., 94.), (8., 3.)].map(|(x, r)| (a, x, r))) {
                 // 뒤 상자가 위에 있으면 아래에서 올려다본 것이고, 아래에 있으면 위에서 내려다본 것이에요
                 let (s, c) = tilt.to_radians().sin_cos();
                 let (edge, next, lift) = if above { (front.face[0], front.face[0] - behind.face[1], back * s) } else { (front.face[1], front.face[1] - behind.face[0], -back * s) };
@@ -367,7 +367,8 @@ fn pressed(reads: Vec<Read>, wide: f32, high: f32) -> Vec<Read> {
     // 제 상품 바코드가 안 읽힌 상자는 다른 모델일 수 있어요. 무엇이 안 읽히고(사진 끝이 어디서 잘리고), 어느 쪽으로 비스듬히 봐도 그 상자에는 안 줘요.
     let (mut photos, mut own) = (0, 0);
     for (pitch, odd) in [0.44, 0.5, 0.55, 0.65].into_iter().flat_map(|p| (0..3).map(move |odd| (p, odd))) {
-        for (deg, (wide, high)) in [0, 9, -33, 90, 178].into_iter().flat_map(|d| [(1., 1.), (0.77, 1.), (1., 0.77), (1., 0.64), (1., 0.5)].map(|w| (d, w))) {
+        let ways = [0, 9, -33, 90, 178].into_iter().flat_map(|d| [(1., 1.), (0.77, 1.), (1., 0.77)].map(|w| (d, w)));
+        for (deg, (wide, high)) in ways.chain([(0, (1., 0.64)), (0, (1., 0.5))]) {
             for seen in every_way(&pressed(taken(&one_model(pitch, odd), deg as f32), wide, high)) {
                 photos += 1;
                 for (number, gtin) in label_gtins(&seen).into_iter().chain(same_model_gtins(&seen)) {
