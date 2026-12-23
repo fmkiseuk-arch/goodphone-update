@@ -2866,7 +2866,7 @@ export function startFill(list, env) {
     const { model, new_model, carrier, cost } = put;
     const name = (model || new_model) && row.name && [...row.name].length <= FILL_NAME_MAX ? { name: row.name } : {};
     const cells = { ...(model ? { model_id: model.model_id } : new_model ? { new_model } : {}), ...name, ...(model || new_model ? taught(list, row, env) : {}), ...(carrier ? { carrier } : {}), ...(cost === undefined ? {} : { cost }) };
-    const was = { name: row.name, carrier: row.carrier, cost: row.cost, note: row.note, cancel: row.cancel };
+    const was = { name: row.name, carrier: row.carrier, cost: row.cost, note: row.note, cancel: row.cancel, left: thereOf(row).left };
     return { id: row.id, unit_id, batch_id, put, was, blank: stillBlank(row, put, of), body: { unit_id, number: row.number, ...cells } };
   });
   return Array.from({ length: Math.ceil(rows.length / MAX_UNITS) }, (_, i) => rows.slice(i * MAX_UNITS, (i + 1) * MAX_UNITS)).map(some => {
@@ -2917,7 +2917,7 @@ function leaveHead(list) {
 }
 
 /** 보낸 뒤에(was: 그때의 줄) 붙인 글이 채운 칸들. 그 폰에는 안 들어갔어요. 보낸 것(put)과 같은 말이면 아니에요. */
-const filledSince = (row, { was, put }) => ['name', 'carrier', 'cost'].filter(k => blank(was[k]) && !blank(row[k]) && lacks(row, k === 'name' ? 'model' : k) && !(k === 'name' ? speltAs(row.name, choiceModel(put)) : row[k] === put[k]));
+const filledSince = (row, { was, put }) => ['name', 'carrier', 'cost'].filter(k => blank(was[k]) && !blank(row[k]) && was.left.includes(k === 'name' ? 'model' : k) && !(k === 'name' ? speltAs(row.name, choiceModel(put)) : row[k] === put[k]));
 
 /**
  * 그 답을 목록에 적어요: 넣은 폰과 벌써 그대로 들어 있던 폰(same: 답을 못 받아 다시 눌렀을 때)의 줄은 빼고, 그사이 바뀐 폰은 다시 물어요. 바코드가 다른

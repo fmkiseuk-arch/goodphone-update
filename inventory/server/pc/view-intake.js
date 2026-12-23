@@ -1066,7 +1066,7 @@ async function fillThere(tell = () => {}) {
     all.todo && `${all.todo}대는 묶음에서 더 볼 것이 있어요. 번호는 아래 [확인할 것]에 적어 뒀어요`,
     top && `위에 적은 ${top}는 안 넣었어요. 묶음에서 적어 주세요`,
     why,
-    wished && '새 폰은 아직 안 넣었어요. 목록을 보고 [입고 완료]를 다시 눌러 주세요',
+    wished && L.tally(S.list).send > 0 && '새 폰은 아직 안 넣었어요. 목록을 보고 [입고 완료]를 다시 눌러 주세요',
   ].filter(Boolean).join('. ');
   tell();
   const stay = new Set(S.list.rows.map(r => r.id));

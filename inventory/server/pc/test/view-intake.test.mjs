@@ -5838,11 +5838,11 @@ test('fill: 답을 기다리는 사이 다음 거래처의 글을 붙여도, 앞
 test('fill: 확인 대기에 넣는 동안에는 [입고 완료]를 안 받아요: 앞에서 고른 매장과 적은 비고가 다음 거래처의 폰에 말없이 안 들어가요', async () => {
   const WAIT = '확인 대기에 있는 폰에 넣고 있어요. 다 넣은 뒤에 눌러 주세요';
   const sent = page => page.posts('/intake').map(({ body }) => [body.supplier_id, body.place_id, body.note ?? null, body.units.map(u => [u.number, u.carrier])]);
-  // wish: 번호를 보는 중에 [입고 완료]를 먼저 눌러서, 다 보면 이어서 넣기로 한 것이에요
-  for (const wish of [false, true]) {
+  // wish: 번호를 보는 중에 [입고 완료]를 먼저 눌러서, 다 보면 이어서 넣기로 한 것이에요. there: 다 보니 그 번호도 확인 대기에 있던 폰이에요
+  for (const [wish, there] of [[false], [true], [true, true]]) {
     const [late, slow] = [hold(), hold()];
     let reads = 0;
-    const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS] }, { 'POST /intake/fill': async body => { await late.wait; return at.fill(body); } });
+    const at = waiting({ [APPLE1]: [...LACKS], [APPLE2]: [...LACKS], ...(there ? { GPTEST0093: [...LACKS] } : {}) }, { 'POST /intake/fill': async body => { await late.wait; return at.fill(body); } });
     const route = async (method, path, body, call) => {
       if (path === '/intake/read') { reads += 1; if (wish && reads === 2) await slow.wait; }
       return at.route(method, path, body, call);
@@ -5864,6 +5864,7 @@ test('fill: 확인 대기에 넣는 동안에는 [입고 완료]를 안 받아�
       assert.deepEqual([fills(page).length, sent(page)], [1, []], '확인 대기에 다 넣기 전에 다음 것을 넣었어요');
       late.go();
       await page.settle();
+      if (there) { assert.deepEqual([page.status().includes('새 폰은'), page.numbers()], [false, ['GPTEST0093']], page.status()); return; }
       // 확인 대기에 넣기 전부터 있던 폰이면(wish) 이번 것이라 위 칸의 것으로 들어가요. 넣는 사이에 붙였으면 다음 것이에요
       assert.match(page.status(), wish ? /^2대에 넣었어요\..* 새 폰은 아직 안 넣었어요\. 목록을 보고 \[입고 완료\]를 다시 눌러 주세요$/ : /^2대에 넣었어요\..* 위에 적은 비고는 안 넣었어요\. 묶음에서 적어 주세요$/);
       assert.deepEqual([page.numbers(), sent(page), page.$('#intake-place').value], [['GPTEST0093'], [], wish ? '2' : '1']);
