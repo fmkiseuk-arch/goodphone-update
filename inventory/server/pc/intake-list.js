@@ -2061,11 +2061,12 @@ export function askMoved(list, env) {
 
 /**
  * 새 답(a)으로 아는, 이 줄의 상품 바코드가 말하는 모델 {gtin, model}. 모르면 null. 바코드와 글이 다른 모델이면 서버는 까닭 없이 모델을 비우고 바코드의 것을 후보의 맨
- * 앞에 둬요: 앞의 답이 바코드로 찾은 것이었거나, 글로 찾았던 모델이 바코드가 붙자 비었거나, 글과 딱 맞는 후보보다 용량 · 색이 다른 것이 앞에 있으면 그런 줄이에요.
+ * 앞에 둬요: 앞의 답이 바코드로 찾은 것이었거나, 글로 찾았던 모델이 바코드가 붙자 비었거나, 글과 딱 맞는 후보보다 용량 · 색이 다른 것이 앞에 있으면 그런 줄이에요. 번호 바코드의 기종이나
+ * 번호의 갈래가 글과 달라서 비운 것이면 맨 앞은 상품 바코드의 것이 아니에요.
  */
 function boxOf(row, a) {
   const { gtin, seen } = row;
-  if (!gtin || row.gtin_doubt) return null;
+  if (!gtin || row.gtin_doubt || a.code_warn || a.kind_warn) return null;
   if (a.model) return toldBy(a) === 'gtin' ? { gtin, model: a.model } : null;
   if (seen && seen.box && seen.box.gtin === gtin) return seen.box;
   const [first] = a.candidates || [];
@@ -2167,11 +2168,11 @@ export function openGroups(list, env = {}) {
 
 /**
  * 한 번 고르면 같은 묶음이 모두(뒤에 들어올 것도) 그 모델이에요. choice는 {model} 또는 {new_model}. 아는 상품 바코드인데 글과 달라서 비워 둔 폰이면 그 폰들만
- * 바꾸고 false를 돌려줘요: 같은 바코드의 다른 폰까지 말없이 바꾸거나, 그 바코드를 새로 가르치면 안 돼요.
+ * 바꾸고 false를 돌려줘요: 같은 바코드의 다른 폰까지 말없이 바꾸거나, 그 바코드를 새로 가르치면 안 돼요. all: 몇 대인지 물어서 모두 바꾸겠다고 한 것이에요(pickRow).
  */
-export function pickGroup(list, key, choice, bind = true) {
+export function pickGroup(list, key, choice, bind = true, all = false) {
   const mine = loose(list).filter(r => groupOf(r) === key);
-  const odd = mine.filter(r => !modelOf(list, r) && boxModel(r));
+  const odd = all ? [] : mine.filter(r => !modelOf(list, r) && boxModel(r));
   mine.forEach(hueDone);
   for (const r of odd) r.pick = choice;
   if (odd.length) return false;
@@ -2244,7 +2245,7 @@ export function pickRow(list, id, choice, scope) {
   }
   // 앞서 따로 고른 번호도 물을 때 센 대수(sameGroup)에 들어 있어요
   for (const r of members(list, g)) r.pick = null;
-  pickGroup(list, g, choice, scope === 'always');
+  pickGroup(list, g, choice, scope === 'always', true);
   list.rebind = list.rebind.filter(x => x !== g);
   if (scope === 'always') list.rebind.push(g);
 }

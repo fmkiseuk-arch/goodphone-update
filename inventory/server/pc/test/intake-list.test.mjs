@@ -330,6 +330,41 @@ test('fill: 상자에서 직접 찍은 상품 바코드는 새 값으로 바꿔�
   }
 });
 
+test('fill: 번호 바코드나 번호의 갈래가 글과 달라서 비운 폰은, 찍은 상품 바코드의 모델을 안다고 하지 않아요', () => {
+  const [A17, FLIP] = [['SM-A175N_128G', '갤럭시 A17'], ['SM-F766N_256G', '갤럭시 Z 플립7']].map(([model_name, pet_name], i) => ({ model_id: 20 + i, model_name, pet_name, colour: '블루', capacity: null }));
+  for (const why of [{ code_warn: '번호 바코드는 SM-A175인데 글은 달라요(SM-F766). 모델을 골라 주세요' }, { kind_warn: true, message: '번호는 갤럭시인데 글은 아이폰이에요' }]) {
+    const list = L.newList();
+    for (const line of [APPLE1, EAN]) shoot(list, line);
+    look(list);
+    paste(list, `SM-F766N_256G 블루 ${APPLE1} KT`);
+    // 서버는 글과 견준 것을 후보로 줘요: 맨 앞은 상품 바코드가 아니라 번호 바코드의 기종이에요
+    look(list, () => ({ model: null, candidates: [A17, FLIP], ...why }));
+    const said = texts(list, APPLE1);
+    assert.deepEqual([said.includes(why.code_warn || why.message), said.includes('상품 바코드는')], [true, false], said);
+  }
+});
+
+test('pick: 같은 상품 바코드의 폰 가운데 글과 달라 모델이 빈 폰이 있어도, 이 번호만 · 이번만 · 다음부터도는 물을 때 센 폰을 모두 바꿔요', () => {
+  const see = r => ({ ...hued(r), ...(r.gtin !== EAN ? {} : /오렌지/.test(r.name || '') ? { model: null, how: null, candidates: [SILVER, ORANGE] } : { model: SILVER, how: 'gtin' }) });
+  const models = list => list.rows.map(r => (L.modelOf(list, r) || { model: {} }).model.model_id ?? null);
+  for (const from of [APPLE1, APPLE2]) for (const scope of ['row', 'group', 'always']) {
+    const list = L.newList();
+    L.setHead(list, 'supplier', { id: 1 }, ENV);
+    for (const line of [APPLE1, EAN, APPLE2, EAN]) shoot(list, line);
+    look(list, see);
+    paste(list, `UIP17PR-256 실버 ${APPLE1} SKT\nUIP17PR-256 코스믹 오렌지 ${APPLE2} SKT`);
+    look(list, see);
+    const { id } = row(list, from);
+    assert.deepEqual([models(list), L.sameGroup(list, id)], [[7, null], 2]);
+    L.pickRow(list, id, { model: ORANGE }, scope);
+    const all = scope !== 'row';
+    assert.deepEqual([models(list), list.rebind], [all ? [8, 8] : from === APPLE1 ? [8, null] : [7, 8], scope === 'always' ? [`gtin:${EAN}`] : []], `${from} ${scope}`);
+    if (!all) continue;
+    const [{ body }] = L.startSends(list, ENV, uuid);
+    assert.deepEqual(body.units.map(u => [u.model_id, u.picked]), Array(2).fill([8, scope === 'always']), `${from} ${scope}`);
+  }
+});
+
 test('fill: 글과 상품 바코드가 달라서 비워 둔 폰의 모델을 골라도, 같은 바코드의 다른 폰까지 말없이 바뀌지 않아요', () => {
   const see = r => ({ ...hued(r), ...(r.gtin !== EAN ? {} : /오렌지/.test(r.name || '') ? { model: null, how: null, candidates: [SILVER, ORANGE] } : { model: SILVER, how: 'gtin' }) });
   const models = list => list.rows.map(r => (L.modelOf(list, r) || { model: {} }).model.model_id ?? null);
