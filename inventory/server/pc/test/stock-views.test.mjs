@@ -3903,6 +3903,60 @@ test('cost_clash_in_the_last_row_shows_what_was_saved', async () => {
   }
 });
 
+test('cost_clash_in_the_last_row_asks_when_the_first_value_comes_back', async () => {
+  // 맨 아랫줄(한 대짜리 묶음도요)은 Enter를 쳐도 커서가 그 칸에 남아요. 저장한 뒤 옆 사람이 처음 값으로 되돌려 놓았으면, 그 칸을 이어서 고칠 때 물어요.
+  const question = 'QW3RT5YU8P의 입고가가 그사이 400,000원으로 바뀌었어요. 310,000원으로 바꿀까요?';
+  for (const [again, fail, want] of [
+    ['답이 온 뒤', null, [question, 400000]], ['답이 오기 전', null, [question, 400000]],
+    ['답이 오기 전', 4, [null, 310000]], // 앞의 것이 저장되지 않았으면 처음 값은 되돌린 것이 아니라 그대로예요
+  ]) {
+    await withCosts([null, null, null, 400000], async (page, server) => {
+      const box = page.root.querySelector('#u4-cost');
+      const enter = () => {
+        delete box.before;
+        box.dispatchEvent({ type: 'change', bubbles: true });
+      };
+      const late = heldAnswer();
+      Object.assign(server, { wait: late.wait, fail });
+      typeCost(page, 4, '300000');
+      enter();
+      if (again === '답이 오기 전') typeCost(page, 4, '310000');
+      server.wait = null;
+      late.give();
+      await page.settle();
+      assert.equal(server.costs[3], fail ? 400000 : 300000);
+      server.fail = null;
+      server.costs[3] = 400000;
+      if (again === '답이 온 뒤') typeCost(page, 4, '310000');
+      enter();
+      await page.settle();
+      assert.deepEqual([asks(page), server.costs[3]], want, `${again}, 저장 안 됨: ${fail !== null}`);
+    });
+  }
+});
+
+test('cost_clash_asks_when_a_colleague_clears_what_my_sheet_put_in', async () => {
+  // 빈칸을 치기 시작한 뒤에 제가 붙인 시트가 그 칸을 채웠어요. 친 값이 저장되지 않았어도 빈칸은 이제 본 값이 아니에요: 옆 사람이 비운 거예요.
+  await withCosts([null, null, null, null], async (page, server, { paste, shown }) => {
+    const late = heldAnswer();
+    server.wait = late.wait;
+    await paste(1, '1234567\t900000\n');
+    typeCost(page, 1, '95');
+    server.wait = null;
+    late.give();
+    await page.settle();
+    server.fail = 1;
+    costDone(page, 1, '950000', 3);
+    await page.settle();
+    assert.deepEqual([server.costs[0], shown()[0]], [900000, '900000']);
+    server.fail = null;
+    server.costs[0] = null;
+    costDone(page, 1, '960000', 3);
+    await page.settle();
+    assert.deepEqual([asks(page), server.costs[0]], ['1234567의 입고가가 그사이 빈칸으로 바뀌었어요. 960,000원으로 바꿀까요?', null]);
+  });
+});
+
 test('cost_clash_question_gives_the_cursor_back', async () => {
   // Enter로 다음 칸에 와 있어요. 마우스로 대답하면 브라우저는 그 칸에 초점만 돌려주고 글 넣을 자리는 안 돌려줘서, 이어서 친 입고가가 안 들어가요.
   // 묻는 사이 다른 폰의 답으로 표를 다시 그렸으면 그 칸은 새것이에요.

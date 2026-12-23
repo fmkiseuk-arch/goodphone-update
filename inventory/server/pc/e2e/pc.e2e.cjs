@@ -1018,10 +1018,11 @@ async function main() {
       // ⑩ 묶음을 열어 둔 사이 옆 사람이 넣은 입고가는 말없이 덮지 않아요. 그 값을 보여 주고 물어요. 마우스로 대답해도 이어서 친 글은 Enter로 간
       // 다음 칸에 들어가요(셋째 점검 PASTEOFFICE-9).
       const clash = page.locator('dialog[open]');
+      const colleague = async (id, cost) => check((await page.evaluate(([p, n]) => fetch(p, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cost: n }),
+      }).then(r => r.status), [unitPath(id), Number(cost)])) === 200, '옆 사람의 입고가를 넣지 못했어요');
       for (const [say, theirs, mine, left, next] of [['아니요', '320000', '330000', '320000', '270'], ['예', '340000', '350000', '350000', '280']]) {
-        check((await page.evaluate(([p, cost]) => fetch(p, {
-          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cost: Number(cost) }),
-        }).then(r => r.status), [unitPath(id1), theirs])) === 200, '옆 사람의 입고가를 넣지 못했어요');
+        await colleague(id1, theirs);
         patches.length = 0;
         await typeInto(`u${id1}-cost`, mine);
         await page.keyboard.press('Enter');
@@ -1038,6 +1039,19 @@ async function main() {
         await page.waitForFunction(([id, value]) => document.getElementById(id).value === value, [`u${id1}-cost`, left]);
         check((await costNow(id1)) === Number(left), `[${say}] 뒤 서버의 입고가가 ${left}이 아니에요`);
       }
+      // 맨 아랫줄은 Enter를 쳐도 커서가 그 칸에 남아요. 저장한 뒤 옆 사람이 처음 값으로 되돌려 놓았으면, 그 칸을 이어서 고칠 때 물어요.
+      const lastRow = page.waitForResponse(r => r.request().method() === 'PATCH' && new URL(r.url()).pathname === unitPath(id2));
+      await typeInto(`u${id2}-cost`, '290000');
+      await page.keyboard.press('Enter');
+      check((await lastRow).status() === 200, '맨 아랫줄의 입고가를 저장하지 못했어요');
+      await colleague(id2, '280000');
+      await page.keyboard.press('Control+A');
+      await page.keyboard.type('310000');
+      await page.keyboard.press('Enter');
+      await clash.getByText('0000002의 입고가가 그사이 280,000원으로 바뀌었어요. 310,000원으로 바꿀까요?', { exact: true }).waitFor();
+      await clash.getByRole('button', { name: '아니요', exact: true }).click();
+      await clash.waitFor({ state: 'detached' });
+      check((await costNow(id2)) === 280000, '옆 사람이 되돌려 놓은 입고가를 덮었어요');
 
       // 뒤 단계가 쓰는 값으로 되돌려요.
       page.off('request', onRequest);

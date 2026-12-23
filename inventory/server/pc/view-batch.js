@@ -537,7 +537,10 @@ export async function renderBatch(root, ctx) {
         lane.mine = [cost]; // 앞에 보낸 값이 또 보이면 옆 사람이 되돌려 놓은 거예요.
         return tries ? null : r;
       } catch (e) {
-        if (e.code !== 'changed') throw e;
+        if (e.code !== 'changed') {
+          lane.mine.push(was.cost); // 저장되지 않았으면 아는 값이 그대로 있어요. 같은 칸을 이어서 고쳐도 그 값을 묻지 않아요.
+          throw e;
+        }
         const lost = { ...e, message: `${u.number}의 입고가를 넣지 못했어요: ${e.message}` };
         if (tries === 3) throw lost;
         draw(await api('GET', path), sent);
@@ -830,8 +833,8 @@ export async function renderBatch(root, ctx) {
       // 안내 없는 빈 칸은 '채울 칸' 표시예요(안내는 draw가 칸을 둔 채 바꾸기도 해서 칸에 있는 것을 봐요).
       const need = () => cost.classList.toggle('need', cost.value.trim() === '' && !cost.placeholder);
       need();
-      let seen = u.cost; // 치기 전에 이 칸에 보이던 입고가
-      cost.addEventListener('beforeinput', () => { if (!typed.has(cost)) seen = parseMoney(cost.value); });
+      let seen = u.cost; // 치기 전에 이 칸에 보이던 입고가. 다 적은 뒤 같은 칸을 이어서 고치면(맨 아랫줄의 Enter) 그때 보이는 값이에요.
+      cost.addEventListener('beforeinput', () => { if (!typed.has(cost) || typing !== cost) seen = parseMoney(cost.value); });
       cost.addEventListener('input', need);
       cost.addEventListener('keydown', moveCost);
       cost.addEventListener('change', () => {
