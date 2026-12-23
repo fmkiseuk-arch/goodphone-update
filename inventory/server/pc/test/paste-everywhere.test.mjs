@@ -1358,6 +1358,34 @@ test("원가 붙여넣기: 입고가를 모두 더한 금액을 달라는 줄은
   assert.doesNotMatch(why('210만원 부탁드립니다')[0], /^번호가 없어요$/);
 });
 
+test("원가 붙여넣기: '5만 인상 · 5만 할인 취소'로 오른 금액이 따로 있으면, 셈이 맞아도 옛 금액을 말없이 넣지 않아요", () => {
+  const up = '단가 120만(5만 인상)|5만원 인상 최종 120만|5만 인상되어 120만으로 변경|5만 할인 취소, 120만으로 정정|5만 할인 미적용 단가 120만';
+  assert.deepEqual(wrong('비고', '막음', up, 1150000), []);
+  assert.deepEqual(wrong('비고', '말없이 아님', '5만 인상 120만|120만(5만 인상)|기존 110만 5만 인상 반영|5만 인상 적용(기존 110만)', 1150000), []);
+  // 붙여 적은 뺄셈은 그 금액이 맞아요. 이미 올린 금액이면 넣고 말해요
+  assert.deepEqual(wrong('비고', '말없이', '단가 120만-5만|단가 1,200,000-50,000', 1150000), []);
+  assert.deepEqual(wrong('비고', '들어감', '기존 110만 5만 인상 반영|5만 인상 적용(기존 110만)', 1150000), []);
+});
+
+test("원가 붙여넣기: '취소시킨 폰 · 불량 시연폰'의 시는 조건이 아니에요", () => {
+  assert.deepEqual(wrong('비고', '막음', '교환시킨 폰이라 5만 차감|취소시킨 폰 5만 차감|불량 시연폰 5만 차감|불량 시리얼 5만 차감'), []);
+  assert.deepEqual(wrong('비고', '말함', '취소시 5만 차감|개통취소시에는 5만 차감|교환시 5만 차감'), []);
+});
+
+test('원가 붙여넣기: 총수량을 줄마다 적은 표에 소계 · 택배비 · 퀵비를 더한 합계 · 출고일이 있어도 한 대 값은 넣어요', () => {
+  const got = (head, rows) => { const { text, bad, look } = costPlan([head, ...rows].join('\n')); return [text.trim().split('\n').filter(Boolean).length, bad.filter(b => b.why.startsWith('수량이')).length, looksText(look || []).some(t => t.startsWith('수량이 2 이상인 줄이'))]; };
+  const head = '모델\t일련번호\t수량\t입고가', a = [1, 2].map(i => `가상폰 A\tGPTEST000${i}\t2\t1,150,000`), b = [3, 4].map(i => `가상폰 B\tGPTEST000${i}\t2\t1,250,000`);
+  assert.deepEqual(got(head, [...a, '소계\t\t2\t2,300,000', ...b, '소계\t\t2\t2,500,000', '합계\t\t4\t4,800,000']), [4, 0, true]);
+  for (const row of ['합계(퀵비 포함)\t\t2\t2,320,000', '택배비\t\t\t5,000', '퀵비\t\t1\t20,000', '케이스\t\t10\t30,000', '전월 미수금\t\t\t500,000', '가상폰 C\t\t1\t950,000']) assert.deepEqual(got(head, [...a, row]), [2, 0, true], row);
+  assert.deepEqual(got('출고일\t모델\t일련번호\t수량\t입고가', a.map(x => `261223\t${x}`)), [2, 0, true]);
+  assert.deepEqual(got('모델\t일련번호\t수량\t공시지원금\t입고가', [1, 2].map(i => `가상폰 A\tGPTEST000${i}\t2\t500,000\t1,000,000`)), [2, 0, true]);
+  // 두 대 값은 그대로 막아요. 첫 칸이 번호라서 '합계'가 번호 칸에 있어도, 수량 칸의 이름이 출고수량이어도 같아요
+  const two = ['GPTEST0001\t2\t2,300,000', 'GPTEST0002\t2\t2,300,000'];
+  assert.deepEqual(got('일련번호\t수량\t입고가', [...two, '합계\t\t2,300,000']).slice(0, 2), [0, 2]);
+  assert.deepEqual(got('일련번호\t출고수량\t입고금액', two).slice(0, 2), [0, 2]);
+  assert.deepEqual(got('일련번호\t수량\t소비자가\t입고가', two.map(x => x.replace('\t2\t', '\t2\t1,250,000\t'))).slice(0, 2), [0, 2]);
+});
+
 test('원가 붙여넣기: 총수량을 줄마다 적은 표라도 표의 다른 숫자가 여러 대의 합계라고 하면 안 넣어요', () => {
   const got = (head, rows, no = 'GPTEST000') => { const { text, look, bad } = costPlan([head, ...rows].join('\n').replaceAll('#', no)); return [text.trim().split('\n').filter(Boolean).length, bad.map(b => b.why), looksText(look || [])]; };
   const two = '수량이 2 이상인 줄이 2개 있어요. 넣은 입고가가 한 대 값인지 봐 주세요', three = two.replace('2개', '3개');

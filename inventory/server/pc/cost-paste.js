@@ -278,7 +278,7 @@ function oddIn(table, head, unit, no) {
   // 부가세 이야기를 적는 칸(부가세 포함 여부 · VAT포함가). 출고가(VAT포함)는 다른 금액이에요
   const taxes = head.cells.map((c, i) => i !== cost && !known[i] && (keys[i] === 'tax' || Boolean(c.match(VAT))));
   // 한 줄에 적은 폰의 수: 수량 칸이거나, 한 칸에 이어 적은 번호의 수예요
-  const count = names.findIndex(n => /^(?:(?:입고|매입|주문|발주|판매|단위|총)?(?:수량|대수|댓수|개수|갯수)(?:EA|대|개)?|EA|QTY|매수|수|대|개)$/.test(n)), model = names.findIndex((n, i) => !keys[i] && /모델|기종|품[명목]|상품|제품/.test(n));
+  const count = names.findIndex(n => /^(?:(?:입고|매입|주문|발주|판매|단위|총|출고|납품|공급|발송|거래)?(?:수량|대수|댓수|개수|갯수)(?:EA|대|개)?|EA|QTY|매수|수|대|개)$/.test(n)), model = names.findIndex((n, i) => !keys[i] && /모델|기종|품[명목]|상품|제품/.test(n));
   const inCell = new Map(table.map(r => [r, countNo(r.cells[no] || '')]));
   const phones = new Map(table.map(r => [r, Math.max(Number((/^(?:x ?)?(\d{1,3})(?:\.0+)? ?(?:대|개|EA)?$/i.exec(r.cells[count] || '') || [])[1] || 1), inCell.get(r))]));
   const owed = names.some(n => /미수|잔금|잔액|외상|미납/.test(n)); // 일부만 보낸 돈을 적는 표예요
@@ -322,11 +322,16 @@ function oddIn(table, head, unit, no) {
     const each = () => { const next = table[table.indexOf(r) + 1]; return inCell.get(r) < 2 && next && !next.cells[count] && (!next.cells[model] || next.cells[model] === cells[model]) && wonAt(next, cost) > 0 && /\d/.test(next.cells[no] || ''); };
     // 그 모델의 대수를 줄마다 적은 표(세 줄이 모두 3): 줄의 수가 그 대수와 똑같으면 한 줄이 한 대예요. 그래도 합계일 수 있어서 말해요
     const whole = () => { const same = table.filter(x => phones.get(x) === n && inCell.get(x) < 2 && (model < 0 || x.cells[model] === cells[model])); return same.length === n && same.every(x => wonAt(x, cost) > 0 && /\d/.test(x.cells[no] || '')); };
-    // 표가 스스로 여러 대의 값이라고 해요: '…금액' 칸(단가 × 수량) · 옆 칸 × 대수가 이 금액 · 출고가보다 큼 · 번호 없는 합계 줄이 줄들의 합과 다름
+    // 표가 스스로 여러 대의 값이라고 해요: '…금액' 칸(단가 × 수량) · 옆 칸 × 대수가 이 금액 · 출고가보다 큼 · 합계 줄이 그 위의 줄들을 더한 것보다 훨씬 작음(택배비 · 할인 · 케이스 · 번호 없는 폰의 줄은 합계가 아니에요)
     const bundled = () => {
-      const has = x => /\d/.test(x.cells[no] || '') && wonAt(x, cost) > 0, sum = table.filter(has).reduce((a, x) => a + wonAt(x, cost), 0);
-      return /[금가]?액$/.test(names[cost]) || cells.some((c, i) => i !== cost && i !== no && i !== count && wonAt(r, i) > 0 && (close(wonAt(r, i) * n, won) || (/출고/.test(names[i]) && wonAt(r, i) < won)))
-        || table.some(x => no >= 0 && !(x.cells[no] || '').trim() && wonAt(x, cost) > 0 && !close(wonAt(x, cost), sum));
+      let sum = 0, short = false, fits = false;
+      for (const x of table) {
+        const v = wonAt(x, cost), words = x.cells.join('').replace(/[^A-Za-z가-힣]/g, '');
+        if (/\d/.test(x.cells[no] || '')) sum += v || 0;
+        else if (v > 0 && (!words || /합계|총|소계|^계$|TOTAL|SUM|토탈|도합/i.test(words))) { short = short || v < sum * 0.85; fits = fits || (sum > 0 && close(v, sum)); sum = 0; }
+      }
+      return short || (!fits && /[금가]?액$/.test(names[cost])) || cells.some((c, i) => i !== cost && i !== no && i !== count && wonAt(r, i) > 0
+        && ((!known[i] && close(wonAt(r, i) * n, won)) || (/^(?:출고|소비자)(?:가|단가|금액)/.test(names[i]) && wonAt(r, i) < won)));
     };
     if (n > 1 && !unitPrice && !each() && (won === null || won > 0) && (cells[count] || /[금가]?액$/.test(names[cost]))) {
       if (bundled() || !whole()) return { why: eachOf(n), row: true };
@@ -814,7 +819,7 @@ const NOT_OURS = /(?:고객|손님)(?:에게|께|한테|용|님)? ?(?:추가 ?)?
 /** 거래처가 우리를 부르는 말일 수도 있는 '고객님 5만원 할인해 드렸습니다'. */
 const TO_US = /고객님/;
 /** 벌써 깎였는지 모르는 할인: 앞으로의 일이거나 손님 이야기일 수 있거나, 조건을 적은 말(미개통시 5만 차감 · 2대 이상 5만 할인)이에요. */
-const IF = /(?:개통|반품|취소|철회|교환|반납|불량|하자|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
+const IF = /(?:개통|반품|취소|철회|교환|반납|불량|하자|개봉|파손|훼손|분실|회수|신규|기변|번이|가입|해지|결제|입금|구매|사용|적발|하향|변경|위반|이행) ?시(?![세점킨켜켰연리]| ?(?:불량|하자))|(?:하|않으|못하|되|이)면(?![가-힣])|경우|\d ?대 ?이상/;
 const SOON = /예정|다음 ?[주달]|담주|내일|내[달년]|익월|(?:[월일]|\/\d{1,2}) ?부터|(?:고객|손님)(?! ?(?:반품|변심))/;
 /** 깎는 것 자체가 나중인 말(내일부터 5만 인하 · 다음달 5만 할인 예정). 입금 · 발송 · 계산서가 내일이라는 말과, 언제인지 없는 '5만 차감 예정'은 아니에요. */
 const LATER = /(?:[월일주달년]|\/\d{1,2}) ?부터|(?:다음 ?[주달]|담주|내일|내[달년]|익월|\d ?[월일]|\/\d{1,2})(?![가-힣]).*(?:할인|인하|인상|차감|올릴|내릴)[가-힣]{0,3} ?예정/;
@@ -877,14 +882,14 @@ function noteSays(note, won) {
   const news = list.filter(x => x.is === 'new' || x.is === 'to'), cuts = of('cut'), odd = news.filter(x => x.v !== won);
   const other = list.some(x => !x.is && x.v !== won) ? 'look' : '', mine = list.findLast(x => x.v === won && x.is !== 'old');
   // 새 금액에서 깎은 돈을 뺀 것이 입고가예요(단가 125만-5만)
-  if (odd.length && odd.every(y => cuts.some(x => y.v - x.v === won))) return '';
+  if (odd.length && odd.every(y => cuts.some(x => x.minus && y.v - x.v === won))) return '';
   // 고친 금액 뒤에 입고가와 같은 금액이 또 있으면 어느 것이 마지막인지 몰라요
   if (odd.length) return odd.some(sure) && !(mine && list.indexOf(mine) > list.indexOf(odd.at(-1))) ? 'off' : 'look';
   if (news.length) return cuts.some(x => list.indexOf(x) > list.indexOf(news.at(-1)) && x.part === news.at(-1).part) ? 'look' : other;
   if (cuts.length) {
     // 깎은 금액까지 적혀 있으면(5만 할인 후 금액 115만) 입고가 칸은 깎기 전이에요
-    if (cuts.some(x => !SOON.test(x.part) && !IF.test(x.part) && list.some(y => y !== x && y.v === won - x.v))) return 'off';
-    if (cuts.every(x => list.some(y => y.v - x.v === won))) return '';
+    if (cuts.some(x => !/인상/.test(x.part) && !SOON.test(x.part) && !IF.test(x.part) && list.some(y => y !== x && y.v === won - x.v))) return 'off';
+    if (cuts.every(x => !/인상/.test(x.part) && list.some(y => y.v - x.v === won))) return '';
     // '이미 5만 차감 (기존 120만)'인데 입고가도 120만이면 깎기 전 금액일 수 있어요
     if (cuts.every(x => (DONE.test(x.part) && !UNDONE.test(x.part)) || list.some(y => y.v - x.v === won))) return of('old').some(x => x.v === won) ? 'look' : other;
     // '120만(5만 할인)'은 깎아서 120만이라는 말일 때가 많아요

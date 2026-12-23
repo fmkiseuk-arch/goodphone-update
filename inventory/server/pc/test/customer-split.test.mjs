@@ -940,6 +940,104 @@ test('one_set: 이름과 연락처 사이에 추천인 · 예금주 · 식구의
   }
 });
 
+test('kin_word: 예금주 · 식구 자리에 적은 남편 · 엄마 · 변경 · 카드는 사람의 이름이 아니에요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', I = '850505-2345678', H = '010-2222-3333', ME = `김가상\n${ID}\n${TEL}\n국민 123456-04-123456`;
+  for (const word of '남편 엄마 부모 아들 언니 장모 변경 확인 예정 신청 카드 이체 신한'.split(' ')) for (const no of [H, I]) {
+    const f = form().paste(`${ME}\n예금주 ${word} ${no}`);
+    assert.deepEqual([...guestOf(f), f.cells.holder, f.cells.account], ['김가상', TEL, ID, undefined, '123456-04-123456'], word);
+  }
+  assert.ok(form().paste(`${ME}\n예금주 남편 ${H}`).lines.includes(`이 글은 못 넣었어요: 예금주 남편 ${H}`));
+  // 메모로 적은 말 뒤의 번호는 손님의 것이에요
+  for (const memo of ['남편 카드 결제', '가족결합 예정', '카드주 확인', '직원 추천', '직원 가족', '배우자 동의', '남편 카드로 결제 예정']) for (const cut of [' ', ' / ', '\t', '\n']) {
+    const text = ['김가상', TEL, memo, ID, '국민 123456-04-123456'].join(cut), f = form().paste(text);
+    assert.deepEqual([...guestOf(f), f.cells.account], ['김가상', TEL, ID, '123456-04-123456'], text);
+  }
+});
+
+test('his_own_tel: 추천인 · 직원 · 식구의 전화가 이미 적혀 있으면 그 아래의 전화는 손님의 것이에요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', H = '010-2222-3333', guest = ['김가상', TEL, ID];
+  for (const text of [`이름: 김가상\n생년월일: ${ID}\n추천인: 박나무 ${H}\n연락처: ${TEL}`, `이름: 김가상\n주민번호: ${ID}\n배우자: 박나무 ${H}\n연락처: ${TEL}`, `김가상\n${ID}\n직원 최하늘 ${H}\n${TEL}`,
+    `이름: 김가상\n주민번호: ${ID}\n남편 카드\n연락처: ${TEL}\n비상연락처: ${H}`]) assert.deepEqual(guestOf(form().paste(text)), guest, text);
+  // 직원을 먼저 적고 손님을 개통번호부터 적은 양식이에요
+  for (const word of ['담당자', '판매자', '상담사', '접수자', '매니저', '배우자', '추천인']) for (const tel of ['개통번호', '연락처']) for (const mid of ['', '모델: S26 256 블랙\n']) {
+    const text = `${word}: 최하늘 ${H}\n${mid}${tel}: ${TEL}\n고객명: 김가상\n주민번호: ${ID}`;
+    assert.deepEqual(guestOf(form().paste(text)), guest, text);
+  }
+  // 직원의 이름과 번호 뒤에 적은 계좌도 들어가요
+  for (const text of [`김가상 ${TEL} ${ID} 직원 최하늘 ${H} 국민 123456-04-123456`, `김가상 / ${ID} / ${TEL} / 상담사 최하늘 ${H} / 국민은행 123456-04-123456`]) {
+    const { cells } = form().paste(text);
+    assert.deepEqual([cells.phone, cells.rrn, cells.bank, cells.account], [TEL, ID, '국민은행', '123456-04-123456'], text);
+  }
+});
+
+test('one_row: 한 줄에 칸마다 나눠 적은 글도, 번호가 한 벌뿐이면 추천인 · 예금주 뒤의 연락처는 손님의 것이에요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678';
+  for (const text of [`가입자: 김가상 / 추천인: 박나무 / 주민번호: ${ID} / 전화: ${TEL}`, `이름: 김가상 / 예금주: 박나무 / 생년월일: ${ID} / 연락처: ${TEL}`, `이름 김가상 / 추천인 없음 / 생년월일 ${ID} / 연락처 ${TEL}`,
+    `이름: 김가상, 예금주: 박나무, 생년월일: ${ID}, 연락처: ${TEL}`, `고객명\t김가상\t예금주\t박나무\t생년월일\t${ID}\t연락처\t${TEL}`]) {
+    const { cells } = form().paste(text);
+    assert.deepEqual([cells.name, cells.phone], ['김가상', TEL], text);
+  }
+  // 바로 붙여 적은 번호는 그 사람의 것이에요
+  assert.deepEqual(guestOf(form().paste(`이름: 김가상\n주민번호: ${ID}\n카드주 박나무 주민번호 850505-2345678 연락처 010-2222-3333`)), ['김가상', undefined, ID]);
+});
+
+test('his_id: 손님의 번호를 안 적은 글에서도 카드주 · 결합가족의 주민번호 · 휴대폰이 손님 칸에 안 들어가요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', I = '850505-2345678', H = '010-2222-3333';
+  for (const word of ['예금주', '카드주', '납부자', '결합가족', '세대주', '비상연락처', '배우자', '추천인']) for (const label of [`${word} 이름`, word]) for (const id of ['주민번호', '주번']) {
+    const his = `${label}: 박나무\n${word} ${id}: ${I}`;
+    for (const text of [`이름: 김가상\n생년월일: 900101\n연락처: ${TEL}\n${his}\n${word} 연락처: ${H}`, `고객명: 김가상\n개통번호: ${TEL}\n${his}`]) assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, undefined], text);
+  }
+  for (const word of ['카드주', '결합가족', '납부자']) for (const id of ['주번', '주민', '주민번호']) for (const tel of ['폰', '연락처']) {
+    for (const me of [`이름: 김가상\n주민번호: ${ID}\n개통번호: 신규`, `김가상\n${ID}\n신규`]) {
+      const text = `${me}\n${word} 박나무 ${id} ${I} ${tel} ${H}`;
+      assert.deepEqual(guestOf(form().paste(text)), ['김가상', undefined, ID], text);
+    }
+  }
+});
+
+test('owner_words: 자동이체 명의자 · 카드 명의자는 손님이 아니라 예금주 · 카드주예요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', I = '850505-2345678', H = '010-2222-3333', guest = ['김가상', TEL, ID];
+  for (const word of ['자동이체 명의자', '계좌 명의자', '통장 명의자', '자동이체명의자', '통장명의']) for (const his of [`박나무 ${I}`, `박나무 ${I} ${H}`, `박나무 ${H}`, `: 박나무 ${I}`]) for (const bank of ['', '\n국민은행 123456-04-123456']) {
+    const text = `김가상\n${ID}\n${TEL}\n${word} ${his}${bank}`, f = form().paste(text);
+    assert.deepEqual([...guestOf(f), f.cells.holder], [...guest, '박나무'], text);
+  }
+  for (const word of ['카드 명의자', '카드명의자', '카드 명의']) for (const his of [`박나무 ${I}`, `박나무 ${I} ${H}`]) assert.deepEqual(guestOf(form().paste(`김가상\n${ID}\n${TEL}\n${word} ${his}`)), guest, `${word} ${his}`);
+  // 그냥 명의자는 손님이에요
+  assert.deepEqual(guestOf(form().paste(`명의자 김가상\n${ID}\n${TEL}`)), guest);
+});
+
+test('after_him: 카드주 · 예금주의 번호까지 먼저 적은 글의 뒤에 적은 외국인 · 띄어 쓴 이름의 손님도 읽어요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', his = '박나무 850505-2345678 010-2222-3333';
+  for (const word of ['카드주', '예금주', '배우자']) for (const name of ['NGUYEN VAN GASANG', '응우옌가상']) {
+    const text = `${word} ${his}\n이름: ${name}\n주민번호: ${ID}\n연락처: ${TEL}`;
+    assert.deepEqual(guestOf(form().paste(text)), [name, TEL, ID], text);
+  }
+  assert.deepEqual(guestOf(form().paste(`배우자 ${his}\n주민번호: ${ID}\n이름: 김가상\n연락처: ${TEL}`)), ['김가상', TEL, ID]);
+});
+
+test('short_words: 이름표를 주민 · 주번 · 모바일로 짧게 적거나 줄표로 이어 적은 예금주 · 카드주의 번호도 손님의 칸에 안 넣어요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', HIS = '850505-2345678', HER = '010-2222-3333';
+  for (const label of ['주민', '주번', '주민번호']) for (const [sep, mark] of [[' ', ' '], [': ', ': '], [' - ', ' - ']]) {
+    for (const text of [
+      `예금주${sep}박나무\n${label}${mark}${HIS}\n김가상\n${ID}\n${TEL}`,
+      `이름${sep}김가상\n${label}${mark}${ID}\n연락처${mark}${TEL}\n카드주 박나무 ${label}${mark}${HIS} 연락처${mark}${HER}`,
+      `고객명${sep}김가상\n연락처${mark}${TEL}\n${label}${mark}${ID}\n추천인${sep}박나무\n${label}${mark}${HIS}\n모바일${mark}${HER}`,
+    ]) assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
+  }
+  // 손님의 전화가 없어도 '카드주 번호 - …'는 카드주의 것이에요
+  for (const word of ['번호', 'HP', '모바일', '연락 번호']) assert.equal(form().paste(`이름 - 김가상\n주민번호 - ${ID}\n카드주 - 박나무\n카드주 ${word} - ${HER}`).now.phone, '', word);
+});
+
+test('one_id_each: 보증인 · 계좌 줄 아래에 손님의 번호를 이름보다 먼저 적어도 손님의 것이에요', () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', HIS = '850505-2345678', HER = '010-2222-3333';
+  for (const label of ['주민', '주번', '주민번호', '생년월일']) {
+    const text = `보증인 박나무\n${label} ${HIS}\n연락처 ${HER}\n${label}: ${ID}\n성명: 김가상\n연락처: ${TEL}`;
+    assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
+  }
+  const text = `국민은행 123456-04-123456 주민 ${ID}\n폰 ${TEL}\n성명 김가상\n카드주 박나무\n폰 ${HER}`;
+  assert.deepEqual(guestOf(form().paste(text)), ['김가상', TEL, ID], text);
+});
+
 test('visitor_only: 손님을 방문자라고만 적은 글도 나눠요', () => {
   assert.deepEqual(guestOf(form().paste('방문자 김가상\n주민번호 900101-1234567\n연락처 010-1234-5678')).slice(1), ['010-1234-5678', '900101-1234567']);
 });
