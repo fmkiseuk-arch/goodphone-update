@@ -272,9 +272,12 @@ class FrameReaderTest {
         }
         // 영상 전체를 읽었을 때도 마찬가지예요. 옆 박스의 번호는 그대로 나와요
         val other = Code(labelBar(FakeLabel.IPHONE_B, "CODE_128", 250f, 100f))
+        val twofold = listOf(Code(right), Code(labelBar("SQW3RT5YU8R", "CODE_128", 250f, 306f)))
         for (make in listOf(::crewed, ::alone)) {
-            val world = listOf(Code(right), Code(labelBar("SQW3RT5YU8R", "CODE_128", 250f, 306f)), other)
-            assertEquals(listOf(FakeLabel.IPHONE_B), make(WorldParts(world)).frame().map { it.raw })
+            assertEquals(listOf(FakeLabel.IPHONE_B), make(WorldParts(twofold + other)).frame().map { it.raw })
+            // 넘기지 않을 번호를 보고 "번호가 나왔으니 네모 코드는 안 봐도 된다"고 하면, 옆의 네모 코드로만 읽히는 갤럭시가 영상마다 빠져요
+            val reader = make(WorldParts(twofold + galaxy()[1]))
+            repeat(3) { assertEquals(listOf(FakeLabel.DM), reader.frame().map { it.raw }) }
         }
     }
 
