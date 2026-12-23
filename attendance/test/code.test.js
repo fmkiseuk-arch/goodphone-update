@@ -1129,6 +1129,46 @@ test('지원 가기로 한 사람이 그날 대타를 맡으면 칸의 지원 �
   assert.equal(mark(g, '박점장', COVER), '대타 가산');
 });
 
+test('지점 이동을 예약해 둔 사람의 대타: 옮긴 뒤 날짜는 그날 실제로 일할 시간으로 구해요(요일 칸에 개인 시간이 있으면 그 시간)', () => {
+  const cases = [ // [직원] 월~금 칸, 그날 휴무표 칸, 요청 내용, 동료 화면에 보이는 매장
+    ['09:00-18:00', '', '가산 09:00-18:00', '가산'],
+    ['', '', '가산 12:00-21:00', '가산'],
+    ['09:00-18:00', '왕십리', '10:00-20:00', '왕십리'], // 옮긴 뒤 왕십리에 지원 가는 날: 지원 매장 시간
+    ['', '왕십리', '10:00-20:00', '왕십리'],
+  ];
+  for (const [week, cell, what, at] of cases) {
+    const w = coverWorld(cell), g = w.g, say = (week || '빈칸') + ' · ' + (cell || '빈칸');
+    g.sheet('직원').getRange(ROW.김민우, 5, 1, 5).setValues([[week, week, week, week, week]]);
+    g.gs.adminMove('582941', '김민우', '가산', '2026-11-18');
+    g.gs.MEMO_ = {};
+    assert.equal(w.ask(), what, say);
+    const seen = w.sees('이지은', '5678').slice(0, 2);
+    assert.deepEqual(seen, [at, what.split(' ').pop()], say);
+    // 예약한 이동이 끝난 뒤에 봐도 같은 매장·시간이에요
+    g.setKst('2026-11-18 05:10');
+    g.gs.checkMissing();
+    g.gs.MEMO_ = {};
+    assert.equal(g.gs.findStaff_('김민우').store, '가산');
+    assert.deepEqual(w.sees('이지은', '5678').slice(0, 2), seen, say + ': 옮긴 뒤');
+  }
+  // 옮기기 전에 가산 동료가 맡으면 빈 시간 없이 두 시간을 합쳐요
+  const w = coverWorld('');
+  w.g.sheet('직원').getRange(ROW.김민우, 5, 1, 5).setValues([Array(5).fill('09:00-18:00')]);
+  w.g.gs.adminMove('582941', '김민우', '가산', '2026-11-18');
+  w.g.gs.MEMO_ = {};
+  w.ask();
+  w.take('최유나', '1357');
+  assert.equal(w.card().what, '가산 09:00-18:00');
+  w.ok();
+  assert.deepEqual(w.rows('최유나'), [[COVER, '09:00-21:00', '김민우 님 대신 대타 (원래 12:00-21:00 근무와 합침)']]);
+  // 이동을 예약해 둔 사람이 동료의 대타 목록을 볼 때도, '그날 내 근무'는 옮긴 뒤 매장의 시간이에요
+  const v = coverWorld('');
+  v.g.gs.adminMove('582941', '김민우', '가산', '2026-11-18');
+  req(v.g, '박점장', BOSS_PIN, 'swap', { date: COVER, reason: '집안일', to: 'admin' });
+  v.g.gs.MEMO_ = {};
+  assert.deepEqual(v.sees('김민우', '0123'), ['왕십리', '10:00-20:00', { store: '가산', hours: '12:00-21:00' }]);
+});
+
 test('이미 받은 대타: 받은 뒤에 요청한 사람이 지원을 가거나 지점을 옮겨도(예약한 이동이 끝난 뒤에 승인해도) 동료가 받은 매장·시간 그대로예요', () => {
   const later = {
     '지원을 정함': (w) => w.g.gs.setMark_(COVER, '김민우', () => '가산'),
@@ -8701,6 +8741,101 @@ test('지점 이동: 승인한 뒤에 매장 시간이나 근무 시간이 바�
   open(d, '10:30');
   moved(d, ['2026-12-06'], '두 번 바꾼 날');
   assert.equal(d.hours('2026-12-05'), '', '쉬기로 한 날은 그대로 쉬는 날');
+});
+
+test('지점 이동: 휴무 바꾸기를 승인한 뒤 대신 쉬는 날(화)에 대타를 맡거나 사장님이 시간을 적어도, 나오기로 한 날(토)은 새 지점 시간이에요', () => {
+  const TUE = '2026-11-24';
+  const later = {
+    '대타를 맡음': ['10:00-20:00', (w) => {
+      req(w.g, '박점장', BOSS_PIN, 'swap', { date: TUE, reason: '집안일', to: 'admin' });
+      const id = reqRows(w.g).at(-1)[0];
+      w.g.gs.takeSwap('김민우', '0123', id);
+      w.g.gs.adminRequest('582941', id, true);
+    }],
+    '사장님이 시간을 적음': ['13:00-18:00', (w) => w.g.gs.addChange_(TUE, '김민우', '13:00-18:00', '사장님이 적음')],
+  };
+  for (const [how, [tue, go]] of Object.entries(later)) {
+    const w = movedWorld();
+    go(w);
+    assert.equal(w.hours(TUE), tue, how);
+    w.move('가산');
+    assert.deepEqual([w.hours(MOVED.sat), w.hours(MOVED.fri)], ['12:00-21:00', '12:00-21:00'], how + ': 다른 근무일(금)과 같아요');
+    assert.equal(w.hours(TUE), tue, how + ': 그날 하기로 한 시간은 그대로');
+    assert.deepEqual(w.work(MOVED.sat, '11:55', '21:00', GASAN), ['12:00', '21:00', '', '', ''], how + ': 가산에 제때 갔어요');
+  }
+});
+
+test('지점 이동: 휴무 바꾸기를 이어서 두 번 한 날도 처음에 바꾼 근무일(화)의 시간을 따라가요([근무변경] 탭을 날짜순으로 정렬해 뒀어도)', () => {
+  // 화요일에 쉬고 B에 나오기로 했다가, B도 쉬고 C에 나오기로 했어요. 나오는 날이 화요일보다 뒤인 때와 앞인 때(정렬하면 줄 차례가 뒤집혀요)
+  const dates = [['2026-12-01', '2026-12-05', '2026-12-06', '2026-12-12'], ['2026-12-15', '2026-12-13', '2026-12-12', '2026-12-06']];
+  for (const [TUE, B, C, D] of dates) for (const sorted of [false, true]) {
+    const say = C + (sorted ? ' · 정렬함' : '');
+    const sort = (w) => {
+      if (!sorted) return;
+      const ch = w.g.sheet('근무변경'), n = ch.getLastRow() - 1, rows = Array.from({ length: n }, (_, i) => ch.rowDisplay(i + 2).slice(0, 4).map((x) => x || ''));
+      const key = (r) => r[0] || '~'; // 빈 줄은 맨 아래로
+      ch.getRange(2, 1, n, 4).setValues(rows.sort((x, y) => (key(x) < key(y) ? -1 : key(x) > key(y) ? 1 : 0))); // 같은 날 줄끼리는 차례 그대로
+      w.g.gs.MEMO_ = {};
+    };
+    const twice = (w, first, between) => {
+      if (first) w.g.gs.addChange_(TUE, '김민우', first, '사장님이 적음');
+      w.send('move', { dateFrom: B, date: TUE });
+      if (between) between(w);
+      w.send('move', { dateFrom: C, date: B });
+      return w;
+    };
+    const rowOf = (w, date) => w.rows().filter((r) => r[0] === date).at(-1).slice(2).map((x) => x.replace(/\(R[^)]*\)/, '(R)'));
+    const day = (d) => d.slice(5).replace('-', '/') + '(' + '일월화수목금토'[new Date(d).getUTCDay()] + ')';
+    // 1) 화요일 칸에 개인 시간이 있는 사람: 옮겨도 화요일이 그 시간이라 C도 그 시간이에요. 요일 칸을 비우면 새 지점 시간, 되돌리면 원래 지점 시간
+    const a = twice(movedWorld({ week: '09:00-18:00' }));
+    assert.equal(a.hours(C), '09:00-18:00', say);
+    sort(a);
+    a.move('가산');
+    assert.deepEqual([a.hours(C), a.hours(MOVED.fri)], ['09:00-18:00', '09:00-18:00'], say + ': 다른 근무일(금)과 같아요');
+    assert.deepEqual(rowOf(a, C), ['출근', '휴무 바꾸기: ' + day(B) + ' 대신 출근 (R) · 지점 이동으로 09:00-18:00→출근 · 앞서 바꾼 날 ' + day(TUE)]);
+    assert.deepEqual(a.work(C, '08:55', '18:00', GASAN), ['09:00', '18:00', '', '', ''], say + ': 제때 와서 제때 갔어요');
+    a.week('');
+    assert.equal(a.hours(C), '12:00-21:00', say);
+    a.undo();
+    assert.equal(a.hours(C), '10:00-20:00', say);
+    // 2) 사장님이 화요일 시간을 따로 정해 뒀어요: 한 번 옮겨 온 날도, 두 번 옮겨 온 날도 그 시간이에요
+    const one = movedWorld();
+    one.g.gs.addChange_(TUE, '김민우', '14:00-19:00', '사장님이 적음');
+    one.send('move', { dateFrom: B, date: TUE });
+    for (const [w, date] of [[one, B], [twice(movedWorld(), '14:00-19:00'), C]]) {
+      const before = rowOf(w, date);
+      sort(w);
+      w.move('가산');
+      assert.deepEqual([w.hours(date), w.hours(MOVED.fri)], ['14:00-19:00', '12:00-21:00'], say + ' ' + date);
+      assert.deepEqual(rowOf(w, date), before, '줄도 그대로');
+      assert.deepEqual(w.work(date, '13:55', '19:00', GASAN), ['14:00', '19:00', '', '', ''], say);
+    }
+    // 3) 앱이 B에 적은 시간을 사장님이 고친 뒤에 C와 바꿨어요: 그 시간이에요
+    const c = twice(movedWorld(), '', (w) => {
+      const ch = w.g.sheet('근무변경'), r = ch.getLastRow();
+      assert.deepEqual(ch.rowDisplay(r).slice(0, 3), [B, '김민우', '10:00-20:00']);
+      ch.getRange(r, 3).setValue('13:00-20:00');
+      w.g.gs.MEMO_ = {};
+    });
+    sort(c);
+    c.move('가산');
+    assert.equal(c.hours(C), '13:00-20:00', say);
+    // 4) 세 번 이어서 바꿔도(C 대신 D) 화요일 칸을 따라가고, 바꾼 뒤에 화요일에 따로 적은 시간은 화요일에만이에요
+    const d = twice(movedWorld({ week: '09:00-18:00' }));
+    d.send('move', { dateFrom: D, date: C });
+    d.g.gs.addChange_(TUE, '김민우', '13:00-18:00', '사장님이 적음');
+    sort(d);
+    d.move('가산');
+    assert.deepEqual([d.hours(D), d.hours(C), d.hours(TUE)], ['09:00-18:00', '', '13:00-18:00'], say);
+    d.week('');
+    assert.equal(d.hours(D), '12:00-21:00', say);
+  }
+  // 탭을 메모 칸 등으로 정렬해서 같은 날 줄 차례까지 뒤섞였어도 이동은 끝까지 돼요(두 날이 서로 상대 날에서 온 것처럼 보여요)
+  const e = movedWorld(), [TUE, B] = dates[0];
+  [[B, '10:00-20:00', '휴무 바꾸기: 12/01(화) 대신 출근 (RAAA)'], [TUE, '10:00-20:00', '휴무 바꾸기: 12/05(토) 대신 출근 (RBBB)'],
+    [B, '쉼', '휴무 바꾸기 승인 (RBBB)'], [TUE, '쉼', '휴무 바꾸기 승인 (RAAA)']].forEach(([date, text, memo]) => e.g.gs.addChange_(date, '김민우', text, memo));
+  e.move('가산');
+  assert.deepEqual([e.g.gs.findStaff_('김민우').store, e.rows().slice(-4).map((r) => r[2])], ['가산', ['출근', '출근', '쉼', '쉼']]);
 });
 
 test('지점 이동: 시트에 여러 명의 지점을 한 번에 붙여넣어도 저마다 새 지점 시간이 되고, [근무변경]은 한 번만 읽어요', () => {

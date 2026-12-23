@@ -6309,26 +6309,41 @@ function hrMoved_(name, from, to, date, light) {
 /**
  * 지점을 옮기거나(from→to) 되돌렸을 때: [근무변경]에서 앱이 채운 시간 줄(휴무 바꾸기·휴무 취소로 나오는 날)을 '출근'으로 바꿔요. 그러면 다른 근무일과 같은 시간이에요(schedFor_).
  * 그 줄이 매장 시간보다 먼저라서, 그대로 두면 새 지점에 제때 가도 지각이에요. 옮긴 날(date)부터이고, 고친 건 메모 뒤에 남겨요.
- * 앱이 채운 시간인지는 옮기기 전 매장 시간이거나 그 휴무 바꾸기 요청에 적힌 시간인지로 봐요(그 줄을 되살린 줄도). 사장님이 고친 시간은 그대로 둬요.
- * 따로 정한 시간·대타·조퇴 승인 줄(hoursSet_), 따로 정한 시간을 옮겨 온 날, 그날 새 지점이 아닌 곳에서 이미 출근한 줄, 마감한 달도 그대로 둬요. [출퇴근기록]은 안 고쳐요.
+ * 줄마다 그 시간이 온 곳을 거슬러 봐요. 휴무 바꾸기 줄은 승인할 때 대신 쉬는 날에 있던 근무 줄에서, 되살린 줄은 같은 날 앞 줄에서 왔어요(줄이 없었으면 평소 시간).
+ * 승인한 뒤에 대신 쉬는 날에 생긴 대타나 사장님 시간은 상관없어요. 같은 날 줄끼리의 차례만 봐서, 탭을 날짜순으로 정렬해 뒀어도 같아요.
+ * 앱이 채운 시간은 옮기기 전 매장 시간이거나, 온 곳의 시간이나 그 요청에 적힌 시간과 같은 것이에요.
+ * 따로 정한 시간·대타·조퇴 승인 줄(hoursSet_)과 사장님이 고친 시간은 그대로 두고, 그걸 옮겨 온 날도(이어서 몇 번을 바꿔도) 그대로예요.
+ * 그날 새 지점이 아닌 곳에서 이미 출근한 줄과 마감한 달도 그대로 둬요. [출퇴근기록]은 안 고쳐요.
  */
 function moveHours_(name, from, to, date, light) {
-  var st = storeOf_(from), was = st && st.open != null ? fmtSched_({ start: st.open, end: st.close }) : '', auto = {};
+  var st = storeOf_(from), was = st && st.open != null ? fmtSched_({ start: st.open, end: st.close }) : '';
   if (!light) forget_('change'); // 줄 번호로 고치니까 지금 줄을 다시 읽어요(light: 시트에 여러 명을 붙여넣을 때는 한 번만 읽어요)
-  var rows = changes_(), work = rows.filter(function (c) { return isWork_(c[2]); });
+  var rows = changes_(), last = {}, up = {}, got = {};
+  // up: 이 직원의 근무 줄 번호나 휴무 바꾸기 요청 번호 → 그 시간이 온 줄 번호. 대신 쉬는 날에 근무 줄이 있었으면 승인이 그 밑에 쉬는 줄을 적어 둬요(setOff_)
   rows.forEach(function (c, i) {
-    var d = parseDate_(c[0]), t = String(c[2]).trim();
-    if (!d || d < date || String(c[1]).trim() !== name || !parseSchedule_(t) || hoursSet_(name, d, rows.slice(0, i + 1)) || isClosed_(d)) return;
-    var id = /\((R[^)]+)\)/.exec(c[3]), r = id && findReq_(id[1]);
-    if (t !== was && t !== auto[d] && !(r && r.what === d + ' 출근 ' + t)) return; // 사장님이 고친 시간
-    if (r && hoursSet_(name, r.date, work)) return; // 대신 쉬는 날에 따로 정한 시간을 옮겨 왔어요
-    auto[d] = t;
-    var f = findLog_(sheet_(SHEETS.log), d, name);
-    if (f && f.vals[C.tIn] && f.vals[C.place] !== to) return;
-    c[2] = '출근'; // 읽어 둔 줄(changes_)도 같이 고쳐요
-    c[3] += ' · 지점 이동으로 ' + t + '→출근';
-    sheet_(SHEETS.change).getRange(i + 2, 3, 1, 2).setValues([[c[2], c[3]]]);
+    var d = String(c[1]).trim() === name && parseDate_(c[0]), m = d && /^휴무 바꾸기 승인 \((R[^)]+)/.exec(c[3]);
+    if (m) up[m[1]] = last[d];
+    if (d && isWork_(c[2])) { up[i] = last[d]; last[d] = i; }
   });
+  /** 온 줄부터 차례로 보고, 앱이 채운 시간이면 고쳐요. 돌려주는 값 = 그 줄의 { t: 시간(따로 정한 시간이면 null), via: 대신 쉬는 날들('12/01(화)', 가까운 것부터) } */
+  function fix(i) {
+    var c = rows[i], x = got[i] || { t: was, via: [] };
+    if (!c || got[i]) return x;
+    got[i] = x; // 먼저 적어 둬요: 줄을 손으로 뒤섞어서 서로 물려 있어도 끝나게
+    var d = parseDate_(c[0]), t = String(c[2]).trim(), go = isGo_(t), swap = /^휴무 바꾸기: /.test(c[3]);
+    var id = (/\((R[^)]+)/.exec(c[3]) || [])[1], r = id && findReq_(id), o = fix(up[swap ? id : i]);
+    var own = hoursSet_(name, d, [c]) || (!go && (o.t === null || (t !== was && t !== o.t && !(r && r.what === d + ' 출근 ' + t))));
+    x.t = own ? null : t;
+    x.via = swap ? [c[3].split(' ')[2]].concat(o.via) : o.via;
+    if (own || go || d < date || isClosed_(d)) return x;
+    var f = findLog_(sheet_(SHEETS.log), d, name);
+    if (f && f.vals[C.tIn] && f.vals[C.place] !== to) return x;
+    c[2] = '출근'; // 읽어 둔 줄(changes_)도 같이 고쳐요
+    c[3] += ' · 지점 이동으로 ' + t + '→출근' + (swap && o.via.length ? ' · 앞서 바꾼 날 ' + o.via.join(', ') : ''); // 앞서 바꾼 날의 요일 칸을 schedFor_가 봐요
+    sheet_(SHEETS.change).getRange(i + 2, 3, 1, 2).setValues([[c[2], c[3]]]);
+    return x;
+  }
+  rows.forEach(function (c, i) { if (i in up) fix(i); });
 }
 
 /** 휴무표 한 달 탭에서 그 직원 줄을 새 지점 묶음 마지막 줄 아래로 옮기고, 매장 칸에 메모를 남겨요. */
@@ -10548,7 +10563,7 @@ function person_(name, list) {
  *  1) [근무변경]에 그날 줄이 있으면 그것  2) 휴무표 그날 칸에 휴무·월차·반차 등이 있으면 쉼
  *  3) [직원]의 그 요일 칸(사무실처럼 사람마다 다를 때)  4) [매장]의 기본 출근·퇴근 시간
  * [근무변경]에 시간 대신 '출근'이라고 적힌 날은 근무하는 날이고, 시간은 다른 근무일처럼 그때그때 3)·4)로 정해요.
- * 쉬는 요일이면 3)은 대신 쉬는 날의 요일 칸을 봐요('휴무 바꾸기: 11/24(화) 대신 출근'이면 화요일 칸).
+ * 쉬는 요일이면 3)은 대신 쉬는 날의 요일 칸을 봐요('휴무 바꾸기: 11/24(화) 대신 출근'이면 화요일 칸. 그 칸도 쉬는 날이면 '앞서 바꾼 날'의 요일 칸을 차례로).
  */
 function schedFor_(p, date, ctx) {
   if (Array.isArray(ctx)) ctx = { changes: ctx };
@@ -10558,7 +10573,7 @@ function schedFor_(p, date, ctx) {
   changes.forEach(function (r) {
     if (parseDate_(r[0]) !== date || String(r[1]).trim() !== p.name) return;
     txt = r[2];
-    swap = (/^휴무 바꾸기: .*?\((.)\)/.exec(r[3]) || [])[1] || swap; // 대신 쉬는 날의 요일
+    if (/^휴무 바꾸기: /.test(r[3])) swap = r[3]; // 대신 쉬는 날(과 앞서 바꾼 날들)의 요일이 적힌 메모
   });
   var go = isGo_(txt);
   if (txt !== null && !go) return parseSchedule_(txt);
@@ -10567,7 +10582,7 @@ function schedFor_(p, date, ctx) {
   // ctx.absentOk: '무단'·'결근'으로 적힌 날은 쉬는 날이 아니라 '근무인데 안 나온 날'로 봐요(그날을 무급·월차로 바꿔 달라는 요청을 받을 때)
   if (offMark_(mk, p.name, date) && !(ctx.absentOk && ABSENT_RE.test(mk))) return null;
   var wk = p.week || {}, w = String(wk[dowOf_(date)] || '').trim();
-  if (go) w = [w, wk[DOW.indexOf(swap)]].filter(parseSchedule_)[0];
+  if (go) w = [w].concat((swap.match(/[일월화수목금토](?=\))/g) || []).map(function (x) { return wk[DOW.indexOf(x)]; })).filter(parseSchedule_)[0];
   if (w) return parseSchedule_(w);
   var st = null;
   (ctx.stores || stores_()).forEach(function (x) { if (x.name === p.store) st = x; });
@@ -10586,10 +10601,11 @@ function offMark_(mk, name, date) {
  * 지난 날을 다시 셀 때(정정·조퇴·휴무표 고침) 쓰는 그날 소속과 근무 시간 {store, s}. v = 그날 출퇴근 기록 줄(없으면 비워요).
  * [직원]의 매장은 오늘 소속이라, 그사이 지점을 옮겼으면 그때 소속으로 봐요. 다른 매장에서 찍은 날(안 찍었으면 지원 매장이 적힌 날)은
  * 출근을 찍을 때(punch)와 같게 그 매장 시간이에요. 쉬는 날이거나 [근무변경]에 시간을 정해 둔 날은 schedFor_ 그대로예요.
+ * home = 그날 소속 매장을 이미 알 때(지점 이동을 예약해 둔 앞날: workAt_의 home). 비우면 이동 기록으로 봐요.
  */
-function dayHours_(p, date, v) {
+function dayHours_(p, date, v, home) {
   var g = monthGrid_(date.slice(0, 7)), r = g && g.rows[p.name], names = storeNames_();
-  var home = homeAt_(p.name, date, String((v && v[C.store]) || (r && r.vals[g.cols.store]) || '').trim());
+  home = home || homeAt_(p.name, date, String((v && v[C.store]) || (r && r.vals[g.cols.store]) || '').trim());
   home = names[home] || home;
   var q = Object.create(p);
   if (storeOf_(home)) q.store = home; // 없어진 매장이면 지금 소속으로
@@ -10605,7 +10621,7 @@ function dayHours_(p, date, v) {
  * 그날 근무 시간을 [근무변경]에 따로 정해 뒀는지(마지막 줄). 그러면 다른 매장에 지원 간 날도 그 시간이에요.
  * '휴무 바꾸기' 승인이 적은 줄은 쉬는 날을 근무일로 만들려고 앱이 채운 시간이라 빼요(보통 근무일처럼 지원 간 매장 시간으로 세게). '출근'도 시간을 정한 게 아니에요.
  * 휴무 취소 승인과 [근무표] 지우기·결근이 적은 줄은 그날 근무 시간을 되살린 거라 그 앞의 근무 시간 줄을 따라가요(없으면 앱이 채운 시간).
- * rows = [근무변경] 줄을 앞에서부터 여기까지만 볼 때(비우면 모두).
+ * rows = [근무변경]에서 이 줄들만 볼 때(비우면 모두).
  */
 function hoursSet_(name, date, rows) {
   var last = false, own = false; // own = 그때까지 마지막 근무 시간 줄이 따로 정한 시간인지
@@ -13141,7 +13157,7 @@ function swapWhat_(r) {
   var p = findStaff_(r.name), w = workAt_(p, r.date, {}), v = [], own = w && w.at === p.store;
   if (!w || !w.at || (r.state === '수락' && (own || swapTime_(r.what) !== r.what))) return r.what;
   v[C.place] = w.at;
-  var s = own ? schedFor_(p, r.date) : dayHours_(p, r.date, v).s;
+  var s = dayHours_(p, r.date, v, w.home).s; // 지점 이동을 예약해 뒀으면 새 지점 소속으로(요일 칸에 개인 시간이 있으면 그 시간)
   return s ? (own ? '' : w.at + ' ') + fmtSched_(s) : r.what;
 }
 
@@ -13176,7 +13192,7 @@ function swapView_(v, viewer) {
   var w = workAt_(me, v.date, {});
   var home = (w && w.home) || me.store; // 그날의 내 지점(지점 이동을 예약해 뒀으면 그날부터 새 지점)
   if (home === v.store) return v;
-  var s = w && w.at === home ? schedFor_(me, v.date) : null;
+  var s = w && w.at === home ? dayHours_(me, v.date, null, home).s : null;
   if (s) v.clash = { store: home, hours: fmtSched_(s) };
   return v;
 }

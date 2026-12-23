@@ -3146,7 +3146,7 @@ STEP_FAILS_.push({ what: what, msg: String(err && err.message || err).slice(0, 2
 }
 
 
-var CODE_VER = '99a86b3a';
+var CODE_VER = '2f2332a2';
 var HEALTH_ = { beat: 'health:beat', setup: 'health:setupAt', seen: 'health:seen', tg: 'health:tg', ver: 'health:ver' };
 var HEALTH_STALE_MS = 30 * 60 * 1000;
 var HEALTH_FIX_BEAT = ' 시트 메뉴 출퇴근 → setup 실행을 눌러 주세요. 그동안 미출근 알림과 밤 마감 정리가 멈춰 있어요.';
@@ -5401,22 +5401,32 @@ return from ? dropManager_(name, from) : [];
 }
 
 function moveHours_(name, from, to, date, light) {
-var st = storeOf_(from), was = st && st.open != null ? fmtSched_({ start: st.open, end: st.close }) : '', auto = {};
+var st = storeOf_(from), was = st && st.open != null ? fmtSched_({ start: st.open, end: st.close }) : '';
 if (!light) forget_('change');
-var rows = changes_(), work = rows.filter(function (c) { return isWork_(c[2]); });
+var rows = changes_(), last = {}, up = {}, got = {};
 rows.forEach(function (c, i) {
-var d = parseDate_(c[0]), t = String(c[2]).trim();
-if (!d || d < date || String(c[1]).trim() !== name || !parseSchedule_(t) || hoursSet_(name, d, rows.slice(0, i + 1)) || isClosed_(d)) return;
-var id = /\((R[^)]+)\)/.exec(c[3]), r = id && findReq_(id[1]);
-if (t !== was && t !== auto[d] && !(r && r.what === d + ' 출근 ' + t)) return;
-if (r && hoursSet_(name, r.date, work)) return;
-auto[d] = t;
-var f = findLog_(sheet_(SHEETS.log), d, name);
-if (f && f.vals[C.tIn] && f.vals[C.place] !== to) return;
-c[2] = '출근';
-c[3] += ' · 지점 이동으로 ' + t + '→출근';
-sheet_(SHEETS.change).getRange(i + 2, 3, 1, 2).setValues([[c[2], c[3]]]);
+var d = String(c[1]).trim() === name && parseDate_(c[0]), m = d && /^휴무 바꾸기 승인 \((R[^)]+)/.exec(c[3]);
+if (m) up[m[1]] = last[d];
+if (d && isWork_(c[2])) { up[i] = last[d]; last[d] = i; }
 });
+function fix(i) {
+var c = rows[i], x = got[i] || { t: was, via: [] };
+if (!c || got[i]) return x;
+got[i] = x;
+var d = parseDate_(c[0]), t = String(c[2]).trim(), go = isGo_(t), swap = /^휴무 바꾸기: /.test(c[3]);
+var id = (/\((R[^)]+)/.exec(c[3]) || [])[1], r = id && findReq_(id), o = fix(up[swap ? id : i]);
+var own = hoursSet_(name, d, [c]) || (!go && (o.t === null || (t !== was && t !== o.t && !(r && r.what === d + ' 출근 ' + t))));
+x.t = own ? null : t;
+x.via = swap ? [c[3].split(' ')[2]].concat(o.via) : o.via;
+if (own || go || d < date || isClosed_(d)) return x;
+var f = findLog_(sheet_(SHEETS.log), d, name);
+if (f && f.vals[C.tIn] && f.vals[C.place] !== to) return x;
+c[2] = '출근';
+c[3] += ' · 지점 이동으로 ' + t + '→출근' + (swap && o.via.length ? ' · 앞서 바꾼 날 ' + o.via.join(', ') : '');
+sheet_(SHEETS.change).getRange(i + 2, 3, 1, 2).setValues([[c[2], c[3]]]);
+return x;
+}
+rows.forEach(function (c, i) { if (i in up) fix(i); });
 }
 
 function moveMonthRow_(ym, name, store, note) {
@@ -9050,7 +9060,7 @@ var txt = null, swap = '';
 changes.forEach(function (r) {
 if (parseDate_(r[0]) !== date || String(r[1]).trim() !== p.name) return;
 txt = r[2];
-swap = (/^휴무 바꾸기: .*?\((.)\)/.exec(r[3]) || [])[1] || swap;
+if (/^휴무 바꾸기: /.test(r[3])) swap = r[3];
 });
 var go = isGo_(txt);
 if (txt !== null && !go) return parseSchedule_(txt);
@@ -9058,7 +9068,7 @@ if (!go && (ctx.past ? awayThen_(p.name, date) : awayOn_(p.name, date))) return 
 var mk = go ? '' : dayMark_(p.name, date);
 if (offMark_(mk, p.name, date) && !(ctx.absentOk && ABSENT_RE.test(mk))) return null;
 var wk = p.week || {}, w = String(wk[dowOf_(date)] || '').trim();
-if (go) w = [w, wk[DOW.indexOf(swap)]].filter(parseSchedule_)[0];
+if (go) w = [w].concat((swap.match(/[일월화수목금토](?=\))/g) || []).map(function (x) { return wk[DOW.indexOf(x)]; })).filter(parseSchedule_)[0];
 if (w) return parseSchedule_(w);
 var st = null;
 (ctx.stores || stores_()).forEach(function (x) { if (x.name === p.store) st = x; });
@@ -9069,9 +9079,9 @@ function offMark_(mk, name, date) {
 return OFF_RE.test(mk) || (/^대체\s/.test(mk) && !!storeNames_()[mk.slice(2).trim()] && subDay_(date, name, '사용') > 0);
 }
 
-function dayHours_(p, date, v) {
+function dayHours_(p, date, v, home) {
 var g = monthGrid_(date.slice(0, 7)), r = g && g.rows[p.name], names = storeNames_();
-var home = homeAt_(p.name, date, String((v && v[C.store]) || (r && r.vals[g.cols.store]) || '').trim());
+home = home || homeAt_(p.name, date, String((v && v[C.store]) || (r && r.vals[g.cols.store]) || '').trim());
 home = names[home] || home;
 var q = Object.create(p);
 if (storeOf_(home)) q.store = home;
@@ -11215,7 +11225,7 @@ function swapWhat_(r) {
 var p = findStaff_(r.name), w = workAt_(p, r.date, {}), v = [], own = w && w.at === p.store;
 if (!w || !w.at || (r.state === '수락' && (own || swapTime_(r.what) !== r.what))) return r.what;
 v[C.place] = w.at;
-var s = own ? schedFor_(p, r.date) : dayHours_(p, r.date, v).s;
+var s = dayHours_(p, r.date, v, w.home).s;
 return s ? (own ? '' : w.at + ' ') + fmtSched_(s) : r.what;
 }
 
@@ -11242,7 +11252,7 @@ if (!me || !me.store || !v.store) return v;
 var w = workAt_(me, v.date, {});
 var home = (w && w.home) || me.store;
 if (home === v.store) return v;
-var s = w && w.at === home ? schedFor_(me, v.date) : null;
+var s = w && w.at === home ? dayHours_(me, v.date, null, home).s : null;
 if (s) v.clash = { store: home, hours: fmtSched_(s) };
 return v;
 }
@@ -11725,4 +11735,4 @@ var PAGES = {
     "    return call.apply(null, [fn, A.cred].concat(args)).then(function (r) {\n      var info = r.info || r;\n      A.info = info;\n      renderSettings(info);\n      $('tgMsg').textContent = typeof okText === 'function' ? okText(r) : okText;\n    }).catch(function (e) {\n      $('tgMsg').className = 'msg bad';\n      $('tgMsg').textContent = e.message;\n    }).then(function () {\n      // '텔레그램 알림이 안 가요' 빨간 띠도 바로 다시 봐요(고쳤으면 사라지고, 안 되면 새 이유가 보여요)\n      if (fn === 'adminTelegramCheck' || $('health').querySelector('[data-health-key=\"tg\"]')) return loadToday();\n    });\n  }\n  $('tgCheck').addEventListener('click', function () {\n    tgRun('adminTelegramCheck', [], '연결돼 있어요! 텔레그램에 시험 메시지를 보냈어요.');\n  });\n  $('tgSave').addEventListener('click', function () {\n    var t = $('tgToken').value.trim();\n    if (!t) { $('tgMsg').className = 'msg bad'; $('tgMsg').textContent = '토큰을 붙여넣어 주세요.'; return; }\n    tgRun('adminTelegram', [t], function (r) {\n      $('tgToken').value = '';\n      showTgCode(r);\n      return '저장했어요' + (r.bot ? ' (@' + r.bot + ')' : '') + '. [텔레그램 열기]로 봇을 열어 [시작]을 누른 뒤 [연결 확인]을 누르세요.';\n    });\n  });\n  $('tgLink').addEventListener('click', function () {\n    tgRun('adminTelegramLink', [], function () {\n      A.tgCode = null;\n      $('tgCodeBox').hidden = true;\n      return '연결됐어요! 텔레그램에 시험 메시지를 보냈어요.';\n    });\n  });\n  $('tgOff').addEventListener('click', function () {\n    if (!confirm('텔레그램 알림을 끌까요? 메일 주소가 있으면 메일로 알림이 가요.')) return;\n    tgRun('adminTelegramOff', [], '텔레그램 연결을 끊었어요.');\n  });\n\n  $('logout').addEventListener('click', function () {\n    if (!confirm('이 폰에서 로그아웃할까요? 다음에 들어올 때 비밀번호를 다시 넣어야 해요.')) return;\n    ss('att:admin', null);\n" +
     "    ls('att:admin', null);\n    ls('att:admToday', null);\n    ss('att:typed', null);\n    location.reload();\n  });\n\n  var saved = ss('att:admin') || ls('att:admin');\n  if (saved) {\n    var cred = saved;\n    if (saved.charAt(0) === '{') { try { cred = JSON.parse(saved); } catch (e) { cred = null; } }\n    if (cred && typeof cred === 'object' && cred.name) setMode('mgr');\n    if (cred) showSaved(cred); // 마지막으로 본 [오늘]을 먼저(최신 내용이 오면 바꿔요)\n    login(cred);\n  }\n\n  /* 오늘 탭을 보고 있으면 1분마다 저절로 새로고침 */\n  setInterval(function () {\n    if (A.cred && current === 'today' && document.visibilityState === 'visible') loadToday(true);\n  }, 60000);\n</script>\n</body>\n</html>\n",
 };
-// ───── 여기가 끝이에요 (코드 버전 99a86b3a) ─────
+// ───── 여기가 끝이에요 (코드 버전 2f2332a2) ─────
