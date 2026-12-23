@@ -504,6 +504,43 @@ test('kid_typed: 적힌 손님이 아이인데 이름표 없이 어른의 글을
   assert.deepEqual(form({ name: '이가상', rrn: '200101-3234567' }).paste('박시험 150303-4234567 010-9876-5432').lines, [DIFF]);
 });
 
+test('short_name: 두 글자 이름의 부모 · 대표를 쌍점 없이 한 줄에 적어도 그 사람의 전화가 손님의 전화 칸에 안 들어가요', () => {
+  const kid = { name: '김새봄', rrn: '200101-4234567' };
+  const lines = (...rows) => rows.join('\n');
+  for (const [who, rel] of [['법정대리인', ''], ['대리인', ''], ['보호자', ''], ['부모', ''], ['친권자', ''], ['엄마', '엄마'], ['아빠', '아빠'], ['어머니', '어머니'], ['모친', '모친'], ['- 보호자', ''], ['1. 법정대리인', '']]) {
+    const parent = { agent: '이준', ...(rel && { agent_rel: rel }), agent_phone: '010-3333-4444', agent_rrn: '800101-1234567' };
+    for (const text of [
+      lines('이름 김새봄', '주민번호 200101-4234567', `${who} 이준`, '주민번호 800101-1234567', '연락처 010-3333-4444'),
+      lines('김새봄 200101-4234567', `${who}  이준 `, '연락처 010-3333-4444', '주민번호 800101-1234567'),
+      lines('김새봄 200101-4234567', `${who} 이준`, '010-3333-4444', '800101-1234567'),
+    ]) {
+      const first = form().paste(text);
+      assert.deepEqual([first.cells, first.button], [{ kind: '개인', ...kid }, '미성년자로 바꾸고 넣기'], text);
+      assert.deepEqual([first.press().cells, first.lines.some(line => /못 넣/.test(line))], [{ kind: '미성년자', ...kid, ...parent }, false], text);
+      assert.deepEqual(form({ kind: '미성년자' }).paste(text).cells, { kind: '미성년자', ...kid, ...parent }, text);
+    }
+  }
+  // 회사의 대표와 이름 칸도 같아요
+  for (const who of ['대표자', '대표', '대표이사']) {
+    const firm = form().paste(lines('상호: 가상상사', '법인번호 110111-1234567', `${who} 이준`, '주민번호 800101-1234567', '연락처 010-3333-4444'));
+    assert.deepEqual([firm.cells.phone, firm.button], [undefined, '법인으로 바꾸고 넣기'], who);
+    assert.deepEqual(firm.press().cells, { kind: '법인', name: '가상상사', rrn: '110111-1234567', agent: '이준', agent_rel: '대표', agent_phone: '010-3333-4444', agent_rrn: '800101-1234567' }, who);
+  }
+  for (const who of ['이름', '성함', '고객명']) assert.deepEqual(form().paste(lines(`${who} 이준`, '주민번호 900101-1234567', '연락처 010-3333-4444')).cells, { kind: '개인', name: '이준', rrn: '900101-1234567', phone: '010-3333-4444' }, who);
+  // 이름이 아닌 말이면 그 다음 줄의 전화는 지금처럼 손님의 것이에요
+  for (const memo of [
+    '법정대리인 동의', '보호자 필요', '대리인 방문', '보호자 동반', '보호자 동석', '대리인 상동', '대리인 위탁', '대리인 지참', '부모 허락', '보호자 부재', '엄마 오심', '아빠 오실', '대리인 없음', '대리인 안됨', '보호자 엄마', '대리인 조부', '부모 이혼', '부모 모두', '대리인 신분',
+    '대표 사원', '보호자 한분', '대리인 서류', '보호자 사인', '대리인 구두', '이름 상동', '이름 공란', '엄마 명의', '보호자 통화', '대리인 나중',
+  ]) {
+    const f = form({ kind: '미성년자' }).paste(lines('김새봄 200101-4234567', memo, '010-3333-4444'));
+    assert.deepEqual([f.cells, f.lines.some(line => line.includes(memo))], [{ kind: '미성년자', ...kid, phone: '010-3333-4444' }, true], memo);
+  }
+  // '대표 번호'는 다음 줄의 전화를 말하는 이름표예요(번호라는 이름의 사람이 아니에요)
+  assert.deepEqual(form({ kind: '미성년자' }).paste(lines('김새봄 200101-4234567', '대표 번호', '010-3333-4444')).cells, { kind: '미성년자', ...kid, agent_phone: '010-3333-4444' });
+  // 그 줄에 다른 말이 더 있거나 다음 줄이 번호가 아니면 그대로예요
+  for (const text of [lines('김새봄 200101-4234567 010-1111-2222', '보호자 이준', '내일 방문'), lines('김새봄 200101-4234567', '보호자 이준 예정', '010-3333-4444')]) assert.equal(form({ kind: '미성년자' }).paste(text).cells.agent, undefined, text);
+});
+
 test('switch_by_hand: 단추가 바꾸려던 구분을 손으로 고르면 단추를 누른 것처럼 넣어요. 되돌려도 고른 구분은 그대로예요', () => {
   for (const [text, kind, cells] of [[KID, '미성년자', KID_CELLS], [COMPANY, '법인', COMPANY_CELLS]]) {
     const f = form().paste(text).pick(kind);
@@ -1218,6 +1255,7 @@ const BOTH = [
   ['일련번호를 개통실이 채움', 'name', '김가상 010-1234-5678\n일련번호 1234567', { flag: '일련번호는 개통실이 채워요' }],
   ['대리인 칸에 붙인 부모의 글', 'agent', '김가상 010-1234-5678 800101-1234567', { kind: '미성년자', typed: { name: '김아들' } }],
   ['대리인 칸에 붙인 아이와 부모의 시트', 'agent_phone', '이름\t주민번호\t법정대리인\t관계\t대리인연락처\t연락처\n이가상\t200101-3234567\t김가상\t모\t010-1234-5678\t010-9876-5432', { kind: '미성년자' }],
+  ['쌍점 없이 적은 두 글자 이름의 부모', 'name', '이름 김새봄\n주민번호 200101-4234567\n법정대리인 이준\n주민번호 800101-1234567\n연락처 010-3333-4444'],
   ['이름 칸에 붙인 부모의 글', 'name', '김가상 010-1234-5678 800101-1234567', { kind: '미성년자' }],
   ['부모와 아이를 같이 적은 글', 'name', '김가상 010-1234-5678 800101-1234567\n이가상 200101-3234567', { kind: '미성년자' }],
   ['대리인이 다른 사람', 'agent', '대리인: 김가상(부) 010-1234-5678', { kind: '미성년자', typed: { agent: '이가상' } }],
