@@ -25,6 +25,9 @@ const SUPPLIER_WAIT = '고른 거래처(이름을 아직 못 받았어요)';
 /** 오늘 근무를 아직 못 받았을 때의 위치 글(첫 화면 근무 줄과 같아요). 위치를 안 골랐으면 서버가 [등록] 때 오늘 근무로 정해요(NO_TODAY). */
 const NO_TODAY_WORK = '오늘 근무 위치를 아직 못 받았어요';
 const NO_TODAY = `${NO_TODAY_WORK}(등록할 때 오늘 근무 매장으로 정해져요)`;
+/** 오늘 출근을 아직 안 찍었을 때의 위치 글. 서버는 이때 제때 보낸 입고를 위치를 골랐어도 안 받아요(server/src/intake/place.rs의 decide_place). */
+const NOT_IN = '아직 출근을 안 찍었어요. 출퇴근 앱에서 출근을 찍고 [등록]해 주세요';
+const notIn = (work) => work.working === false && isToday(work.as_of);
 
 let app = null;
 let draft = null;
@@ -140,10 +143,10 @@ function placeText() {
   const me = meNow();
   const work = me.work || {};
   if (me.person && me.person.role === 'office') return '개통실은 입고 위치를 골라요';
-  if (work.place_id) return isToday(work.as_of) ? `근무 위치: ${work.place_name}` : draft.place_id != null ? NO_TODAY_WORK : NO_TODAY;
-  return work.unmapped
-    ? `출퇴근 매장 '${work.store || ''}'이 재고 위치와 이어지지 않았어요. 위치와 사유를 넣어 주세요`
-    : '오늘 근무 위치를 몰라요. 고르지 않으면 소속 매장으로 넣어요. 고르면 사유도 넣어 주세요';
+  if (notIn(work)) return NOT_IN;
+  if (work.unmapped) return `출퇴근 매장 '${work.store || ''}'이 재고 위치와 이어지지 않았어요. 위치와 사유를 넣어 주세요`;
+  if (work.place_id && isToday(work.as_of)) return `근무 위치: ${work.place_name}`;
+  return draft.place_id != null ? NO_TODAY_WORK : NO_TODAY;
 }
 
 /**
@@ -617,8 +620,9 @@ async function scanMore() {
 function placeName() {
   if (draft.place_id != null) return ((ls().places || []).find((p) => p.place_id === draft.place_id) || {}).name || PLACE_WAIT;
   const { work } = meNow();
-  if (!work || !work.place_name) return '근무 위치를 몰라요';
-  return isToday(work.as_of) ? work.place_name : NO_TODAY;
+  if (!work || work.unmapped || (work.working && !work.place_name)) return '근무 위치를 몰라요';
+  if (notIn(work)) return NOT_IN;
+  return work.place_name && isToday(work.as_of) ? work.place_name : NO_TODAY;
 }
 
 /** 찍기 시작한 날이 오늘(한국 시간)이 아니면 그 날의 글: 남아 있던 입고를 오늘 것으로 알고 등록하지 않게요(APPSTOCK-3). */

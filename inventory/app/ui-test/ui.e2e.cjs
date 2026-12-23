@@ -1303,6 +1303,7 @@ async function main() {
     }
 
     const NO_TODAY_PLACE = '오늘 근무 위치를 아직 못 받았어요(등록할 때 오늘 근무 매장으로 정해져요)';
+    const NOT_IN = '아직 출근을 안 찍었어요. 출퇴근 앱에서 출근을 찍고 [등록]해 주세요';
     /** 상태의 근무를 바꾸고 Rust처럼 알려요(inv://changed). */
     const tellWork = (work) => page.evaluate((w) => {
       const real = window.__fake.inv_status;
@@ -1396,14 +1397,19 @@ async function main() {
       await page.getByText('등록했어요 · 확인 대기 2대').waitFor();
       check((await summary()).includes('위치: 창동') && !(await summary()).includes('아직 못 받았어요'), `등록한 뒤의 3/3 요약: ${await summary()}`);
       await clean(step);
-      // 어제 쉬어서 매장이 없거나 서버도 근무를 몰랐으면 앞처럼 모른다고만 해요: 1/3의 '몰라요 · 소속 매장으로 넣어요'와 다른 말을 하지 않아요.
-      for (const work of [{ working: false, as_of: Date.now() - DAY }, { working: null, source: 'none', as_of: null }]) {
+      // 어제 쉬어서 매장이 없거나 서버도 근무를 몰랐으면 아직 못 받았다고, 오늘 출근을 안 찍었으면 출근부터 찍으라고 해요: 1/3과 같은 말이에요.
+      // 서버는 출근 기록이 없는 사람이 제때 보낸 입고를 위치를 골랐어도 안 받아요('출근부터 찍어 주세요', intake/place.rs의 decide_place).
+      for (const [work, place] of [
+        [{ working: false, as_of: Date.now() - DAY }, NO_TODAY_PLACE],
+        [{ working: null, source: 'none', as_of: null }, NO_TODAY_PLACE],
+        [{ working: false, as_of: Date.now() }, NOT_IN],
+      ]) {
         await open('checkfail');
         await visible('inv-home');
         await tellWork({ place_id: null, place_name: null, store: null, ...work });
         await button('입고').click();
         await toSummary();
-        check((await summary()).includes('위치: 근무 위치를 몰라요'), `근무 매장이 없을 때(${JSON.stringify(work)})의 3/3 요약: ${await summary()}`);
+        check((await summary()).includes(`위치: ${place}`), `근무 매장이 없을 때(${JSON.stringify(work)})의 3/3 요약: ${await summary()}`);
         await clean(step);
       }
     }
@@ -1552,9 +1558,15 @@ async function main() {
       await page.locator('#in-place').selectOption('');
       check((await placeLine()) === NO_TODAY_PLACE, `고른 위치를 도로 비운 1/3: ${await placeLine()}`);
       await clean(step);
-      // 어제 쉬어서 매장을 몰랐어도 오늘 근무가 오면 그 매장이에요('소속 매장으로 넣어요'가 남지 않아요). 위치를 안 골라도 [찍기]가 되고 3/3도 같은 매장이에요.
+      // 어제 쉬어서 매장을 몰랐어도 오늘 근무가 오면 그 매장이에요('아직 못 받았어요'가 남지 않아요). 위치를 안 골라도 [찍기]가 되고 3/3도 같은 매장이에요.
       await toOne({ working: false, place_id: null, place_name: null, store: null, as_of: Date.now() - DAY });
-      check((await placeLine()).startsWith('오늘 근무 위치를 몰라요. 고르지 않으면 소속 매장으로 넣어요'), `어제 쉰 사람의 1/3: ${await placeLine()}`);
+      check((await placeLine()) === NO_TODAY_PLACE, `어제 쉰 사람의 1/3: ${await placeLine()}`);
+      // 오늘 출근을 아직 안 찍었으면 찍기 전에 말해요. 위치를 골라도 같아요(서버가 안 받아요).
+      await tellWork({ as_of: Date.now() });
+      check((await placeLine()) === NOT_IN, `오늘 출근을 안 찍은 사람의 1/3: ${await placeLine()}`);
+      await page.locator('#in-place').selectOption('1');
+      check((await placeLine()) === NOT_IN, `출근을 안 찍고 위치를 고른 1/3: ${await placeLine()}`);
+      await page.locator('#in-place').selectOption('');
       await tellWork({ working: true, place_id: 3, place_name: '창동', store: '창동', as_of: Date.now() });
       check((await placeLine()) === '근무 위치: 창동', `어제 쉰 사람의 오늘 근무가 온 1/3: ${await placeLine()}`);
       await page.locator('#in-supplier').selectOption('4');
