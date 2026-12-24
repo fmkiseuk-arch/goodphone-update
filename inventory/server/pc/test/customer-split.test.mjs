@@ -1109,6 +1109,18 @@ test("own_row: 같은 줄에 다른 사람의 이름이 있어도, 이름을 띄
   }
 });
 
+test("payer_mom: 부모 통장 · 카드로 내는 글의 '엄마 통장 박나무 주민번호'와 '기존 가입자 주민번호'는 손님 칸에 안 들어가요", () => {
+  const ID = '900101-1234567', TEL = '010-1234-5678', I = '850505-2345678', bank = '국민 123456-04-123456 예금주 박나무';
+  for (const word of ['엄마 통장', '엄마 카드', '아빠꺼', '엄마 신분증']) {
+    assert.deepEqual(guestOf(form().paste(`김가상\n${ID}\n${TEL}\n${bank}\n${word} 박나무 주민번호 ${I}`)), ['김가상', TEL, ID], word);
+    assert.deepEqual(guestOf(form().paste(`${bank}\n${word} 박나무 주민번호 ${I}\n이름: 김가상\n주민번호: ${ID}\n연락처: ${TEL}`)), ['김가상', TEL, ID], word);
+  }
+  const { cells } = form({ kind: '미성년자' }).paste(`엄마 카드 박나무 주민번호 ${I}\n이름: 김새봄\n주민번호: 120101-3234567\n연락처: ${TEL}\n예금주: 박나무`);
+  assert.deepEqual([cells.name, cells.rrn, cells.phone], ['김새봄', '120101-3234567', TEL]);
+  // 앞에 꾸미는 말이 붙은 가입자 · 명의자는 손님이 아니에요
+  for (const row of ['가족결합 박나무 기존 가입자', '양도인: 박나무 / 기존 명의자', '결합가족 박나무 / 결합 가입자']) assert.deepEqual(guestOf(form().paste(`이름: 김가상\n연락처: ${TEL}\n${row} 주민번호 ${I}`)), ['김가상', TEL, undefined], row);
+});
+
 test('other_tel_words: 손님이 예금주 본인이거나 개통번호라고 적었어도 비상연락처 · 결합가족의 번호는 손님의 전화가 아니에요', () => {
   const ID = '900101-1234567', TEL = '010-1234-5678', me = `김가상\n${ID}\n${TEL}`;
   for (const word of ['비상연락처', '결합가족', '추천인', '배우자']) assert.deepEqual(guestOf(form().paste(`${me}\n국민 123456-04-123456 김가상\n${word} 번호: 010-2222-3333`)), ['김가상', TEL, ID], word);

@@ -130,6 +130,8 @@ function splits(head, { tab, cells }) {
 const isNo = cell => isSerial(cell) || /^(?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9-]{4,40}$/.test(cell);
 /** 번호이거나, 앞의 0이 빠진 번호일 수 있는 칸. */
 const likeNo = cell => isNo(cell) || /^\d{4,7}$/.test(cell);
+/** 번호 칸에 폰의 번호가 있는지(4100199 · GPTEST0002 불량 · 4100199 외 1대 · 끝 0199). 계좌 · 날짜 · '총 2대' 같은 메모의 숫자는 아니에요. */
+const phoneIn = cell => likeNo(cell) || numbersIn(cell).some(isSerial) || /(?:끝|뒤|뒷자리|뒷번호)[^\S\n]*\d{3,7}(?!\d)/.test(cell);
 
 /** 빈칸으로 나눈 줄에서 번호 하나와 금액 하나뿐이면 그 둘(125만 원 · 1,250,000 원은 한 금액), 아니면 낱말들. */
 function wordsOf(line) {
@@ -321,13 +323,13 @@ function oddIn(table, head, unit, no) {
     // 수량을 비운 아랫줄의 폰에도 금액이 있으면 그 모델의 대수예요. 아랫줄이 다른 모델이면 이 줄의 대수고요
     const each = () => { const next = table[table.indexOf(r) + 1]; return inCell.get(r) < 2 && next && !next.cells[count] && (!next.cells[model] || next.cells[model] === cells[model]) && wonAt(next, cost) > 0 && /\d/.test(next.cells[no] || ''); };
     // 그 모델의 대수를 줄마다 적은 표(세 줄이 모두 3): 줄의 수가 그 대수와 똑같으면 한 줄이 한 대예요. 그래도 합계일 수 있어서 말해요
-    const whole = () => { const same = table.filter(x => phones.get(x) === n && inCell.get(x) < 2 && (model < 0 || x.cells[model] === cells[model])); return same.length === n && same.every(x => { const next = table[table.indexOf(x) + 1]; return wonAt(x, cost) > 0 && /\d/.test(x.cells[no] || '') && !(next && !next.cells[count] && (!next.cells[model] || next.cells[model] === x.cells[model]) && !wonAt(next, cost) && isNo(next.cells[no] || '')); }); };
+    const whole = () => { const same = table.filter(x => phones.get(x) === n && inCell.get(x) < 2 && (model < 0 || x.cells[model] === cells[model])); return same.length === n && same.every(x => { const next = table[table.indexOf(x) + 1]; return wonAt(x, cost) > 0 && /\d/.test(x.cells[no] || '') && !(next && !next.cells[count] && (!next.cells[model] || next.cells[model] === x.cells[model]) && !wonAt(next, cost) && phoneIn(next.cells[no] || '')); }); };
     // 표가 스스로 여러 대의 값이라고 해요: '…금액' 칸(단가 × 수량) · 옆 칸 × 대수가 이 금액 · 출고가보다 큼 · 합계 줄이 그 위의 줄들을 더한 것보다 훨씬 작음(택배비 · 할인 · 케이스 · 번호 없는 폰의 줄은 합계가 아니에요)
     const bundled = () => {
       let sum = 0, once = 0, rest = 0, short = false, fits = false;
       for (const x of table) {
-        // 반품 · 선입금을 뺐거나 번호 없는 폰을 더한 합계면(even) 줄마다 적은 금액이 한 대 값이 맞아요
-        const v = wonAt(x, cost), words = x.cells.join('').replace(/[^A-Za-z가-힣]/g, ''), even = rest > 0 && [rest, -rest].some(y => close(v, sum + y));
+        // 반품 · 선입금을 뺐거나 번호 없는 폰을 더한 합계면(even) 줄마다 적은 금액이 한 대 값이 맞아요. 한 번씩만 더한 것(once)이 더 잘 맞으면 아니에요
+        const v = wonAt(x, cost), words = x.cells.join('').replace(/[^A-Za-z가-힣]/g, ''), even = rest > 0 && [rest, -rest].some(y => close(v, sum + y) && [rest, -rest].every(z => Math.abs(v - sum - y) < Math.abs(v - once - z)));
         if (/\d/.test(x.cells[no] || '')) { sum += v || 0; once += (v || 0) / phones.get(x); }
         else if (v > 0 && (!words || /합계|총|소계|^계(?![좌약정산])|^합$|TOTAL|SUM|토탈|도합/i.test(words))) { short = short || v < sum * 0.85 || (!even && Math.abs(v - once) < Math.abs(v - sum)); fits = fits || (sum > 0 && close(v, sum)); sum = once = rest = 0; }
         // 청구금액 · 입금하실 금액은 선입금을 빼고 적기도 해서, 한 번씩만 더한 금액과 똑같을 때만 여러 대의 값이에요
@@ -834,9 +836,10 @@ const UNDONE = /(?:금액|가격|단가|값)(?:으로|로|을|를|만)? ?(?:입�
 const MAYBE_DONE = /반영|적용|완료|[됨됐]|되[어었]|뺀 ?(?:금액|가격|단가|값|거)|(?:할인|인하|차감|공제|감액|네고)(?:가|함|했음|했어요|했습니다)(?![가-힣])|[\d만천원] ?(?:할인|인하|차감|공제|감액|네고) ?(?:금액|가격)(?![가-힣]* ?[:=]? ?\d)/;
 /** 깎은 것이 아니라는 말(5만 인상 · 5만 할인 취소 · 할인 없음 · 할인 미적용). */
 const NO_CUT = /인상|(?:할인|인하|차감|공제|감액|네고|DC)[은는이가을를]? ?(?:취소|철회|종료|끝|없|불가|안 ?[되됨돼된]|미(?:적용|반영))/i;
-/** 단가 뒤에서 금액을 빼면 깎는 말뿐인 글(단가 125만 할인 5만). 다른 말(별도 · 취소 · 예정 · 추가 · 하자)이나 만 없는 숫자(네고 2)가 하나라도 붙으면 다 깎았는지 몰라요. */
+/** 단가 뒤에서 금액과 날짜(12/23)를 빼면 깎는 말뿐인 글(단가 125만 할인 5만). 다른 말(별도 · 취소 · 예정 · 추가 · 하자)이나 만 없는 숫자(네고 2)가 하나라도 붙으면 다 깎았는지 몰라요. */
 const JUST_CUT = /^(?:할인|인하|차감|공제|감액|네고|에누리|DC|적용|반영|완료|에서|금액|함|됨|깎음|뺌|뺀|빼드림|[↓▼\s,.원:=()/·])+$/i;
 /** 뒤의 금액이 여러 대의 값이라는 말(2대 결제금액 · 총 결제금액). */
+const NOTE_DAY = /(?<![\d./])(?:1[0-2]|0?[1-9])\/(?:3[01]|[12]\d|0?[1-9])(?![\d/])/g;
 const FOR_ALL = /총(?!판)|합[계산쳐해]|도합|(?<![가-힣])합(?![가-힣])|모두|전부|토탈|TOTAL|(?:[두세네]|[2-9]|\d\d) ?(?:대|개|EA)(?![가-힣])|(?:[두세네]|[2-9]|\d\d) ?대분/i;
 const CUTS = '할인|인하|인상|차감|공제|감액|네고|에누리|(?<![A-Z])DC', FIXES = '정정|변경|수정|조정|최종|바꿔|바뀌|바뀜';
 /** 금액의 앞뒤에 붙은 말: 옛 금액(기존 120만 · 120만에서 · 120만은 오타) · 고치거나 깎은 금액(115만으로 정정 · 할인 후 115만 · 단가 115만 · 5만 할인) · 화살표. */
@@ -894,7 +897,7 @@ function noteSays(note, won) {
   // 새 금액에서 깎은 돈을 뺀 것이 입고가예요(단가 125만-5만)
   // 단가와 깎은 금액 하나씩뿐이고, 그 뒤에 다른 말이 없을 때만이에요(단가 125만 할인 5만)
   const plainCut = (y, x) => y.weak && list.indexOf(x) > list.indexOf(y) && list.every(z => z === x || z === y || z.v === won) && !FOR_ALL.test(said.slice(0, said.indexOf(y.part) + y.at))
-    && JUST_CUT.test(said.slice(said.indexOf(y.part) + y.end).replace(AMOUNT, (was, sign, w) => (wonsIn(w)[0] ? ' ' : was)));
+    && JUST_CUT.test(said.slice(said.indexOf(y.part) + y.end).replace(AMOUNT, (was, sign, w) => (wonsIn(w)[0] ? ' ' : was)).replace(NOTE_DAY, ' '));
   if (odd.length && odd.every(y => cuts.some(x => (x.minus || plainCut(y, x)) && y.v - x.v === won))) return '';
   // 고친 금액 뒤에 입고가와 같은 금액이 또 있으면 어느 것이 마지막인지 몰라요
   if (odd.length) return odd.some(sure) && !(mine && list.indexOf(mine) > list.indexOf(odd.at(-1))) ? 'off' : 'look';

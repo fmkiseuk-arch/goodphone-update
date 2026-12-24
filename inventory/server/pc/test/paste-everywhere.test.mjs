@@ -1449,6 +1449,19 @@ test('원가 붙여넣기: 총수량을 줄마다 적은 표는 반품 · 선입
   assert.deepEqual(memo('GPTEST0003\t\t\t'), [0, 2]);
 });
 
+test('원가 붙여넣기: 두 대씩 칸을 합친 표는 아랫줄의 번호에 말이 붙었거나 합계가 딴 줄과 우연히 맞아도 한 대 값으로 안 넣어요', () => {
+  const put = rows => { const { text } = costPlan(rows.join('\n')); return Object.fromEntries(text.trim().split('\n').filter(Boolean).map(l => l.split('\t'))); };
+  for (const more of ['GPTEST0002 불량', 'GPTEST0002(개봉)', 'GPTEST0002 외 1대', '끝 0002', '뒷자리 0002']) {
+    const got = put(['모델\t색상\t일련번호\t수량\t입고가', '가상폰 A\t블랙\tGPTEST0001\t2\t2,300,000', `\t\t${more}\t\t`, '가상폰 A\t실버\tGPTEST0003\t2\t2,300,000', `\t\t${more.replace('0002', '0004')}\t\t`, '합계\t\t\t4\t4,600,000']);
+    assert.deepEqual([got.GPTEST0001, got.GPTEST0003], [undefined, undefined], more);
+  }
+  // 두 대 값을 두 줄에 똑같이 적고 번호 없는 폰이 한 대 있는 표: 합계는 한 번씩 더한 것에 그 폰을 더한 것이 더 잘 맞아요
+  const got = put(['모델\t일련번호\t수량\t입고가', '가상폰 A\tGPTEST0001\t2\t2,300,000', '가상폰 A\tGPTEST0002\t2\t2,300,000', ...[3, 4, 5].map(n => `가상폰 B\tGPTEST000${n}\t1\t1,350,000`), '가상폰 A\t\t1\t1,140,000', '합계\t\t\t7,490,000']);
+  assert.deepEqual([got.GPTEST0001, got.GPTEST0002, got.GPTEST0003], [undefined, undefined, '1350000']);
+  // 할인 뒤의 날짜는 만 없는 숫자가 아니에요
+  assert.deepEqual(wrong('비고', '들어감', '단가 125만 할인 5만 12/23|단가 1,250,000 할인 50,000 (12/23)', 1200000), []);
+});
+
 test('원가 붙여넣기: 총수량을 줄마다 적은 표는 아랫줄의 다른 폰에 값이 없거나, 선입금을 뺀 청구금액 줄이 있어도 한 대 값을 넣어요', () => {
   const count = rows => { const { text, bad } = costPlan(['모델\t일련번호\t수량\t입고가', '가상폰 A\tGPTEST0001\t2\t1,150,000', '가상폰 A\tGPTEST0002\t2\t1,150,000', ...rows].join('\n')); return [text.trim().split('\n').filter(Boolean).length, bad.filter(b => b.why.startsWith('수량이')).length]; };
   assert.deepEqual(count(['가상폰 B\tGPTEST0003\t\t']), [2, 0]);

@@ -407,6 +407,11 @@ const OTHER_TEL = new RegExp(`(${OTHER}(?:의|님|분)?[^\\S\\n]?)(?:(?<!가족 
 const OTHER_ID = new RegExp(`(${OTHER}(?:의|님|분)?[^\\S\\n]?)(?:주민(?:등록)? ?(?:번호)?|주번)[은는]?[^\\S\\n]{0,3}[:=-]?[^\\S\\n]{0,3}(?=\\d{6}[\\s-]{0,3}\\d{7})`, 'g');
 /** 이름표 바로 앞에 부모라고 적은 주민번호(엄마 주민번호 · 보호자의 주민번호). '박나무(엄마) 주민번호'나 예금주 · 카드주와 같은 줄에 적은 것은 아니에요. */
 const KIN_ID = new RegExp(`(?:${PARENT.source})(?:의|님)?[^\\S\\n]*$`);
+/** 이름 바로 앞이나 뒤에 적은 부모라는 말(엄마 박나무 · 엄마 성함: 박나무 · 엄마 방문 / 박나무 · 박나무(모) 연락처 …). '엄마 통장 박나무'의 엄마는 그 통장의 주인이라 아니에요. */
+const KIN_AHEAD = new RegExp(`(?:${PARENT.source}|(?<![가-힣])[모부])(?:님?[^\\S\\n]?(?:이름|성함|성명|정보|(?:동의|방문)[^\\S\\n]*[/,]))?[^가-힣]*$`);
+const KIN_AFTER = new RegExp(`^님?[^가-힣]*(?:${PARENT.source}|[모부](?![가-힣]))님?(?:[^가-힣]|연락처|전화|휴대폰|핸드폰|번호)*$`);
+/** 손님의 것이라고 적은 이름표(고객 · 본인 주민번호). '기존 가입자 · 양도 명의자'처럼 꾸미는 말이 붙은 것은 다른 사람이에요. */
+const OURS = /(?<![가-힣]|(?:결합|기존|양도|이전|전|인터넷|대표|납부|사용자) )(?:고객|손님|가입자|명의자|개통자|본인)(?:의|님)?[^\S\n]*$/;
 /** 줄 맨 앞의 손님 이름표(이름: · 고객명 · 가입자). */
 const NAMED = /\n[^가-힣A-Za-z\d\n]{0,4}(?:\d{1,2}[.)] ?)?(?:이름|성함|성명|고객|손님|가입자|명의자|개통자)/;
 /** 손님이 아닌 사람의 이름 바로 아랫줄에 적은 휴대폰(예금주 박나무 ⏎ 연락처 010-…. 그 줄에 휴대폰이 이미 있으면 아니에요)과, 남의 것이라고 안 적은 휴대폰. */
@@ -487,9 +492,9 @@ function birthIds(plain, today) {
     // 그 뒤에 손님의 이름표(이름: NGUYEN VAN …)나 그 사람의 주민번호가 이미 있으면 이 번호는 그 사람의 것이 아니에요
     const since = near.slice(near.lastIndexOf(last)), his2 = other && !NAMED.test(since) && [...near.matchAll(OTHER_MAN)].some(m => (m[1] || m[2]) === last);
     // 같은 줄에 다른 사람의 이름을 적었으면(결합가족: 박나무 주민 …, 김새봄 주민 … · 계좌 뒤의 박나무 주민번호 …) 글에 번호가 하나뿐이어도 그 사람의 것이에요
-    // '고객 주민번호 · 본인 주민번호'라고 적었거나 손님의 이름(띄어 적은 LI WEI도)이 같은 줄에 있으면 손님의 것이고, 부모라고 적은 줄은 그 부모가 예금주여도 대리인의 것이에요
-    const row = `${plain.slice(plain.lastIndexOf('\n', at) + 1, at)}${who}`, ours = /(?<![가-힣])(?:고객|손님|가입자|명의자|개통자|본인)(?:의|님)?[^\S\n]*$/.test(who) || bare(row).includes(known().name);
-    const parents = first.size > 1 && (PARENT.test(row) || /^[^가-힣]*[모부](?![가-힣])/.test(row));
+    // '고객 주민번호 · 본인 주민번호'라고 적었거나 손님의 이름(띄어 적은 LI WEI도)이 같은 줄에 있으면 손님의 것이고, 미성년자가 있는 글에서 부모라고 적은 이름은 그 부모가 예금주여도 대리인이에요
+    const row = `${plain.slice(plain.lastIndexOf('\n', at) + 1, at)}${who}`, ours = OURS.test(row) || bare(row).includes(known().name), cut = row.lastIndexOf(last);
+    const parents = [...first.keys()].some(one => young(one, today)) && (KIN_AHEAD.test(row.slice(0, cut)) || KIN_AFTER.test(row.slice(cut + last.length)));
     if (!birth) return (his2 && first.size > 1) || (other && !ours && row.includes(last) && ((last === known().holder && !parents) || new RegExp(OTHER).test(row))) ? his_ : was;
     // 신청자 · 부모를 먼저 적은 글의 가입자 · 학생은 손님이에요(이름: 박나무 … 학생: 김새봄 / 생년월일: …)
     if (his2 || (other && !GUEST_AT.test(near.slice(0, near.lastIndexOf(last))))) return his2 ? his_ : left;
