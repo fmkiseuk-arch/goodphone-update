@@ -1,0 +1,231 @@
+# 재고 서버: 시험과 서명한 꾸러미
+# 이 가지에 push 하거나 손으로 돌릴 때만 돌아요. 릴리스·태그는 만들지 않아요
+# (굳폰 통합문의 PC 프로그램이 이 저장소의 최신 릴리스로 스스로 업데이트해서, 섞이면 안 돼요).
+# 서명 열쇠(비밀값)가 아직 없으면 package 작업은 알림만 남기고 꾸러미를 만들지 않아요(빨갛게 되지 않아요).
+name: 재고 서버
+on:
+  push:
+    branches: [ccr-880a1e86-rwmdpf]
+    paths:
+      - 'inventory/server/**'
+      - 'inventory/core/**'
+      - 'inventory/app/client/**'
+      - 'inventory/app/ui/**'
+      - 'inventory/app/ui-test/**'
+      - 'inventory/Cargo.lock'
+      - 'inventory/docs/**'
+      - 'inventory/app/ui/inv/sales-calc.js'
+      - 'inventory/app/ui/inv/sales-text.js'
+      - 'inventory/app/ui/inv/consult-fields.js'
+      - 'inventory/app/ui/inv/consult-extra.js'
+      - 'inventory/scripts/sync-sales-calc.sh'
+      - '.github/workflows/inventory-server.yml'
+      # 아래는 CI 시험이 읽는 파일이에요(이것만 고쳐 올려도 시험이 돌게요).
+      - 'inventory/app/src-tauri/**'
+      - 'inventory/app/plugins/**'
+      - 'inventory/tools/**'
+      - 'inventory/README.md'
+      - 'inventory/Cargo.toml'
+      - 'inventory/scripts/**'
+      - 'attendance/Code.gs'
+      - 'attendance/README.md'
+      - 'attendance/Admin.html'
+      - 'attendance/Index.html'
+      - 'docs/superpowers/specs/2026-12-02-inventory-design.md'
+      - 'docs/superpowers/specs/2026-12-03-inventory-stage1-server-design.md'
+      - 'docs/superpowers/specs/2026-12-15-inventory-stage2-contracts.md'
+      - 'docs/superpowers/specs/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: inventory-server-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: 시험 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: 러스트 판
+        run: |
+          rustc --version
+          cargo --version
+      - name: 빌드와 시험
+        working-directory: inventory/server
+        env:
+          GP_REQUIRE_NODE: '1'
+        run: cargo test --locked
+      - name: PC 화면 논리 시험
+        working-directory: inventory/server
+        run: |
+          node --version
+          node --test pc/test/logic.test.mjs pc/test/sales-calc.test.mjs pc/test/sales-text.test.mjs pc/test/consult-extra.test.mjs pc/test/slip-fields.test.mjs pc/test/intake-extra.test.mjs pc/test/notice-kit.test.mjs pc/test/notice-vals.test.mjs pc/test/pk-logic.test.mjs pc/test/price-admin.test.mjs pc/test/price-box.test.mjs pc/test/price-calc.test.mjs pc/test/price-data.test.mjs pc/test/setup-screen.test.mjs pc/test/view-status.test.mjs pc/test/view-login.test.mjs pc/test/imports.test.mjs pc/test/paste-read.test.mjs pc/test/intake-list.test.mjs pc/test/barcode-math.test.mjs pc/test/barcode-read.test.mjs pc/test/barcode.test.mjs pc/test/paste-everywhere.test.mjs pc/test/customer-split.test.mjs
+      - name: 서식지 인쇄 논리 시험
+        working-directory: inventory/server
+        run: node --test pc/test/forms-kit.test.mjs pc/test/forms-vals.test.mjs pc/test/forms-draw.test.mjs pc/test/forms-print.test.mjs pc/test/view-forms.test.mjs
+      - name: 접수 목록 시험(가짜 화면)
+        working-directory: inventory/server
+        run: node --test pc/test/view-slips.test.mjs
+      - name: 입고 화면 시험(가짜 화면)
+        working-directory: inventory/server
+        run: node --test pc/test/stock-views.test.mjs pc/test/admin-views.test.mjs pc/test/view-intake.test.mjs
+      - name: 가짜 출퇴근 끝에서 끝
+        working-directory: inventory/server
+        run: cargo test --locked --features e2e --test t55_e2e
+      - name: 같이 쓰는 규칙(core) 시험
+        # 서버가 같이 쓰는 번호 규칙이에요. package 가 이 작업을 기다려서, 이 시험이 빨개지면 서명한 꾸러미를 만들지 않아요.
+        working-directory: inventory
+        run: cargo test -p goodphone-core --locked
+  windows-e2e:
+    name: 윈도우 서비스 끝에서 끝
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: 가짜 연결 프로그램 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features e2e --example fake_cloudflared
+      - name: 서비스 등록부터 지우기까지
+        working-directory: inventory/server
+        env:
+          GP_WINDOWS_E2E: '1'
+        run: cargo test --locked --features e2e --test t55_e2e -- --test-threads=1 --nocapture
+  package:
+    name: 서명한 꾸러미
+    needs: [test, windows-e2e]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      HAS_SIGNING_KEY: ${{ secrets.YOUKEY != '' }}
+    steps:
+      - name: 서명 열쇠 확인
+        if: env.HAS_SIGNING_KEY != 'true'
+        shell: bash
+        run: echo "::notice title=꾸러미 없음::서명 열쇠가 아직 없어서 꾸러미를 만들지 않았어요. 열쇠를 넣은 뒤 이 작업을 다시 돌려요."
+      - uses: actions/checkout@v6
+        if: env.HAS_SIGNING_KEY == 'true'
+      - name: 빌드(MSVC, CRT 정적)
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        run: cargo build --locked --release
+      - name: 판 읽기
+        id: ver
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = (& .\target\release\goodphone-server.exe version).Trim()
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'bad version' }
+          "v=$v" >> $env:GITHUB_OUTPUT
+      - name: 배포용 exe 켜 보기
+        # 시험 작업들은 디버그 exe만 켜 봐요. 서명해서 올리는 이 exe가 가게 PC에서 처음 켜지는 일이 없게 여기서 한 번 켜 봐요.
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.v }}'
+          $exe = (Resolve-Path .\target\release\goodphone-server.exe).Path
+          $data = Join-Path $env:RUNNER_TEMP 'gp-smoke'
+          $flags = @('run', '--data-dir', $data, '--listen', '127.0.0.1:47180', '--setup-listen', '127.0.0.1:47181')
+          $p = Start-Process -FilePath $exe -ArgumentList $flags -PassThru
+          try {
+            $hello = $null
+            for ($i = 0; ($i -lt 60) -and ($null -eq $hello); $i++) {
+              if ($p.HasExited) { throw 'exe exited' }
+              try { $hello = Invoke-RestMethod -Uri 'http://127.0.0.1:47180/api/v1/hello' -TimeoutSec 5 } catch { Start-Sleep -Seconds 1 }
+            }
+            if ($null -eq $hello) { throw 'no hello' }
+            if ($hello.server_version -ne $v) { throw "wrong version $($hello.server_version)" }
+            foreach ($page in @('http://127.0.0.1:47180/pc', 'http://127.0.0.1:47181/')) {
+              $r = Invoke-WebRequest -Uri $page -TimeoutSec 10
+              if ($r.StatusCode -ne 200) { throw "bad page $page" }
+            }
+          } finally {
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          }
+      - name: 서명 도구 빌드
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        run: cargo build --locked --release --example update_key
+      - name: gzip, 7MB 확인, 서명
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.YOUKEY }}
+        run: .\target\release\examples\update_key.exe pack target\release\goodphone-server.exe ${{ steps.ver.outputs.v }} out
+      - name: 처음 설치용 zip
+        if: env.HAS_SIGNING_KEY == 'true'
+        working-directory: inventory/server
+        shell: pwsh
+        run: |
+          $v = '${{ steps.ver.outputs.v }}'
+          New-Item -ItemType Directory -Force zip | Out-Null
+          Copy-Item target\release\goodphone-server.exe zip\goodphone-server.exe
+          Copy-Item dist\*.cmd zip\
+          Compress-Archive -Path zip\* -DestinationPath "out\goodphone-server-$v.zip"
+          Expand-Archive "out\goodphone-server-$v.zip" check
+          if ((Get-ChildItem check -Filter *.cmd).Count -ne 2) { throw 'cmd files missing in zip' }
+          if (-not (Test-Path check\goodphone-server.exe)) { throw 'exe missing in zip' }
+      - uses: actions/upload-artifact@v6
+        if: env.HAS_SIGNING_KEY == 'true'
+        with:
+          name: goodphone-server-${{ steps.ver.outputs.v }}
+          path: inventory/server/out/
+          if-no-files-found: error
+          retention-days: 30
+  client:
+    name: 앱 논리 시험 (ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: 시험 서버 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features testkit --example testkit_server
+      - name: 같이 쓰는 규칙(core) 시험
+        working-directory: inventory
+        run: cargo test -p goodphone-core --locked
+      - name: 앱 논리 시험
+        working-directory: inventory
+        run: cargo test -p goodphone-client --locked
+      - name: 앱 화면 글 시험
+        working-directory: inventory
+        run: |
+          node --version
+          node --test app/ui-test/static.test.mjs app/ui-test/app-extra.test.mjs app/ui-test/price-data.test.mjs
+  screens:
+    # 화면 끝에서 끝 시험 셋(PC · 사진 바코드 · 앱)을 깨끗한 러너에서도 돌려요. 깨끗한 러너에서 초록을 본 적이 아직 없어서
+    # package 작업은 이 작업을 기다리지 않아요(초록을 본 뒤에 package 의 needs 에 넣어요).
+    # Playwright 판은 로컬에서 돌리는 판과 같게 못 박아요. 다른 회사 액션은 쓰지 않아요.
+    name: 화면 끝에서 끝 (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - name: Playwright와 Chromium 깔기
+        working-directory: inventory
+        run: |
+          node --version
+          npm install --prefix . --no-save --no-package-lock playwright@1.63.0
+          ./node_modules/.bin/playwright install --with-deps chromium
+      - name: 시험 서버 빌드
+        working-directory: inventory/server
+        run: cargo build --locked --features testkit --example testkit_server
+      - name: PC 화면 끝에서 끝
+        working-directory: inventory/server
+        run: node pc/e2e/pc.e2e.cjs
+      - name: 사진 속 바코드를 진짜 브라우저로
+        if: ${{ !cancelled() }}
+        working-directory: inventory/server
+        run: node pc/e2e/barcode.e2e.cjs
+      - name: 앱 화면 끝에서 끝
+        # PC 쪽이 떨어져도 앱 쪽 결과를 같이 봐요.
+        if: ${{ !cancelled() }}
+        working-directory: inventory/app
+        run: node ui-test/ui.e2e.cjs

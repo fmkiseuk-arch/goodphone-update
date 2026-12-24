@@ -538,6 +538,58 @@ test('근로자 명부: 입사일을 고친 뒤 다시 만들어도 적어 둔 �
   assert.ok(!out.warn.some((w) => /계약 기간을 옮기지 못한/.test(w)));
 });
 
+test('근로자 명부: 이름을 바꾼 뒤 다시 만들어도 적어 둔 계약 기간이 그 사람 줄에 남아요', () => {
+  const g = shop();
+  g.setKst('2026-11-16 09:00');
+  g.gs.adminRoster(ADMIN);
+  const sh = g.sheet('근로자 명부');
+  const cT = sh.rowDisplay(2).indexOf('계약 기간') + 1;
+  const find = (n) => { for (let r = 3; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[0] === n) return r; return 0; };
+  const term = (n) => sh.rowDisplay(find(n))[cT - 1];
+  sh.getRange(find('김민우'), cT).setValue('2026-03-02 ~ 2027-03-01');
+  g.gs.adminRename(ADMIN, '김민우', '김민우B');
+  g.gs.adminRoster(ADMIN);
+  assert.equal(find('김민우'), 0);
+  assert.equal(term('김민우B'), '2026-03-02 ~ 2027-03-01');
+  // 명부를 안 만든 사이에 두 번 바꿔도 이어져요
+  g.gs.adminRename(ADMIN, '김민우B', '김민우C');
+  g.gs.adminRename(ADMIN, '김민우C', '김민우');
+  g.gs.adminRoster(ADMIN);
+  assert.equal(term('김민우'), '2026-03-02 ~ 2027-03-01');
+  assert.equal(term('정하나'), '', '다른 사람 줄에는 안 들어가요');
+  // 이름과 입사일이 같이 바뀌면 그 사람 줄인지 알 수 없어요: 말없이 지우지 않고 알려요
+  g.gs.adminRename(ADMIN, '김민우', '김민우B');
+  g.gs.hrWrite_(g.gs.hrFind_('김민우B').row, { start: '2020-01-02' });
+  g.gs.MEMO_ = {};
+  const lost = () => plain(g.gs.adminRoster(ADMIN)).warn.filter((w) => /계약 기간을 옮기지 못한/.test(w));
+  assert.match(lost().join(), /: 김민우B\. 명부 탭에 다시 적어 주세요/);
+  assert.deepEqual(lost(), [], '한 번 알린 뒤에는 되풀이하지 않아요');
+});
+
+test('근로자 명부: 이름이 같은 퇴사자가 있어도, 이름을 바꾼 사람과 퇴사자가 저마다 자기 계약 기간을 지켜요', () => {
+  const g = shop();
+  g.setKst('2026-11-16 09:00');
+  g.gs.adminRetire(ADMIN, '정하나', '2026-11-10', '계약 만료');
+  const st = g.sheet('직원');
+  st.getRange(st.getLastRow() + 1, 1, 1, 2).setValues([['정하나', '가산']]); // 이름이 같은 새 직원
+  g.gs.hrWrite_(0, { name: '정하나', store: '가산', state: '근무', start: '2026-11-12', first: '가산' });
+  g.gs.MEMO_ = {};
+  g.gs.adminRoster(ADMIN);
+  const sh = g.sheet('근로자 명부');
+  const [cS, cT] = ['고용 연월일', '계약 기간'].map((t) => sh.rowDisplay(2).indexOf(t));
+  const rows = () => {
+    const out = [];
+    for (let r = 3; r <= sh.getLastRow(); r++) if (/^정하나/.test(sh.rowDisplay(r)[0])) out.push(r);
+    return out.map((r) => [sh.rowDisplay(r)[0], sh.rowDisplay(r)[cS], sh.rowDisplay(r)[cT]].join('|'));
+  };
+  const gone = rows().find((x) => !/2026-11-12/.test(x)).split('|')[1]; // 퇴사한 정하나의 입사일
+  for (let r = 3; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[0] === '정하나') sh.getRange(r, cT + 1).setValue(sh.rowDisplay(r)[cS] === gone ? '퇴사자 기간' : '새 직원 기간');
+  g.gs.adminRename(ADMIN, '정하나', '정하나B');
+  const out = plain(g.gs.adminRoster(ADMIN));
+  assert.deepEqual(rows().sort(), ['정하나B|2026-11-12|새 직원 기간', '정하나|' + gone + '|퇴사자 기간'].sort());
+  assert.ok(!out.warn.some((w) => /계약 기간을 옮기지 못한/.test(w)));
+});
+
 test('지점 이동을 예약해 두면, 그날부터 매장 인원은 새 지점으로 세요', () => {
   const g = shop();
   g.setKst('2026-11-16 09:00');
@@ -810,6 +862,30 @@ test('휴무 고르기: 월차는 다음 달에 쓸 수 있는 개수까지만, 
   assert.throws(() => g.gs.wishSave('김민우', PINS.김민우, [{ date: '2026-12-10', v: '휴무' }], PHONE.김민우), /고를 기간이 지났어요/);
 });
 
+test('휴무 고르기: 병가로 먼저 저장했다가 휴무·월차로 바꿔도 하루 최대 인원을 지켜요. 이미 고른 휴무와 월차끼리는 바꿀 수 있어요', () => {
+  const g = shop();
+  g.sheet('매장').getRange(2, 9, 1, 2).setValues([['1', '']]); // 왕십리 하루 최대 1명
+  g.setKst('2026-11-21 10:00');
+  g.gs.MEMO_ = {};
+  g.gs.makeMonth_('2026-12');
+  const mk = (n) => { g.gs.GRID_ = {}; g.gs.MEMO_ = {}; return g.gs.dayMark_(n, '2026-12-08'); };
+  const save = (n, v, why) => plain(g.gs.wishSave(n, PINS[n], [{ date: '2026-12-08', v, why }], PHONE[n]));
+  assert.equal(save('정하나', '휴무').saved.length, 1);
+  assert.match(save('김민우', '휴무').errors[0].msg, /이미 정하나 님이 쉬어요/);
+  assert.equal(save('김민우', '병가', '검진').saved.length, 1, '병가 같은 건 인원과 상관없이 고를 수 있어요');
+  for (const v of ['휴무', '월차']) {
+    const r = save('김민우', v);
+    assert.equal(r.saved.length, 0);
+    assert.match(r.errors[0].msg, /이미 정하나 님이 쉬어요\. \(왕십리 하루 최대 1명\)/);
+  }
+  assert.equal(mk('김민우'), '병가?', '고른 병가는 그대로');
+  // 먼저 고른 사람은 꽉 찬 날에도 휴무 ↔ 월차를 바꿀 수 있어요
+  assert.equal(save('정하나', '월차').saved.length, 1);
+  assert.equal(mk('정하나'), '월차?');
+  assert.equal(save('정하나', '휴무').saved.length, 1);
+  assert.equal(mk('정하나'), '휴무?');
+});
+
 /* ───── 쉬는 날 종류를 여러 가지로(휴무·월차·기타 + 이유) ───── */
 
 const noteOf = (g, ym, name, day) => {
@@ -934,12 +1010,14 @@ test('조퇴 요청: 나갈 시각·사유를 보내고, 승인되면 그날 예
   assert.throws(() => early({ earlyType: '조퇴', time: '20:30', reason: '병원' }), /근무 시간\(10:00-20:00\) 안/);
   assert.throws(() => early({ earlyType: '조퇴', time: '16:00', reason: '' }), /사유/);
   early({ earlyType: '조퇴', time: '16:00', reason: '병원' });
-  assert.throws(() => early({ earlyType: '조퇴', time: '15:00', reason: '병원' }), /이미 조퇴 요청/);
+  assert.throws(() => early({ earlyType: '조퇴', time: '15:00', reason: '병원' }), /이미 조퇴 요청을 보냈어요[\s\S]*취소하고 다시/);
   const id = idOf(g, '조퇴', '2026-11-16');
   assert.ok(id);
   const c = card(g, id);
   assert.match(c.what, /16:00에 퇴근 \(원래 10:00-20:00\)/);
   g.gs.adminRequest(ADMIN, id, true);
+  // 승인된 요청은 직원이 취소할 수 없어서, 다시 보내면 사장님께 말하라고 해요(더 늦은 시각도 '근무 시간 안'이 아니라 이 말로)
+  for (const time of ['15:00', '17:00']) assert.throws(() => early({ earlyType: '조퇴', time, reason: '병원' }), /이미 조퇴가 승인됐어요\. 바꾸려면 사장님께 말해 주세요/);
   g.gs.MEMO_ = {};
   const s = g.gs.schedFor_(g.gs.person_('김민우'), '2026-11-16');
   assert.equal(g.gs.fmtSched_(s), '10:00-16:00');
@@ -1008,6 +1086,42 @@ test('증빙 사진: 내 요청에 사진을 올리면 드라이브 [출퇴근 �
   assert.equal(g.drive.namesIn(folder).length, 0);
   // 끝난(거절·취소) 요청에는 못 올려요
   assert.throws(() => g.gs.reqProof('김민우', PINS.김민우, [ids[0]], JPG, PHONE.김민우), /취소된 요청/);
+});
+
+test('증빙 사진: 점장이 돌려보낸 요청과 퇴사 정리로 취소된 요청의 사진도 휴지통으로 가요(같은 사진을 쓰는 날이 살아 있으면 그대로)', () => {
+  const g = shop();
+  const MGR = { name: '박점장', pin: PINS.박점장 };
+  const left = () => g.drive.namesIn(g.drive.folders.find((f) => f.name === '출퇴근 증빙')).length;
+  const states = (ids) => ids.map((id) => reqRows(g).find((x) => x[0] === id)[7]);
+  const sick = (name, date, dateTo) => {
+    req(g, name, 'off', { offType: '병가', date, dateTo, reason: '독감', device: PHONE[name] });
+    const ids = reqRows(g).filter((x) => x[2] === name && x[3] === '병가' && x[7] === '대기').map((x) => x[0]);
+    g.gs.reqProof(name, PINS[name], ids, JPG, PHONE[name]);
+    return ids;
+  };
+  // 점장 [돌려보내기]: 이틀을 하루씩
+  const two = sick('김민우', '2026-11-18', '2026-11-19');
+  g.gs.mgrReturn(MGR, two[0], '진단서가 흐려요');
+  assert.deepEqual([states(two), left()], [['돌려보냄', '대기'], 1], '다른 날이 아직 기다리는 중이면 사진을 남겨요');
+  g.gs.mgrReturn(MGR, two[1], '진단서가 흐려요');
+  assert.deepEqual([states(two), left()], [['돌려보냄', '돌려보냄'], 0]);
+  // 고쳐서 다시 보낸 묶음도 한 번에 돌려보내면 사진이 가요
+  const again = sick('김민우', '2026-11-18', '2026-11-19');
+  assert.equal(left(), 1);
+  g.gs.mgrReturn(MGR, again, '날짜를 다시 봐 주세요');
+  assert.equal(left(), 0);
+  // 퇴사 정리: 마지막 근무일(11/18) 뒤의 요청은 취소되고 사진도 가요
+  const hana = sick('정하나', '2026-11-19', '2026-11-20');
+  const yuna = sick('최유나', '2026-11-18', '2026-11-20');
+  assert.deepEqual([yuna.length, left()], [3, 2]);
+  g.setKst('2026-11-19 10:00');
+  g.gs.adminRetire(ADMIN, '정하나', '2026-11-18', '자진 퇴사');
+  assert.deepEqual([states(hana), left()], [['취소', '취소'], 1]);
+  // 마지막 근무일까지의 날은 사장님이 처리할 요청이라 사진도 그때까지 남아요
+  g.gs.adminRetire(ADMIN, '최유나', '2026-11-18', '자진 퇴사');
+  assert.deepEqual([states(yuna), left()], [['대기', '취소', '취소'], 1]);
+  g.gs.adminRequest(ADMIN, yuna[0], false);
+  assert.equal(left(), 0);
 });
 
 test('증빙 사진: 승인된 요청에도 나중에 올릴 수 있고, 승인 뒤 30일이 지나면 못 올려요', () => {
@@ -1417,6 +1531,32 @@ test('아이폰: 저장 정보가 지워져 번호만 바뀐 같은 종류 폰�
   g.gs.setStaffCell_(ROW.정하나, '새폰요청', '');
   g.gs.MEMO_ = {};
   assert.throws(() => punchDev(g, '정하나', '9898767654543232', 'Android 카톡'), /새 폰 승인/);
+});
+
+test('아이폰 자동 갱신: 같은 날 또 다른 번호로 바뀌면(두 폰이 한 칸을 오감) [의심기록]에 "아이폰 하루 두 번 바뀜"을 남겨요. 찍기는 그대로 돼요', () => {
+  const g = shop();
+  const X = 'abcd1234abcd1234', Y = 'efef5678efef5678';
+  const twice = () => suspectRows(g).filter((x) => x[2] === '아이폰 하루 두 번 바뀜');
+  g.setKst('2026-11-16 09:58');
+  assert.equal(plain(punchDev(g, '김민우', X, 'iPhone 사파리')).renewed, 'ios');
+  assert.deepEqual(twice(), [], '하루 첫 갱신은 안 남겨요(아이폰은 거의 매일 번호를 잃어요)');
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 20:03');
+  assert.equal(plain(punchDev(g, '김민우', Y, 'iPhone 사파리', 'out')).renewed, 'ios');
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 20:10');
+  assert.equal(plain(punchDev(g, '김민우', X, 'iPhone 사파리', 'out')).type, 'out');
+  const rows = twice();
+  assert.equal(rows.length, 2, '같은 날 두 번째부터는 바뀔 때마다');
+  assert.equal(rows[0][1], '김민우');
+  assert.match(rows[0][3], /iPhone 사파리 번호 …1234 → …5678 · 오늘 자동 갱신\(아이폰\) 뒤 또 바뀜/);
+  assert.match(rows[1][3], /…5678 → …1234/);
+  g.gs.MEMO_ = {};
+  assert.equal(devCellOf(g, '김민우'), '#' + X + ' iPhone 사파리 · 11/16 자동 갱신(아이폰)', '갱신은 그대로 해요');
+  // 다음 날 첫 갱신은 다시 안 남겨요
+  g.setKst('2026-11-17 09:58');
+  punchDev(g, '김민우', Y, 'iPhone 사파리');
+  assert.equal(twice().length, 2);
 });
 
 test('아이폰 자동 갱신도 다른 직원 폰 번호면 막아요', () => {

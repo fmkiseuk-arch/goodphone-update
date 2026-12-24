@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>택배주소 찾기</title>
+<link rel="icon" href="/pc/icon.svg">
+<link rel="stylesheet" href="/pc/style.css">
+</head>
+<body class="addr-page">
+<main class="addr-main">
+<h1 class="addr-h">택배주소 찾기</h1>
+<p class="sub">도로명·건물 이름·지번으로 찾아 고르면 접수의 택배주소 칸에 들어가요.</p>
+<div id="addrWrap" class="addr-wrap"></div>
+<p id="addrFail" class="note err" role="alert" hidden></p>
+<p id="addrDone" class="note" role="status" hidden>택배주소 칸에 넣었어요. 이 창은 닫아도 돼요.</p>
+<div class="buttons"><button type="button" id="addrClose">닫기</button></div>
+</main>
+<script src="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
+<script type="module" src="/pc/addr.js"></script>
+</body>
+</html>

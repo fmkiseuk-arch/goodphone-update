@@ -1,0 +1,250 @@
+{
+ "_": "지어낸 바코드 원문 → 번호. 화면(paste-read.js)과 core(number_of)가 같이 읽어요. format null은 종류를 모를 때예요.",
+ "cases": [
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": "CODE_128",
+   "out": [
+    "apple",
+    "QW3RT5YU8P"
+   ]
+  },
+  {
+   "raw": "sqw3rt5yu8p",
+   "format": "CODE_128",
+   "out": [
+    "apple",
+    "QW3RT5YU8P"
+   ]
+  },
+  {
+   "raw": " SQW3RT5YU8P ",
+   "format": "CODE_128",
+   "out": [
+    "apple",
+    "QW3RT5YU8P"
+   ]
+  },
+  {
+   "raw": "SGPTEST000012",
+   "format": "CODE_128",
+   "out": [
+    "apple",
+    "GPTEST000012"
+   ]
+  },
+  {
+   "raw": "SABCDEFGHIJ",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "S1234567890",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "QW3RT5YU8P",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "SMA175AA1234567Z",
+   "format": "CODE_128",
+   "out": [
+    "samsung",
+    "1234567"
+   ]
+  },
+  {
+   "raw": "SMA175AA1234567Y",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "CT85M7654321I",
+   "format": "CODE_128",
+   "out": [
+    "samsung",
+    "7654321"
+   ]
+  },
+  {
+   "raw": "CSB7M1112899P",
+   "format": "CODE_128",
+   "out": [
+    "samsung",
+    "1112899"
+   ]
+  },
+  {
+   "raw": "AXE1234567%",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "1234567"
+   ]
+  },
+  {
+   "raw": "AXS7654321D",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "7654321"
+   ]
+  },
+  {
+   "raw": "AXS7654321E",
+   "format": "DATA_MATRIX",
+   "out": null
+  },
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": "DATA_MATRIX",
+   "out": null
+  },
+  {
+   "raw": "AXE1234567%",
+   "format": "QR_CODE",
+   "out": null
+  },
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": "QR_CODE",
+   "out": null
+  },
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": "AZTEC",
+   "out": null
+  },
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": "PDF417",
+   "out": null
+  },
+  {
+   "raw": "490154203237518",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "8806097679431",
+   "format": "EAN_13",
+   "out": null
+  },
+  {
+   "raw": "SM-A175NZAAKOC",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "89049032020008882600000000000001",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "가나다라마바사아자차카타",
+   "format": "CODE_128",
+   "out": null
+  },
+  {
+   "raw": "ACZ2468013 ",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "ADZ2468013$",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "AEZ2468013/",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "AFZ2468013+",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "ABZ2468013.",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "AAZ2468013-",
+   "format": "DATA_MATRIX",
+   "out": [
+    "samsung",
+    "2468013"
+   ]
+  },
+  {
+   "raw": "SMTQZ1357902 ",
+   "format": "CODE_128",
+   "out": [
+    "samsung",
+    "1357902"
+   ]
+  },
+  {
+   "raw": "SMTAC1357902%",
+   "format": "CODE_128",
+   "out": [
+    "samsung",
+    "1357902"
+   ]
+  },
+  {
+   "raw": "AXE1234567%",
+   "format": null,
+   "out": [
+    "samsung",
+    "1234567"
+   ]
+  },
+  {
+   "raw": "SMA175AA1234567Z",
+   "format": null,
+   "out": [
+    "samsung",
+    "1234567"
+   ]
+  },
+  {
+   "raw": "SQW3RT5YU8P",
+   "format": null,
+   "out": [
+    "apple",
+    "QW3RT5YU8P"
+   ]
+  },
+  {
+   "raw": "QW3RT5YU8P",
+   "format": null,
+   "out": null
+  }
+ ]
+}

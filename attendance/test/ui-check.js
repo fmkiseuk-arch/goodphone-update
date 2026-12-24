@@ -81,10 +81,16 @@ const BRIDGE = () => {
           const ready = new Promise((res) => { const t = () => (typeof window.__gas === 'function' ? res() : setTimeout(t, 10)); t(); });
           // 느린 서버 흉내: localStorage '__slow:함수이름'(ms)만큼 더 기다려요(먼저 보여 주기 확인용)
           const slow = Number(localStorage.getItem('__slow:' + prop) || 0);
-          ready.then(() => window.__gas(prop, args)).then((r) => setTimeout(() => {
-            // 진짜 구글(V8)처럼 오류 글 앞에 'Error: '를 붙여서 줘요(화면이 떼는지 확인)
-            if (r.err) { if (no) no(new Error('Error: ' + r.err)); } else if (ok) ok(r.ok);
-          }, 120 + slow));
+          // 답 붙잡기: window.__hold[함수이름]이 있으면 그 함수의 다음 답 하나를 __held에 넣어 두고, 시험이 부를 때 화면에 줘요(늦게 온 답 확인용)
+          const hold = window.__hold && window.__hold[prop];
+          if (hold) delete window.__hold[prop];
+          ready.then(() => window.__gas(prop, args)).then((r) => {
+            const give = () => {
+              // 진짜 구글(V8)처럼 오류 글 앞에 'Error: '를 붙여서 줘요(화면이 떼는지 확인)
+              if (r.err) { if (no) no(new Error('Error: ' + r.err)); } else if (ok) ok(r.ok);
+            };
+            if (hold) (window.__held = window.__held || {})[prop] = give; else setTimeout(give, 120 + slow);
+          });
         };
       },
     });
@@ -173,6 +179,241 @@ async function seen(x, sel) {
     throw e;
   }
 }
+
+// ── 인사 카드: 늦게 온 답 ── 한 함수의 다음 답을 붙잡아 두고(hold), 서버가 답한 걸 보고(held), 다른 카드로 간 뒤에 화면에 줘요(release)
+const hold = (x, fn) => x.page.evaluate((f) => { (window.__hold = window.__hold || {})[f] = 1; }, fn);
+const held = (x, fn) => x.page.waitForFunction((f) => !!(window.__held || {})[f], fn);
+const release = (x, fn) => x.page.evaluate(async (f) => { const give = window.__held[f]; delete window.__held[f]; give(); await new Promise((ok) => setTimeout(ok, 50)); }, fn);
+/** 새 세상(seed)에서 사장님으로 들어간 화면. said: 그 화면에 뜬 창의 글(확인·알림) */
+async function hrDesk(browser, prep) {
+  const g = seed();
+  if (prep) prep(g);
+  const x = await open(browser, 'Admin.html', g);
+  const said = [];
+  x.page.on('dialog', (d) => said.push(d.message()));
+  await x.page.fill('#apin', '582941');
+  await x.page.click('#loginForm button');
+  await x.page.locator('#people .person').first().waitFor();
+  return Object.assign(x, {
+    g, said,
+    val: (sel) => x.page.inputValue(sel),
+    hr: (name) => { g.gs.MEMO_ = {}; return g.gs.hrFind_(name); },
+    tab: async () => { await x.page.click('[data-tab=hr]'); await seen(x, '#hrList .hrp'); },
+    list: async () => { await x.page.click('#hrBack'); await seen(x, '#hrListCard:not([hidden]) #hrList .hrp'); },
+    card: async (name) => {
+      await x.page.click('[data-hr="' + name + '"]');
+      await x.page.waitForFunction((n) => !document.getElementById('hrCard').hidden && document.getElementById('hrName').textContent.indexOf(n) === 0, name);
+    },
+  });
+}
+const LATE_HR = {
+  '주민번호 전체 보기의 늦은 답이 다른 사람 카드에 들어가지 않아요': async (browser) => {
+    const x = await hrDesk(browser), g = x.g;
+    const was = g.gs.rrnDecrypt_(x.hr('이지은').enc);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminHrRrn');
+    await x.page.click('#hRrnShow');
+    await held(x, 'adminHrRrn');
+    await x.list();
+    await x.card('이지은');
+    const masked = await x.val('#hRrn');
+    assert.match(masked, /^\d{6}-\d\*{6}$/);
+    await release(x, 'adminHrRrn');
+    assert.equal(await x.val('#hRrn'), masked, '이지은 카드에는 이지은의 가린 번호가 그대로 있어요');
+    await x.page.fill('#hMemo', '서류 확인');
+    await x.page.click('#hSave');
+    await x.page.getByText('저장했어요.').waitFor();
+    assert.equal(x.hr('이지은').memo, '서류 확인');
+    assert.equal(g.gs.rrnDecrypt_(x.hr('이지은').enc), was, '이지은의 보관된 번호가 그대로예요');
+    return x;
+  },
+  '저장의 늦은 답이 다른 사람 카드에 쓰던 글을 안 지워요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await x.page.fill('#hMemo', '열쇠 있음');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.card('이지은');
+    await x.page.fill('#hBank', '신한');
+    await release(x, 'adminHrSave');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/, '열어 둔 카드가 그대로예요');
+    assert.equal(await x.val('#hBank'), '신한', '쓰던 은행이 그대로예요');
+    assert.equal(await x.page.textContent('#hMsg'), '', '김민우를 저장한 말이 이지은 카드에 안 떠요');
+    assert.deepEqual(x.said, [], '잘 된 저장은 조용해요');
+    assert.equal(x.hr('김민우').memo, '열쇠 있음', '김민우 저장은 됐어요');
+    await x.page.fill('#hAccount', '999-888-777');
+    await x.page.click('#hSave');
+    await x.page.getByText('저장했어요.').waitFor();
+    assert.deepEqual([x.hr('이지은').bank, x.hr('이지은').account, x.hr('김민우').bank], ['신한', '999-888-777', '국민'], '이지은에게만 저장돼요');
+    return x;
+  },
+  '먼저 누른 사람의 늦은 답이 나중에 연 카드를 안 바꿔요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await hold(x, 'adminHrGet');
+    await x.page.click('[data-hr="박준호"]');
+    await held(x, 'adminHrGet');
+    await x.card('최유나');
+    await release(x, 'adminHrGet');
+    assert.match(await x.page.textContent('#hrName'), /^최유나/);
+    return x;
+  },
+  '목록으로 돌아온 뒤 온 저장 답은 목록 위에 카드를 안 띄워요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.page.waitForFunction(() => document.getElementById('hrMsg').textContent === ''); // 목록을 다 불러왔어요
+    await release(x, 'adminHrSave');
+    assert.deepEqual([await x.page.isVisible('#hrCard'), await x.page.isVisible('#hrList')], [false, true]);
+    assert.equal(await x.page.evaluate(() => !!HR.list), true, "'지난 퇴사자도'를 눌러도 목록이 다시 그려져요");
+    return x;
+  },
+  '카드를 떠난 뒤 저장이 안 됐으면 이름을 붙여 알려요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await x.page.fill('#hPhone', '1234');
+    await x.page.click('#hSave');
+    await x.page.getByText('휴대폰 번호를 확인해주세요. (010-0000-0000)').waitFor(); // 카드에 그대로 있으면 전처럼 카드에
+    assert.deepEqual(x.said, []);
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.list();
+    await x.card('이지은');
+    await x.page.fill('#hBank', '신한');
+    await release(x, 'adminHrSave');
+    assert.deepEqual(x.said, ['김민우 님 카드: 휴대폰 번호를 확인해주세요. (010-0000-0000)']);
+    assert.equal(await x.page.textContent('#hMsg'), '', '이지은 카드에는 김민우의 오류가 안 떠요');
+    assert.deepEqual([await x.page.textContent('#hrName').then((t) => t.slice(0, 3)), await x.val('#hBank')], ['이지은', '신한']);
+    // 다른 탭으로 가도 마찬가지예요
+    await x.list();
+    await x.card('김민우');
+    await x.page.fill('#hPhone', '1234');
+    await hold(x, 'adminHrSave');
+    await x.page.click('#hSave');
+    await held(x, 'adminHrSave');
+    await x.page.click('[data-tab=today]');
+    await release(x, 'adminHrSave');
+    assert.equal(x.said.length, 2, '[오늘] 탭으로 갔어도 안 된 걸 알려요');
+    return x;
+  },
+  '이동·퇴사일 고치기의 늦은 답: 카드는 그대로, 알릴 말은 이름을 붙여서': async (browser) => {
+    const x = await hrDesk(browser, (g) => g.gs.adminRetire('582941', '최유나', '2026-11-15', '계약 만료'));
+    await x.tab();
+    await x.card('김민우');
+    await x.page.selectOption('#hMoveStore', '가산');
+    await hold(x, 'adminMove');
+    await x.page.click('#hMove');
+    await held(x, 'adminMove');
+    await x.list();
+    await x.card('이지은');
+    x.said.length = 0;
+    await release(x, 'adminMove');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/);
+    assert.match(x.said.join('|'), /^김민우 님 카드: [^|]*가산\(으\)로 옮겼어요/);
+    // 퇴사한 사람의 마지막 근무일 고치기
+    await x.list();
+    await x.card('최유나');
+    await x.page.fill('#hEndDate', '2026-11-14');
+    await hold(x, 'adminRetire');
+    await x.page.click('#hEndFix');
+    await held(x, 'adminRetire');
+    await x.list();
+    await x.card('이지은');
+    x.said.length = 0;
+    await release(x, 'adminRetire');
+    assert.match(await x.page.textContent('#hrName'), /^이지은/);
+    assert.match(x.said.join('|'), /^최유나 님 카드: ./);
+    assert.equal(x.hr('최유나').end, '2026-11-14');
+    // 카드에서 보낸 일은 모두 이 문지기를 지나요: 카드를 그리는 곳은 renderHr 자신 · 카드 열기 · hrDo 셋뿐이에요
+    const html = fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8');
+    assert.equal(html.match(/\brenderHr\(/g).length, 3, '답을 받아 바로 그리는 곳이 더 있어요. hrDo로 보내 주세요');
+    return x;
+  },
+  '연락처 저장의 늦은 답이 다른 사람 카드에 안 들어가요': async (browser) => {
+    const x = await hrDesk(browser);
+    await x.tab();
+    await x.card('김민우');
+    await hold(x, 'adminContact');
+    await x.page.click('#hContact');
+    await held(x, 'adminContact');
+    await x.list();
+    await x.card('이지은');
+    await release(x, 'adminContact');
+    assert.equal(await x.page.textContent('#hContactOut'), '');
+    // 목록의 [모두 저장]은 카드를 열었다 와도 그대로 나와요
+    await x.list();
+    await hold(x, 'adminContact');
+    await x.page.click('#hrAllContact');
+    await held(x, 'adminContact');
+    await x.card('이지은');
+    await release(x, 'adminContact');
+    assert.match(await x.page.textContent('#hrAllOut'), /연락처 열기/);
+    return x;
+  },
+  '[오늘]의 곧 끝나는 수습 → 이름: 지점 목록과 오늘 날짜가 온 뒤에 카드를 열어요': async (browser) => {
+    const x = await hrDesk(browser, (g) => g.gs.hrWrite_(g.gs.hrFind_('김민우').row, { probEnd: '2026-12-10' }));
+    await seen(x, '[data-due="김민우"]');
+    await hold(x, 'adminHrList');
+    await x.page.click('[data-due="김민우"]');
+    await held(x, 'adminHrList');
+    await x.page.waitForTimeout(400); // 카드 답은 벌써 왔을 때예요
+    await release(x, 'adminHrList');
+    await seen(x, '#hrCard:not([hidden])');
+    assert.match(await x.page.textContent('#hrName'), /^김민우/);
+    assert.deepEqual(await x.page.locator('#hMoveStore option').allTextContents(), ['가산', '사무실']);
+    assert.deepEqual([await x.val('#hMoveDate'), await x.val('#hAwayFrom'), await x.val('#hRetireDate')], ['2026-11-18', '2026-11-18', '2026-11-18']);
+    // 두 번째부터는 기다리지 않고 바로 열어요
+    await x.page.click('[data-tab=today]');
+    await hold(x, 'adminHrList');
+    await x.page.click('[data-due="김민우"]');
+    await seen(x, '#hrCard:not([hidden])');
+    await release(x, 'adminHrList');
+    assert.equal(await x.page.isVisible('#hrCard'), true, '늦게 온 목록이 카드를 안 닫아요');
+    // 옮길 지점이 없으면 말없이 넘어가지 않아요
+    await x.page.evaluate(() => { document.getElementById('hMoveStore').innerHTML = ''; });
+    await x.page.click('#hMove');
+    assert.equal(await x.page.textContent('#hMsg'), '옮길 지점을 골라주세요.');
+    return x;
+  },
+  '저장은 고친 칸만 보내요: 카드를 열어 둔 사이 직원이 바꾼 계좌가 그대로예요': async (browser) => {
+    const x = await hrDesk(browser), g = x.g, sent = [], real = g.gs.adminHrSave;
+    g.gs.adminHrSave = (pin, name, f) => { sent.push(f); return real(pin, name, f); };
+    const save = async () => { await x.page.click('#hSave'); await x.page.getByText('저장했어요.').waitFor(); return sent.pop(); };
+    await x.tab();
+    await x.card('김민우');
+    g.gs.hrSave('김민우', '0123', { rrn: '', phone: '010-4444-5555', addr: '서울 새집', bank: '신한', account: '110-98-7654', holder: '', emergency: '010-9999-1111 누나', start: '', agree: true, device: PHONE.김민우 });
+    await x.page.fill('#hMemo', '보건증');
+    await x.page.check('#hDocs input[value="근로계약서"]');
+    assert.deepEqual(await save(), { memo: '보건증', docs: ['근로계약서'] });
+    const h = x.hr('김민우');
+    assert.deepEqual([h.bank, h.account, h.addr, h.phone, h.memo], ['신한', '110-98-7654', '서울 새집', '010-4444-5555', '보건증']);
+    assert.equal(await x.val('#hAccount'), '110-98-7654', '저장하면 카드에도 새 계좌가 보여요');
+    // 은행·계좌·예금주·현금·기한은 서버가 같이 봐서, 하나만 고쳐도 다섯을 같이 보내요
+    await x.page.fill('#hAccount', '110-11-2222');
+    const pay = await save();
+    assert.deepEqual([Object.keys(pay).sort(), pay.account, pay.bank, pay.cash], [['account', 'bank', 'cash', 'cashUntil', 'holder'], '110-11-2222', '신한', false]);
+    assert.deepEqual(await save(), {}, '고친 게 없으면 아무 칸도 안 보내요');
+    // 시트에 날짜 아닌 글로 적힌 입사일은 카드에 빈칸으로 보여요. 다른 칸만 고쳐 저장해도 안 지워요
+    await x.list();
+    g.gs.hrWrite_(x.hr('김민우').row, { start: '2020년 봄' });
+    await x.card('김민우');
+    assert.equal(await x.val('#hStart'), '');
+    await x.page.fill('#hMemo', '');
+    assert.deepEqual(await save(), { memo: '' });
+    assert.deepEqual([x.hr('김민우').start, x.hr('김민우').memo], ['2020년 봄', '']);
+    return x;
+  },
+};
 
 (async () => {
   const srv = await serve();
@@ -428,6 +669,27 @@ async function seen(x, sel) {
   assert.equal(await pj.page.inputValue('#fDateFix'), '2026-11-17');
   assert.equal(await pj.page.isChecked('input[name=ftype][value=out]'), true);
   await pj.page.click('[data-kind=fix]'); // 양식 닫기
+  // 목록을 연 뒤에 사장님이 이지은을 그날 왕십리로 지원 보냈어요: 본 것(가산 12:00-21:00)과 다르니 안 받아지고, 목록이 저절로 새로 와요
+  const swapText = (re) => pj.page.waitForFunction((x) => new RegExp(x).test(document.getElementById('swaps').textContent), re);
+  await swapText('^동료가 대타를 구해요가산 11/20\\(금\\) 12:00-21:00');
+  // 비밀번호를 잘못 고친 채 누르면 한 번만 틀린 걸로 세요(목록을 새로 받느라 같은 비밀번호를 또 보내지 않아요)
+  const wrongPins = () => { const sh = g.sheet('의심기록'), at = []; for (let r = 2; r <= sh.getLastRow(); r++) { const x = sh.rowDisplay(r); if (x[1] === '박준호' && x[2] === '비밀번호 틀림') at.push(r); } return at; };
+  const wrongs0 = wrongPins().length;
+  await pj.page.fill('#pin', '000999');
+  await pj.page.locator('[data-take]').click();
+  await pj.page.getByText('비밀번호가 틀렸어요').first().waitFor();
+  await pj.page.waitForTimeout(600); // 또 보냈다면 그 답까지 올 시간
+  assert.equal(wrongPins().length - wrongs0, 1, '한 번 누르면 비밀번호 틀림도 한 번');
+  g.sheet('의심기록').deleteRow(wrongPins().pop()); // 뒤 장면의 [의심기록]은 그대로
+  await pj.page.fill('#pin', '432198');
+  g.gs.setMark_('2026-11-20', '이지은', () => '왕십리');
+  await pj.page.locator('[data-take]').click();
+  await pj.page.getByText('그사이 매장이나 시간이 바뀌었어요. 목록을 다시 확인해 주세요.').waitFor();
+  await swapText('^동료가 대타를 구해요왕십리 11/20\\(금\\) 10:00-20:00');
+  assert.equal(g.gs.readReqsNow_().filter((r) => r.kind === '대타')[0].state, '대기', '아직 아무도 안 받았어요');
+  g.gs.setMark_('2026-11-20', '이지은', () => '');
+  await pj.page.locator('[data-take]').click();
+  await swapText('^동료가 대타를 구해요가산 11/20\\(금\\) 12:00-21:00');
   await pj.page.locator('[data-take]').click();
   await pj.page.getByText('대타를 수락했어요').waitFor();
   assert.match(await pj.page.textContent('#myReqs'), /내가 대타 · 승인 대기/);
@@ -461,6 +723,7 @@ async function seen(x, sel) {
   await m.page.click('[data-tab=set]');
   assert.equal(await m.page.isVisible('#tgStatus'), false, '점장은 텔레그램 설정 안 보여요');
   assert.equal(await m.page.isVisible('#devices'), false, '직원 관리도 안 보여요');
+  assert.equal(await m.page.textContent('#codeVer'), '', '코드 버전은 사장님만');
   assert.match(await m.page.textContent('#stores'), /왕십리.*점장 박준호/);
   assert.doesNotMatch(await m.page.textContent('#stores'), /가산/);
   await m.page.click('[data-tab=month]');
@@ -574,9 +837,36 @@ async function seen(x, sel) {
   assert.doesNotMatch(onlyGasan, /김민우/);
   await a.page.click('#storeChips [data-store=""]');
   await a.page.screenshot({ path: path.join(OUT, '4-사장님-오늘.png'), fullPage: true });
+  // 승인할 때 막힌 출근 시도가 있으면 그 시각으로 출근도 적을지 물어요. 여기서는 [취소](직원이 다시 눌러서 찍어요)
+  await a.page.removeAllListeners('dialog');
+  const askedA = [];
+  a.page.on('dialog', (d) => { askedA.push(d.message()); if (/출근 시도가 있어요/.test(d.message())) d.dismiss(); else d.accept(); });
   await a.page.click('[data-approve="최유나"]');
   await a.page.getByText('승인했어요').waitFor();
+  assert.match(askedA.join(' | '), /최유나 님 \d\d:\d\d 출근 시도가 있어요\. 이 시각으로 출근도 적을까요\?/);
+  await a.page.removeAllListeners('dialog');
+  a.page.on('dialog', (d) => (d.type() === 'prompt' ? d.accept('7351') : d.accept()));
   assert.equal(await a.page.isVisible('#pendingCard'), false);
+  // [확인]이면 승인 뒤 그 시각으로 출근도 적어요(직원이 다시 눌러 늦은 시각이 되지 않게). 따로 새 세상에서 확인해요
+  const g2 = seed();
+  assert.throws(() => g2.gs.punch({ name: '김민우', pin: '0123', type: 'in', lat: 37.5666, lng: 126.978, acc: 15, device: 'f7f7f7f7f7f7f7f7', label: 'Android 크롬', agree: true }), /등록된 폰이 아니에요/);
+  g2.setKst('2026-11-18 10:15');
+  const a2 = await open(browser, 'Admin.html', g2);
+  await a2.page.fill('#apin', '582941');
+  await a2.page.click('#loginForm button');
+  await seen(a2, '#pendingCard:not([hidden])');
+  await a2.page.removeAllListeners('dialog');
+  const asked2 = [];
+  a2.page.on('dialog', (d) => { asked2.push(d.message()); d.accept(); });
+  await a2.page.click('[data-approve="김민우"]');
+  await a2.page.getByText('출근도 10:07로 적었어요').waitFor();
+  assert.match(asked2.join(' | '), /김민우 님 10:07 출근 시도가 있어요\. 이 시각으로 출근도 적을까요\?/);
+  const kim18 = (() => { const sh = g2.sheet('출퇴근기록'); for (let r = 2; r <= sh.getLastRow(); r++) { const v = sh.rowDisplay(r); if (v[0] === '2026-11-18' && v[2] === '김민우') return v; } return null; })();
+  assert.equal(kim18 && kim18[5], '10:07', '승인한 10:15가 아니라 처음 누른 10:07로 적혀요');
+  g2.gs.MEMO_ = {};
+  assert.match(g2.gs.findStaff_('김민우').device, /f7f7f7f7f7f7f7f7/, '폰 승인도 됐어요');
+  assert.deepEqual(a2.errors, []);
+  await a2.page.close();
   // 승인 뒤에는 새 폰으로 찍혀요
   await np.page.click('#btnIn');
   await np.page.getByText('출근 완료').waitFor();
@@ -594,7 +884,7 @@ async function seen(x, sel) {
   await a.page.locator('#reqCard:not([hidden])').waitFor();
   const reqText = await a.page.textContent('#reqs');
   assert.match(reqText, /김민우.*11\/17\(화\) 퇴근 20:05로 고쳐주세요.*지금 기록 20:00.*사유: 마감하다 늦게 찍음/);
-  assert.match(reqText, /이지은.*11\/20\(금\) 12:00-21:00 → 박준호 님이 대신 근무/);
+  assert.match(reqText, /이지은.*11\/20\(금\) 가산 12:00-21:00 → 박준호 님이 대신 근무/); // 동료가 받은 매장·시간 그대로
   assert.match(reqText, /점장 박준호 확인 퇴근 20:05 맞아요/, '점장이 올린 요청과 한마디');
   await a.page.locator('#reqCard').screenshot({ path: path.join(OUT, '10-사장님-요청.png') });
   await a.page.locator('[data-rq-ok]').first().click();
@@ -676,6 +966,7 @@ async function seen(x, sel) {
   assert.ok(yearOver <= 0, '1년 표가 휴대폰에서 잘려요: ' + yearOver);
 
   await a.page.click('[data-tab=set]');
+  assert.match(await a.page.textContent('#codeVer'), /^출퇴근 코드 버전 dev \(붙여넣은 파일 맨 끝 줄의 번호와 같아야 해요\)$/, '[설정] 맨 아래: 지금 웹 앱의 코드 버전');
   assert.match(await a.page.textContent('#stores'), /왕십리.*위치 등록됨.*가산.*위치 등록됨.*사무실.*직원별 시간/);
   // 정확한 위치가 꺼진 폰(오차 500m)으로는 매장 위치를 등록하지 않아요
   await a.ctx.setGeolocation({ ...STORE, accuracy: 500 });
@@ -693,6 +984,14 @@ async function seen(x, sel) {
   await a.page.getByText('왕십리 위치를 등록했어요').waitFor();
   assert.match(await a.page.textContent('#stores'), /왕십리.*위치 등록됨 · 반경 \d+m · 앱으로 등록 · \d\d\/\d\d \d\d:\d\d · 오차 12m/);
   await a.page.locator('#stores').screenshot({ path: path.join(OUT, '21b-사장님-매장위치.png') });
+  // 점장이 처음 위치(사장님이 등록한 곳)에서 150m 넘게 옮기면 사장님 [설정]에 처음 좌표가 빨갛게 보여요(되돌릴 수 있게)
+  g.gs.adminSetPlace({ name: '박준호', pin: '432198' }, '왕십리', STORE.latitude + 0.002, STORE.longitude, 10);
+  g.gs.MEMO_ = {};
+  await a.page.click('#refresh');
+  await a.page.click('[data-tab=set]');
+  await a.page.waitForFunction(() => /왕십리.*점장이 처음 위치 37\.566500, 126\.978000에서 약 2\d\dm 옮겼어요/.test(document.getElementById('stores').textContent));
+  await a.page.click('[data-place="왕십리"]'); // 사장님이 다시 등록하면 그곳이 처음 위치예요
+  await a.page.waitForFunction(() => /왕십리.*위치 등록됨/.test(document.getElementById('stores').textContent) && !/처음 위치/.test(document.getElementById('stores').textContent));
   assert.equal(await a.page.inputValue('#appUrl'), 'https://script.google.com/macros/s/TEST/exec');
   // 텔레그램 연결
   await a.page.fill('#tgToken', '123456789:' + 'A'.repeat(35));
@@ -892,6 +1191,15 @@ async function seen(x, sel) {
   assert.match(await pjCard.locator('a', { hasText: '증빙 보기' }).getAttribute('href'), /^https:\/\/drive\.google\.com\/file\/d\//);
   await pjCard.screenshot({ path: path.join(OUT, '48-사장님-증빙카드.png') });
   g.gs.cancelRequest('박준호', '432198', pjReq.id);
+  // 여러 날 휴가에 지원 가는 날이 섞였어요: 날마다 시간이 달라서 카드에는 시간을 빼요(첫날 시간이 모든 날 시간처럼 보이지 않게)
+  g.gs.setMark_('2026-11-26', '박준호', () => '가산');
+  g.gs.makeRequest({ name: '박준호', pin: '432198', kind: 'off', offType: '휴가', date: '2026-11-26', dateTo: '2026-11-27', reason: '가족 여행', to: 'admin', device: PHONE['박준호'] });
+  await a.page.click('#refresh');
+  const trip = a.page.locator('#reqs .rq', { hasText: '가족 여행' });
+  await trip.waitFor();
+  assert.match(await trip.textContent(), /11\/26\(목\) ~ 11\/27\(금\) 2일 휴가로 쉬고 싶어요/);
+  for (const q of g.gs.readReqsNow_().filter((x) => x.reason === '가족 여행')) g.gs.cancelRequest('박준호', '432198', q.id);
+  g.gs.setMark_('2026-11-26', '박준호', () => '');
   await a.page.click('[data-tab=off]');
   // 휴무표 만들기: 원하는 달을 바로
   await a.page.fill('#mkYm', '2027-01');
@@ -949,6 +1257,7 @@ async function seen(x, sel) {
   await jn.page.screenshot({ path: path.join(OUT, '24-입사등록.png'), fullPage: true });
   await jn.page.click('#jSend'); // 보내기 전 요약 확인 창은 [확인]
   await seen(jn, '#waitCard:not([hidden])');
+  assert.equal(await jn.page.evaluate(() => localStorage.getItem('att:pin:한신입')), '4826', '폰은 정한 비밀번호를 그대로 기억해요(PC만 안 해요)');
   assert.equal(await jn.page.inputValue('#jRrn2'), '', '보낸 뒤 주민번호를 화면에서 지워요');
   assert.match(g.gs.hrFind_('한신입', '승인 대기').rrn, /^950101-1\*{6}$/);
   assert.equal(g.gs.hrFind_('한신입', '승인 대기').phone2, '010-1111-2222 업무용');
@@ -1006,14 +1315,21 @@ async function seen(x, sel) {
   assert.equal(await jr.page.isVisible('#wjCashUntil'), true, '언제까지 칸');
   await jr.page.click('#jSend');
   await jr.page.getByText('언제까지 현금으로 받는지(계좌를 만들어 알려줄 날) 골라주세요.').waitFor();
+  // 입사일에 저절로 채운 오늘이 그대로면 처음 입사한 날을 물어봐요(몇 년 일한 사람이 오늘 입사한 걸로 등록되지 않게). 신규 입사는 오늘이어도 그대로 보내요(한신입)
+  assert.match(await jr.page.locator('#wjStart .ferr').allTextContents().then((x) => x.join()), /처음 입사한 날을 골라주세요\. 오늘 처음 출근하면 위에서 \[신규 입사\]를 고르세요/);
+  assert.deepEqual(await jr.page.evaluate(() => { const d = JSON.parse(localStorage.getItem('att:draft')); return [d.kind, d.jStart]; }), ['old', ''], '쓰던 내용에도 저절로 채운 오늘은 안 남겨요(내일 이어 써도 다시 물어봐요)');
   await jr.page.fill('#jCashUntil', '2026-12-31');
   await jr.page.fill('#jPin', '5937');
   await jr.page.fill('#jPin2', '5937');
   await jr.page.fill('#jEmergency', '010-9999-8888 아버지');
   await jr.page.check('#jAgree');
   await jr.page.click('#jSend');
+  assert.deepEqual([await jr.page.locator('#joinForm .ferr').count(), await jr.page.locator('#wjStart .ferr').count()], [1, 1], '남은 건 입사일 하나');
+  await jr.page.fill('#jStart', '2023-03-02');
+  await jr.page.click('#jSend');
   await seen(jr, '#waitCard:not([hidden])');
   g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('두신입', '승인 대기').start, '2023-03-02');
   assert.equal(g.gs.hrFind_('두신입', '승인 대기').bank, '현금');
   assert.equal(g.gs.hrFind_('두신입', '승인 대기').cashUntil, '2026-12-31');
   // 사장님 [오늘] 입사 카드: 기존 직원·현금 표시
@@ -1139,6 +1455,12 @@ async function seen(x, sel) {
   await a.page.click('#hMoveCancel');
   await a.page.getByText(/지점 이동 예약\(.*왕십리\)을 취소했어요/).waitFor();
   assert.equal(await a.page.isVisible('#hMoveDue'), false);
+  // 늦게 온 답(걸음마다 새 세상에서 따로)
+  for (const name of Object.keys(LATE_HR)) {
+    const x = await LATE_HR[name](browser).catch((e) => { e.message = '[' + name + '] ' + e.message; throw e; });
+    assert.deepEqual(x.errors, [], name);
+    await x.page.close();
+  }
   await ase.page.click('[data-tab=hr]');
   await seen(ase, '#hrList .hrp');
   const hrOver = await ase.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -1219,6 +1541,14 @@ async function seen(x, sel) {
   assert.match(await a.page.textContent('#reqs'), /휴무 바꾸기[\s\S]*김민우[\s\S]*11\/24\(화\) [\d:-]+ 근무를 쉬고, 대신 11\/28 쉬는 날에 출근하고 싶어요/);
   await a.page.locator('[data-rq-no]').first().click();
   await a.page.waitForFunction(() => document.getElementById('reqCard').hidden);
+  // 밤 마감이 지난 쉬는 날(11/14 토)의 출근 정정: 대체휴무는 저절로 안 쌓인다고 카드에 빨간 글로 알려요 → 거절
+  g.gs.makeRequest({ name: '김민우', pin: '0123', kind: 'fix', date: '2026-11-14', type: 'in', time: '10:00', reason: '찍기를 잊음', to: 'admin' });
+  await a.page.click('#refresh');
+  await a.page.locator('#reqCard:not([hidden])').waitFor();
+  assert.equal(await a.page.locator('#reqs .red').first().textContent(), '※ 쉬는 날 출근이에요. 승인해도 대체휴무는 저절로 안 쌓여요. 줄 거면 [대체휴무] 탭에 적립 줄을 적어 주세요');
+  await a.page.locator('#reqCard').screenshot({ path: path.join(OUT, '41b-사장님-쉬는날-정정.png') });
+  await a.page.locator('[data-rq-no]').first().click();
+  await a.page.waitForFunction(() => document.getElementById('reqCard').hidden);
 
   // 공지: 사장님이 올리면 직원 화면 맨 위에 보이고, [확인했어요]를 누르면 누가 읽었는지 남아요
   await a.page.fill('#nText', '토요일은 재고 조사라\n30분 일찍 출근해 주세요.');
@@ -1274,6 +1604,54 @@ async function seen(x, sel) {
   await fs2.page.locator('#me:not([hidden])').waitFor({ timeout: 2500 });
   assert.match(await fs2.page.textContent('#who'), /김민우/, '이름 목록을 다시 받기 전에 내 화면이 열려요');
   await fs2.page.evaluate(() => localStorage.removeItem('__slow:getStaffList'));
+  // 마지막 재검토: 폰에 남은 옛 이름 목록이 '비밀번호 없음'이어도(비밀번호를 정한 다음 날) 폰에 기억된 번호로 한 번에 다 불러와요.
+  // 내 오늘 기록이 이름 목록보다 먼저 와도 '비밀번호 없이 연' 화면(출근 시각 가림 · 요청 · 안내 없음)으로 남지 않아요
+  const minPin = g.gs.staff_().find((x) => x.name === '김민우').pin;
+  await fs2.page.waitForFunction(() => S.info !== early, null, { timeout: 8000 }); // 앞 걸음의 늦은 이름 목록이 왔어요
+  await fs2.page.evaluate((pin) => {
+    const info = JSON.parse(localStorage.getItem('att:info'));
+    info.staff.forEach((p) => { if (p.name === '김민우') p.pin = false; });
+    localStorage.setItem('att:info', JSON.stringify(info)); // 비밀번호를 정하기 전에 받아 둔 목록
+    localStorage.setItem('att:pin:김민우', pin);
+    localStorage.setItem('__slow:getStaffList', '3000');
+  }, minPin);
+  await fs2.page.reload();
+  await fs2.page.waitForFunction(() => S.me && S.me.pin && S.today, null, { timeout: 2500 }); // 내 오늘 기록이 먼저 왔어요
+  assert.equal(await fs2.page.evaluate(() => S.homePartial), false, '기억된 번호로 다 불러와요');
+  await fs2.page.evaluate(() => localStorage.removeItem('__slow:getStaffList'));
+  await fs2.page.waitForFunction(() => S.info !== early, null, { timeout: 8000 }); // 새 이름 목록이 왔어요
+  assert.deepEqual(await fs2.page.evaluate(() => [S.homePartial, S.pinOk, document.getElementById('pinLabel').textContent,
+    JSON.parse(localStorage.getItem('att:info')).staff.some((p) => p.name === '김민우' && p.pin)]), [false, true, '비밀번호', true], '이름 목록이 늦게 와도 그대로예요');
+  // 빠르게 열 때 화면은 내 오늘 기록(getHome, 번호 붙임)을 보낸 바로 뒤에 가벼운 getToday(번호 없음)도 보내요. 가려진 그 답이 먼저 와도
+  // 뒤에 온 온전한 답을 써요(출근 시각이 5분 동안 안 보이고 [출근]이 살아 있지 않게). 폰 시계를 고정해 두면 안 보여서 두 답 사이에 시계를 1초 옮겨요
+  await fs2.page.evaluate(() => { localStorage.setItem('__slow:getHome', '5000'); localStorage.setItem('__slow:getToday', '1200'); }); // 두 답 사이를 넉넉히(그 사이에 시계를 옮기고 확인해요)
+  await fs2.page.reload();
+  const maskAt = g.gs.Date.now() + 1000;
+  await fs2.page.context().clock.setFixedTime(new Date(maskAt));
+  await fs2.page.waitForFunction(() => S.today && S.today.masked === true, null, { timeout: 5000 }); // 가려진 답이 먼저 왔어요
+  assert.deepEqual(await fs2.page.evaluate(() => [S.loadedAt, !!S.pinOk]), [maskAt, false], '가려진 답을 받은 때가 getHome 을 보낸 때보다 뒤이고, 온전한 답은 아직이에요');
+  await fs2.page.context().clock.setFixedTime(new Date(maskAt + 1000)); // 온전한 답을 그리면 받은 때가 이 시각으로 바뀌어요
+  await fs2.page.waitForFunction(() => S.pinOk === true, null, { timeout: 9000 }); // 온전한 답이 왔어요
+  assert.deepEqual(await fs2.page.evaluate(() => [S.today.masked === true, S.homePartial, S.loadedAt]), [false, false, maskAt + 1000], '가려진 답이 먼저 와도 온전한 답을 써요(넣어만 두지 않고 그려요)');
+  await fs2.page.evaluate(() => { localStorage.removeItem('__slow:getHome'); localStorage.removeItem('__slow:getToday'); });
+  await fs2.page.context().clock.setFixedTime(new Date(g.gs.Date.now()));
+  // 이번 재검토: 옛 이름 목록으로 내 화면을 빠르게 연 뒤 [다른 사람]을 눌렀으면, 늦게 온 새 목록이(내 매장이 바뀌었다고) 앞사람 화면을 다시 열지 않아요
+  await fs2.page.waitForFunction(() => S.info !== early, null, { timeout: 8000 });
+  await fs2.page.evaluate(() => {
+    const info = JSON.parse(localStorage.getItem('att:info'));
+    info.staff.forEach((p) => { if (p.name === '김민우') p.store = '옛 매장'; });
+    localStorage.setItem('att:info', JSON.stringify(info));
+    localStorage.setItem('__slow:getStaffList', '5000');
+  });
+  await fs2.page.reload();
+  await fs2.page.locator('#me:not([hidden])').waitFor({ timeout: 2500 });
+  assert.match(await fs2.page.textContent('#who'), /김민우.*옛 매장/);
+  await fs2.page.click('#change');
+  assert.deepEqual(await fs2.page.evaluate(() => [S.info === early, document.getElementById('pick').hidden]), [true, false], '새 목록이 오기 전에 [다른 사람]을 눌렀어요');
+  await fs2.page.evaluate(() => localStorage.removeItem('__slow:getStaffList'));
+  await fs2.page.waitForFunction(() => S.info !== early, null, { timeout: 8000 }); // 새 이름 목록이 늦게 왔어요
+  assert.deepEqual(await fs2.page.evaluate(() => [document.getElementById('me').hidden, document.getElementById('pick').hidden, localStorage.getItem('att:name'), localStorage.getItem('att:pin:김민우')]),
+    [true, false, null, null], '이름 목록 그대로예요(앞사람 화면을 다시 열어 이름을 이 폰에 다시 적어 두지 않아요)');
 
   // ── 직원 코드: 정하면 링크만으로는 이름 목록이 안 보여요(등록된 폰은 바로) ──
   await fa.page.click('[data-tab=today]');
@@ -1376,6 +1754,8 @@ async function seen(x, sel) {
   await jump.page.locator('#me:not([hidden])').waitFor();
   assert.match(await jump.page.textContent('#who'), /박준호/);
   const sus0 = g.sheet('의심기록').getLastRow();
+  // 이 폰이 남긴 박준호의 '매장 밖' 줄만 세요(같은 가짜 서버를 쓰는 다른 열린 화면의 타이머가 그사이 다른 줄을 쓸 수 있어요. 두 번 보내면 여전히 늘어요)
+  const jumpFar = () => { const sh = g.sheet('의심기록'); let n = 0; for (let r = sus0 + 1; r <= sh.getLastRow(); r++) { const x = sh.rowDisplay(r); if (x[1] === '박준호' && x[2] === '매장 밖') n++; } return n; };
   const settled = () => jump.page.waitForFunction(() => {
     const el = document.getElementById('result');
     return !el.hidden && !el.classList.contains('busy') && /완료|떨어져 있어요|틀렸어요/.test(el.textContent);
@@ -1386,15 +1766,778 @@ async function seen(x, sel) {
   await settled();
   assert.match(await jump.page.textContent('#result'), /퇴근 완료/, '다시 재서 찍혀요: ' + (await jump.page.textContent('#result')));
   assert.match(await jump.page.textContent('#gpsLine'), /왕십리까지 \d+m/);
-  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 1, '처음 막힌 건 의심기록에 남아요');
+  assert.equal(jumpFar(), 1, '처음 막힌 건 의심기록에 남아요');
   // 다시 재도 같은 자리(30m 안)면 다시 보내지 않고 그대로 안내해요
   await jump.page.evaluate((st) => { window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude + 0.0101, lng: st.longitude, acc: 20 }]; }, STORE);
   await jump.page.click('#btnOut'); // '이미 퇴근을 찍었어요. 다시 찍을까요?'는 저절로 [확인]
   await settled();
   assert.match(await jump.page.textContent('#result'), /떨어져 있어요/);
-  assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 2, '한 번만 보내요');
+  assert.equal(jumpFar(), 2, '한 번만 보내요');
   assert.deepEqual(jump.errors, []);
   await jump.page.close();
+
+  // ── 매장 PC(윈도우 크롬)에서 입사 등록·처음 인사 정보를 넣어도 비밀번호·이름을 PC에 남기지 않아요(다음 사람이 남의 인사 정보·비밀번호를 못 건드리게) ──
+  const WIN_CHROME = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  const ON_PC = { device_: { viewport: { width: 1280, height: 800 } }, ua: WIN_CHROME };
+  const stored = (x) => x.page.evaluate(() => Object.assign({}, localStorage));
+  const pinKeys = async (x) => Object.keys(await stored(x)).filter((k) => k.startsWith('att:pin:'));
+  const pcj = await open(browser, 'Index.html?join=' + encodeURIComponent('왕십리') + '&code=4821', g, { ...ON_PC, device: 'a7a7a7a7a7a7a7a7' });
+  await seen(pcj, '#joinCard:not([hidden])');
+  // 앞사람이 쓰던 내용(예전 판이 이 PC에 남긴 것)은 입사 등록을 다시 열어도 채우지 않고 지워요
+  await pcj.page.evaluate(() => localStorage.setItem('att:draft', JSON.stringify({ jName: '앞사람', jAddr: '서울 성동구 앞사람 주소', at: Date.now() })));
+  await pcj.page.click('#joinBack');
+  await pcj.page.click('#lockJoin:visible, #joinBtn:visible');
+  await seen(pcj, '#joinCard:not([hidden])');
+  assert.equal(await pcj.page.inputValue('#jAddr'), '', '앞사람 주소가 채워지지 않아요');
+  assert.equal(await pcj.page.isHidden('#jDraft'), true);
+  assert.equal((await stored(pcj))['att:draft'], undefined, '앞사람이 쓰던 내용을 지워요');
+  await pcj.page.check('input[name=jkind][value=new]'); // 오늘 처음 출근해요([명단에 내 이름이 없어요]로 열면 기존 직원이 골라져 있어요)
+  await pcj.page.fill('#jName', '삼신입');
+  await pcj.page.fill('#jRrn1', '970505');
+  await pcj.page.fill('#jRrn2', '2837465');
+  await pcj.page.fill('#jPhone', '010-3456-7890');
+  await pcj.page.fill('#jAddr', '서울 성동구 왕십리로 3');
+  await pcj.page.fill('#jBank', '국민');
+  await pcj.page.fill('#jAccount', '123456-78-333333');
+  await pcj.page.fill('#jEmergency', '010-9999-7777 아버지');
+  await pcj.page.fill('#jPin', '7351');
+  await pcj.page.fill('#jPin2', '7351');
+  await pcj.page.check('#jAgree');
+  assert.equal((await stored(pcj))['att:draft'], undefined, 'PC에서는 쓰는 중인 내용(주소·계좌)도 저장하지 않아요(보내기가 막히거나 [뒤로]를 눌러도 다음 사람에게 안 보이게)');
+  await pcj.page.click('#jSend'); // 보내기 전 요약 확인 창은 [확인]
+  await seen(pcj, '#waitCard:not([hidden])');
+  g.gs.MEMO_ = {};
+  assert.ok(g.gs.hrFind_('삼신입', '승인 대기'), 'PC에서도 입사 등록은 돼요');
+  let pcMem = await stored(pcj);
+  assert.deepEqual(await pinKeys(pcj), [], 'PC에는 비밀번호를 남기지 않아요: ' + JSON.stringify(pcMem));
+  assert.equal(pcMem['att:name'], undefined, 'PC에는 이름도 남기지 않아요');
+  assert.equal(pcMem['att:draft'], undefined, '보낸 뒤 쓰던 내용(주소·계좌)도 PC에서 지워요');
+  assert.equal(pcMem['att:join'], '삼신입', '같은 창에서는 기다리는 화면이 그대로 떠요');
+  // [고쳐 보내기]: 비밀번호 칸은 비어서 열려요. 본인이 처음 정한 비밀번호를 다시 넣으면 지금처럼 그 등록을 고쳐요
+  await pcj.page.click('#waitEdit');
+  await seen(pcj, '#joinCard:not([hidden])');
+  assert.equal(await pcj.page.inputValue('#jName'), '삼신입');
+  assert.equal(await pcj.page.inputValue('#jPin'), '', '처음 정한 비밀번호가 채워져 있지 않아요');
+  assert.equal(await pcj.page.inputValue('#jPin2'), '');
+  assert.equal(await pcj.page.inputValue('#jAccount'), '');
+  const pcToday = await pcj.page.inputValue('#jStart');
+  const pcFill = async (o) => {
+    await pcj.page.$eval('#jCode', (el) => { el.value = '4821'; });
+    await pcj.page.check('input[name=jkind][value=new]');
+    await pcj.page.fill('#jName', o.name);
+    await pcj.page.fill('#jRrn1', o.rrn1);
+    await pcj.page.fill('#jRrn2', o.rrn2);
+    await pcj.page.fill('#jPhone', o.phone);
+    await pcj.page.fill('#jAddr', o.addr);
+    await pcj.page.fill('#jBank', '국민');
+    await pcj.page.fill('#jAccount', o.account);
+    await pcj.page.fill('#jEmergency', '010-9999-7777 아버지');
+    await pcj.page.fill('#jStart', pcToday);
+    await pcj.page.fill('#jPin', o.pin);
+    await pcj.page.fill('#jPin2', o.pin);
+    await pcj.page.check('#jAgree');
+  };
+  const pcEmptied = async (why) => {
+    await pcj.page.locator('#joinMsg', { hasText: why }).waitFor();
+    for (const id of ['#jName', '#jRrn1', '#jRrn2', '#jPhone', '#jAddr', '#jBank', '#jAccount', '#jEmergency', '#jPin', '#jPin2']) assert.equal(await pcj.page.inputValue(id), '', id + ' 칸을 비워요');
+    assert.equal(await pcj.page.getAttribute('#jRrn2', 'type'), 'password', '주민번호 뒷자리 칸은 가린 꼴로 돌아가요');
+    assert.equal(await pcj.page.isChecked('#jAgree'), false);
+    assert.equal(await pcj.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+    assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /삼신입/, '앞사람 이름은 안 보여요');
+    // 개인정보가 아닌 입사 코드(링크 값)·입사일(오늘)은 처음 열 때처럼 되돌려요(링크 속 코드를 다시 물어보지 않게)
+    assert.equal(await pcj.page.inputValue('#jCode'), '4821', '입사 코드는 링크 값으로 다시 채워요');
+    assert.equal(await pcj.page.inputValue('#jStart'), pcToday, '입사일은 오늘로 다시 채워요');
+  };
+  // PC의 [고쳐 보내기]에는 처음 정한 비밀번호를 그대로 넣으라는 안내가 보여요. 다른 번호를 넣으면 막혀서 쓴 칸을 비우고, 입사 코드·입사일은 링크 값·오늘로 다시 채워요
+  assert.equal(await pcj.page.isHidden('#jDraft'), false, '[고쳐 보내기] 안내가 보여요');
+  assert.match(await pcj.page.textContent('#jDraft'), /처음 보낼 때 정한 비밀번호를 그대로/);
+  const sam0 = { name: '삼신입', rrn1: '970505', rrn2: '2837465', phone: '010-3456-7890', addr: '서울 성동구 왕십리로 33', account: '123456-78-333333' };
+  await pcFill({ ...sam0, pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('처음 정한 비밀번호');
+  assert.equal(await pcj.page.isHidden('#jDraft'), false, '막힌 뒤에도 안내가 그대로 보여요');
+  await pcFill({ ...sam0, pin: '7351' });
+  await pcj.page.click('#jSend');
+  await seen(pcj, '#waitCard:not([hidden])');
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('삼신입', '승인 대기').addr, '서울 성동구 왕십리로 33', '같은 비밀번호로 고쳐 보내면 그 등록을 고쳐요');
+  assert.deepEqual(await pinKeys(pcj), []);
+  // 창을 닫았다 다시 열면(다음 사람) 앞사람의 기다리는 화면이 아니라 처음 화면이 떠요. 등록 이름도 PC에서 지워요
+  const pcjOpened = () => pcj.page.locator('#joinCard:not([hidden]), #waitCard:not([hidden])').first().waitFor();
+  await pcj.page.reload();
+  await pcjOpened();
+  assert.equal(await pcj.page.isHidden('#waitCard'), true, '앞사람 기다리는 화면이 안 떠요');
+  assert.equal((await stored(pcj))['att:join'], undefined, '다시 열면 PC에서 등록 이름을 지워요');
+  // 앞사람(삼신입) 등록이 승인을 기다리는 동안 다음 사람이 같은 PC로 보내면 막혀요. 이름만 고치면 되는 오류는 쓴 칸을 그대로 두고,
+  // 양식을 고쳐도 통과 못 하는 막힘(폰으로 등록하러 자리를 떠요)이면 쓴 칸(주민번호·계좌 등)을 비워서 그다음 사람에게 안 보여요
+  const next = { rrn1: '990909', rrn2: '2918273', phone: '010-4567-8901', addr: '서울 성동구 다음사람 주소 4', account: '123456-78-555555' };
+  await pcFill({ ...next, name: '박준호', pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcj.page.locator('#joinMsg', { hasText: '이미 직원 명단' }).waitFor();
+  assert.equal(await pcj.page.inputValue('#jAccount'), '123456-78-555555', '이름만 고치면 되는 오류는 쓴 칸을 그대로 둬요');
+  assert.equal(await pcj.page.inputValue('#jRrn2'), '2918273');
+  await pcj.page.fill('#jName', '사신입');
+  await pcj.page.click('#jRrnShow'); // [보기]로 뒤 7자리를 보던 중이어도 가린 꼴로 돌아가요
+  await pcj.page.click('#jSend');
+  await pcEmptied('매장 PC');
+  // 같은 이름이어도 처음 정한 비밀번호가 다르면 막고 쓴 칸을 비워요. 앞사람 등록(계좌·비밀번호)은 그대로예요
+  await pcFill({ ...next, name: '삼신입', pin: '9517' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('처음 정한 비밀번호');
+  g.gs.MEMO_ = {};
+  const sam = g.gs.hrFind_('삼신입', '승인 대기');
+  assert.equal(sam.account, '123456-78-333333', '앞사람 계좌가 그대로예요');
+  assert.equal(JSON.parse(sam.join).pin, '7351', '앞사람 비밀번호가 그대로예요');
+  // 사장님이 반려해도 다음에 그 PC를 연 사람에게 앞사람 이름·반려 이유가 안 보여요
+  g.gs.adminJoin('582941', '삼신입', false, { reason: '가상 반려 이유' });
+  await pcj.page.reload();
+  await pcjOpened();
+  assert.equal(await pcj.page.isHidden('#waitCard'), true);
+  assert.equal(await pcj.page.inputValue('#jName'), '', '앞사람 이름이 채워지지 않아요');
+  assert.doesNotMatch(await pcj.page.textContent('#joinMsg'), /반려/, '앞사람 반려 이유가 안 보여요');
+  // 이 PC가 근무 중인 직원 폰으로 등록돼 있으면(등록폰이 빈 직원이 이 PC로 출근을 찍었어요) 무엇을 고쳐 보내도 막혀요: 쓴 칸을 비워요
+  const yu = g.gs.findStaff_('최유나'), yuDev = yu.device;
+  g.gs.setStaffCell_(yu.row, '등록폰', g.gs.devCell_('a7a7a7a7a7a7a7a7', 'Windows 크롬', '11/18 등록'));
+  g.gs.MEMO_ = {};
+  await pcFill({ ...next, name: '육신입', pin: '8264' });
+  await pcj.page.click('#jSend');
+  await pcEmptied('님 폰으로 등록돼 있어요');
+  g.gs.setStaffCell_(yu.row, '등록폰', yuDev);
+  g.gs.MEMO_ = {};
+  assert.deepEqual(pcj.errors, []);
+  await pcj.page.close();
+  // 비밀번호가 없는 직원이 PC에서 [시작하기](처음 인사 정보 + 비밀번호 정하기)
+  g.sheet('직원').appendRow(['오처음', '왕십리', '', 10320, '', '', '', '', '', '', '', '', '', '']);
+  g.gs.MEMO_ = {};
+  g.gs.syncHr_();
+  g.gs.MEMO_ = {};
+  const pcf = await open(browser, 'Index.html', g, { ...ON_PC, device: 'a8a8a8a8a8a8a8a8' });
+  await seen(pcf, '#lockCard:not([hidden])');
+  await pcf.page.fill('#scode', '7392');
+  await pcf.page.click('#scodeGo');
+  await pcf.page.getByRole('button', { name: '오처음' }).click();
+  await seen(pcf, '#hrGate:not([hidden])');
+  await pcf.page.click('#hrGateGo');
+  await seen(pcf, '#joinCard:not([hidden])');
+  assert.equal(await pcf.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  // 이 PC가 근무 중인 직원 폰으로 등록돼 있으면 [시작하기]도 막혀요(고쳐도 통과 못 해요): 쓴 칸을 비우고, 입사일은 처음 열 때처럼 빈 칸이에요
+  const yf = g.gs.findStaff_('최유나'), yfDev = yf.device;
+  g.gs.setStaffCell_(yf.row, '등록폰', g.gs.devCell_('a8a8a8a8a8a8a8a8', 'Windows 크롬', '11/18 등록'));
+  g.gs.MEMO_ = {};
+  const pcfFill = [['#jRrn1', '980707'], ['#jRrn2', '1726354'], ['#jPhone', '010-5678-1234'], ['#jAddr', '서울 성동구 왕십리로 5'], ['#jBank', '국민'],
+    ['#jAccount', '123456-78-444444'], ['#jStart', '2026-11-20'], ['#jEmergency', '010-9999-6666 어머니'], ['#jPin', '8642'], ['#jPin2', '8642']];
+  for (const [id, v] of pcfFill) await pcf.page.fill(id, v);
+  await pcf.page.check('#jAgree');
+  await pcf.page.click('#jSend');
+  await pcf.page.locator('#joinMsg', { hasText: '최유나 님 폰으로 등록돼 있어요' }).waitFor();
+  for (const id of ['#jRrn1', '#jRrn2', '#jPhone', '#jAddr', '#jBank', '#jAccount', '#jStart', '#jEmergency', '#jPin', '#jPin2']) assert.equal(await pcf.page.inputValue(id), '', id + ' 칸을 비워요([시작하기])');
+  assert.equal(await pcf.page.getAttribute('#jRrn2', 'type'), 'password');
+  assert.equal(await pcf.page.isChecked('#jAgree'), false);
+  assert.equal(await pcf.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+  g.gs.setStaffCell_(yf.row, '등록폰', yfDev);
+  g.gs.MEMO_ = {};
+  // 같은 이름의 퇴사 기록이 있어서 사장님 확인이 필요해도 [시작하기]는 그 자리에서 고쳐 통과 못 해요: 사장님께 말하러 자리를 떠도 안 보이게 쓴 칸을 비워요
+  const oh = g.gs.hrFind_('오처음'), ohState = oh.state;
+  g.gs.hrWrite_(oh.row, { state: '퇴사' });
+  g.gs.MEMO_ = {};
+  for (const [id, v] of pcfFill) await pcf.page.fill(id, v);
+  await pcf.page.check('#jAgree');
+  await pcf.page.click('#jRrnShow'); // [보기]로 뒤 7자리를 보던 중이어도 가린 꼴로 돌아가요
+  await pcf.page.click('#jSend');
+  await pcf.page.locator('#joinMsg', { hasText: '같은 이름의 퇴사 기록이 있어서' }).waitFor();
+  for (const [id] of pcfFill) assert.equal(await pcf.page.inputValue(id), '', id + ' 칸을 비워요([시작하기] · 사장님 확인 중)');
+  assert.equal(await pcf.page.getAttribute('#jRrn2', 'type'), 'password');
+  assert.equal(await pcf.page.isChecked('#jAgree'), false);
+  assert.equal(await pcf.page.isHidden('#joinCard'), false, '막힌 글은 그 카드에 그대로 보여요');
+  g.gs.hrWrite_(oh.row, { state: ohState });
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.hrFind_('오처음').state, ohState, '시험 자료를 되돌렸어요');
+  await pcf.page.fill('#jRrn1', '980707');
+  await pcf.page.fill('#jRrn2', '1726354');
+  await pcf.page.fill('#jPhone', '010-5678-1234');
+  await pcf.page.fill('#jAddr', '서울 성동구 왕십리로 5');
+  await pcf.page.fill('#jBank', '국민');
+  await pcf.page.fill('#jAccount', '123456-78-444444');
+  await pcf.page.fill('#jStart', '2026-11-20');
+  await pcf.page.fill('#jEmergency', '010-9999-6666 어머니');
+  await pcf.page.fill('#jPin', '8642');
+  await pcf.page.fill('#jPin2', '8642');
+  await pcf.page.check('#jAgree');
+  await pcf.page.check('#jAgreeLoc');
+  await pcf.page.click('#jSend'); // '오처음 님 맞아요?'는 [확인]
+  await pcf.page.getByText('비밀번호가 정해졌어요').waitFor();
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.staff_().find((x) => x.name === '오처음').pin, '8642');
+  assert.deepEqual(await pinKeys(pcf), [], 'PC에는 처음 정한 비밀번호도 남기지 않아요: ' + JSON.stringify(await stored(pcf)));
+  assert.equal(await pcf.page.isChecked('#remember'), false, 'PC에서는 비밀번호 기억하기가 꺼진 채로 보여요');
+  // 오늘 출근을 안 찍었는데 퇴근을 누르면 한 번 물어봐요([취소]면 안 찍어요)
+  await pcf.page.waitForFunction(() => S.today && !S.today.masked && !S.busy);
+  const logRows = g.sheet('출퇴근기록').getLastRow();
+  await pcf.page.removeAllListeners('dialog');
+  const asked = [];
+  pcf.page.on('dialog', (d) => { asked.push(d.message()); d.dismiss(); });
+  await pcf.page.click('#btnOut');
+  await pcf.page.waitForTimeout(400);
+  assert.match(asked.join(' | '), /오늘 출근을 아직 안 찍었어요/);
+  assert.equal(g.sheet('출퇴근기록').getLastRow(), logRows, '[취소]를 누르면 퇴근이 안 찍혀요');
+  // 예전 판이 PC에 남긴 비밀번호·이름·쓰던 내용: 새 판으로 처음 열 때 한 번 지워요(다음 사람에게 남의 화면이 비밀번호까지 채워져 열리지 않게)
+  await pcf.page.evaluate(() => {
+    localStorage.removeItem('att:pcClean');
+    localStorage.setItem('att:pin:오처음', '8642');
+    localStorage.setItem('att:pin:앞사람', '1111');
+    localStorage.setItem('att:name', '오처음');
+    localStorage.setItem('att:draft', JSON.stringify({ jAddr: '서울 성동구 앞사람 주소', at: Date.now() }));
+  });
+  await pcf.page.reload();
+  await pcf.page.waitForFunction(() => S.info && !S.info.locked); // 새 이름 목록까지 받은 뒤
+  assert.equal(await pcf.page.inputValue('#pin'), '', '예전 판이 남긴 비밀번호가 채워지지 않아요');
+  pcMem = await stored(pcf);
+  assert.deepEqual(await pinKeys(pcf), [], '예전 판이 남긴 비밀번호를 지워요: ' + JSON.stringify(pcMem));
+  assert.equal(pcMem['att:draft'], undefined, '예전 판이 남긴 쓰던 내용도 지워요');
+  assert.equal(pcMem['att:pcClean'], '1');
+  // 그 뒤 PC에서 직접 [기억하기]를 켠 사람 것은 다시 열어도 남아요(한 번만 지워요). [다른 사람]을 누르면 지워요
+  await pcf.page.evaluate(() => { localStorage.setItem('att:pin:오처음', '8642'); localStorage.setItem('att:name', '오처음'); });
+  await pcf.page.reload();
+  await seen(pcf, '#me:not([hidden])');
+  await pcf.page.waitForFunction(() => S.info && !S.info.locked && S.me && S.me.pin); // 새 이름 목록까지 받고 다시 연 뒤
+  assert.equal(await pcf.page.inputValue('#pin'), '8642');
+  await pcf.page.click('#change');
+  assert.equal((await stored(pcf))['att:pin:오처음'], undefined, '[다른 사람]을 누르면 그 사람 비밀번호를 지워요');
+  await pcf.page.getByRole('button', { name: '오처음' }).click();
+  assert.equal(await pcf.page.inputValue('#pin'), '', '다시 골라도 비밀번호가 채워지지 않아요');
+  assert.deepEqual(pcf.errors, []);
+  await pcf.page.close();
+  // 매장 PC에서 [비밀번호 바꾸기]: 폰이 등록된 직원이면 PC에서는 못 바꾼다고 알려요(PC로 출근을 찍으라고 하지 않아요)
+  g.gs.MEMO_ = {};
+  const junPin = g.gs.staff_().find((x) => x.name === '박준호').pin;
+  const pcp = await open(browser, 'Index.html', g, { ...ON_PC, device: 'a6a6a6a6a6a6a6a6' });
+  await seen(pcp, '#lockCard:not([hidden])');
+  await pcp.page.fill('#scode', '7392');
+  await pcp.page.click('#scodeGo');
+  await pcp.page.getByRole('button', { name: '박준호' }).click();
+  await seen(pcp, '#me:not([hidden])');
+  await pcp.page.fill('#pin', junPin);
+  await pcp.page.click('#pinChangeBtn');
+  await pcp.page.fill('#newPin', '4826');
+  await pcp.page.fill('#newPin2', '4826');
+  await pcp.page.click('#pinChangeSend');
+  await pcp.page.waitForFunction(() => /바꿀 수|바꿨어요/.test(document.getElementById('pinChangeMsg').textContent));
+  const pcpMsg = await pcp.page.textContent('#pinChangeMsg');
+  assert.match(pcpMsg, /매장 PC에서는 비밀번호를 바꿀 수 없어요/, pcpMsg);
+  assert.doesNotMatch(pcpMsg, /출근을 한 번 찍은 뒤/);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.staff_().find((x) => x.name === '박준호').pin, junPin, '비밀번호는 그대로');
+  assert.deepEqual(pcp.errors, []);
+  await pcp.page.close();
+  // 하루 종일 켜 둔 매장 PC: 화면을 연 뒤 이름의 비밀번호가 정해졌어요(사장님 [비번] · 본인이 폰으로 [시작하기]). 이름 목록은 다시 안 받아요
+  g.sheet('직원').appendRow(['칠처음', '왕십리', '', 10320, '', '', '', '', '', '', '', '', '', '']);
+  g.gs.MEMO_ = {};
+  g.gs.syncHr_();
+  g.gs.MEMO_ = {};
+  const pcs = await open(browser, 'Index.html', g, { ...ON_PC, device: 'a5a5a5a5a5a5a5a5' });
+  await seen(pcs, '#lockCard:not([hidden])');
+  await pcs.page.fill('#scode', '7392');
+  await pcs.page.click('#scodeGo');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  // [시작하기] 양식을 채우는 사이에 사장님이 [비번]으로 정했어요: 틀린 횟수·[의심기록] 없이 막고, 쓴 칸을 비워요
+  g.gs.adminSetPin('582941', '칠처음', '5791');
+  g.gs.MEMO_ = {};
+  const chilSus = () => { const sh = g.sheet('의심기록'); let n = 0; for (let r = 2; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[1] === '칠처음') n++; return n; };
+  const pcsFill = [['#jRrn1', '990909'], ['#jRrn2', '1736455'], ['#jPhone', '010-6789-1234'], ['#jAddr', '서울 성동구 왕십리로 7'], ['#jBank', '국민'],
+    ['#jAccount', '123456-78-555555'], ['#jStart', '2026-11-20'], ['#jEmergency', '010-9999-5555 어머니']];
+  const pcsPut = async (list) => { for (const [id, v] of list) if (await pcs.page.isEditable(id)) await pcs.page.fill(id, v); }; // 사장님이 정한 입사일 칸은 못 고쳐요
+  await pcsPut([...pcsFill, ['#jPin', '8642'], ['#jPin2', '8642']]);
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend'); // '칠처음 님 맞아요?'는 [확인]
+  await pcs.page.locator('#joinMsg', { hasText: '이 이름은 이미 비밀번호가 정해졌어요' }).waitFor();
+  for (const [id] of pcsFill) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요');
+  assert.equal(chilSus(), 0, '새로 정하려던 번호를 틀린 비밀번호로 세지 않아요');
+  // 이름을 다시 누르면 '새 비밀번호' 안내·[시작하기] 대신 비밀번호 칸이 떠요(사장님이 정해 준 번호로 들어가요)
+  await pcs.page.click('#joinBack');
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.isHidden('#pinHint'), true, "'처음이에요! 비밀번호를 정해서' 안내는 숨어요");
+  assert.equal(await pcs.page.textContent('#pinLabel'), '비밀번호');
+  assert.equal(await pcs.page.isHidden('#hrGate'), true, '[시작하기]가 안 떠요');
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.check('#agree');
+  await pcs.page.click('#btnIn');
+  await seen(pcs, '#hrGate:not([hidden])');
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '인사 정보 넣기', '[시작하기]가 아니에요');
+  // [출근] 누름의 서버 답이 온 뒤에 다음 걸음으로 가요(위치를 재는 2초 동안 화면은 비밀번호로 불러온 안내를 먼저 띄워요).
+  // 안 기다리면 그 누름이 뒤 걸음들 사이 아무 데나 끼어들어, 기계가 느린 날에만 결과가 달라졌어요
+  try {
+    await pcs.page.locator('#rs', { hasText: '처음 누른 시각(09:55)은 기억해 둘게요' }).waitFor({ timeout: 20000 });
+  } catch (e) {
+    throw new Error('인사 정보 때문에 막힌 [출근] 답을 못 받았어요. 화면: ' + await pcs.page.evaluate(() => JSON.stringify([S.busy, document.getElementById('rt').textContent, document.getElementById('rs').textContent, document.getElementById('gpsText').textContent])));
+  }
+  await pcs.page.waitForFunction(() => !S.busy);
+  assert.equal(g.gs.tryGet_(g.gs.nowKst_().date, '칠처음').why, 'hr', '막힌 출근을 누른 시각을 기억해 둬요');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '내 인사 정보');
+  await pcs.page.waitForFunction(() => document.getElementById('joinMsg').hidden); // 불러오기가 끝났어요
+  await pcsPut([...pcsFill, ['#jHolder', '칠어머니']]);
+  await pcs.page.click('#jPhoneAdd');
+  await pcs.page.fill('#jPhones .xnum', '010-1111-2222');
+  await pcs.page.fill('#jPhones .xmemo', '업무용');
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '인사 정보를 저장했어요' }).waitFor();
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.findStaff_('칠처음').pin, g.gs.hrFind_('칠처음').holder, g.gs.hrFind_('칠처음').phone2], ['5791', '칠어머니', '010-1111-2222 업무용'], '사장님이 정한 번호로 인사 정보가 저장돼요');
+  // 인사 정보를 다 넣자, 아까 막혔던 출근이 처음 누른 시각으로 찍혀요. [의심기록]에는 그 한 줄만 남아요(틀린 비밀번호 줄은 없어요)
+  await pcs.page.locator('#rt', { hasText: '출근 완료 · 09:55 (처음 누른 시각)' }).waitFor();
+  assert.deepEqual([g.gs.todayFor_(g.gs.findStaff_('칠처음')).tIn, g.gs.tryGet_(g.gs.nowKst_().date, '칠처음')], ['09:55', null]);
+  { const sh = g.sheet('의심기록'); const kinds = []; for (let r = 2; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[1] === '칠처음') kinds.push(sh.rowDisplay(r)[2]); assert.deepEqual(kinds, ['처음 누른 시각으로 적음']); }
+  // [내 인사 정보]가 고쳐도 통과 못 하는 글(주민번호 열쇠가 없어짐)로 막히면 칸을 비우고 양식을 닫아요. 빈 양식으로 다시 저장해 예금주·추가 휴대폰을 덮어쓰지 않게
+  const hrKey = g.props.get('hrKey');
+  g.props.delete('hrKey');
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => document.getElementById('jHolder').value === '칠어머니' && document.querySelectorAll('#jPhones .xph').length === 1);
+  await pcs.page.fill('#jRrn1', '990909');
+  await pcs.page.fill('#jRrn2', '1736455');
+  await pcs.page.check('#jAgree');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '주민번호 열쇠가 없어서' }).waitFor();
+  assert.equal(await pcs.page.isHidden('#joinCard'), true, '양식을 닫고 처음 화면으로 돌아가요');
+  assert.equal(await pcs.page.isVisible('#me'), true);
+  for (const id of ['#jRrn1', '#jRrn2', '#jHolder', '#jAccount']) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요');
+  g.props.set('hrKey', hrKey);
+  g.gs.MEMO_ = {};
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => document.getElementById('jHolder').value === '칠어머니' && document.querySelectorAll('#jPhones .xph').length === 1);
+  assert.equal(await pcs.page.inputValue('#jPhones .xnum'), '010-1111-2222', '다시 열면 저장된 값을 새로 불러와요');
+  // 내 인사 정보를 불러오지 못했으면 빈 양식으로 저장하지 않아요. 매장 PC는 그 글을 못 보고 칸을 채워 저장을 눌러도
+  // 쓴 칸을 비운 뒤 양식을 닫아 불러오지 못한 이유를 처음 화면에 보여요(다음 사람에게 안 보이게)
+  const pcsGone = async (text) => {
+    await pcs.page.locator('#joinMsg', { hasText: text }).waitFor(); // 이 글은 [저장하기] 아래에 떠서 못 보기 쉬워요
+    await pcsPut(pcsFill);
+    await pcs.page.check('#jAgree');
+    await pcs.page.click('#jSend');
+    await pcs.page.locator('#note', { hasText: text }).waitFor();
+    assert.equal(await pcs.page.isHidden('#joinCard'), true, '양식을 닫고 처음 화면으로 돌아가요: ' + text);
+    for (const [id] of pcsFill) assert.equal(await pcs.page.inputValue(id), '', id + ' 칸을 비워요: ' + text);
+  };
+  // 등록폰이 있는 직원: 불러오기부터 '내 인사 정보는 … 내 폰에서만'으로 막혀요(저장도 서버까지 안 가요)
+  await pcs.page.click('#joinBack');
+  const chilRow = g.gs.findStaff_('칠처음').row;
+  g.gs.setStaffCell_(chilRow, '등록폰', g.gs.devCell_('c7c7c7c7c7c7c7c7', 'iPhone 사파리', '11/20 등록'));
+  g.gs.MEMO_ = {};
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcsGone('내 인사 정보는 출퇴근을 찍는 내 폰');
+  g.gs.setStaffCell_(chilRow, '등록폰', '');
+  g.gs.setStaffCell_(chilRow, '새폰요청', '');
+  g.gs.MEMO_ = {};
+  // 인터넷이 끊겨 못 불러왔어도 같아요
+  const hrGet0 = g.gs.hrGet;
+  g.gs.hrGet = () => { throw new Error('NetworkError: Connection failure due to HTTP 0'); };
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.locator('#joinMsg', { hasText: 'NetworkError' }).waitFor();
+  g.gs.hrGet = hrGet0;
+  await pcsGone('NetworkError');
+  await pcs.page.waitForTimeout(400);
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.hrFind_('칠처음').holder, g.gs.hrFind_('칠처음').phone2], ['칠어머니', '010-1111-2222 업무용'], '예금주·추가 휴대폰을 덮어쓰지 않아요');
+  // 거울 쪽: 화면을 연 뒤 사장님이 [비번]을 비우고 인사 칸도 지웠어요(남이 차지한 것 같아서). 이름 목록은 다시 안 받아도 이름을 누르면 [시작하기]가 떠요.
+  // 그사이 [내 인사 정보]를 열어 둔 채 늦게 온 앞 양식의 답은 새 [시작하기] 양식 칸을 채우지 않아요
+  const chilRows = () => { const sh = g.sheet('의심기록'); const out = []; for (let r = 2; r <= sh.getLastRow(); r++) if (sh.rowDisplay(r)[1] === '칠처음') out.push(sh.rowDisplay(r)[2] + ': ' + sh.rowDisplay(r)[3]); return out; };
+  const chilBefore = chilRows().length; // 앞 걸음의 '새 폰 승인 요청' 줄은 그대로 있어요
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '5791');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400); // 서버는 이미 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  g.gs.adminSetPin('582941', '칠처음', '');
+  g.gs.hrWrite_(g.gs.hrFind_('칠처음').row, { phone: '', account: '' });
+  g.gs.MEMO_ = {};
+  await pcs.page.click('#joinBack');
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '시작하기', "'인사 정보 넣기'가 아니에요(그러면 '아직 비밀번호가 없어요'로 막혀 맴돌아요)");
+  assert.equal(await pcs.page.textContent('#pinLabel'), '새 비밀번호 (숫자 4자리)');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  assert.equal(await pcs.page.textContent('#jTitle'), '처음 시작하기 · 인사 정보');
+  await pcs.page.waitForTimeout(2600); // 앞 양식의 늦은 답이 왔어요
+  for (const id of ['#jPhone', '#jAddr', '#jAccount', '#jHolder', '#jEmergency']) assert.equal(await pcs.page.inputValue(id), '', id + ': 앞 양식의 늦은 답이 채우지 않아요');
+  assert.equal(await pcs.page.evaluate(() => JOIN.loaded), false);
+  assert.equal(await pcs.page.isHidden('#joinMsg'), true, '늦은 답이 새 양식의 글도 건드리지 않아요');
+  await pcsPut([...pcsFill, ['#jPin', '4826'], ['#jPin2', '4826']]);
+  await pcs.page.check('#jAgree');
+  if (await pcs.page.isVisible('#jAgreeLoc')) await pcs.page.check('#jAgreeLoc');
+  await pcs.page.click('#jSend');
+  await pcs.page.locator('#note', { hasText: '비밀번호가 정해졌어요. 이제 출근을 누르세요' }).waitFor();
+  g.gs.MEMO_ = {};
+  assert.deepEqual([g.gs.findStaff_('칠처음').pin, g.gs.hrFind_('칠처음').phone], ['4826', '010-6789-1234'], '[시작하기]로 새 비밀번호와 인사 정보가 저장돼요');
+  assert.deepEqual(chilRows().slice(chilBefore), [], '비워진 뒤 새로 정한 번호를 틀린 비밀번호로 세지 않아요([의심기록] 새 줄 없음)');
+  // 새 눈 재확인 A5: [뒤로]로 닫은 뒤 늦게 온 답은 닫힌 양식 칸(매장 PC에 남의 전화·계좌)을 채우지 않아요
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.waitForTimeout(2700); // 닫은 양식의 늦은 답이 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [document.getElementById('jPhone').value, document.getElementById('jAccount').value, JOIN.loaded, JOIN.err]), ['', '', false, ''], '[뒤로] 뒤에 온 답은 버려요');
+  // 늦게 온 '오류' 답도 그 뒤에 연 양식에 빨간 글을 띄우거나 못 불러온 이유(JOIN.err)로 남지 않아요
+  const realGet = g.gs.hrGet;
+  g.gs.hrGet = () => { throw new Error('시험용 늦은 오류'); };
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:hrGet', '2500'));
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcs.page.waitForTimeout(400); // 서버는 이미 오류로 답했어요(화면에 늦게 와요)
+  g.gs.hrGet = realGet;
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrGet'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.fill('#pin', '4826');
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.waitForFunction(() => JOIN.loaded === true);
+  assert.equal(await pcs.page.inputValue('#jPhone'), '010-6789-1234');
+  await pcs.page.waitForTimeout(2700); // 앞 양식의 늦은 오류가 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [JOIN.err, JOIN.loaded, document.getElementById('joinMsg').hidden]), ['', true, true], '늦은 오류는 지금 양식에 닿지 않아요');
+  await pcs.page.click('#joinBack');
+  assert.deepEqual(chilRows().slice(chilBefore), [], '[의심기록] 새 줄 없음');
+  // 마지막 재검토: [퇴근] 답이 오기 전에 [다른 사람]으로 이름을 바꿔 골랐으면(PC 앞에 줄 설 때) 앞사람 답을 새 사람 화면에 쓰지 않아요
+  const sent = [], done = [], realPunch = g.gs.punch, realSave = g.gs.hrSave;
+  g.gs.punch = function (b) {
+    sent.push('punch ' + b.name);
+    try { const r = realPunch.apply(this, arguments); done.push('됨'); return r; } catch (e) { done.push('안 됨: ' + e.message); throw e; }
+  };
+  g.gs.hrSave = function (n) { sent.push('hrSave ' + n); return realSave.apply(this, arguments); };
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:punch', '2500'));
+  await pcs.page.fill('#pin', '4826');
+  if (await pcs.page.isVisible('#agree')) await pcs.page.check('#agree');
+  await pcs.page.click('#btnOut');
+  for (let i = 0; i < 200 && sent.length < 1; i++) await pcs.page.waitForTimeout(50); // 서버는 이미 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:punch'));
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.equal(await pcs.page.evaluate(() => S.busy), true, '앞사람 답이 아직 오는 중이에요(그 사이에 이름을 바꿨어요)');
+  await pcs.page.waitForFunction(() => !S.busy && S.me.name === '김민우' && S.today, null, { timeout: 8000 }); // 앞사람의 늦은 답이 왔어요
+  assert.deepEqual(sent, ['punch 칠처음']);
+  g.gs.MEMO_ = {};
+  assert.ok(g.gs.getHome('칠처음', '4826').today.tOut, '앞사람 퇴근은 서버에 찍혔어요');
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('result').hidden, S.busy, !!S.today.tOut, document.getElementById('btnOut').disabled]),
+    ['김민우', true, false, false, false], '앞사람 답을 새 사람 화면에 쓰지 않아요');
+  // [저장하고 시작하기] 답이 오기 전에 이름을 바꿔 골라도, 앞사람이 새로 정한 비밀번호를 새 사람 칸에 넣어 보내지 않아요
+  g.gs.adminSetPin('582941', '칠처음', '');
+  g.gs.hrWrite_(g.gs.hrFind_('칠처음').row, { phone: '', account: '' });
+  g.gs.MEMO_ = {};
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '시작하기');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcsPut([...pcsFill, ['#jPin', '6194'], ['#jPin2', '6194']]);
+  await pcs.page.check('#jAgree');
+  if (await pcs.page.isVisible('#jAgreeLoc')) await pcs.page.check('#jAgreeLoc');
+  await pcs.page.evaluate(() => { note(''); localStorage.setItem('__slow:hrSave', '2500'); });
+  await pcs.page.click('#jSend'); // '칠처음 님 맞아요?'는 [확인]
+  for (let i = 0; i < 200 && sent.length < 2; i++) await pcs.page.waitForTimeout(50);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrSave'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.equal(await pcs.page.evaluate(() => document.getElementById('jSend').disabled), true, '앞사람 답이 아직 오는 중이에요');
+  await pcs.page.waitForFunction(() => !document.getElementById('jSend').disabled && S.me.name === '김민우' && S.today, null, { timeout: 8000 }); // 앞사람의 늦은 답이 왔어요
+  assert.deepEqual(sent, ['punch 칠처음', 'hrSave 칠처음']);
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.findStaff_('칠처음').pin, '6194', '앞사람 저장은 서버에 됐어요');
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('pin').value, document.getElementById('note').textContent, document.getElementById('jSend').disabled, S.me.pin]),
+    ['김민우', '', '', false, true], '앞사람이 정한 번호·저장 글을 새 사람 화면에 쓰지 않아요');
+  // 이번 재검토 1: [퇴근]을 누르고 위치를 재는 사이(아직 보내기 전)에 이름을 바꿔 골라도, 누른 사람 이름으로 보내고
+  // 새 사람 화면에는 앞사람의 '기록 중…' 칸·위치 줄을 띄우지 않아요
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.waitForFunction(() => S.me.name === '칠처음' && S.today && !S.busy);
+  await pcs.page.fill('#pin', '6194');
+  if (await pcs.page.isVisible('#agree')) await pcs.page.check('#agree');
+  await pcs.page.click('#btnOut');
+  assert.deepEqual(sent.slice(2), [], '아직 위치를 재는 중이에요(보내기 전)');
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.deepEqual([sent.slice(2), await pcs.page.evaluate(() => S.busy)], [[], true], '이름을 바꿔 고른 뒤에도 아직 보내기 전이에요(앞사람 것이 안 끝났어요)');
+  await pcs.page.waitForFunction(() => !S.busy && S.me.name === '김민우' && S.today, null, { timeout: 10000 }); // 앞사람 것이 다 끝났어요
+  assert.deepEqual(sent.slice(2), ['punch 칠처음'], '위치를 재는 사이에 이름이 바뀌어도 누른 사람 이름으로 보내요');
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('result').hidden, document.getElementById('gpsLine').hidden, document.getElementById('geoHelp').hidden]),
+    ['김민우', true, true, true], "새 사람 화면에 앞사람의 '기록 중…' 칸·위치 줄이 없어요");
+  // 이번 재검토 2: [퇴근]을 누른 뒤 [다른 사람]만 누르고 다음 이름을 고르기 전에 답이 와도, 방금 지운 앞사람 비밀번호를 이 기기에 다시 넣어 두지 않아요
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.waitForFunction(() => S.me.name === '칠처음' && S.today && !S.busy);
+  await pcs.page.fill('#pin', '6194');
+  await pcs.page.check('#remember'); // 매장 PC에서 [기억하기]를 직접 켰어요
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:punch', '2500'));
+  await pcs.page.click('#btnOut');
+  for (let i = 0; i < 200 && sent.length < 4; i++) await pcs.page.waitForTimeout(50); // 서버는 이미 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:punch'));
+  await pcs.page.click('#change');
+  assert.deepEqual(await pcs.page.evaluate(() => [S.busy, document.getElementById('pick').hidden, localStorage.getItem('att:pin:칠처음')]), [true, false, null], '답이 아직 오는 중이고 이름 목록이 떠 있어요');
+  await pcs.page.waitForFunction(() => !S.busy, null, { timeout: 8000 }); // 늦은 답이 왔어요
+  assert.deepEqual([sent.slice(2), done.slice(-1)], [['punch 칠처음', 'punch 칠처음'], ['됨']], '버린 답이어도 서버에는 찍혔어요');
+  assert.deepEqual(await pcs.page.evaluate(() => [localStorage.getItem('att:pin:칠처음'), localStorage.getItem('att:name'), document.getElementById('pick').hidden, document.getElementById('me').hidden]),
+    [null, null, false, true], '지운 비밀번호가 늦은 답으로 되살아나지 않아요(다음 사람이 이 이름을 눌러도 칸이 비어 있어요)');
+  // 이번 재검토 3: [저장하고 시작하기] 답이 [다른 사람]을 누른 뒤(다음 이름을 고르기 전)에 와도, 앞사람 화면으로 되돌아가 새 비밀번호를 채워 놓지 않아요
+  g.gs.adminSetPin('582941', '칠처음', '');
+  g.gs.hrWrite_(g.gs.hrFind_('칠처음').row, { phone: '', account: '' });
+  g.gs.MEMO_ = {};
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await seen(pcs, '#hrGate:not([hidden])');
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  assert.equal(await pcs.page.textContent('#hrGateGo'), '시작하기');
+  await pcs.page.click('#hrGateGo');
+  await seen(pcs, '#joinCard:not([hidden])');
+  await pcsPut([...pcsFill, ['#jPin', '7305'], ['#jPin2', '7305']]);
+  await pcs.page.check('#jAgree');
+  if (await pcs.page.isVisible('#jAgreeLoc')) await pcs.page.check('#jAgreeLoc');
+  await pcs.page.evaluate(() => { note(''); localStorage.setItem('__slow:hrSave', '2500'); });
+  await pcs.page.click('#jSend'); // '칠처음 님 맞아요?'는 [확인]
+  for (let i = 0; i < 200 && sent.filter((x) => x === 'hrSave 칠처음').length < 2; i++) await pcs.page.waitForTimeout(50);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:hrSave'));
+  await pcs.page.click('#joinBack');
+  await pcs.page.click('#change');
+  assert.deepEqual(await pcs.page.evaluate(() => [document.getElementById('jSend').disabled, document.getElementById('pick').hidden]), [true, false], '답이 아직 오는 중이고 이름 목록이 떠 있어요');
+  await pcs.page.waitForFunction(() => !document.getElementById('jSend').disabled, null, { timeout: 8000 }); // 늦은 답이 왔어요
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.findStaff_('칠처음').pin, '7305', '앞사람 저장은 서버에 됐어요');
+  assert.deepEqual(await pcs.page.evaluate(() => [document.getElementById('pick').hidden, document.getElementById('me').hidden, document.getElementById('pin').value, document.getElementById('note').textContent, localStorage.getItem('att:name')]),
+    [false, true, '', '', null], '이름 목록 그대로예요(앞사람 화면으로 돌아가 새 번호를 채워 놓지 않아요)');
+  // 이번 재검토 4: 늦게 온 [비밀번호 바꾸기] 답이 다음 사람 비밀번호 칸에 앞사람의 새 번호를 넣지 않아요
+  const realChange = g.gs.changePin;
+  g.gs.changePin = function (n) { sent.push('changePin ' + n); return realChange.apply(this, arguments); };
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.waitForFunction(() => S.me.name === '칠처음' && S.me.pin === true && S.today && !S.busy);
+  await pcs.page.fill('#pin', '7305');
+  await pcs.page.click('#pinChangeBtn');
+  await pcs.page.fill('#newPin', '9024');
+  await pcs.page.fill('#newPin2', '9024');
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:changePin', '2500'));
+  await pcs.page.click('#pinChangeSend');
+  for (let i = 0; i < 200 && !sent.includes('changePin 칠처음'); i++) await pcs.page.waitForTimeout(50);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:changePin'));
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.equal(await pcs.page.evaluate(() => document.getElementById('pinChangeSend').disabled), true, '앞사람 답이 아직 오는 중이에요');
+  await pcs.page.waitForFunction(() => !document.getElementById('pinChangeSend').disabled, null, { timeout: 8000 }); // 늦은 답이 왔어요
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.findStaff_('칠처음').pin, '9024', '앞사람 비밀번호는 서버에서 바뀌었어요');
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('pin').value, localStorage.getItem('att:pin:김민우'), document.getElementById('pinChangeMsg').hidden]),
+    ['김민우', '', null, true], "앞사람의 새 번호·'바꿨어요' 글을 새 사람 화면에 쓰지 않아요");
+  g.gs.changePin = realChange;
+  // 이번 재검토 5: 앞사람이 체크해 둔 동의 칸, 앞사람의 요청 목록·대타 구함·요청 칸 글을 다음 사람 화면에 남기지 않아요(새 사람 것을 받기 전에도)
+  await pcs.page.evaluate(() => { document.getElementById('agree').checked = true; pick('김민우'); });
+  assert.equal(await pcs.page.evaluate(() => document.getElementById('agree').checked), true, '같은 이름을 다시 열면 동의 체크는 그대로예요');
+  await pcs.page.waitForFunction(() => S.today && !S.busy);
+  await pcs.page.evaluate(() => {
+    document.getElementById('myReqs').innerHTML = '<p>앞사람 요청</p>';
+    document.getElementById('swaps').innerHTML = '<p>앞사람 대타</p>';
+    reqMsg('앞사람에게 보인 글');
+    localStorage.setItem('__slow:getHome', '1500'); // 새 사람 것이 오기 전의 화면을 봐요
+  });
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, !!S.today, document.getElementById('agree').checked, document.getElementById('myReqs').textContent, document.getElementById('swaps').textContent, document.getElementById('reqMsg').hidden]),
+    ['칠처음', false, false, '', '', true], '다른 이름을 고르면 동의 칸을 풀고, 앞사람 요청 목록·글을 바로 지워요');
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:getHome'));
+  await pcs.page.waitForFunction(() => S.me.name === '칠처음' && S.today && !S.busy, null, { timeout: 8000 });
+  // 이번 재검토 6: 앞사람의 휴무 사유(기타)·저장 안 한 고른 날·근무표 줄·텔레그램 글·맨 위 안내 글·잠긴 [출근]을 다음 사람 화면에 남기지 않아요
+  await pcs.page.evaluate(() => {
+    const el = (id) => document.getElementById(id);
+    SCH.mode = '기타'; SCH.ekind = '경조'; SCH.why = '앞사람 사유'; SCH.picks = { 3: '기타' }; SCH.whys = { 3: '앞사람 사유' };
+    el('fullLine').hidden = false; el('fullLine').textContent = '이 달 만근 아님(결근 1일)';
+    el('schedStore').textContent = '앞사람 매장';
+    el('schedSum').innerHTML = '<span class="chip">휴무 3일</span>';
+    el('wishInfo').hidden = false; el('wishInfo').innerHTML = '<input id="wishWhy" value="앞사람 사유">';
+    el('cal').innerHTML = '<p>앞사람 달력</p>';
+    el('wishSave').hidden = false;
+    tgMsg('앞사람 텔레그램 글'); schedMsg('앞사람 근무표 글'); note('앞사람 안내 글');
+    el('btnIn').disabled = true; // 앞사람은 오늘 출근을 찍었어요
+    S.homePartial = false; S.pinOk = true; // 앞사람은 비밀번호로 다 불러왔어요
+    localStorage.setItem('__slow:getHome', '3000'); // 새 사람 것(번호 없이 보낸 가려진 기록)이 오기 전의 화면을 봐요
+  });
+  await pcs.page.click('#change');
+  const tPick = performance.now(); // 이때부터 3초 뒤에 가려진 답이 와요
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  const tPicked = performance.now();
+  assert.deepEqual(await pcs.page.evaluate(() => {
+    const el = (id) => document.getElementById(id);
+    return [S.me.name, SCH.mode, SCH.ekind, SCH.why, pendingCount(), Object.keys(SCH.whys).length, el('fullLine').hidden, el('fullLine').textContent, el('schedStore').textContent, el('schedSum').innerHTML,
+      el('wishInfo').hidden, el('wishInfo').innerHTML, el('cal').innerHTML, el('wishSave').hidden, el('tgMsg').hidden, el('schedMsg').hidden, el('note').hidden, el('btnIn').disabled, S.homePartial, S.pinOk];
+  }), ['김민우', '휴무', '병가', '', 0, 0, true, '', '', '', true, '', '', true, true, true, true, false, true, false], '다른 이름을 고르면 앞사람 근무표·사유·글·잠긴 [출근]을 바로 지워요');
+  // 새 사람 오늘 기록이 오기 전에 비밀번호를 넣어도(앞사람은 다 불러온 상태였어요) 가려진 기록으로 남지 않고 다 불러와요.
+  // 먼저 보낸(번호 없는) 가려진 답이 그 뒤에 늦게 와도, 다 불러온 화면을 '비밀번호를 넣으면 보여요'로 되돌리지 않아요
+  g.gs.MEMO_ = {};
+  const minPin2 = g.gs.findStaff_('김민우').pin;
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:getHome')); // 번호를 붙인 것은 바로 와요
+  await pcs.page.fill('#pin', minPin2);
+  await pcs.page.locator('#pin').blur();
+  await pcs.page.waitForFunction(() => S.pinOk === true && !S.homePartial && S.today && !S.today.masked && !S.busy, null, { timeout: 2400 });
+  assert.ok(performance.now() - tPick < 3000, '온전한 답이 가려진 답(3초 뒤)보다 먼저 왔어요');
+  await pcs.page.waitForTimeout(Math.max(0, 3900 - (performance.now() - tPicked))); // 먼저 보낸 가려진 답이 늦게 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [S.pinOk, S.homePartial, S.today.masked === true]), [true, false, false], '먼저 보낸 가려진 답이 늦게 와도 다 불러온 화면 그대로예요');
+  // 이번 재검토 9: 늦게 온 '오류' 답(근무표)도 다음 사람 화면에 빨간 글로 뜨지 않아요
+  const realSched = g.gs.getSchedule;
+  let tLate = 0; // 서버(가짜)가 답한 때. 화면에는 4초 뒤에 와요
+  g.gs.getSchedule = function (n) { sent.push('getSchedule ' + n); tLate = performance.now(); throw new Error('시험용 늦은 오류'); };
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:getSchedule', '4000'));
+  await pcs.page.click('#schedBtn');
+  for (let i = 0; i < 200 && !sent.includes('getSchedule 김민우'); i++) await pcs.page.waitForTimeout(50); // 서버는 이미 오류로 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:getSchedule'));
+  assert.ok(sent.includes('getSchedule 김민우'), '근무표를 불렀어요: ' + (await pcs.page.textContent('#schedMsg')));
+  g.gs.getSchedule = realSched;
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  assert.ok(performance.now() - tLate < 3900, '오류 답이 오기 전에 이름을 바꿔 골랐어요');
+  await pcs.page.waitForTimeout(Math.max(0, 4900 - (performance.now() - tLate))); // 앞사람의 늦은 오류가 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('schedMsg').hidden, document.body.textContent.includes('시험용 늦은 오류')]), ['칠처음', true, false], '늦은 오류를 새 사람 화면에 쓰지 않아요');
+  // 이번 재검토 7: [퇴근]을 누르고 답이 오기 전에 [다른 사람] → 같은 이름을 다시 골라 비밀번호를 넣었을 때, 그 사이에 받은 '찍기 전' 기록이 화면에 남지 않아요
+  // (찍기 답은 버려요. 대신 확인된 번호로 오늘 기록을 다시 받아요. 옛 기록이 버린 답보다 먼저 와도, 늦게 와도요)
+  await pcs.page.fill('#pin', '9024');
+  await pcs.page.locator('#pin').blur();
+  await pcs.page.waitForFunction(() => S.me.name === '칠처음' && S.pinOk === true && S.today && !S.busy, null, { timeout: 8000 });
+  const realHome = g.gs.getHome;
+  let staleHome = null; // 찍기 전에 받아 둔 답: 비밀번호를 붙인 다음 getHome 한 번에만 돌려줘요(실제로는 위치를 재는 사이에 불러온 것)
+  g.gs.getHome = function (n, pin) {
+    if (pin) sent.push('getHome ' + n + (staleHome ? ' 옛 답' : ''));
+    if (staleHome && n === '칠처음' && pin) { const r = staleHome; staleHome = null; return JSON.parse(JSON.stringify(r)); }
+    return realHome.apply(this, arguments);
+  };
+  const plusMin = (m) => new Date(g.gs.Date.now() + 9 * 3600e3 + m * 60e3).toISOString().slice(0, 16).replace('T', ' ');
+  for (const late of [false, true]) {
+    g.gs.MEMO_ = {};
+    const before = JSON.parse(JSON.stringify(realHome('칠처음', '9024')));
+    await setClock(g, plusMin(2));
+    await pcs.page.evaluate(() => { S.triedAt = Date.now(); }); // 시계를 옮겼다고 '저절로 다시 받기'가 이 걸음 중간에 끼어들지 않게(방금 한 것으로 해 둬요)
+    const nPunch = sent.filter((x) => x === 'punch 칠처음').length, nHome = sent.filter((x) => x.startsWith('getHome ')).length;
+    await pcs.page.evaluate(() => localStorage.setItem('__slow:punch', '6000')); // 답이 오기 전에 아래 걸음(이름 바꾸기 · 번호 넣기)을 다 하게 넉넉히
+    await pcs.page.click('#btnOut'); // '이미 퇴근을 찍었어요. 다시 찍을까요?'는 [확인]
+    for (let i = 0; i < 200 && sent.filter((x) => x === 'punch 칠처음').length <= nPunch; i++) await pcs.page.waitForTimeout(50); // 서버는 이미 찍었어요(답은 늦게 와요)
+    g.gs.MEMO_ = {};
+    const outNow = realHome('칠처음', '9024').today.tOut;
+    assert.ok(outNow && outNow !== before.today.tOut && done.slice(-1)[0] === '됨', '서버에는 새 퇴근 시각이 찍혔어요: ' + before.today.tOut + ' → ' + outNow + ' ' + done.slice(-1));
+    await pcs.page.click('#change');
+    await pcs.page.getByRole('button', { name: '칠처음' }).click();
+    staleHome = before;
+    if (late) await pcs.page.evaluate(() => localStorage.setItem('__slow:getHome', '9000')); // 옛 기록이 버린 찍기 답(6초)보다 늦게 와요
+    await pcs.page.fill('#pin', '9024');
+    await pcs.page.locator('#pin').blur();
+    for (let i = 0; i < 100 && staleHome; i++) await pcs.page.waitForTimeout(30);
+    assert.deepEqual([sent.filter((x) => x.startsWith('getHome ')).slice(nHome), await pcs.page.evaluate(() => S.busy)], [['getHome 칠처음 옛 답'], true], '찍기 답이 오기 전에, 찍기 전 기록을 한 번 받았어요');
+    await pcs.page.evaluate(() => { localStorage.removeItem('__slow:punch'); localStorage.removeItem('__slow:getHome'); });
+    await pcs.page.waitForFunction((t) => !S.busy && S.pinOk === true && S.today && !S.today.masked && S.today.tOut === t, outNow, { timeout: 20000 });
+    assert.deepEqual([await pcs.page.evaluate(() => [S.me.name, document.getElementById('result').hidden]), (await pcs.page.textContent('#today')).includes('퇴근 ' + outNow)],
+      [['칠처음', true], true], '버린 답의 결과 칸은 안 띄우고, 오늘 기록은 방금 찍힌 퇴근 시각으로 맞춰요' + (late ? '(옛 기록이 늦게 와도)' : ''));
+  }
+  staleHome = null; g.gs.getHome = realHome;
+  // 이번 재검토 8: 요청을 보내고 답이 오기 전에 이름을 바꿔 골라도, 같이 고른 증빙 사진은 보낸 사람 이름·번호로 올라가요(조용히 빠지지 않아요). 새 사람 화면에는 그 글을 안 띄워요
+  const realReq = g.gs.makeRequest, realProof = g.gs.reqProof;
+  g.gs.makeRequest = function (b) { sent.push('makeRequest ' + b.name); const d = JSON.parse(JSON.stringify(g.gs.getRequests(b.name, b.pin))); d.made = ['시험1']; return d; };
+  g.gs.reqProof = function (n, pin, ids, data) { sent.push('reqProof ' + n + ' ' + pin + ' ' + ids.join(',') + ' ' + String(data).slice(0, 15)); return g.gs.getRequests(n, pin); };
+  await pcs.page.click('[data-kind=off]');
+  await seen(pcs, '#reqForm:not([hidden])');
+  await pcs.page.fill('#fReason', '시험');
+  await pcs.page.setInputFiles('#fProof', { name: 'doc.png', mimeType: 'image/png', buffer: Buffer.from(PNG1, 'base64') });
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:makeRequest', '4000'));
+  await pcs.page.click('#fSend');
+  for (let i = 0; i < 100 && !sent.includes('makeRequest 칠처음'); i++) await pcs.page.waitForTimeout(50); // 서버는 이미 답했어요(화면에 늦게 와요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:makeRequest'));
+  assert.ok(sent.includes('makeRequest 칠처음'), '요청을 보냈어요: ' + (await pcs.page.textContent('#reqMsg')));
+  await pcs.page.click('#change');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.equal(await pcs.page.evaluate(() => document.getElementById('fSend').disabled), true, '요청 답이 아직 오는 중에 이름을 바꿔 골랐어요');
+  for (let i = 0; i < 200 && !sent.some((x) => x.startsWith('reqProof ')); i++) await pcs.page.waitForTimeout(50);
+  assert.deepEqual(sent.filter((x) => x.startsWith('reqProof ')), ['reqProof 칠처음 9024 시험1 data:image/jpeg'], '이름을 바꿔 골라도 증빙 사진은 보낸 사람 것으로 올라가요');
+  await pcs.page.waitForFunction(() => !document.getElementById('fSend').disabled, null, { timeout: 8000 });
+  await pcs.page.waitForTimeout(500); // 사진을 올린 답도 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('reqMsg').hidden]), ['김민우', true], "새 사람 화면에 앞사람의 '요청을 보냈어요' · '증빙 사진을 올렸어요' 글이 없어요");
+  g.gs.makeRequest = realReq; g.gs.reqProof = realProof;
+  // 이번 재검토 10: 입사 등록 확인·보내기 답이 늦게 와도, 그 사이 이름을 고른 사람의 화면을 기다리는 화면으로 바꾸거나 이 기기에 등록 이름을 남기지 않아요
+  const realStatus = g.gs.joinStatus, realJoin = g.gs.joinSubmit;
+  g.gs.joinStatus = function (n) { sent.push('joinStatus ' + n); tLate = performance.now(); return { state: 'wait', store: '왕십리' }; };
+  g.gs.joinSubmit = function (f) { sent.push('joinSubmit ' + f.name); return { name: f.name, store: f.store }; };
+  await pcs.page.click('#change');
+  await pcs.page.evaluate(() => { localStorage.setItem('att:join', '오신입'); showWait('오신입', '왕십리'); localStorage.setItem('__slow:joinStatus', '4000'); });
+  await pcs.page.click('#waitCheck');
+  for (let i = 0; i < 100 && !sent.includes('joinStatus 오신입'); i++) await pcs.page.waitForTimeout(50);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:joinStatus'));
+  assert.ok(sent.includes('joinStatus 오신입'));
+  await pcs.page.click('#waitBack');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.ok(performance.now() - tLate < 3900, '확인 답이 오기 전에 이름을 골랐어요');
+  await pcs.page.waitForTimeout(Math.max(0, 4900 - (performance.now() - tLate))); // 늦은 답('아직 승인 전')이 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('me').hidden, document.getElementById('waitCard').hidden, document.getElementById('note').hidden]),
+    ['김민우', false, true, true], '늦은 입사 등록 확인 답이 다른 사람 화면을 기다리는 화면으로 바꾸지 않아요');
+  await pcs.page.click('#change');
+  await pcs.page.click('#lockJoin:visible, #joinBtn:visible');
+  await seen(pcs, '#joinCard:not([hidden])');
+  for (const [id, v] of [['#jName', '오신입'], ['#jRrn1', '970505'], ['#jRrn2', '2837465'], ['#jPhone', '010-3456-7890'], ['#jAddr', '서울 성동구 왕십리로 3'], ['#jBank', '국민'],
+    ['#jAccount', '123456-78-333333'], ['#jEmergency', '010-9999-7777 아버지'], ['#jPin', '7351'], ['#jPin2', '7351']]) await pcs.page.fill(id, v);
+  await pcs.page.selectOption('#jStore', '왕십리');
+  if (await pcs.page.isVisible('#jCode')) await pcs.page.fill('#jCode', '4821');
+  if (await pcs.page.isEditable('#jStart')) await pcs.page.fill('#jStart', '2026-11-20');
+  await pcs.page.check('#jAgree');
+  if (await pcs.page.isVisible('#jAgreeLoc')) await pcs.page.check('#jAgreeLoc');
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:joinSubmit', '2500'));
+  await pcs.page.click('#jSend'); // 보내기 전 요약 확인 창은 [확인]
+  for (let i = 0; i < 100 && !sent.includes('joinSubmit 오신입'); i++) await pcs.page.waitForTimeout(50);
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:joinSubmit'));
+  assert.ok(sent.includes('joinSubmit 오신입'), '입사 등록을 보냈어요: ' + (await pcs.page.textContent('#joinMsg')));
+  await pcs.page.click('#joinBack');
+  await pcs.page.getByRole('button', { name: '김민우' }).click();
+  assert.equal(await pcs.page.evaluate(() => document.getElementById('jSend').disabled), true, '답이 아직 오는 중이에요');
+  await pcs.page.waitForFunction(() => !document.getElementById('jSend').disabled, null, { timeout: 8000 }); // 늦은 답이 왔어요
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, document.getElementById('me').hidden, document.getElementById('waitCard').hidden, localStorage.getItem('att:join')]),
+    ['김민우', false, true, null], '늦은 입사 등록 답이 다른 사람 화면을 바꾸거나 이 기기에 등록 이름을 남기지 않아요');
+  g.gs.joinStatus = realStatus; g.gs.joinSubmit = realJoin;
+  // 이번 재검토 11: 오늘 기록 답을 기다리는 사이 치고 있던 번호(두 자리)를 요청 목록 받기에 실어 보내지 않아요(틀린 번호로 세지 않게)
+  const realReqs = g.gs.getRequests;
+  g.gs.getRequests = function (n, pn) { sent.push('getRequests ' + n + ' ' + pn); return realReqs.apply(this, arguments); };
+  await pcs.page.click('#change');
+  await pcs.page.evaluate(() => localStorage.setItem('__slow:getHome', '4000'));
+  const nReq = sent.length;
+  await pcs.page.getByRole('button', { name: '칠처음' }).click();
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:getHome'));
+  await pcs.page.fill('#pin', '90'); // 치는 중이에요(칸을 떠나지 않았어요)
+  assert.deepEqual(await pcs.page.evaluate(() => [S.me.name, S.homeGot === S.homeN, document.getElementById('pin').value]), ['칠처음', false, '90'], '오늘 기록 답이 아직 오는 중이에요');
+  await pcs.page.waitForFunction(() => S.homeGot === S.homeN, null, { timeout: 9000 });
+  await pcs.page.waitForTimeout(400); // 보냈다면 서버(가짜)가 이미 받았어요
+  assert.deepEqual(sent.slice(nReq).filter((x) => x.startsWith('getRequests ')), [], '치는 중인 번호는 보내지 않아요');
+  await pcs.page.fill('#pin', '9024');
+  await pcs.page.locator('#pin').blur();
+  await pcs.page.waitForFunction(() => S.pinOk === true && !S.homePartial && S.today && !S.today.masked, null, { timeout: 8000 });
+  assert.ok(!(await pcs.page.textContent('#myReqs')).includes('틀렸'), '다 넣고 칸을 떠나면 요청 목록을 불러와요');
+  g.gs.getRequests = realReqs;
+  // 이번 재검토 12: [내 인사 정보] → [뒤로](같은 이름으로 다시 열기) 전에 보낸 온전한 오늘 기록 답은, 그 뒤에 와도 지금 기록으로 그리지 않아요(그 사이 찍었을 수 있어요)
+  assert.ok((await pcs.page.textContent('#today')).includes('퇴근'), '지금은 퇴근 시각이 보여요');
+  const nOld = await pcs.page.evaluate(() => { localStorage.setItem('__slow:getHome', '4000'); loadHome(); localStorage.setItem('__slow:getHome', '9000'); return S.homeN; });
+  await pcs.page.click('#myInfoBtn');
+  await pcs.page.click('#joinBack'); // 같은 이름으로 다시 열어요(매장 PC라 번호 칸은 비워져요)
+  await pcs.page.evaluate(() => localStorage.removeItem('__slow:getHome'));
+  assert.deepEqual(await pcs.page.evaluate((n) => [S.me.name, S.homeN === n + 1, S.homeGot < n, S.today, document.getElementById('pin').value], nOld), ['칠처음', true, true, null, ''], '앞서 보낸 답이 아직 오는 중에 다시 열었어요');
+  await pcs.page.waitForFunction((n) => S.homeGot >= n, nOld, { timeout: 9000 }); // 다시 열기 전에 보낸 온전한 답이 왔어요
+  assert.ok(!(await pcs.page.textContent('#today')).includes('퇴근'), '다시 열기 전에 보낸 답의 시각을 지금 기록으로 그리지 않아요');
+  await pcs.page.waitForFunction(() => S.homeGot === S.homeN, null, { timeout: 14000 }); // 다시 연 뒤에 보낸(번호 없는) 답이 왔어요
+  assert.deepEqual([(await pcs.page.textContent('#today')).includes('퇴근'), await pcs.page.evaluate(() => [S.homePartial, S.pinOk, S.today.masked === true])], [false, [true, false, true]], '번호를 다시 넣기 전에는 가려진 기록 그대로예요');
+  g.gs.punch = realPunch; g.gs.hrSave = realSave;
+  assert.deepEqual(chilRows().slice(chilBefore), [], '[의심기록] 새 줄 없음');
+  assert.deepEqual(pcs.errors, []);
+  await pcs.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {
