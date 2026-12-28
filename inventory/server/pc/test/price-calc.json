@@ -1,0 +1,931 @@
+{
+ "note": "판매 ④ 단가표 계산 정답(서버 calc.rs와 PC price-calc.js가 같이 씀). 값은 모두 지어낸 것이에요.",
+ "table_at": 1000,
+ "book": {
+  "regions": {
+   "서울": {
+    "tab": "시세표 서울",
+    "blocks": [
+     {
+      "head": 5,
+      "cond": {
+       "SK": "가상요금제 (77,000)",
+       "KT": "가상요금제K (69,000)"
+      },
+      "fee": {
+       "SK": 77000,
+       "KT": 69000
+      },
+      "rows": [
+       {
+        "row": 6,
+        "names": {
+         "SK": "가상폰 A",
+         "KT": "가상폰 A"
+        },
+        "cells": {
+         "SK": {
+          "mnp": -70000,
+          "chg": 30000
+         },
+         "KT": {
+          "mnp": 5000,
+          "chg": "없음"
+         }
+        }
+       },
+       {
+        "row": 7,
+        "names": {
+         "SK": "가상폰 B",
+         "KT": "가상폰 B"
+        },
+        "cells": {
+         "SK": {
+          "mnp": "문의",
+          "chg": 100000
+         },
+         "KT": {
+          "mnp": 120000
+         }
+        }
+       },
+       {
+        "row": 8,
+        "names": {
+         "SK": "가상폰 C"
+        },
+        "cells": {
+         "SK": {
+          "mnp": 10000
+         }
+        }
+       }
+      ]
+     }
+    ],
+    "addons": [
+     {
+      "car": "SK",
+      "name": "가상부가1",
+      "add": 50000
+     },
+     {
+      "car": "SK",
+      "name": "가상부가2",
+      "add": 20000
+     },
+     {
+      "car": "SK",
+      "name": "가상부가3",
+      "add": null
+     },
+     {
+      "car": "KT",
+      "name": "가상부가K",
+      "add": 30000
+     }
+    ],
+    "skipped": [],
+    "skip_n": 0
+   }
+  }
+ },
+ "conf": {
+  "v": 3,
+  "store_region": {},
+  "matches": [],
+  "extra": [
+   {
+    "car": "SK",
+    "agency": "가상대리점",
+    "name": "가상폰 A",
+    "typ": "all",
+    "fee": 77000,
+    "add": 30000,
+    "memo": "지어낸 조건"
+   },
+   {
+    "car": "SK",
+    "agency": "가상대리점",
+    "name": "가상폰 A",
+    "typ": "mnp",
+    "fee": 77000,
+    "add": 20000,
+    "memo": ""
+   },
+   {
+    "car": "SK",
+    "agency": "가상대리점",
+    "name": "가상폰 A",
+    "typ": "chg",
+    "fee": 77000,
+    "add": 90000,
+    "memo": ""
+   },
+   {
+    "car": "SK",
+    "agency": "다른대리점",
+    "name": "가상폰 A",
+    "typ": "all",
+    "fee": 77000,
+    "add": 70000,
+    "memo": ""
+   },
+   {
+    "car": "KT",
+    "agency": "가상대리점",
+    "name": "가상폰 A",
+    "typ": "all",
+    "fee": 69000,
+    "add": -5000,
+    "memo": ""
+   }
+  ],
+  "conds": [
+   {
+    "name": "가상 할부 개통",
+    "car": "",
+    "agency": "",
+    "typ": "all",
+    "add": 50000,
+    "memo": ""
+   },
+   {
+    "name": "가상 결합 미가입",
+    "car": "KT",
+    "agency": "",
+    "typ": "all",
+    "add": 30000,
+    "memo": ""
+   },
+   {
+    "name": "가상 결합 미가입",
+    "car": "SK",
+    "agency": "",
+    "typ": "all",
+    "add": 20000,
+    "memo": ""
+   },
+   {
+    "name": "가상 우대",
+    "car": "",
+    "agency": "가상대리점",
+    "typ": "mnp",
+    "add": -10000,
+    "memo": "빼 줄 금액"
+   },
+   {
+    "name": "가상 기변 1년 미만",
+    "car": "",
+    "agency": "",
+    "typ": "chg",
+    "add": 100000,
+    "memo": ""
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "기본(음수 = 돌려줄 금액)",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": -70000
+   }
+  },
+  {
+   "name": "부가 하나 안 듦",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [
+     "가상부가1"
+    ],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [
+     {
+      "name": "가상부가1",
+      "add": 50000
+     }
+    ],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": -20000
+   }
+  },
+  {
+   "name": "부가 여러 개 더하기",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [
+     "가상부가1",
+     "가상부가2"
+    ],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [
+     {
+      "name": "가상부가1",
+      "add": 50000
+     },
+     {
+      "name": "가상부가2",
+      "add": 20000
+     }
+    ],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": 0
+   }
+  },
+  {
+   "name": "금액 없는 부가는 합계에 안 넣음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [
+     "가상부가3"
+    ],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [
+     {
+      "name": "가상부가3",
+      "add": null
+     }
+    ],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": -70000
+   }
+  },
+  {
+   "name": "추가 조건 한 줄",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 77000
+   },
+   "agency": "다른대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": 30000,
+    "why": null,
+    "unjoined": [],
+    "extra": [
+     {
+      "text": "77,000 요금제 +7만",
+      "add": 70000,
+      "memo": ""
+     }
+    ],
+    "conds": [],
+    "plan_fee": 77000,
+    "total": 100000
+   }
+  },
+  {
+   "name": "추가 조건 두 줄(모두 + 이동)",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 77000
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [
+     {
+      "text": "77,000 요금제 +3만",
+      "add": 30000,
+      "memo": "지어낸 조건"
+     },
+     {
+      "text": "77,000 요금제 +2만",
+      "add": 20000,
+      "memo": ""
+     }
+    ],
+    "conds": [],
+    "plan_fee": 77000,
+    "total": -20000
+   }
+  },
+  {
+   "name": "요금제 월정액이 다르면 안 붙음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 69000
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 69000,
+    "total": -70000
+   }
+  },
+  {
+   "name": "추가 조건 모두 + 기변",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 77000
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": 30000,
+    "why": null,
+    "unjoined": [],
+    "extra": [
+     {
+      "text": "77,000 요금제 +3만",
+      "add": 30000,
+      "memo": "지어낸 조건"
+     },
+     {
+      "text": "77,000 요금제 +9만",
+      "add": 90000,
+      "memo": ""
+     }
+    ],
+    "conds": [],
+    "plan_fee": 77000,
+    "total": 150000
+   }
+  },
+  {
+   "name": "추가 조건 빼 줄 금액",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 69000
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제K (69,000)",
+    "base": 5000,
+    "why": null,
+    "unjoined": [],
+    "extra": [
+     {
+      "text": "69,000 요금제 -0.5만",
+      "add": -5000,
+      "memo": ""
+     }
+    ],
+    "conds": [],
+    "plan_fee": 69000,
+    "total": 0
+   }
+  },
+  {
+   "name": "재고없음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제K (69,000)",
+    "base": null,
+    "why": "없음",
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": null
+   }
+  },
+  {
+   "name": "문의",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 7,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 7,
+    "name": "가상폰 B",
+    "cond": "가상요금제 (77,000)",
+    "base": null,
+    "why": "문의",
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": null
+   }
+  },
+  {
+   "name": "0.5만",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제K (69,000)",
+    "base": 5000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": 5000
+   }
+  },
+  {
+   "name": "가격 칸 없음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 7,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 7,
+    "name": "가상폰 B",
+    "cond": "가상요금제K (69,000)",
+    "base": null,
+    "why": "가격 없음",
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": null
+   }
+  },
+  {
+   "name": "신규 칸 없음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "new",
+    "row": 6,
+    "unjoined": [],
+    "conds": [],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "new",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": null,
+    "why": "가격 없음",
+    "unjoined": [],
+    "extra": [],
+    "conds": [],
+    "plan_fee": 0,
+    "total": null
+   }
+  },
+  {
+   "name": "공통 조건 + 빼 줄 금액",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [
+     "가상 할부 개통",
+     "가상 우대"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [
+     {
+      "name": "가상 할부 개통",
+      "add": 50000,
+      "memo": ""
+     },
+     {
+      "name": "가상 우대",
+      "add": -10000,
+      "memo": "빼 줄 금액"
+     }
+    ],
+    "plan_fee": 0,
+    "total": -30000
+   }
+  },
+  {
+   "name": "공통 조건 통신사별",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [
+     "가상 결합 미가입"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제K (69,000)",
+    "base": 5000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [
+     {
+      "name": "가상 결합 미가입",
+      "add": 30000,
+      "memo": ""
+     }
+    ],
+    "plan_fee": 0,
+    "total": 35000
+   }
+  },
+  {
+   "name": "공통 조건 대리점이 다르면 금액 없음",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [
+     "가상 우대"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "다른대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [
+     {
+      "name": "가상 우대",
+      "add": null,
+      "memo": "설정에 없는 조건"
+     }
+    ],
+    "plan_fee": 0,
+    "total": -70000
+   }
+  },
+  {
+   "name": "설정에 없는 공통 조건 이름",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "unjoined": [],
+    "conds": [
+     "없는 조건"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "mnp",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": -70000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [
+     {
+      "name": "없는 조건",
+      "add": null,
+      "memo": "설정에 없는 조건"
+     }
+    ],
+    "plan_fee": 0,
+    "total": -70000
+   }
+  },
+  {
+   "name": "기변 1년 미만",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "unjoined": [],
+    "conds": [
+     "가상 기변 1년 미만"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "SK",
+    "typ": "chg",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제 (77,000)",
+    "base": 30000,
+    "why": null,
+    "unjoined": [],
+    "extra": [],
+    "conds": [
+     {
+      "name": "가상 기변 1년 미만",
+      "add": 100000,
+      "memo": ""
+     }
+    ],
+    "plan_fee": 0,
+    "total": 130000
+   }
+  },
+  {
+   "name": "재고없음이어도 부가·조건은 남김",
+   "req": {
+    "table_id": 12,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 6,
+    "unjoined": [
+     "가상부가K"
+    ],
+    "conds": [
+     "가상 할부 개통"
+    ],
+    "plan_fee": 0
+   },
+   "agency": "가상대리점",
+   "want": {
+    "table_id": 12,
+    "table_at": 1000,
+    "region": "서울",
+    "car": "KT",
+    "typ": "chg",
+    "row": 6,
+    "name": "가상폰 A",
+    "cond": "가상요금제K (69,000)",
+    "base": null,
+    "why": "없음",
+    "unjoined": [
+     {
+      "name": "가상부가K",
+      "add": 30000
+     }
+    ],
+    "extra": [],
+    "conds": [
+     {
+      "name": "가상 할부 개통",
+      "add": 50000,
+      "memo": ""
+     }
+    ],
+    "plan_fee": 0,
+    "total": null
+   }
+  }
+ ]
+}

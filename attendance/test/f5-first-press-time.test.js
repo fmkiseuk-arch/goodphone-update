@@ -509,6 +509,21 @@ test('지원 매장: 휴무표에 적힌 지원 매장(자기 매장과 붙어 �
   assert.deepEqual([direct[3], direct[14], direct[11]], [row[3], row[14], row[11]]);
 });
 
+test('지원 매장: 휴무 바꾸기로 나온 날(토요일)에 다른 매장에서 막힌 출근도 그 매장 시간 기준으로 적어요', () => {
+  const g = fresh();
+  g.gs.adminSetPlace(ADMIN, '가산', GASAN.lat, GASAN.lng);
+  g.setKst('2026-11-16 09:58');
+  punch(g, '김민우', '0123', 'in');
+  g.gs.makeRequest({ name: '김민우', pin: '0123', device: PHONE.김민우, kind: 'move', dateFrom: '2026-11-21', date: '2026-11-24', reason: '모임', to: 'admin' });
+  g.gs.adminRequest(ADMIN, plain(g.gs.adminToday(ADMIN)).requests[0].id, true);
+  g.setKst('2026-11-21 11:55');
+  assert.throws(() => punch(g, '김민우', '0123', 'in', FAR, NEWPHONE), /등록된 폰이 아니에요/);
+  g.setKst('2026-11-21 12:30');
+  assert.equal(plain(g.gs.adminTryPunch(ADMIN, '김민우')).tried.late, 0, '가산 12:00 기준이라 11:55는 지각이 아니에요');
+  const row = logRow(g, '2026-11-21', '김민우');
+  assert.deepEqual([row[3], row[4], row[5], row[14]], ['12:00', '21:00', '11:55', '가산']);
+});
+
 test('60분 경계: 처음 누른 때부터 딱 60분까지는 저절로 찍혀요', () => {
   const g = v3();
   hrGap(g);

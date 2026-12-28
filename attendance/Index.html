@@ -527,7 +527,7 @@
     get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set: function (k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} },
   };
-  var S = { info: null, me: null, today: null, busy: false, loadedAt: 0, triedAt: 0, pinFromMem: false };
+  var S = { info: null, me: null, today: null, busy: false, loadedAt: 0, triedAt: 0, pinFromMem: false, left: 0 };
 
   function call(fn) {
     var args = Array.prototype.slice.call(arguments, 1);
@@ -540,6 +540,9 @@
       r[fn].apply(r, args);
     });
   }
+  /* 답이 왔을 때 보낸 사람 화면이 아니면([다른 사람]을 눌렀거나 이름을 바꿔 골랐으면) 그 답은 쓰지 않아요 */
+  function seat() { return S.left + '/' + (S.me && S.me.name); }
+  function here(f, s) { s = s || seat(); return function (x) { if (seat() === s) return f(x); }; }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -549,7 +552,7 @@
   function deviceId() {
     var id = mem.get('att:device');
     if (id && /^[0-9a-f]{16}$/.test(id)) return id;
-    // 저장된 폰 번호가 없는데(아이폰이 저장 정보를 지웠거나 처음) '내 전용 주소'로 열었으면 주소에 든 번호를 써요
+    // 저장된 폰 번호가 없는데(아이폰이 지웠거나 처음) '내 전용 주소'로 열었으면 주소에 든 번호를 써요
     if (typeof LINK !== 'undefined' && /^[0-9a-f]{16}$/.test(LINK.d || '')) { mem.set('att:device', LINK.d); return LINK.d; }
     try {
       var a = new Uint8Array(8);
@@ -568,9 +571,9 @@
     var standalone = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
     return os + ' ' + br + (standalone ? '(홈화면)' : '');
   }
-  /* 이 앱은 카카오톡 대화방에서 링크를 눌러 여는 게 기본이에요(폰은 브라우저마다 따로 기억돼서, 다른 브라우저로 열면 '새 폰'으로 보여요).
-     카톡 안: '다른 브라우저로 열기'를 누르지 말라고 한 번 알려요([알겠어요]를 누르면 다시 안 떠요).
-     카톡 밖(사파리·크롬·네이버앱 등) 폰: 이 브라우저에서 아직 이름을 고른 적이 없으면 카톡 링크로 열라고 알려요 */
+  /* 매장 PC(윈도우·맥): 여럿이 써서 비밀번호·이름을 기억하지 않아요. 서버 PC_LABEL_RE 와 같아요 */
+  function onPC() { return /^(Windows|Mac)\b/.test(deviceLabel()); }
+  /* 카톡 링크로 여는 게 기본이에요(다른 브라우저는 '새 폰'으로 보여요). 카톡 안·밖에 맞게 한 번 알려요 */
   var KAKAO = /KAKAOTALK/i.test(navigator.userAgent);
   var OTHER_BROWSER = /iPhone|iPad|Android/i.test(navigator.userAgent) && !KAKAO;
   function paintInapp() {
@@ -654,14 +657,19 @@
     $('pinLabel').textContent = first ? '새 비밀번호 (숫자 4자리)' : '비밀번호';
     $('pinChangeBtn').hidden = first;
     $('agreeBox').hidden = !!S.me.agreed;
+    if (onPC()) $('remember').checked = false; // PC는 기억하기가 꺼진 채로(직접 켜면 그때만 기억해요)
   }
 
   function pick(name) {
     var p = null;
     S.info.staff.forEach(function (x) { if (x.name === name) p = x; });
     if (!p) return show('pick');
+    if (!S.me || S.me.name !== name) $('agree').checked = false; // 앞사람이 체크한 동의를 넘기지 않아요
     S.me = p;
     S.today = null;
+    S.homePartial = true; S.pinOk = false; S.loadedAt = 0; S.cut = S.homeN; // 앞사람 것으로 남기지 않아요
+    setBusy(S.busy);
+    note('');
     mem.set('att:name', name);
     paintInapp(); // 이 브라우저에서 이름을 골랐으면 '카톡 링크로 열어 주세요'는 접어요
     $('who').innerHTML = esc(name) + (p.store ? '<span class="storetag">' + esc(p.store) + '</span>' : '');
@@ -694,9 +702,14 @@
     $('leaveBtn').textContent = '내 월차 내역 보기';
     S.leave = null;
     SCH.data = null;
+    SCH.picks = {}; SCH.whys = {}; SCH.why = ''; SCH.mode = '휴무'; SCH.ekind = '병가';
+    $('fullLine').hidden = $('wishInfo').hidden = $('wishSave').hidden = true;
+    $('schedStore').textContent = $('fullLine').textContent = $('schedSum').innerHTML = $('wishInfo').innerHTML = $('cal').innerHTML = '';
+    schedMsg(''); tgMsg('');
     show('me');
     closeForm();
     REQ.data = null;
+    reqMsg(''); $('myReqs').innerHTML = $('swaps').innerHTML = ''; // 앞사람 요청·글을 남기지 않아요
     loadHome();
   }
 
@@ -704,21 +717,25 @@
   function loadHome() {
     $('today').textContent = '오늘 기록 불러오는 중…';
     var pin = $('pin').value.trim();
-    var at = Date.now(), who = S.me.name;
-    return call('getHome', S.me.name, S.me.pin ? pin : '').then(function (h) {
-      if (!S.me || S.me.name !== who) return;
-      // 불러오는 사이에 출근·퇴근을 찍었으면(또는 찍는 중이면) 오늘 기록은 그 결과가 맞아요
-      if (!S.busy && S.loadedAt <= at) {
+    var at = Date.now(), n = S.homeN = (S.homeN || 0) + 1;
+    return call('getHome', S.me.name, S.me.pin || S.pinFromMem ? pin : '').then(here(function (h) {
+      if (n < S.homeGot) return; // 더 뒤에 보낸 답을 이미 받았어요
+      S.homeGot = n;
+      // 보낸 뒤에 찍었으면(찍는 중이면) 그 결과가 맞아요. 시각 없는 가려진 답만 와 있으면 이 답을 써요
+      var old = n <= S.cut && !h.today.masked; // 버린 내 찍기 답보다 먼저 보낸 것(찍기 전 기록일 수 있어요): 안 쓰고 다시 받아요
+      var full = S.today && S.today.masked && !S.today.tIn && !S.today.tOut && !h.today.masked;
+      if (!old && !S.busy && (!S.today || S.loadedAt <= at || full)) {
         S.today = keepTimes(h.today);
         S.loadedAt = Date.now();
         renderToday();
-      } else if (!S.today) {
+      } else if (!old && (!S.today || full)) {
         S.today = h.today; // 찍는 중이에요: 찍기가 실패해도 화면이 '불러오는 중'에 멈추지 않게 넣어만 둬요
       }
-      S.homePartial = !h.requests; // 비밀번호 없이·틀린 채로 불러왔어요(퇴근 누락·인사 정보 안내 등이 빠져 있어요)
+      S.homePartial = !h.requests || old; // 비밀번호 없이·틀린 채로 불러왔어요(퇴근 누락·인사 정보 안내 등이 빠져 있어요)
       S.pinOk = !!h.requests && $('pin').value.trim() === pin; // 이 번호가 맞다고 확인됐어요
+      if (old && S.pinOk) again();
       if (h.pinWrong && S.pinFromMem && $('pin').value.trim() === pin) {
-        // 폰에 기억된 옛 비밀번호예요(사장님이 바꿔 줬거나 본인이 다른 폰에서 바꿈). 지워서 열 때마다 틀린 횟수가 쌓이지 않게 해요
+        // 폰에 기억된 옛 비밀번호예요(사장님이나 본인이 바꿈). 지워서 열 때마다 틀린 횟수가 쌓이지 않게 해요
         mem.set('att:pin:' + S.me.name, null);
         $('pin').value = '';
         S.pinFromMem = false;
@@ -733,18 +750,20 @@
       renderNotices(h.notices || []);
       renderWishBar(h.wish);
       renderTg(h.tg, h.pre || null);
+      // 연 뒤에 비밀번호가 정해졌거나 비워졌어요. 방금 여기서 정한 뒤의 늦은 답은 버려요
+      if (!(h.first && S.pinAt > at) && (!!S.me.pin === !!h.first || h.first && S.pinFromMem)) { S.me.pin = !h.first; if (h.first) { mem.set('att:pin:' + S.me.name, null); $('pin').value = ''; S.pinFromMem = false; } renderPinBox(); }
       if ('hr' in h) S.gate = { first: !!h.first, hr: !!h.hr, missing: h.hrMissing || [], wait: !!h.hrWait, block: h.hrBlock !== false };
       renderGate();
       if (h.requests) renderReqs(h.requests);
       else if (h.pinError) {
         $('myReqs').innerHTML = '<p class="hint">' + esc(h.pinError) + '</p>';
         $('swaps').innerHTML = '';
-      } else loadReqs();
-    }).catch(function (e) { $('today').textContent = e.message; });
+      } else if ($('pin').value.trim() === pin) loadReqs(); // 치는 중인 번호는 안 보내요
+    })).catch(here(function (e) { if (!(n < S.homeGot)) $('today').textContent = e.message; }));
   }
   function loadToday() { return loadHome(); }
 
-  /* 인사 정보를 다 넣기 전에는 출근 버튼 대신 안내(서버도 막아요). 퇴근 버튼은 그대로(그날 출근 기록을 닫을 때만 찍혀요) */
+  /* 인사 정보를 다 넣기 전에는 출근 버튼 대신 안내(서버도 막아요). 퇴근 버튼은 그대로 */
   function renderGate() {
     var gt = S.gate || {};
     var block = !!gt.block && (gt.hr || gt.wait);
@@ -819,8 +838,8 @@
     var pin = $('pin').value.trim();
     if (!pin) { alert('비밀번호를 먼저 넣어주세요.'); $('pin').focus(); return; }
     b.disabled = true;
-    call('noticeRead', S.me.name, pin, b.getAttribute('data-nread')).then(renderNotices)
-      .catch(function (err) { b.disabled = false; alert(err.message); });
+    call('noticeRead', S.me.name, pin, b.getAttribute('data-nread')).then(here(renderNotices))
+      .catch(here(function (err) { b.disabled = false; alert(err.message); }));
   });
 
   /* 휴무표에 '결근?'으로 적힌 날: 일했으면 기록 정정, 못 나왔으면 월차·무급으로 바꿔 달라고 요청 */
@@ -830,7 +849,7 @@
     if (!list.length) return;
     box.innerHTML = list.map(function (a) {
       var day = a.date.slice(5).replace('-', '/') + '(' + esc(a.dow) + ')';
-      return '<div class="abs"><b>' + day + '이 휴무표에 \'결근?\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 이번 달 만근이 깨져요).' +
+      return '<div class="abs"><b>' + day + '이 휴무표에 \'결근?\'으로 적혔어요.</b> ' + a.until.slice(5).replace('-', '/') + '까지 알려주세요(그대로 두면 ' + Number(a.date.slice(5, 7)) + '월 만근이 깨져요).' +
         '<div class="two" style="margin-top:8px"><button class="sbtn go" type="button" data-abs-fix="' + esc(a.date) + '">일했어요 (시간 알려주기)</button>' +
         '<button class="sbtn ghost" type="button" data-abs-off="' + esc(a.date) + '">못 나왔어요 (월차·무급으로)</button></div></div>';
     }).join('');
@@ -877,17 +896,13 @@
     $('btnOut').disabled = false;
   }
 
-  /*
-   * 다른 앱에 갔다 오거나 화면을 켜 둔 채 시간이 지나면 오늘 기록을 다시 불러와요.
-   *  - 날짜가 바뀌었으면: 바로(어제 출근·퇴근이 '오늘'처럼 보이고 출근 버튼이 잠기는 걸 막아요)
-   *  - 불러온 지 5분이 넘었으면: 조용히 오늘 기록만
-   * 쓰던 요청 양식은 건드리지 않아요.
-   */
+  /* 다른 앱에 갔다 오거나 켜 둔 채 시간이 지나면 다시 불러와요: 날짜가 바뀌었으면 바로, 5분이 넘었으면 오늘 기록만 조용히 */
   /* 비밀번호 확인 전(가린) 오늘 기록이면, 같은 날 이미 받아 둔 출근·퇴근 시각은 그대로 둬요 */
   function keepTimes(t) {
     if (t && t.masked && S.today && S.today.date === t.date) { t.tIn = S.today.tIn; t.tOut = S.today.tOut; }
     return t;
   }
+  function again() { S.loadedAt = S.triedAt = 0; freshen(); } // 바로 다시 받아요
   function freshen() {
     if (!S.me || S.busy || document.hidden || $('me').hidden) return;
     var stale = staleDay();
@@ -901,14 +916,14 @@
       if (Date.now() - (S.resultAt || 0) > 5 * 60 * 1000) $('result').hidden = true; // 방금 띄운 결과(자정 넘긴 퇴근 안내 등)는 그대로 둬요
       if ($('reqForm').hidden && $('pinChange').hidden) { loadHome(); return; }
     }
-    var who = S.me.name;
-    // 출근·퇴근 시각은 비밀번호가 맞을 때만 와요. 맞다고 확인된 번호만 보내요(틀린 번호로 몇 번씩 불러 잠기지 않게)
-    call('getToday', who, S.pinOk ? $('pin').value.trim() : '').then(function (t) {
-      if (!S.me || S.me.name !== who || S.busy) return;
+    var at = Date.now();
+    // 출근·퇴근 시각은 비밀번호가 맞을 때만 와요. 확인된 번호만 보내요(틀린 번호로 여러 번 불러 잠기지 않게)
+    call('getToday', S.me.name, S.pinOk ? $('pin').value.trim() : '').then(here(function (t) {
+      if (S.busy || S.loadedAt > at) return; // 보낸 뒤에 찍었거나 더 새 기록을 받았으면 버려요
       S.today = keepTimes(t);
       S.loadedAt = Date.now();
       renderToday();
-    }).catch(function () { /* 다음에 다시 해요 */ });
+    })).catch(function () { /* 다음에 다시 해요 */ });
   }
   $('pin').addEventListener('input', function () { S.pinFromMem = false; S.pinOk = false; }); // 직접 넣은 번호는 '기억된 번호'가 아니에요(맞는지도 아직 몰라요)
   document.addEventListener('visibilitychange', freshen);
@@ -916,15 +931,7 @@
   window.addEventListener('focus', freshen);
   setInterval(freshen, 60000);
 
-  /*
-   * 위치: 지금 새로 잡은 위치만 써요. 예전에 잡아 둔 위치(1~2분 전, 매장 오기 전 길에서 잡은 것)를 쓰면
-   * 매장 안인데도 '매장 밖'이 나와요. 몇 초 동안 여러 번 받아서, 서로 가까운 값이 많은 쪽에서 고르고 혼자 튄 값은 빼요(pickFix).
-   *  - 오차 25m 안의 값이 두 번 비슷하게 잡히면 바로
-   *  - 2초가 지나면 오차 25m 안 한 번이라도, 3초가 지나면 오차 60m 안이면 그때
-   *  - 8초까지 안 되면 지금까지 가장 나은 값, 하나도 없으면 대략 위치(와이파이·기지국)로 한 번 더
-   * onFix(고른 값, 받은 횟수): 화면에 '측정 2회 · 오차 ±14m'를 보여줘요.
-   * age: 그 위치를 잡은 지 몇 초 지났는지(서버가 '매장 밖' 기록에 같이 남겨요). n: 받은 횟수.
-   */
+  /* 위치: 새로 잡은 것만 여러 번 받아 튄 값은 빼요(pickFix). 25m 안 두 번이면 바로, 늦어도 8초 */
   function fixOf(p) {
     var age = Math.round((Date.now() - p.timestamp) / 1000);
     if (!isFinite(age) || age < 0 || age > 86400) age = 0; // 폰 시계가 이상하면 나이는 안 봐요
@@ -934,7 +941,7 @@
     var dy = (a.lat - b.lat) * 111320, dx = (a.lng - b.lng) * 111320 * Math.cos(a.lat * Math.PI / 180);
     return Math.sqrt(dx * dx + dy * dy);
   }
-  // 오차 good m 안의 값들(없으면 전부) 가운데, 서로 가까운(두 오차를 더한 거리, 최대 50m) 값이 가장 많은 것 → 같으면 오차가 작은 것 → 같으면 나중 것
+  // 오차 good m 안(없으면 전부)에서 서로 가까운(두 오차 합, 최대 50m) 값이 가장 많은 것 → 오차 작은 것 → 나중 것
   function pickFix(list, good) {
     var pool = list.filter(function (f) { return f.acc <= good; });
     if (!pool.length) pool = list;
@@ -988,7 +995,7 @@
       timers.push(setTimeout(function () { t2 = true; check(); }, 2000), setTimeout(function () { t3 = true; check(); }, 3000), setTimeout(finish, 8000));
     });
   }
-  /* 위치 줄: 측정 중이면 '재는 중… 측정 2회 · 오차 ±14m', 찍히면 '가산까지 35m · 오차 ±12m', 막히면 거리·허용 반경 */
+  /* 위치 줄: 재는 중 · 찍힘('가산까지 35m · 오차 ±12m') · 막힘 */
   function gpsLine(text, kind) {
     var el = $('gpsLine');
     el.hidden = !text;
@@ -1003,11 +1010,7 @@
     return ['위치를 확인하지 못했어요', '휴대폰 위치(GPS)가 꺼져 있는 것 같아요. 아래 순서대로 켜고 다시 눌러주세요.'];
   }
 
-  /*
-   * 위치 켜기 도우미: 웹 앱은 폰 설정(위치)을 직접 켤 수 없어요(카톡·크롬 모두 폰 보안으로 막혀 있어요).
-   * 그래서 위치 때문에 막히면 그 폰에 맞는 켜는 순서를 크게 보여 주고, 켠 뒤 [다시 출근 누르기] 한 번으로 다시 해요.
-   * 안드로이드는 화면 맨 위를 두 번 내려 '위치' 버튼만 누르면 돼요. type: 'in'|'out'(빈 값이면 감춰요), err: 위치 오류(code 1 권한, 3 시간 초과)
-   */
+  /* 위치 켜기 도우미: 위치 때문에 막히면 그 폰의 켜는 순서와 [다시 누르기]를 보여요. type 이 비면 감춰요 */
   var PIN_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5z"/></svg>';
   function geoHelp(type, err) {
     var box = $('geoHelp');
@@ -1049,7 +1052,9 @@
     if (!S.me.agreed && !$('agree').checked) { result('bad', '아래 동의 칸에 체크해주세요', '처음 한 번만 하면 돼요.'); $('agreeBox').scrollIntoView({ block: 'center' }); return; }
     if (!S.me.pin && !confirm(S.me.name + ' 님 맞아요?\n지금 정한 비밀번호로 이 이름이 내 것으로 등록돼요. 다른 사람 이름이면 [취소]를 누르세요.')) return;
     var t = staleDay() ? null : S.today; // 지난 날짜 기록으로는 묻지 않아요
-    if (type === 'out' && t && t.sOut && !t.tOut && (t.tIn || nowMin() >= 300)) { // 새벽 5시 전에 오늘 출근 없이 찍는 퇴근은 어제 근무의 퇴근이에요
+    if (type === 'out' && t && !t.masked && !t.tIn && !t.tOut && nowMin() >= 300) { // 출근 버튼 옆 퇴근을 잘못 누른 것일 수 있어요(새벽 5시 전은 어제 근무의 퇴근)
+      if (!confirm('오늘 출근을 아직 안 찍었어요.\n그래도 퇴근을 찍을까요?')) return;
+    } else if (type === 'out' && t && t.sOut && !t.tOut && (t.tIn || nowMin() >= 300)) { // 새벽 5시 전에 오늘 출근 없이 찍는 퇴근은 어제 근무의 퇴근이에요
       var end = toMin(t.sOut), now = nowMin();
       if (end != null && now != null && now < end &&
           !confirm('퇴근 예정 시간(' + t.sOut + ')보다 일찍이에요.\n지금 퇴근을 찍을까요?')) return;
@@ -1058,49 +1063,53 @@
         !confirm('오늘 ' + t.tOut + '에 이미 퇴근을 찍었어요.\n지금 시간으로 다시 찍을까요?')) return;
 
     setBusy(true);
+    var who = S.me.name, agree = S.me.agreed || $('agree').checked;
+    var mine = here(function () { return 1; }); // 누른 사람 화면일 때만 1(아니면 답·진행 글을 버려요)
+    var say = function (a, b) { if (mine()) result('busy', a, b); };
+    var gps = function (a, b) { if (mine()) gpsLine(a, b); };
     var label = type === 'in' ? '출근' : '퇴근';
     // 테스트 직원은 위치를 안 봐요(사장님이 어디서든 시험해 볼 수 있게)
     var fix = null; // 이번에 잰 위치(막혔을 때 위치 줄에 보여요)
     var geoFail = null; // 위치를 못 잡아서 막혔으면 그 오류(아래에 켜는 순서를 보여요)
     gpsLine('');
     geoHelp('');
-    var getPos = S.info.mode === '안함' || S.me.test ? Promise.resolve(null) : (result('busy', '위치 확인 중…'), gpsLine('재는 중…'), locate(function (f, n) {
+    var getPos = S.info.mode === '안함' || S.me.test ? Promise.resolve(null) : (say('위치 확인 중…'), gps('재는 중…'), locate(function (f, n) {
       var t = '측정 ' + n + '회 · 오차 ±' + Math.round(f.acc) + 'm';
-      result('busy', '위치 확인 중…', t);
-      gpsLine('재는 중… ' + t);
+      say('위치 확인 중…', t);
+      gps('재는 중… ' + t);
     }));
     getPos.then(function (pos) { fix = pos; return pos; }, function (err) {
-      gpsLine(geoError(err)[0], 'bad');
+      gps(geoError(err)[0], 'bad');
       if (S.info.mode === '필수') { geoFail = err || { code: 0 }; var m = geoError(err); throw new Error(m[0] + '\n' + m[1]); }
       return null;
     }).then(function (pos) {
-      result('busy', label + ' 기록 중…');
+      say(label + ' 기록 중…');
       var body = {
-        name: S.me.name, pin: pin, type: type,
+        name: who, pin: pin, type: type,
         lat: pos ? pos.lat : null, lng: pos ? pos.lng : null, acc: pos ? pos.acc : null, age: pos ? pos.age : null,
-        device: deviceId(), label: deviceLabel(), agree: S.me.agreed || $('agree').checked,
+        device: deviceId(), label: deviceLabel(), agree: agree,
         scode: mem.get('att:scode') || '', // 비밀번호가 없는 이름을 처음 찍을 때 직원 코드
       };
       // 11시처럼 사람이 몰려서 밀리면 1초 뒤 한 번 더 자동으로 보내요
       var send = function (b) {
         return call('punch', b).catch(function (err) {
           if (!/잠깐 밀렸어요/.test(err.message)) throw err;
-          result('busy', '사람이 많아서 다시 보내는 중…');
+          say('사람이 많아서 다시 보내는 중…');
           return new Promise(function (r) { setTimeout(r, 1200); }).then(function () { return call('punch', b); });
         });
       };
       return send(body).catch(function (err) {
-        // '매장에서 약 1.1km 떨어져 있어요': 폰이 처음 잡은 위치가 튀었을 수 있어요(아산: 1.1km로 막히고 1분 뒤 다시 누르니 17m).
-        // 위치를 한 번 더 새로 재서, 처음과 30m 넘게 다른 자리가 잡히면 그 위치로 한 번만 다시 보내요. 같은 자리면 그대로 안내해요
+        // '매장에서 약 1.1km 떨어져 있어요': 폰이 처음 잡은 위치가 튀었을 수 있어요(1분 뒤 다시 누르니 17m).
+        // 한 번 더 재서 처음과 30m 넘게 다른 자리면 그 위치로 한 번만 다시 보내요. 같은 자리면 그대로 안내해요
         if (!pos || !/떨어져 있어요/.test(err.message)) throw err;
-        result('busy', '위치를 한 번 더 재는 중…', '처음 잡힌 위치가 튀었을 수 있어서 다시 확인해요.');
-        gpsLine('다시 재는 중…');
+        say('위치를 한 번 더 재는 중…', '처음 잡힌 위치가 튀었을 수 있어서 다시 확인해요.');
+        gps('다시 재는 중…');
         return new Promise(function (r) { setTimeout(r, 1500); }).then(function () {
-          return locate(function (f, n) { gpsLine('다시 재는 중… 측정 ' + n + '회 · 오차 ±' + Math.round(f.acc) + 'm'); });
+          return locate(function (f, n) { gps('다시 재는 중… 측정 ' + n + '회 · 오차 ±' + Math.round(f.acc) + 'm'); });
         }).then(function (pos2) {
           if (!pos2 || gapM(pos2, pos) <= 30) throw err;
           fix = pos2;
-          result('busy', label + ' 기록 중…');
+          say(label + ' 기록 중…');
           var b2 = {};
           for (var k in body) b2[k] = body[k];
           b2.lat = pos2.lat; b2.lng = pos2.lng; b2.acc = pos2.acc; b2.age = pos2.age;
@@ -1108,13 +1117,14 @@
         }, function () { throw err; });
       });
     }).then(function (r) {
+      if (!mine()) return;
       mem.set('att:pin:' + S.me.name, $('remember').checked && pin ? pin : null);
       S.pinOk = $('pin').value.trim() === pin;
       var firstTime = !S.me.pin;
       if (!S.me.pin || !S.me.agreed) { S.me.pin = true; S.me.agreed = true; renderPinBox(); }
       $('weakPin').hidden = !r.weakPin;
       S.today = r.today;
-      S.loadedAt = Date.now();
+      S.pinAt = S.loadedAt = Date.now();
       S.pinFromMem = false;
       var sub;
       if (r.type === 'in') {
@@ -1141,6 +1151,7 @@
       if (S.homePartial) loadHome(); // 처음에 비밀번호 없이 열었으면 안내·요청을 이제 다 불러와요
       else if (!REQ.data || firstTime) loadReqs();
     }).catch(function (e) {
+      if (!mine()) return;
       var msg = String(e.message);
       // 매장 밖: '가산에서 약 235m 떨어져 있어요. (허용 반경 70m · GPS 오차 ±14m)'를 위치 줄에도 짧게 남겨요
       var far = /^(.+?)에서 약 ([\d.]+k?m) 떨어져 있어요\. \(허용 반경 (\d+)m · GPS 오차 ±(\d+)m\)/.exec(msg);
@@ -1161,11 +1172,12 @@
       result('bad', m[1], m[2].replace(/\n(?!· |\()/g, ' '));
     }).then(function () {
       setBusy(false);
+      if (!mine() && S.me.name === who) { S.cut = S.homeN; if (S.pinOk) again(); else { S.homePartial = true; if (S.today) { S.today.masked = true; S.today.tIn = S.today.tOut = ''; } } } // 내 찍기 답을 버렸어요(같은 이름을 다시 고름)
       if (S.today) renderToday();
     });
   }
 
-  /* 내 전용 주소: 아이폰이 저장 정보를 지워서 자꾸 '새 폰'이라고 나올 때, 이 주소로 열면 같은 폰으로 알아봐요 */
+  /* 내 전용 주소: 이 주소로 열면 아이폰이 저장 정보를 지워도 같은 폰으로 알아봐요 */
   $('myLinkBtn').addEventListener('click', function () {
     if (!$('myLinkBox').hidden) { $('myLinkBox').hidden = true; return; }
     showMyLink();
@@ -1200,17 +1212,15 @@
     var t = $('lateText').value.trim();
     if (!t) return $('lateText').focus();
     $('lateSend').disabled = true;
-    call('lateNote', S.me.name, $('pin').value.trim(), t).then(function () {
+    call('lateNote', S.me.name, $('pin').value.trim(), t).then(here(function () {
       $('lateIntro').hidden = true;
       $('lateRow').hidden = true;
       $('lateDone').hidden = false;
       $('lateDone').textContent = '지각 사유를 남겼어요: ' + t;
-    }).catch(function (e) { alert(e.message); }).then(function () { $('lateSend').disabled = false; });
+    })).catch(here(function (e) { alert(e.message); })).then(function () { $('lateSend').disabled = false; });
   });
 
-  /* ───── 출근 전에 미리 알리기: [늦어요] · [오늘 못 나가요] ─────
-     근무하는 날, 출근을 찍기 전에만 보여요(테스트 직원·비밀번호를 정하기 전·쉬는 날·출근 뒤·오늘 쉬겠다고 보낸 뒤에는 숨겨요).
-     인사 정보 때문에 출근이 막혀 있으면 [늦어요]는 숨기고 [오늘 못 나가요]만 보여요(늦는다고 알려도 출근을 못 찍어서요). 서버도 같은 기준으로 막아요 */
+  /* ───── 출근 전에 미리 알리기: [늦어요] · [오늘 못 나가요](근무하는 날 출근 전에만) ───── */
   var AHEAD = { min: 0, off: '', swapWhy: '' };
   var AHEAD_OFF = ['휴무', '월차', '반차', '대체', '무급', '휴가', '병가', '경조', '예비군', '기타', '바꾸기'];
   function aheadClock(m) { return pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60); }
@@ -1237,7 +1247,7 @@
     if (!$('ahead')) return;
     var t = S.today, me = S.me, gt = S.gate || {};
     var stale = staleDay();
-    // 비밀번호를 아직 안 넣어 출근 시각이 가려져 있어도 보여요(늦을 때 바로 찾게). 보낼 때 비밀번호를 묻고, 이미 출근했으면 서버가 알려줘요
+    // 출근 시각이 가려져 있어도 보여요. 이미 출근했으면 서버가 알려줘요
     var on = !!(me && !me.test && me.pin && t && !stale && t.sIn && !t.tIn) && !aheadAsked();
     var lateOn = on && !(gt.block && (gt.hr || gt.wait)) && aheadLeft().length > 0;
     $('ahBtns').hidden = !on;
@@ -1331,14 +1341,13 @@
     var who = S.me.name;
     $('ahLateGo').disabled = true;
     aheadMsg('');
-    call('lateNotice', who, pin, AHEAD.min, $('ahLateWhy').value.trim(), deviceId()).then(function (r) {
-      if (!S.me || S.me.name !== who) return;
+    call('lateNotice', who, pin, AHEAD.min, $('ahLateWhy').value.trim(), deviceId()).then(here(function (r) {
       var told = r.mgr && r.owner ? '점장님과 사장님' : r.mgr ? '점장님' : r.owner ? '사장님' : '';
       S.late = { min: r.late.min, until: r.late.until, why: r.late.why, who: r.again ? (S.late && S.late.who) || '' : told };
       $('ahLateForm').hidden = true;
       if (!r.again && !told) aheadMsg('알림을 받을 사람이 없어서(텔레그램 연결 전) 아무에게도 안 갔어요. 점장님께 전화해 주세요.', true);
       renderAhead();
-    }).catch(function (err) { aheadMsg(err.message, true); }).then(function () { $('ahLateGo').disabled = false; });
+    })).catch(here(function (err) { aheadMsg(err.message, true); })).then(function () { $('ahLateGo').disabled = false; });
   });
   $('ahOffForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -1349,8 +1358,7 @@
     var who = S.me.name, kind = AHEAD.off, why = $('ahOffWhy').value.trim();
     $('ahOffGo').disabled = true;
     aheadMsg('');
-    call('offToday', who, pin, kind, why, deviceId()).then(function (r) {
-      if (!S.me || S.me.name !== who) return;
+    call('offToday', who, pin, kind, why, deviceId()).then(here(function (r) {
       $('ahOffForm').hidden = true;
       AHEAD.swapWhy = (KIND[kind] || kind) + (why ? ' · ' + why : '');
       if (r.reqs) renderReqs(r.reqs); // 내 요청에 바로 보이고, 두 버튼은 숨어요
@@ -1358,9 +1366,9 @@
         (r.nobody ? ' 그런데 알림을 받을 사람이 없어서(텔레그램 연결 전) 아직 아무도 몰라요. 점장님께 전화해 주세요.' : ''), !!r.nobody);
       AHEAD.offSent = true;
       $('ahSwap').hidden = false;
-    }).catch(function (err) { aheadMsg(err.message, true); }).then(function () { $('ahOffGo').disabled = false; });
+    })).catch(here(function (err) { aheadMsg(err.message, true); })).then(function () { $('ahOffGo').disabled = false; });
   });
-  /* 대타도 구할까요? → [대타 구하기]를 오늘 날짜로 열어요(오늘은 병가·월차·무급 요청과 같이 보낼 수 있어요) */
+  /* 대타도 구할까요? → [대타 구하기]를 오늘 날짜로 열어요 */
   $('ahSwapYes').addEventListener('click', function () {
     $('ahSwap').hidden = true;
     if (REQ.kind) closeForm();
@@ -1375,7 +1383,7 @@
     var box = $('mine');
     box.hidden = false;
     box.innerHTML = '<p class="note">불러오는 중…</p>';
-    call('getMyMonth', S.me.name, $('pin').value.trim(), '').then(function (r) {
+    call('getMyMonth', S.me.name, $('pin').value.trim(), '').then(here(function (r) {
       var t = r.total;
       var chips = [
         '근무 ' + t.days + '일', '총 ' + hm(t.work),
@@ -1390,14 +1398,19 @@
           esc(x.tOut || '-') + '</td><td class="' + (x.late ? 'late' : '') + '">' + (x.late ? x.late + '분' : '') + '</td></tr>';
       });
       box.innerHTML = html + '</tbody></table>';
-    }).catch(function (e) { box.innerHTML = '<p class="note">' + esc(e.message) + '</p>'; });
+    })).catch(here(function (e) { box.innerHTML = '<p class="note">' + esc(e.message) + '</p>'; }));
   }
 
   $('names').addEventListener('click', function (e) {
     var b = e.target.closest('[data-name]');
     if (b) pick(b.getAttribute('data-name'));
   });
-  $('change').addEventListener('click', function () { mem.set('att:name', null); show('pick'); });
+  $('change').addEventListener('click', function () {
+    if (S.me) mem.set('att:pin:' + S.me.name, null); // 다른 사람이 쓰면 이 사람 비밀번호가 채워지지 않게 지워요
+    mem.set('att:name', null);
+    S.left++; // 이 뒤에 오는 이 사람 답은 버려요(here)
+    show('pick');
+  });
   $('btnIn').addEventListener('click', function () { punch('in'); });
   $('btnOut').addEventListener('click', function () { punch('out'); });
   $('mineBtn').addEventListener('click', function () {
@@ -1457,10 +1470,10 @@
     if (!S.me.pin) { $('cal').innerHTML = ''; $('schedSum').innerHTML = ''; $('wishInfo').hidden = true; return schedMsg('처음 인사 정보를 넣으면서 비밀번호를 정하면 근무표를 볼 수 있어요.', true); }
     if (!pin) { $('cal').innerHTML = ''; $('schedSum').innerHTML = ''; $('wishInfo').hidden = true; return schedMsg('위에 비밀번호를 먼저 넣어주세요.', true); }
     $('cal').innerHTML = '<p class="hint" style="grid-column:1/-1">불러오는 중…</p>';
-    call('getSchedule', S.me.name, pin, ymOf(off)).then(renderSched).catch(function (e) {
+    call('getSchedule', S.me.name, pin, ymOf(off)).then(here(renderSched)).catch(here(function (e) {
       $('cal').innerHTML = '';
       schedMsg(e.message, true);
-    });
+    }));
   }
   function isOff(m) { return !!m && m !== '대타' && m !== '지각' && m !== '결근?' && !/반차/.test(m); }
   function markClass(m) {
@@ -1586,10 +1599,10 @@
     if (!confirm(dayLabel(date) + ' 휴무를 취소해 달라고 요청할까요?\n승인되면 그날은 근무하는 날이 돼요.')) return;
     b.disabled = true;
     schedMsg('보내는 중…');
-    call('makeRequest', { name: S.me.name, pin: $('pin').value.trim(), kind: 'cancel', date: date, reason: '', to: 'mgr', device: deviceId() }).then(function (r) {
+    call('makeRequest', { name: S.me.name, pin: $('pin').value.trim(), kind: 'cancel', date: date, reason: '', to: 'mgr', device: deviceId() }).then(here(function (r) {
       renderReqs(r);
       schedMsg(dayLabel(date) + ' 휴무 취소 요청을 보냈어요. 승인되면 근무표에서 빠져요.');
-    }).catch(function (err) { b.disabled = false; schedMsg(err.message, true); });
+    })).catch(here(function (err) { b.disabled = false; schedMsg(err.message, true); }));
   });
 
   /* 내 월차 내역: 달마다 부여·사용(쓴 날)·잔여·만근 */
@@ -1599,7 +1612,7 @@
     box.hidden = false;
     $('leaveBtn').textContent = '내 월차 내역 접기';
     box.innerHTML = '<p class="hint">불러오는 중…</p>';
-    call('getLeave', S.me.name, $('pin').value.trim(), '').then(function (L) {
+    call('getLeave', S.me.name, $('pin').value.trim(), '').then(here(function (L) {
       var rows = L.months.map(function (m) {
         var why = /^아님/.test(m.full || '') ? m.full.replace(/^아님:\s*/, '') : '';
         return '<tr><td>' + m.m + '월</td><td class="num">' + (m.grant == null ? '-' : '+' + m.grant) + '</td>' +
@@ -1613,7 +1626,7 @@
         '<br>그 달에 결근이 없으면(만근) 다음 달에 1개가 생겨요.</p>' + tip +
         (rows ? '<div class="scroll"><table class="leave"><thead><tr><th>달</th><th class="num">받음</th><th>쓴 날</th><th class="num">남음</th><th>만근</th></tr></thead><tbody>' + rows + '</tbody></table></div>'
           : '<p class="hint">아직 휴무표 기록이 없어요.</p>');
-    }).catch(function (err) { box.innerHTML = '<p class="hint red">' + esc(err.message) + '</p>'; });
+    })).catch(here(function (err) { box.innerHTML = '<p class="hint red">' + esc(err.message) + '</p>'; }));
   });
   $('ymSeg').addEventListener('click', function (e) {
     var b = e.target.closest('[data-off]');
@@ -1677,7 +1690,7 @@
     SCH.busy = true;
     $('wishSaveGo').disabled = true;
     $('wishSaveText').textContent = '저장하는 중…';
-    call('wishSave', S.me.name, $('pin').value.trim(), list, deviceId()).then(function (r) {
+    call('wishSave', S.me.name, $('pin').value.trim(), list, deviceId()).then(here(function (r) {
       SCH.picks = {};
       SCH.whys = {};
       renderSched(r.sched);
@@ -1685,10 +1698,10 @@
       var msg = r.saved.length ? '저장했어요' + (add.length ? ': ' + add.map(function (x) { return dayLabel(x.date) + ' ' + x.v + '?'; }).join(', ') : '') + (del ? (add.length ? ', ' : ': ') + '뺀 날 ' + del + '일' : '') + '. 사장님이 확정하면 \'?\'가 빠져요.' : '';
       if (r.errors.length) msg += (msg ? ' · ' : '') + '안 된 날: ' + r.errors.map(function (x) { return x.msg; }).join(' / ');
       schedMsg(msg || '바뀐 것이 없어요.', !!r.errors.length);
-    }).catch(function (err) {
+    })).catch(here(function (err) {
       renderWishSave();
       schedMsg(err.message, true);
-    }).then(function () { SCH.busy = false; $('wishSaveGo').disabled = false; });
+    })).then(function () { SCH.busy = false; $('wishSaveGo').disabled = false; });
   });
   $('wishInfo').addEventListener('click', function (e) {
     var k = e.target.closest('[data-ekind]');
@@ -1743,34 +1756,34 @@
     if (!pin) return tgMsg('위에 비밀번호를 먼저 넣어주세요.', true);
     $('tgStart').disabled = true;
     tgMsg('');
-    call('staffTgStart', S.me.name, pin).then(function (r) {
+    call('staffTgStart', S.me.name, pin).then(here(function (r) {
       $('tgOpen').href = r.url;
       $('tgStep').hidden = false;
       $('tgStart').hidden = true;
       tgMsg('①을 눌러 텔레그램에서 @' + r.bot + ' 봇의 [시작]을 누른 뒤, 이 화면으로 돌아와 ②를 눌러주세요.');
-    }).catch(function (e) { tgMsg(e.message, true); }).then(function () { $('tgStart').disabled = false; });
+    })).catch(here(function (e) { tgMsg(e.message, true); })).then(function () { $('tgStart').disabled = false; });
   });
   $('tgCheck').addEventListener('click', function () {
     $('tgCheck').disabled = true;
-    call('staffTgCheck', S.me.name, $('pin').value.trim()).then(function (r) {
+    call('staffTgCheck', S.me.name, $('pin').value.trim()).then(here(function (r) {
       renderTg(r.tg);
       tgMsg('연결됐어요! 텔레그램에 시험 메시지를 보냈어요.');
-    }).catch(function (e) { tgMsg(e.message, true); }).then(function () { $('tgCheck').disabled = false; });
+    })).catch(here(function (e) { tgMsg(e.message, true); })).then(function () { $('tgCheck').disabled = false; });
   });
   $('tgTest').addEventListener('click', function () {
     var pin = $('pin').value.trim();
     if (!pin) return tgMsg('위에 비밀번호를 먼저 넣어주세요.', true);
     $('tgTest').disabled = true;
-    call('staffTgTest', S.me.name, pin, deviceId()).then(function () {
+    call('staffTgTest', S.me.name, pin, deviceId()).then(here(function () {
       tgMsg('텔레그램으로 시험 알림을 보냈어요. 안 왔으면 텔레그램에서 봇 대화방을 열어 [시작]을 눌렀는지 확인해 주세요.');
-    }).catch(function (e) { tgMsg(e.message, true); }).then(function () { $('tgTest').disabled = false; });
+    })).catch(here(function (e) { tgMsg(e.message, true); })).then(function () { $('tgTest').disabled = false; });
   });
   $('tgOff').addEventListener('click', function () {
     if (!confirm('텔레그램 알림을 끌까요?')) return;
-    call('staffTgOff', S.me.name, $('pin').value.trim()).then(function (r) {
+    call('staffTgOff', S.me.name, $('pin').value.trim()).then(here(function (r) {
       renderTg(r.tg);
       tgMsg('알림을 껐어요.');
-    }).catch(function (e) { tgMsg(e.message, true); });
+    })).catch(here(function (e) { tgMsg(e.message, true); }));
   });
 
   /* ───── 요청 · 대타 ───── */
@@ -1809,9 +1822,9 @@
       $('swaps').innerHTML = '';
       return;
     }
-    call('getRequests', S.me.name, pin).then(renderReqs).catch(function (e) {
+    call('getRequests', S.me.name, pin).then(here(renderReqs)).catch(here(function (e) {
       $('myReqs').innerHTML = '<p class="hint">' + esc(e.message) + '</p>';
-    });
+    }));
   }
 
   function stateBadge(r) {
@@ -1829,7 +1842,7 @@
     REQ.data = d;
     var me = S.me.name;
     $('swaps').innerHTML = d.swaps.length ? '<div class="swapbox"><div class="t">동료가 대타를 구해요</div>' + d.swaps.map(function (r) {
-      // 어느 매장 대타인지 앞에 보여줘요. 다른 매장인데 그날 내 매장 근무가 있으면(clash) 누를 때 한 번 더 물어봐요
+      // 어느 매장 대타인지 앞에 보여줘요. 그날 내 매장 근무가 있으면(clash) 누를 때 한 번 더 물어봐요
       return '<div class="item"><div class="what">' + (r.store ? '<span class="badge' + (r.store !== S.me.store ? ' wait' : '') + '">' + esc(r.store) + '</span> ' : '') +
         '<b>' + dayLabel(r.date) + '</b> <span style="white-space:nowrap">' + esc(r.what) + '</span>' +
         '<div class="sub">' + esc(r.name) + ' 님 대신' + (r.clash ? ' · 그날 내 근무: ' + esc(r.clash.store) + ' ' + esc(r.clash.hours) : '') + '</div></div>' +
@@ -1884,14 +1897,15 @@
     var mine = ((REQ.data && REQ.data.mine) || []).filter(function (r) { return r.name === S.me.name && (r.id === id || (r.id !== base && r.id.replace(/\.\d+$/, '') === base)); });
     return mine.length ? mine.map(function (r) { return r.id; }) : [id];
   }
-  function sendProof(ids, file, pin) {
-    reqMsg('증빙 사진을 올리는 중…');
+  function sendProof(ids, file, pin, who, by) { // 이름을 바꿔도 누른 사람 것으로 보내요
+    who = who || S.me.name; pin = pin || $('pin').value.trim(); by = by || seat();
+    here(reqMsg, by)('증빙 사진을 올리는 중…');
     return shrinkPhoto(file).then(function (data) {
-      return call('reqProof', S.me.name, pin || $('pin').value.trim(), ids, data, deviceId());
-    }).then(function (d) {
+      return call('reqProof', who, pin, ids, data, deviceId());
+    }).then(here(function (d) {
       renderReqs(d);
       reqMsg('증빙 사진을 올렸어요. 사장님만 볼 수 있어요.');
-    }).catch(function (err) { reqMsg('증빙 사진을 못 올렸어요: ' + err.message + ' (요청 목록의 [증빙 올리기]로 다시 해 주세요)', true); });
+    }, by)).catch(here(function (err) { reqMsg('증빙 사진을 못 올렸어요: ' + err.message + ' (요청 목록의 [증빙 올리기]로 다시 해 주세요)', true); }, by));
   }
   $('myReqs').addEventListener('click', function (e) {
     var b = e.target.closest('[data-proof]');
@@ -2043,7 +2057,7 @@
     el.textContent = text;
     el.style.color = /없어요/.test(text) ? 'var(--bad)' : '';
   }
-  /* 지난 날짜도 고를 수 있는 종류: 결근으로 적힌 날을 바꿔 달라는 요청(무급·월차·대체휴무·휴무). 맞는 날인지는 서버가 봐요 */
+  /* 지난 날짜도 고를 수 있는 종류(결근으로 적힌 날 바꾸기). 맞는 날인지는 서버가 봐요 */
   function backOk() { return REQ.kind === 'off' && offType() !== '반차'; }
   /* 여러 날 한 번에: 반차 말고는 마지막 날을 고를 수 있어요 */
   function showDateTo() { $('wDateTo').hidden = !(REQ.kind === 'off' && offType() !== '반차'); if ($('wDateTo').hidden) $('fDateTo').value = ''; }
@@ -2104,17 +2118,20 @@
     };
     $('fSend').disabled = true;
     var proofPick = !$('wProof').hidden && $('fProof').files && $('fProof').files[0];
+    var by = seat();
     call('makeRequest', body).then(function (d) {
+      if (proofPick && d.made && d.made.length) sendProof(d.made, proofPick, body.pin, body.name, by); // 요청은 이미 갔어요. 사진은 뒤에서 올려요
+      return d;
+    }).then(here(function (d) {
       renderReqs(d);
       closeForm();
-      if (proofPick && d.made && d.made.length) sendProof(d.made, proofPick, body.pin); // 요청은 이미 갔어요. 사진은 뒤에서 올려요
       // 그 날짜의 '결근?' 띠는 요청을 보냈으니 접어요
       S.absent = (S.absent || []).filter(function (a) { return a.date !== body.date; });
       renderAbsent(S.absent);
       var path = viaMgr ? '점장이 확인하고 관리자에게 올리면' : '관리자가';
       reqMsg(kind === 'swap' ? '대타 구함을 올렸어요. 동료가 수락하면 ' + (viaMgr ? '점장 확인 뒤 ' : '') + '관리자가 승인해요.'
         : '요청을 보냈어요. ' + path + ' 승인해요.');
-    }).catch(function (err) { reqMsg(err.message, true); })
+    })).catch(here(function (err) { reqMsg(err.message, true); }))
       .then(function () { $('fSend').disabled = false; });
   });
   $('reqCard').addEventListener('click', function (e) {
@@ -2130,10 +2147,11 @@
       : '이 날 대신 근무할까요? 승인되면 근무표가 바뀌어요.';
     if (!confirm(ask)) return;
     t.disabled = true;
-    call(take ? 'takeSwap' : 'cancelRequest', S.me.name, pin, id, deviceId()).then(function (d) {
+    // 대타는 목록에서 본 매장·시간도 보내요(그사이 바뀌었으면 서버가 막아요)
+    call(take ? 'takeSwap' : 'cancelRequest', S.me.name, pin, id, deviceId(), sw ? (sw.store ? sw.store + ' ' : '') + sw.what : '').then(here(function (d) {
       renderReqs(d);
       reqMsg(take ? '대타를 수락했어요. 승인되면 근무표가 바뀌어요.' : '취소했어요.');
-    }).catch(function (err) { t.disabled = false; reqMsg(err.message, true); });
+    })).catch(here(function (err) { t.disabled = false; reqMsg(err.message, true); if (/목록을 다시/.test(err.message)) loadReqs(); })); // 목록이 바뀐 때만 새로 받아요(비밀번호가 틀렸는데 또 보내면 틀린 횟수가 두 번 세져요)
   });
   $('pin').addEventListener('change', function () { if (S.homePartial && $('pin').value.trim()) loadHome(); else if (!REQ.data) loadReqs(); });
 
@@ -2155,7 +2173,7 @@
     if (!cur) return bad('위의 비밀번호 칸에 지금 비밀번호를 먼저 넣어주세요.');
     if (a !== b) return bad('새 비밀번호 두 개가 달라요.');
     $('pinChangeSend').disabled = true;
-    call('changePin', S.me.name, cur, a).then(function () {
+    call('changePin', S.me.name, cur, a, deviceId(), deviceLabel()).then(here(function () {
       $('pin').value = a;
       if ($('remember').checked) mem.set('att:pin:' + S.me.name, a);
       $('weakPin').hidden = true;
@@ -2163,13 +2181,13 @@
       msg.className = 'rmsg';
       msg.textContent = '바꿨어요. 다음부터 새 비밀번호로 찍어요.';
       setTimeout(function () { $('pinChange').hidden = true; }, 1500);
-    }).catch(function (err) { bad(err.message); })
+    })).catch(here(function (err) { bad(err.message); }))
       .then(function () { $('pinChangeSend').disabled = false; });
   });
 
   /* 입사 등록(처음 온 직원)과 내 인사 정보(이미 일하는 직원) — 같은 칸을 써요 */
   var JOIN = { mode: 'join' };
-  // 입사 등록 링크: 주소 끝에 ?join=지점이름(&code=입사코드)가 붙어 있으면 양식을 바로 열고 지점·코드를 채워요
+  // 입사 등록 링크: 주소 끝이 ?join=지점이름(&code=입사코드)면 양식을 바로 열고 지점·코드를 채워요
   var LINK = { join: false, store: '', code: '', d: '', n: '' };
   try {
     google.script.url.getLocation(function (loc) {
@@ -2230,18 +2248,19 @@
     m.className = 'rmsg' + (bad ? ' bad' : '');
     m.textContent = text || '';
   }
-  /* 쓰던 내용 임시 저장(입사 등록만): 전화가 오거나 앱을 바꿨다 와도 안 날아가요. 주민번호·비밀번호·입사 코드는 저장하지 않아요 */
+  /* 쓰던 내용 임시 저장(입사 등록만). 주민번호·비밀번호·입사 코드와 매장 PC는 저장하지 않아요 */
   var DRAFT = ['jName', 'jPhone', 'jAddr', 'jBank', 'jAccount', 'jHolder', 'jEmergency', 'jStart'];
   function saveDraft() {
-    if (JOIN.mode !== 'join' || $('joinCard').hidden) return;
+    if (onPC() || JOIN.mode !== 'join' || $('joinCard').hidden) return;
     var d = { store: $('jStore').value, cash: $('jCash').checked, cashUntil: $('jCashUntil').value, kind: joinKind(), phones: phoneRows(), at: Date.now() };
     DRAFT.forEach(function (id) { d[id] = $(id).value; });
+    if (d.kind === 'old' && d.jStart === kstDate(0)) d.jStart = ''; // 저절로 채운 오늘(내일 이어 써도 처음 입사한 날을 물어보게)
     mem.set('att:draft', JSON.stringify(d));
   }
   function loadDraft() {
     var d = null;
     try { d = JSON.parse(mem.get('att:draft') || 'null'); } catch (e) { d = null; }
-    // 하루가 지난 임시 저장은 버려요(점장 폰에서 대신 써 준 남의 계좌·주소가 다음 사람에게 보이지 않게)
+    // 하루가 지난 임시 저장은 버려요(대신 써 준 남의 계좌·주소가 다음 사람에게 안 보이게)
     if (d && !(d.at && Date.now() - d.at < 24 * 3600 * 1000)) { mem.set('att:draft', null); return null; }
     return d;
   }
@@ -2303,6 +2322,7 @@
     if (digits('jEmergency').length < 9) bad.push({ id: 'jEmergency', msg: '비상연락처(가족 등 급할 때 연락할 사람의 전화번호)를 넣어주세요.' });
     if (join && !$('jStore').value) bad.push({ id: 'jStore', msg: '근무할 지점을 골라주세요.' });
     if ((join || !JOIN.hasStart) && !$('jStart').value) bad.push({ id: 'jStart', msg: '입사일(첫 출근 날)을 골라주세요.' });
+    else if (join && joinKind() === 'old' && $('jStart').value === kstDate(0)) bad.push({ id: 'jStart', msg: '기존 직원이면 처음 입사한 날을 골라주세요. 오늘 처음 출근하면 위에서 [신규 입사]를 고르세요.' });
     if (join || first) {
       var pin = v('jPin');
       if (!/^\d{4,6}$/.test(pin)) bad.push({ id: 'jPin', msg: '비밀번호는 숫자 4자리로 정해주세요.' });
@@ -2317,6 +2337,9 @@
     var first = mode === 'first'; // 비밀번호가 없는 처음 온 직원: 인사 정보를 넣으면서 비밀번호를 정해요
     var mine = mode === 'mine' || first;
     JOIN.mode = mode;
+    var gen = JOIN.gen = (JOIN.gen || 0) + 1; // 늦게 온 앞 양식의 답은 버려요
+    JOIN.loaded = false; JOIN.err = '';
+    if (onPC()) $('remember').checked = false; // 매장 PC에서는 정한 비밀번호를 기억하지 않아요
     var miss = (S.gate && S.gate.missing) || [];
     JOIN.hasRrn = first ? false : !mine; // 처음 차지할 때는 주민등록번호를 꼭 넣어요(사장님이 넣어 둔 것과 같아야 해요)
     JOIN.hasStart = first ? miss.indexOf('입사일') < 0 : false;
@@ -2357,6 +2380,7 @@
       setLater();
       joinMsg('불러오는 중…');
       call('hrGet', S.me.name, $('pin').value.trim(), deviceId(), deviceLabel()).then(function (h) {
+        if (JOIN.gen !== gen) return;
         joinMsg('');
         JOIN.hasRrn = !!h.rrn;
         JOIN.hasStart = !!h.start;
@@ -2368,13 +2392,15 @@
         put('jHolder', h.holder === S.me.name ? '' : h.holder); put('jEmergency', h.emergency); put('jStart', h.start);
         if (h.cash && !$('jBank').value && !$('jAccount').value) { $('jCash').checked = true; $('jCashUntil').value = h.cashUntil || ''; setLater(); }
         if (h.rrn) $('jRrn1').placeholder = h.rrn.slice(0, 6) + ' (그대로)';
-      }).catch(function (e) { joinMsg(e.message, true); });
+        JOIN.loaded = true;
+      }).catch(function (e) { if (JOIN.gen !== gen) return; JOIN.err = e.message; joinMsg(e.message, true); });
     } else {
       // 지점은 저절로 골라지지 않게 빈 칸부터(링크에 지점이 있으면 그 지점)
       $('jStore').innerHTML = '<option value="">지점을 골라주세요</option>' + S.info.stores.map(function (st) { return '<option>' + esc(st) + '</option>'; }).join('');
       $('jName').value = mem.get('att:join') || '';
       $('jStart').value = kstDate(0);
       $('jCode').value = LINK.code || '';
+      if (onPC()) mem.set('att:draft', null); // 매장 PC: 앞사람이 쓰던 내용(예전 판이 남긴 것)은 불러오지 않고 지워요
       var d = loadDraft();
       if (d) {
         DRAFT.forEach(function (id) { if (d[id]) $(id).value = d[id]; });
@@ -2386,6 +2412,7 @@
         $('jDraft').hidden = false;
         $('jDraft').textContent = '쓰던 내용을 불러왔어요. 주민등록번호와 비밀번호만 다시 넣어주세요.';
       }
+      if (onPC() && mem.get('att:join')) { $('jDraft').hidden = false; $('jDraft').textContent = '고쳐 보낼 때는 처음 보낼 때 정한 비밀번호를 그대로 넣어 주세요(다르면 막혀요).'; }
       if (LINK.store && S.info.stores.indexOf(LINK.store) >= 0 && !$('jStore').value) $('jStore').value = LINK.store;
       setLater();
       setKind();
@@ -2414,6 +2441,7 @@
   $('hrGo').addEventListener('click', function () { openJoin(S.me && S.me.pin ? 'mine' : 'first'); });
   $('myInfoBtn').addEventListener('click', function () { openJoin(S.me && S.me.pin ? 'mine' : 'first'); });
   $('joinBack').addEventListener('click', function () {
+    JOIN.gen++;
     JF.forEach(function (id) { $(id).value = ''; }); // 주민번호를 화면에 남기지 않아요
     setPhoneRows('');
     clearErrs();
@@ -2422,6 +2450,10 @@
   });
   $('joinForm').addEventListener('submit', function (e) {
     e.preventDefault();
+    if (JOIN.mode === 'mine' && !JOIN.loaded) { // 빈 칸으로 예금주·추가 번호를 덮어쓰지 않게
+      if (onPC()) { JF.forEach(function (id) { $(id).value = ''; }); setPhoneRows(''); pick(S.me.name); return note(JOIN.err || '저장된 정보를 아직 못 불러왔어요. 다시 열어 주세요.'); } // 매장 PC: 쓴 칸을 비우고 닫아요
+      return joinMsg((JOIN.err ? JOIN.err + ' ' : '저장된 정보를 아직 못 불러왔어요. ') + '[뒤로]를 누르고 다시 열어 주세요.', true);
+    }
     var r1 = $('jRrn1').value.replace(/\D/g, ''), r2 = $('jRrn2').value.replace(/\D/g, '');
     var f = {
       rrn: r1 || r2 ? r1 + '-' + r2 : '', phone: $('jPhone').value, phone2: phoneRows(), addr: $('jAddr').value, bank: $('jBank').value,
@@ -2455,21 +2487,29 @@
     if (first && !confirm(S.me.name + ' 님 맞아요?\n지금 정한 비밀번호와 이 폰으로 이 이름이 내 것으로 등록돼요. 다른 사람 이름이면 [취소]를 누르세요.')) return;
     $('jSend').disabled = true;
     joinMsg(join ? '보내는 중…' : '저장하는 중…');
-    if (!join) { f.device = deviceId(); f.label = deviceLabel(); }
+    if (!join) { f.device = deviceId(); f.label = deviceLabel(); f.first = first; }
     var hrPin = first ? newPin : $('pin').value.trim(); // 처음 누른 시각으로 출근이 찍히면 이 번호를 화면에 다시 넣어 둬요(triedDone)
+    var by = join ? JOIN.gen : seat(); // 보낸 화면
+    // 답이 오기 전에 떠났어요: 이름이 바뀜 · 입사 등록은 양식을 다시 열었거나 누가 이름을 골랐음
+    var gone = function () { return join ? ($('joinCard').hidden ? !$('me').hidden : JOIN.gen !== by) : seat() !== by; };
     (join ? call('joinSubmit', f) : call('hrSave', S.me.name, first ? newPin : $('pin').value.trim(), f)).then(function (r) {
+      if (gone()) return;
       $('jRrn1').value = ''; $('jRrn2').value = '';
       if (join) {
         mem.set('att:join', r.name);
-        mem.set('att:name', r.name);
-        mem.set('att:pin:' + r.name, f.pin); // 승인되면 바로 찍을 수 있게 이 폰에 기억(나중에 끌 수 있어요)
+        if (onPC()) {
+          mem.set('att:draft', null); // 매장 PC: 보낸 뒤 쓰던 내용(주소·계좌)과 이름·비밀번호를 남기지 않아요
+        } else {
+          mem.set('att:name', r.name);
+          if ($('remember').checked) mem.set('att:pin:' + r.name, f.pin); // 승인되면 바로 찍을 수 있게 이 폰에 기억(나중에 끌 수 있어요)
+        }
         showWait(r.name, r.store);
       } else if (first) {
         // 비밀번호가 정해졌고 이 폰이 등록됐어요. 이제 출근을 찍어요
         var who = S.me.name;
-        S.me.pin = true;
+        S.me.pin = true; S.pinAt = Date.now();
         if (f.agreeLoc) S.me.agreed = true;
-        if ($('remember').checked) mem.set('att:pin:' + who, newPin);
+        if (!onPC() && $('remember').checked) mem.set('att:pin:' + who, newPin); // 매장 PC에는 남기지 않아요
         $('jPin').value = $('jPin2').value = '';
         pick(who);
         if ($('pin').value.trim() !== newPin) { $('pin').value = newPin; loadHome(); }
@@ -2480,17 +2520,30 @@
       }
       if (!join && r.punched) triedDone(r.punched, hrPin); // 인사 정보 때문에 막혔던 출근을 처음 누른 시각으로 찍었어요(60분 안)
     }).catch(function (err) {
+      if (gone()) return;
       if (/님 폰으로 등록돼 있어요/.test(err.message)) mem.set('att:draft', null); // 남의 폰이었어요: 쓰던 내용을 이 폰에 남기지 않아요
+      // 매장 PC에서 못 넘는 막힘: 쓴 칸을 비워 다음 사람에게 안 보이게
+      if (onPC() && /승인을 기다리|님 폰으로 등록돼|막혔어요|잠겼어요|5\/5\)|폰 확인이 안 돼요|이미 비밀번호가 정해졌어요|퇴사 기록이 있어서|내 인사 정보는|직원 코드를 먼저|명단에 없는 이름|시트가 없어요|열쇠가 없어서/.test(err.message)) {
+        JF.forEach(function (id) { $(id).value = ''; });
+        setPhoneRows('');
+        $('jCash').checked = false; $('jCashUntil').value = ''; $('jAgree').checked = false; $('jAgreeLoc').checked = false;
+        $('jRrn2').type = 'password';
+        $('jRrn1').placeholder = '앞 6자리';
+        clearErrs();
+        setLater();
+        if (JOIN.mode === 'join') { $('jCode').value = LINK.code || ''; $('jStart').value = kstDate(0); }
+        if (JOIN.mode === 'mine') { pick(S.me.name); return note(err.message); } // 내 인사 정보는 닫아요(빈 칸으로 다시 저장하지 않게. 다시 열면 새로 불러와요)
+      }
       joinMsg(err.message, true);
     }).then(function () { $('jSend').disabled = false; });
   });
-  /* 인사 정보를 다 넣었더니, 아까 막혔던 출근이 처음 누른 시각으로 찍혔어요(서버가 60분 안·같은 폰·매장 근처인지 봐요) */
+  /* 인사 정보를 다 넣었더니 아까 막혔던 출근이 처음 누른 시각으로 찍혔어요 */
   function triedDone(t, pin) {
     S.today = t.today;
     S.loadedAt = Date.now();
     renderToday();
     if (pin && $('pin').value.trim() !== pin) {
-      // 맞는 비밀번호예요(저장이 됐으니까). 직접 출근을 찍었을 때처럼 넣어 두고, 요청 등 나머지도 다시 불러와요
+      // 맞는 비밀번호예요(저장이 됐으니까). 출근을 찍었을 때처럼 넣어 두고 나머지도 다시 불러와요
       $('pin').value = pin;
       S.pinFromMem = false;
       mem.set('att:pin:' + S.me.name, $('remember').checked ? pin : null);
@@ -2512,10 +2565,14 @@
   function checkJoin(quiet) {
     var name = mem.get('att:join');
     if (!name) return show('pick');
+    // 답이 오기 전에 떠났으면(이름 고름 · 양식 · [뒤로]) 그 화면을 바꾸지 않아요
+    var w = !$('waitCard').hidden, gone = function () { return !$('me').hidden || !$('joinCard').hidden || w && $('waitCard').hidden; };
     return call('joinStatus', name, deviceId()).then(function (r) {
+      if (gone()) return;
       if (r.name && r.name !== name) {
-        // 사장님이 이름을 바꿔 승인했어요(같은 이름이 있어서 구분을 붙임). 이 폰에 기억된 이름·비밀번호도 새 이름으로
-        mem.set('att:pin:' + r.name, mem.get('att:pin:' + name));
+        // 사장님이 이름을 바꿔 승인했어요(같은 이름이 있어서). 이 폰에 기억된 이름·비밀번호도 새 이름으로
+        var op = mem.get('att:pin:' + name);
+        if (op) mem.set('att:pin:' + r.name, op);
         mem.set('att:pin:' + name, null);
         if (r.state === 'wait') mem.set('att:join', r.name);
         name = r.name;
@@ -2526,6 +2583,7 @@
         return staffList().then(function (info) {
           S.info = info;
           renderNames();
+          if (gone()) return;
           pick(name);
           note('승인됐어요! 이제 이 화면에서 출근·퇴근을 찍으면 돼요.');
         });
@@ -2545,17 +2603,20 @@
       }
       show('pick');
       note('입사 등록이 없어요. 지워졌을 수 있어요. 사장님께 확인해주세요.');
-    }).catch(function (e) { note(e.message); });
+    }).catch(function (e) { if (!gone()) note(e.message); });
   }
   $('waitCheck').addEventListener('click', function () { note(''); checkJoin(false); });
   $('waitEdit').addEventListener('click', function () { openJoin('join'); });
-  $('waitBack').addEventListener('click', function () { show('pick'); });
+  $('waitBack').addEventListener('click', function () {
+    if (onPC()) mem.set('att:join', null); // 매장 PC: 다음 사람에게 남의 기다리는 화면이 뜨지 않게
+    show('pick');
+  });
   // 기다리는 화면을 켜 두면 30초마다(다른 앱에 갔다 오면 바로) 승인됐는지 저절로 확인해요
   function autoJoinCheck() { if (!$('waitCard').hidden && !document.hidden && mem.get('att:join')) checkJoin(true); }
   setInterval(autoJoinCheck, 30000);
   document.addEventListener('visibilitychange', autoJoinCheck);
 
-  /* 이름 목록 받기: 이 폰에 넣어 둔 직원 코드와 이 폰 번호를 같이 보내요(등록된 폰이면 코드 없이 내 이름만 와요) */
+  /* 이름 목록 받기: 직원 코드와 이 폰 번호를 같이 보내요 */
   function staffList(code) {
     return call('getStaffList', code != null ? code : mem.get('att:scode') || '', mem.get('att:device') || LINK.d || '');
   }
@@ -2580,7 +2641,7 @@
       S.info = info;
       try { mem.set('att:info', JSON.stringify(info)); } catch (err) { /* 저장 공간이 모자라면 안 해요 */ }
       renderNames();
-      show('pick');
+      $('lockCard').hidden || show('pick');
     }).catch(function (err) { m.className = 'rmsg bad'; m.textContent = err.message; })
       .then(function () { $('scodeGo').disabled = false; });
   });
@@ -2589,8 +2650,16 @@
   tick();
   setInterval(tick, 1000);
   paintInapp();
-  /* 빠르게 열기: 지난번에 받은 이름 목록이 있고 이 폰에서 고른 이름이 있으면, 목록을 다시 받기 전에 바로 내 화면을 열어요
-     (내 오늘 기록과 이름 목록을 동시에 받아요). 새 목록이 오면 바뀐 것만 맞춰요 */
+  /* 매장 PC: 예전 판이 남긴 비밀번호·이름·쓰던 내용을 한 번만 지워요 */
+  if (onPC() && !mem.get('att:pcClean')) {
+    var oldKeys = [];
+    try { for (var ki = 0; ki < localStorage.length; ki++) oldKeys.push(localStorage.key(ki)); } catch (e) { /* 저장 공간을 못 읽으면 그냥 둬요 */ }
+    oldKeys.forEach(function (k) { if (/^att:(pin:|name$|draft$|join$)/.test(k || '')) mem.set(k, null); });
+    mem.set('att:pcClean', '1');
+  }
+  /* 매장 PC: 다시 열면 앞사람의 기다리는 화면 대신 처음 화면부터 */
+  if (onPC()) mem.set('att:join', null);
+  /* 빠르게 열기: 지난번 이름 목록과 고른 이름이 있으면 바로 내 화면을 열고, 새 목록이 오면 바뀐 것만 맞춰요 */
   var early = null;
   try { early = JSON.parse(mem.get('att:info') || 'null'); } catch (e) { early = null; }
   var earlyName = mem.get('att:name') || LINK.n;
@@ -2615,6 +2684,8 @@
     document.title = info.store + ' 출퇴근';
     renderNames();
     if (early && S.me) {
+      // 그 사이 [다른 사람]을 눌렀으면 앞사람 화면을 다시 열지 않아요
+      if ($('me').hidden && ($('joinCard').hidden || JOIN.mode === 'join')) return $('pick').hidden || show('pick');
       // 이미 내 화면을 열었어요: 내 정보(매장·비밀번호 유무·테스트)가 바뀌었을 때만 다시 열어요
       var meNow = null;
       info.staff.forEach(function (p) { if (p.name === S.me.name) meNow = p; });

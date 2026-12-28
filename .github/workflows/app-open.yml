@@ -1,0 +1,154 @@
+# 앱이 켜지기는 하는지 봐요: 진짜 폰용(arm64) 파일, 16KB 쪽 크기 폰, 그리고 꺼지던 앱 위에 그대로 깔기.
+# 앱 0.7.5가 사장님 폰에서 켜자마자 꺼졌어요(2026-12-28): 타우리의 규칙 파일(proguard-tauri.pro)이 없는 나무에서 만들어서
+# R8이 TauriActivity.getPluginManager를 지웠어요. '앱 안드로이드'는 늘 새로 만든 앱을 봐서 이것을 못 봤어요.
+name: 앱 켜지는지
+on:
+  push:
+    branches: [ccr-880a1e86-rwmdpf]
+    paths:
+      - '.github/workflows/app-open.yml'
+      - 'inventory/app/android-e2e/open.sh'
+      - 'inventory/app/src-tauri/tauri.conf.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: app-open-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  GOODPHONE_INV_URL: http://10.0.2.2:18311
+  NDK: 27.2.12479018
+  BUILD_TOOLS: 35.0.0
+  TAURI_CLI: 2.13.0
+  TAURI_CLI_SHA256: b1c20ce3911604d27a61b7c7db67bf621e316c6e9d75f52c4b77d78c7069d42a
+jobs:
+  build:
+    name: 켜 볼 앱 만들기
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: '0'
+      LIBS: |
+        ~/.cargo/registry/index
+        ~/.cargo/registry/cache
+        ~/.gradle/caches/modules-2
+        ~/.gradle/wrapper
+        ~/.m2/repository/org/robolectric
+        inventory/target
+        inventory/server/target
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 자바 21 · NDK 자리
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          for v in NDK_HOME ANDROID_NDK ANDROID_NDK_HOME ANDROID_NDK_ROOT; do echo "$v=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"; done
+      - name: 안드로이드 부품 받기
+        run: |
+          ( set +o pipefail; yes | sdkmanager --licenses > /dev/null )
+          sdkmanager --install "ndk;$NDK" "build-tools;$BUILD_TOOLS" 'platforms;android-37.0' platform-tools | tr '\r' '\n' | sed '/^\[/d'
+          java -version
+          ls -d "$ANDROID_HOME/ndk/$NDK" "$ANDROID_HOME/build-tools/$BUILD_TOOLS" "$ANDROID_HOME/platforms/android-37.0"
+      - name: tauri-cli(미리 만든 파일, 지문이 맞을 때만)
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cargo-tauri.tgz" "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI/cargo-tauri-x86_64-unknown-linux-gnu.tgz"
+          echo "$TAURI_CLI_SHA256  $RUNNER_TEMP/cargo-tauri.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/cargo-tauri.tgz" -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          PATH="$RUNNER_TEMP/bin:$PATH" cargo tauri --version
+      - name: 앞에 받아 둔 꾸러미 꺼내기
+        id: libs
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ env.LIBS }}
+          key: android-libs-${{ hashFiles('inventory/Cargo.lock', 'inventory/server/Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: android-libs-${{ hashFiles('inventory/Cargo.lock', 'inventory/server/Cargo.lock') }}-
+      - name: 만들기(사장님 폰에서 꺼진 것 · 고친 것)
+        working-directory: inventory/app
+        run: |
+          rustup target add x86_64-linux-android aarch64-linux-android
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"; app=src-tauri/gen/android/app
+          out="$GITHUB_WORKSPACE/gp-open"; mkdir -p "$out"
+          export KS_PASS="$(openssl rand -hex 16)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/temp.jks" -storepass:env KS_PASS -alias temp -dname CN=temp -keyalg RSA -keysize 2048 -validity 7
+          make() { # <이름> <폰 종류>...
+            local name="$1"; shift
+            cargo tauri android build --apk --split-per-abi --target x86_64 aarch64
+            for a in "$@"; do
+              "$bt/zipalign" -f -P 16 4 "$app/build/outputs/apk/$a/release/app-$a-release-unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+              "$bt/apksigner" sign --ks "$RUNNER_TEMP/temp.jks" --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$out/$name-$a.apk" "$RUNNER_TEMP/aligned.apk"
+              python3 -I ../scripts/check-apk.py "$out/$name-$a.apk" "$bt" plugins/boxscan/src/mobile.rs || [ "$name" = broken ]
+            done
+          }
+          # 한 번 만들어 타우리의 빌드 걸음을 끝낸 뒤, 그 걸음이 만든 규칙 파일이 없는 나무에서 다시 만들어요(꺼진 앱을 만든 때와 같아요)
+          cargo tauri android build --apk --split-per-abi --target x86_64 aarch64
+          rm "$app/proguard-tauri.pro"
+          cp "$app/proguard-rules.pro" "$RUNNER_TEMP/rules"
+          sed -i '/TauriActivity {/,/^}/d' "$app/proguard-rules.pro"
+          make broken arm64
+          cp "$RUNNER_TEMP/rules" "$app/proguard-rules.pro"
+          make fixed x86_64 arm64
+          [ ! -e "$app/proguard-tauri.pro" ] || echo "::warning::타우리가 규칙 파일을 다시 만들었어요: 이 시험은 그 파일이 없는 때를 못 봤어요"
+          rm -f "$RUNNER_TEMP/temp.jks" "$out"/*.idsig
+          ls -la "$out"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: gp-open
+          path: gp-open
+          retention-days: 2
+
+  open:
+    name: 켜 보기 (${{ matrix.image }} · ${{ matrix.abi }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'android-35;google_apis_ps16k', abi: x86_64 }
+          - { image: 'android-36;google_apis_ps16k', abi: x86_64 }
+          - { image: 'android-37.0;google_apis_ps16k', abi: x86_64 }
+          - { image: 'android-34;google_apis', abi: arm64 }
+          - { image: 'android-36;google_apis', abi: arm64 }
+          - { image: 'android-36;google_apis_ps16k', abi: arm64 }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: gp-open
+          path: gp-open
+      - name: KVM 열기
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          for _ in $(seq 20); do [ -w /dev/kvm ] && break; sleep 0.5; done
+      - name: 가상 폰 받기
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          ( set +o pipefail; yes | sdkmanager --licenses > /dev/null )
+          sdkmanager --install emulator platform-tools 'system-images;${{ matrix.image }};x86_64' | tr '\r' '\n' | sed '/^\[/d'
+          sudo apt-get update -qq
+          for p in libpulse0 libnss3 libgl1 libegl1 libxkbfile1 libxcb-cursor0 libxkbcommon-x11-0 libxcomposite1 libxcursor1 libxdamage1 libxi6 libxrandr2 libxtst6 libsm6; do
+            dpkg -s "$p" > /dev/null 2>&1 || sudo apt-get install -y -qq --no-install-recommends "$p" > /dev/null || true
+          done
+      - name: 켜 보기
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
+          IMAGE='system-images;${{ matrix.image }};x86_64' inventory/app/android-e2e/open.sh $(ls gp-open/{broken,fixed}-${{ matrix.abi }}.apk 2> /dev/null)
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: gp-open-${{ strategy.job-index }}
+          path: gp-open-out
+          retention-days: 3

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-forget-learned"
+description = "Enables the forget_learned command without any pre-configured scope."
+commands.allow = ["forget_learned"]
+
+[[permission]]
+identifier = "deny-forget-learned"
+description = "Denies the forget_learned command without any pre-configured scope."
+commands.deny = ["forget_learned"]

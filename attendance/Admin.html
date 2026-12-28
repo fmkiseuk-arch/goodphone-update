@@ -275,7 +275,7 @@
       <div class="card pending" id="pendingCard" hidden>
         <h2>새 폰 승인 요청</h2>
         <p class="sub" style="margin:0 0 6px">직원이 등록 안 된 폰으로 찍으려고 했어요. 폰을 바꾼 거면 <b>[바꾸기]</b>(예전 폰으로는 안 찍혀요), 개인폰·업무폰처럼 두 대를 쓰는 사람이면 <b>[추가]</b>를 누르세요(2대까지).</p>
-        <p class="sub" id="pendingTry" style="margin:0 0 6px" hidden>매장 근처에서 출근을 누르다 막혔으면 그 시각이 보여요. <b>[이 시각으로 출근 적기]</b>를 누르면 그 시각으로 출근이 적혀요(폰 승인은 따로 해요).</p>
+        <p class="sub" id="pendingTry" style="margin:0 0 6px" hidden>매장 근처에서 출근을 누르다 막혔으면 그 시각이 보여요. <b>[이 시각으로 출근 적기]</b>를 누르면 그 시각으로 출근이 적혀요(폰을 승인할 때도 같이 적을지 물어봐요).</p>
         <div id="pending"></div>
       </div>
       <p class="msg" id="pendingMsg" style="margin:14px 4px 0"></p>
@@ -542,6 +542,14 @@
         <div class="row btnrow"><input class="field" id="scCode" inputmode="numeric" maxlength="6" placeholder="숫자 4자리" aria-label="직원 코드" style="max-width:140px"><button class="btn" id="scSave">저장</button><button class="btn ghost" id="scRandom">새 코드 만들기</button></div>
         <p class="msg" id="scMsg"></p>
       </div>
+      <div class="card adminOnly" id="invCard">
+        <h2>재고 서버 연결</h2>
+        <p class="sub" style="margin:0 0 8px">재고 서버 PC를 설치할 때 한 번 써요. [키 만들기](키가 있으면 [연결 정보 보기])로 나온 한 줄을 복사해서 재고 서버 설치 화면에 붙여넣으세요. 이 한 줄은 비밀번호와 같으니 단톡방에 올리지 마세요.</p>
+        <p class="sub" id="invState" style="margin:0 0 8px"></p>
+        <div class="row btnrow"><button class="btn" id="invMake">키 만들기</button><button class="btn" id="invShow">연결 정보 보기</button><button class="btn ghost" id="invFresh">새 키 만들기</button><button class="btn ghost" id="invTest">확인</button></div>
+        <div class="row" style="margin-top:8px"><input class="field" id="invLink" hidden readonly aria-label="재고 서버 연결 정보" autocomplete="off"><button class="btn ghost" id="invCopy" hidden>복사</button></div>
+        <p class="msg" id="invMsg"></p>
+      </div>
       <div class="card adminOnly" id="joinLinkCard">
         <h2>신입 입사 등록 (안내 글·입사 코드)</h2>
         <p class="sub" style="margin:0 0 8px">새 직원에게 아래 <b>안내 글</b>을 카톡으로 보내세요. 신입이 폰에서 직접 정보를 넣고, 사장님은 [오늘] 탭에서 승인만 하면 돼요. 지점을 고르면 그 지점이 미리 골라진 주소가 돼요.</p>
@@ -605,6 +613,7 @@
         <p class="msg" id="testMsg"></p>
       </div>
       <button class="btn ghost wide" id="logout" style="margin-top:14px">이 폰에서 로그아웃</button>
+      <p class="sub" id="codeVer" style="text-align:center"></p>
     </section>
   </div>
 </main>
@@ -725,6 +734,7 @@
 
   /* 앱 상태 빨간 띠(관리자만): 자동 실행 멈춤 · 텔레그램 알림 실패 · 웹 앱 예전 버전. 서버가 1분마다 다시 봐요 */
   function renderHealth(h, info) {
+    $('codeVer').textContent = h && h.ver ? '출퇴근 코드 버전 ' + h.ver + ' (붙여넣은 파일 맨 끝 줄의 번호와 같아야 해요)' : ''; // [설정] 맨 아래
     var list = (h && h.list) || [];
     var sig = JSON.stringify(list) + '|' + (info && info.sheetUrl || '');
     if (sig === A.healthSig) return; // 그대로면 다시 그리지 않아요(1분마다 화면 읽기 프로그램이 다시 읽지 않게)
@@ -752,7 +762,8 @@
       b.classList.toggle('on', b.getAttribute('data-tab') === t);
     });
     ['today', 'month', 'off', 'hr', 'set'].forEach(function (x) { $('tab-' + x).hidden = x !== t; });
-    if (t === 'hr') loadHr();
+    if (t !== 'set') { $('invLink').value = ''; $('invLink').hidden = true; $('invCopy').hidden = true; } // 연결 정보는 화면에 남겨 두지 않아요
+    if (t === 'hr') HR.ready = loadHr(); else HR.gen++; // 다른 탭으로 가면 보던 인사 카드도 떠난 거예요
     if (t === 'month' && !A.month) loadMonth(A.ym);
     if (t === 'month') fillYear();
     if (t === 'off') loadWishes();
@@ -818,7 +829,7 @@
     $('ghostWarn').textContent = ghosts.length ? '근무 중인 직원과 같은 이름의 퇴사자 인사 기록이 있어요: ' + ghosts.join(', ') + '. 예전 사람의 인사 정보(주민번호·계좌)가 섞이지 않게 그대로 두고 있어요. 다시 온 같은 사람이면 [인사] 탭에서 그 사람 상태를 \'근무\'로 바꾸고, 이름만 같은 다른 사람이면 [직원] 탭 이름 뒤에 구분(예: ' + ghosts[0] + 'B)을 붙여 주세요.' : '';
     var dups = r.dups || [];
     $('dupWarn').hidden = !dups.length;
-    $('dupWarn').textContent = dups.length ? '[직원] 탭에 근무 중인 같은 이름이 두 줄이에요: ' + dups.join(', ') + '. 기록이 이름으로 묶여서 섞여요. 한 사람이면 한 줄을 지우고, 다른 사람이면 이름 뒤에 구분(예: ' + dups[0] + 'B)을 붙여 주세요.' : '';
+    $('dupWarn').textContent = dups.length ? '[직원] 탭에 근무 중인 같은 이름(빈칸만 다른 이름 포함)이 두 줄이에요: ' + dups.join(', ') + '. 기록이 이름으로 묶여서 섞이거나 재고 앱 로그인이 막혀요. 한 사람이면 한 줄을 지우고, 다른 사람이면 이름 뒤에 구분(예: ' + dups[0] + 'B)을 붙여 주세요.' : '';
     // 앱 시작일: 시작 전이면 맨 위에 알려요(미출근 알림·결근? 표시가 꺼져 있어요)
     var ns = $('notStarted');
     ns.hidden = mgr || !!r.started;
@@ -983,7 +994,7 @@
       else if (q.kind === '조퇴') line = when + ' <b>' + esc(q.what) + '</b> <span class="small">(조퇴. 승인하면 그날 예정 퇴근이 이 시각으로 바뀌어 조퇴로 안 잡혀요)</span>';
       else if (q.kind === '외출') line = when + ' <b>' + esc(q.what) + '</b> <span class="small">(승인하면 그날 기록 메모에 남아요. 근무 시간은 그대로예요)</span>';
       else if (q.kind === '퇴사') line = when + '<b>까지 일하고 퇴사</b>하고 싶대요 <span class="small">(신청 ' + esc(q.at) + '. 승인하면 퇴사 예정이 되고 다음 날 자동으로 퇴사 처리돼요. 퇴사 사유는 자진 퇴사로 적혀요)</span>';
-      else line = when + ' ' + esc(q.what) + ' 근무 → <b>' + esc(KN[q.kind] || q.kind) + '</b>로 쉬고 싶어요';
+      else line = when + ' ' + (grp && grp.some(function (x) { return x.what !== q.what; }) ? '' : esc(q.what) + ' 근무 → ') + '<b>' + esc(KN[q.kind] || q.kind) + '</b>로 쉬고 싶어요'; // 날마다 근무 시간이 다른 묶음은 시간을 빼요(알림도: reqLine_)
       if (grp && q.kind === '월차' && q.left != null && grp.length > q.left) {
         line += '<div class="small red">남은 월차 ' + esc(q.left) + '개인데 ' + grp.length + '일을 신청했어요. 모두 승인하면 잔여가 ' + esc(q.left - grp.length) + '이 돼요.</div>';
       }
@@ -1127,9 +1138,30 @@
 
   /* 직원(인사) 탭: 목록 → 인사 카드(고치기, 주민번호 보기, 연락처 저장, 지점 이동, 퇴사) */
   // list: 목록(바뀌면 null로 비워서 다음에 다시 불러요). stores·date는 인사 카드에서 계속 써요
-  var HR = { list: null, cur: null, stores: [], date: '' };
+  // gen: 카드를 열거나 목록·다른 탭으로 갈 때마다 1씩 늘어요. 보낼 때와 다르면 떠난 화면의 늦은 답이에요. ready: 목록을 불러오는 중
+  // drawn: 카드를 그린 때의 칸 값(고친 칸만 보내려고 견줘요)
+  var HR = { list: null, cur: null, stores: [], date: '', gen: 0, ready: null, drawn: {} };
   function hrMsg(id, text, bad) { $(id).className = 'msg' + (bad ? ' bad' : ''); $(id).textContent = text || ''; }
+  /* 인사 카드에서 보낸 일(저장·이동·휴직·퇴사·이름)의 답. 답이 오기 전에 그 카드를 떠났으면 그리지 않아요
+     (다른 사람 카드에 쓰던 글이 지워지고 [저장]이 엉뚱한 사람에게 가요). 안 된 일과 꼭 알릴 말은 이름을 붙여 알려요 */
+  function hrDo(p, msg) {
+    var gen = HR.gen, who = HR.cur.name;
+    return p.then(function (c) {
+      if (HR.gen !== gen) {
+        if ($('hrListCard').hidden) HR.list = null; // 목록이 보이는 중이면 그대로 둬요(비우면 '지난 퇴사자도'가 안 눌려요)
+        if (c.note) alert(who + ' 님 카드: ' + c.note);
+        return;
+      }
+      renderHr(c);
+      if (msg && !c.note) hrMsg('hMsg', msg);
+      HR.list = null;
+    }).catch(function (err) {
+      if (HR.gen !== gen) alert(who + ' 님 카드: ' + err.message);
+      else hrMsg('hMsg', err.message, true);
+    });
+  }
   function loadHr() {
+    HR.gen++;
     $('hrCard').hidden = true;
     $('hrListCard').hidden = false;
     hrMsg('hrMsg', HR.list ? '' : '불러오는 중…');
@@ -1201,7 +1233,10 @@
     var b = e.target.closest('[data-due]');
     if (!b) return;
     openTab('hr');
-    openHr(b.getAttribute('data-due'));
+    // 지점 목록과 오늘 날짜(목록 답)가 있어야 카드의 [이동]·[퇴사 처리] 칸이 맞게 채워져요. 처음이면 기다렸다 열어요
+    var who = b.getAttribute('data-due'), gen = HR.gen;
+    if (HR.date) { openHr(who); return; }
+    HR.ready.then(function () { if (HR.gen === gen && HR.date) openHr(who); });
   });
   // 계좌 없음(현금): 은행·계좌 칸을 잠그고 '언제까지'를 보여줘요
   function setCash() {
@@ -1217,9 +1252,10 @@
     return isNaN(n) ? '' : n > 0 ? ' (' + n + '일 남음)' : n === 0 ? ' (오늘)' : ' (지남)';
   }
   function openHr(name) {
+    var gen = ++HR.gen; // 그사이 다른 사람을 열었거나 목록으로 갔으면 이 답은 버려요
     hrMsg('hrMsg', '불러오는 중…');
-    return call('adminHrGet', A.cred, name).then(function (c) { hrMsg('hrMsg', ''); renderHr(c); })
-      .catch(function (e) { hrMsg('hrMsg', e.message, true); });
+    return call('adminHrGet', A.cred, name).then(function (c) { if (HR.gen !== gen) return; hrMsg('hrMsg', ''); renderHr(c); })
+      .catch(function (e) { if (HR.gen === gen) hrMsg('hrMsg', e.message, true); });
   }
   function renderHr(c) {
     HR.cur = c;
@@ -1299,19 +1335,30 @@
     whySet('hRetire', c.leaving ? c.reason : '');
     whySet('hEnd', c.state === '퇴사' ? c.reason : '');
     hrMsg('hMsg', c.note || '');
+    HR.drawn = hrForm();
     window.scrollTo(0, 0);
   }
-  $('hrForm').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var f = {
+  /* 인사 카드 칸에 지금 적힌 것 */
+  function hrForm() {
+    return {
       start: $('hStart').value, probEnd: $('hProb').value, contractEnd: $('hContract').value, rrn: $('hRrn').value, phone: $('hPhone').value, phone2: $('hPhone2').value, addr: $('hAddr').value, bank: $('hBank').value, cash: $('hCash').checked, cashUntil: $('hCashUntil').value,
       account: $('hAccount').value, holder: $('hHolder').value, emergency: $('hEmergency').value, memo: $('hMemo').value,
       docs: [].map.call($('hDocs').querySelectorAll('input:checked'), function (x) { return x.value; }),
       offb: [].map.call($('hOffb').querySelectorAll('input:checked'), function (x) { return x.value; }),
     };
+  }
+  /* 그린 뒤로 고친 칸만 골라요. 다 보내면 카드를 열어 둔 사이 직원이 폰에서 바꾼 계좌·휴대폰이 예전 값으로 돌아가요.
+     은행·현금·계좌 다섯 칸은 서버가 같이 봐서, 하나라도 고쳤으면 다섯을 같이 보내요 */
+  function hrDiff() {
+    var f = hrForm(), out = {}, pay = ['bank', 'cash', 'cashUntil', 'account', 'holder'];
+    var ch = function (k) { return JSON.stringify(f[k]) !== JSON.stringify(HR.drawn[k]); };
+    Object.keys(f).forEach(function (k) { if (pay.indexOf(k) < 0 ? ch(k) : pay.some(ch)) out[k] = f[k]; });
+    return out;
+  }
+  $('hrForm').addEventListener('submit', function (e) {
+    e.preventDefault();
     $('hSave').disabled = true;
-    call('adminHrSave', A.cred, HR.cur.name, f).then(function (c) { renderHr(c); hrMsg('hMsg', '저장했어요.'); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); })
+    hrDo(call('adminHrSave', A.cred, HR.cur.name, hrDiff()), '저장했어요.')
       .then(function () { $('hSave').disabled = false; });
   });
   $('hRrnShow').addEventListener('click', function () {
@@ -1322,49 +1369,50 @@
       if (again === null) return;
       cred = { pin: again.trim(), dev: admDev() };
     }
+    var gen = HR.gen;
     call('adminHrRrn', cred, HR.cur.name).then(function (r) {
       if (cred !== A.cred) ss('att:typed', '1');
+      if (HR.gen !== gen) return; // 그사이 그 카드를 떠났어요: 다른 사람 카드에 넣으면 [저장]할 때 그 사람 번호가 돼요
       $('hRrn').value = r.rrn;
       setTimeout(function () { if (HR.cur && $('hRrn').value === r.rrn) $('hRrn').value = HR.cur.rrn; }, 20000); // 20초 뒤 다시 가려요
-    }).catch(function (err) { hrMsg('hMsg', err.message, true); });
+    }).catch(function (err) { if (HR.gen === gen) hrMsg('hMsg', err.message, true); });
   });
   /* 연락처 저장: 아이폰은 연락처 화면이 바로 뜨고, 안드로이드는 받은 파일을 눌러 저장해요 */
   var IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   function contactLink(box, names, msgId) {
+    var gen = HR.gen, left = function () { return box === 'hContactOut' && HR.gen !== gen; }; // 인사 카드에서 눌렀는데 그 카드를 떠났어요
     $(box).innerHTML = '<p class="sub">준비 중…</p>';
     call('adminContact', A.cred, names).then(function (r) {
+      if (left()) return;
       var url = r.url + (IOS ? '' : '&dl=1');
       $(box).innerHTML = '<a class="btn wide" href="' + esc(url) + '" target="_blank" rel="noopener">연락처 열기 (' + r.count + '명)</a>' +
         '<p class="sub" style="margin:6px 0 0">' + esc(r.names.slice(0, 3).join(', ') + (r.count > 3 ? ' 외 ' + (r.count - 3) + '명' : '')) + ' · ' +
         (IOS ? '열리면 [새로운 연락처 생성]을 누르세요.' : '받은 파일(contact.vcf)을 눌러 연락처에 저장하세요.') + ' 10분 동안 열 수 있어요.</p>';
-    }).catch(function (err) { $(box).innerHTML = ''; hrMsg(msgId, err.message, true); });
+    }).catch(function (err) { if (left()) return; $(box).innerHTML = ''; hrMsg(msgId, err.message, true); });
   }
   $('hContact').addEventListener('click', function () { contactLink('hContactOut', [HR.cur.name], 'hMsg'); });
   $('hrAllContact').addEventListener('click', function () { contactLink('hrAllOut', [], 'hrMsg'); });
   $('hMove').addEventListener('click', function () {
     var st = $('hMoveStore').value, d = $('hMoveDate').value;
     var later = d > HR.date;
-    if (!st || !confirm(HR.cur.name + ' 님을 ' + st + '(으)로 ' + (later ? d + '에 옮기도록 예약할까요?\n그날 새벽에 자동으로 옮기고, 본인에게도 알려요.' : '옮길까요? (' + d + ')'))) return;
-    call('adminMove', A.cred, HR.cur.name, st, d).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    if (!st) { hrMsg('hMsg', '옮길 지점을 골라주세요.', true); return; }
+    if (!confirm(HR.cur.name + ' 님을 ' + st + '(으)로 ' + (later ? d + '에 옮기도록 예약할까요?\n그날 새벽에 자동으로 옮기고, 본인에게도 알려요.' : '옮길까요? (' + d + ')'))) return;
+    hrDo(call('adminMove', A.cred, HR.cur.name, st, d));
   });
   $('hMoveCancel').addEventListener('click', function () {
     if (!confirm(HR.cur.name + ' 님의 지점 이동 예약을 취소할까요?')) return;
-    call('adminMoveCancel', A.cred, HR.cur.name).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminMoveCancel', A.cred, HR.cur.name));
   });
   $('hAway').addEventListener('click', function () {
     var f = $('hAwayFrom').value, t = $('hAwayTo').value;
     if (!f || !t) { hrMsg('hMsg', '휴직 첫날과 마지막 날을 골라주세요.', true); return; }
     if (!confirm(HR.cur.name + ' 님을 ' + f + ' ~ ' + t + ' 휴직으로 넣을까요?\n그동안은 미출근 알림과 \'결근?\'이 없어요.')) return;
-    call('adminAway', A.cred, HR.cur.name, f, t, $('hAwayWhy').value).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminAway', A.cred, HR.cur.name, f, t, $('hAwayWhy').value));
   });
   $('hAwayEnd').addEventListener('click', function () {
     var on = HR.cur.away && HR.cur.away.on;
     if (!confirm(HR.cur.name + ' 님 ' + (on ? '휴직을 어제까지로 끝내고 오늘부터 다시 근무로 돌릴까요?' : '휴직 예정을 취소할까요?'))) return;
-    call('adminAwayEnd', A.cred, HR.cur.name, '').then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminAwayEnd', A.cred, HR.cur.name, ''));
   });
   $('hRetire').addEventListener('click', function () {
     var d = $('hRetireDate').value;
@@ -1376,8 +1424,7 @@
     if (!confirm(whyWarn('hRetire') + HR.cur.name + ' 님, 마지막 근무일 ' + d + ' · 퇴사 사유 ' + why + (later
       ? '\n그날까지는 출퇴근을 찍을 수 있고, 다음 날 자동으로 퇴사 처리돼요.'
       : '\n바로 퇴사 처리돼요. 앱 명단에서 빠지고, 다음 달부터 휴무표에서도 빠져요.\n기록과 인사 카드는 남아요.'))) return;
-    call('adminRetire', A.cred, HR.cur.name, d, why).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminRetire', A.cred, HR.cur.name, d, why));
   });
   /* 퇴사 사유: 자진 퇴사·계약 만료·권고사직·해고·기타(직접 적기). 시트에는 '자진 퇴사'나 '기타 (가족 사정)'처럼 적혀요.
      같은 분류를 다시 고르면 적어 둔 자세한 내용(본인 신청 날짜 등)은 서버가 그대로 둬요 */
@@ -1416,21 +1463,18 @@
   }
   function unretire(ask) {
     if (!confirm(HR.cur.name + ' 님 ' + ask)) return;
-    call('adminUnretire', A.cred, HR.cur.name).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminUnretire', A.cred, HR.cur.name));
   }
   $('hMoveUndo').addEventListener('click', function () {
     if (!confirm(HR.cur.name + ' 님의 지점 이동(' + HR.cur.lastMove + ')을 취소할까요?\n원래 지점으로 되돌리고 이동 기록에서 지워요.')) return;
-    call('adminMoveUndo', A.cred, HR.cur.name).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminMoveUndo', A.cred, HR.cur.name));
   });
   $('hRename').addEventListener('click', function () {
     var cur = HR.cur.name;
     var nu = (prompt(cur + ' 님의 새 이름을 적어주세요.\n모든 탭의 이름이 바뀌어요. 그 직원 폰에서는 이름 목록에서 새 이름을 한 번 다시 골라야 해요.', cur) || '').trim();
     if (!nu || nu === cur) return;
     hrMsg('hMsg', '이름을 바꾸는 중… (기록이 많으면 조금 걸려요)');
-    call('adminRename', A.cred, cur, nu).then(function (c) { renderHr(c); HR.list = null; })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminRename', A.cred, cur, nu));
   });
   $('hLeaveCancel').addEventListener('click', function () { unretire('퇴사 예정을 취소할까요?'); });
   $('hUnretire').addEventListener('click', function () { unretire('퇴사를 취소하고 다시 근무로 돌릴까요?'); });
@@ -1443,8 +1487,7 @@
       ? HR.cur.name + ' 님 마지막 근무일을 ' + d + '로 고칠까요?' + (why ? ' (퇴사 사유: ' + why + ')' : '') + '\n그달 휴무표 명단에 들어가고, 다음 날 칸에 \'퇴사\'가 적혀요.'
       : HR.cur.name + ' 님 퇴사 사유를 ' + why + '(으)로 적을까요?'))) return;
     hrMsg('hMsg', '고치는 중…');
-    call('adminRetire', A.cred, HR.cur.name, d, why).then(function (c) { renderHr(c); HR.list = null; hrMsg('hMsg', c.note || '고쳤어요.'); })
-      .catch(function (err) { hrMsg('hMsg', err.message, true); });
+    hrDo(call('adminRetire', A.cred, HR.cur.name, d, why), '고쳤어요.');
   });
   /* 근로자 명부(사장님만): 시트에 '근로자 명부' 탭을 만들어요(있으면 다시 채워요) */
   $('hrRoster').addEventListener('click', function () {
@@ -1679,14 +1722,27 @@
     var name = b.getAttribute(ok ? 'data-approve' : 'data-reject');
     var add = ok && b.hasAttribute('data-add');
     if (!confirm(name + ' 님의 새 폰을 ' + (!ok ? '거절할까요?' : add ? '추가할까요?\n예전 폰과 새 폰 둘 다 찍을 수 있어요(2대까지).' : '이 폰으로 바꿀까요?\n예전 폰으로는 더 못 찍어요.'))) return;
+    var card = b.closest('[data-tag]');
+    // 매장 근처에서 출근을 누르다 막힌 시각이 있으면 그 시각으로 출근도 적을지 물어요(승인 뒤 직원이 다시 누르면 그 늦은 시각으로 찍혀요)
+    var tb = ok && card ? card.querySelector('[data-try]') : null;
+    var alsoIn = !!tb && confirm(name + ' 님 ' + tb.getAttribute('data-tat') + ' 출근 시도가 있어요. 이 시각으로 출근도 적을까요?\n[취소]를 누르면 폰만 승인해요(직원이 다시 누른 시각으로 찍혀요).' +
+      (tb.getAttribute('data-nohr') ? '\n(인사 정보를 아직 다 안 넣은 직원이에요. 본인은 출근이 안 찍혀요)' : ''));
     b.disabled = true;
     $('pendingMsg').className = 'msg';
     $('pendingMsg').textContent = '처리 중…';
-    var card = b.closest('[data-tag]');
     // tag: 보고 있던 요청의 표시. 그 사이 다른 폰으로 새 요청이 오면 서버가 막아요(엉뚱한 폰 승인 방지)
     call('adminDevice', A.cred, name, ok, add ? 'add' : 'replace', card ? card.getAttribute('data-tag') : '').then(function (r) {
       renderToday(r);
-      $('pendingMsg').textContent = name + ' 님 새 폰을 ' + (!ok ? '거절했어요.' : add ? '추가했어요. 두 폰 모두 찍을 수 있어요.' : '승인했어요. 이제 그 폰으로 찍을 수 있어요.');
+      var said = name + ' 님 새 폰을 ' + (!ok ? '거절했어요.' : add ? '추가했어요. 두 폰 모두 찍을 수 있어요.' : '승인했어요. 이제 그 폰으로 찍을 수 있어요.');
+      $('pendingMsg').textContent = said;
+      if (!alsoIn) return;
+      return call('adminTryPunch', A.cred, name).then(function (t) {
+        renderToday(t);
+        $('pendingMsg').textContent = said + ' 출근도 ' + t.tried.time + '로 적었어요.' + (t.tried.late ? ' (' + t.tried.late + '분 지각으로 기록)' : '');
+      }, function (err) {
+        $('pendingMsg').className = 'msg bad';
+        $('pendingMsg').textContent = said + ' 출근 시각은 못 적었어요: ' + err.message;
+      });
     }).catch(function (err) {
       b.disabled = false;
       $('pendingMsg').className = 'msg bad';
@@ -2391,6 +2447,7 @@
       return '<div class="st"><div class="w"><b>' + esc(st.name) + '</b> <span class="small">직원 ' + st.staff + '명 · ' + esc(hours) + '</span>' +
         '<div class="small' + (st.hasPlace ? '' : ' red') + '">' + (st.hasPlace ? '위치 등록됨 · 반경 ' + st.radius + 'm' + (st.placeBy ? ' · ' + esc(st.placeBy) : '') : '위치 미등록') + '</div>' +
         (st.typed ? '<div class="small red">앱으로 등록한 기록이 없는 좌표예요(시트에 손으로 적었거나 예전에 등록). 매장 안에서 [다시 등록]을 눌러주세요.</div>' : '') +
+        (st.placeFrom ? '<div class="small red">' + esc(st.placeFrom) + '</div>' : '') +
         '<div class="small">' + esc(mg) + ' · 하루 최대 휴무 ' + (st.maxOff ? st.maxOff + '명' : '제한 없음') + (st.monthOff ? ' · 한 달 ' + st.monthOff + '일' : '') +
         ' · <span style="white-space:nowrap">' + (st.minStaff == null ? '최소 인원 안 정함' : st.minStaff ? '최소 ' + st.minStaff + '명' : '최소 인원 알림 끔') + '</span></div>' + bad + '</div>' +
         '<button class="btn' + (st.hasPlace ? ' ghost' : '') + '" data-place="' + esc(st.name) + '">' + (st.hasPlace ? '다시 등록' : '여기로 등록') + '</button></div>';
@@ -2407,6 +2464,7 @@
     }
     if (document.activeElement !== $('jlCode')) $('jlCode').value = i.joinCode || '';
     if (document.activeElement !== $('scCode')) $('scCode').value = i.staffCode || '';
+    renderInv(i);
     A.join = { url: i.appUrl || '', code: i.joinCode || '', shop: i.store || '' };
     renderJoinText();
     $('sheetLink').href = i.sheetUrl;
@@ -2584,6 +2642,54 @@
     $('jlCode').value = c;
     saveJoinCode(c);
   });
+
+  /* 재고 서버 연결 */
+  function renderInv(i) {
+    var v = (i && i.inv) || { has: false, claimed: false, seen: 0 };
+    $('invMake').hidden = v.has;
+    $('invShow').hidden = !v.has;
+    $('invFresh').hidden = !v.has;
+    $('invTest').hidden = !v.has;
+    $('invCopy').hidden = !$('invLink').value;
+    $('invLink').hidden = !$('invLink').value;
+    var d = v.seen ? new Date(v.seen) : null;
+    $('invState').textContent = !v.has ? '아직 키를 만들지 않았어요.' : !v.claimed ? '아직 연결한 재고 서버가 없어요.'
+      : '재고 서버가 마지막으로 다녀간 때: ' + (d ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + d.getHours() + ':' + ('0' + d.getMinutes()).slice(-2) : '아직 없어요');
+  }
+  function invKey(fresh) {
+    var m = $('invMsg');
+    m.className = 'msg';
+    m.textContent = '만드는 중…';
+    call('adminInvKey', A.cred, fresh).then(function (r) {
+      $('invLink').value = r.link;
+      if (A.info) { A.info.inv = A.info.inv || { claimed: false, seen: 0 }; A.info.inv.has = true; renderInv(A.info); }
+      m.textContent = r.made ? '새 키를 만들었어요. 아래 한 줄을 복사해서 재고 서버에 붙여넣으세요.' : '연결 정보예요. 아래 한 줄을 복사해서 재고 서버에 붙여넣으세요.';
+    }).catch(function (e) { m.className = 'msg bad'; m.textContent = e.message; });
+  }
+  $('invMake').addEventListener('click', function () { invKey(false); });
+  $('invShow').addEventListener('click', function () { invKey(false); });
+  $('invFresh').addEventListener('click', function () {
+    if (!confirm('새 키를 만들면 지금 재고 서버의 연결이 끊겨요. 새 한 줄을 재고 서버에 다시 넣어야 해요. 만들까요?')) return;
+    invKey(true);
+  });
+  $('invCopy').addEventListener('click', function () {
+    var el = $('invLink');
+    el.select();
+    var done = function () { $('invCopy').textContent = '복사됨'; setTimeout(function () { $('invCopy').textContent = '복사'; }, 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(el.value).then(done, function () { document.execCommand('copy'); done(); });
+    else { document.execCommand('copy'); done(); }
+  });
+  $('invTest').addEventListener('click', function () {
+    var m = $('invMsg'), b = $('invTest');
+    b.disabled = true;
+    m.className = 'msg';
+    m.textContent = '확인하는 중… (30초쯤 걸려요)';
+    call('adminInvTest', A.cred).then(function (r) {
+      m.className = r.ok ? 'msg' : 'msg bad';
+      m.textContent = (r.ok ? '모두 잘 돼요.\n' : '막힌 곳이 있어요.\n') + r.lines.map(function (l) { return (l.ok ? '✓ ' : '✗ ') + l.text; }).join('\n');
+    }).catch(function (e) { m.className = 'msg bad'; m.textContent = e.message; }).then(function () { b.disabled = false; });
+  });
+  $('invMsg').style.whiteSpace = 'pre-line';
 
   /* 텔레그램 */
   function renderTg(i) {

@@ -1,0 +1,70 @@
+[
+ {
+  "why": "번호는 아이폰인데 글은 갤럭시예요",
+  "row": {"brand": "apple", "number": "GPTEST0001", "name": "S26 256 블랙", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0001", "brand": "apple", "verdict": "new", "message": "번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요", "where": null, "group": null, "model": null, "how": null, "by_supplier": false, "candidates": [{"model_id": 5, "model_name": "SM-S942N_256G", "pet_name": null, "colour": "블랙", "capacity": "256G", "usual_carrier": null, "keeps": null}], "suggest": null, "kind_warn": true, "split": {"model": "S26", "colour": "블랙", "capacity": "256GB"}},
+  "notes": ["번호는 아이폰인데 같이 온 모델은 갤럭시예요. 모델을 확인해 주세요"]
+ },
+ {
+  "why": "번호는 갤럭시인데 글은 아이폰이에요",
+  "row": {"brand": "samsung", "number": "1234567", "name": "아이폰 17 프로 256 실버", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "1234567", "brand": "samsung", "verdict": "new", "message": "번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요", "where": null, "group": null, "model": null, "how": null, "by_supplier": true, "candidates": [{"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null, "keeps": null}, {"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null, "keeps": null}], "suggest": null, "kind_warn": true, "split": {"model": "아이폰 17 프로", "colour": "실버", "capacity": "256GB"}},
+  "notes": ["번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요"]
+ },
+ {
+  "why": "번호는 갤럭시인데 상품 바코드는 아이폰의 것이에요",
+  "row": {"brand": "samsung", "number": "1112899", "name": null, "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": "8806097679431", "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "1112899", "brand": "samsung", "verdict": "new", "message": "번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요", "where": null, "group": null, "model": null, "how": null, "by_supplier": false, "candidates": [{"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null, "keeps": null}], "suggest": null, "kind_warn": true, "split": null},
+  "notes": ["번호는 갤럭시인데 같이 온 모델은 아이폰이에요. 모델을 확인해 주세요"]
+ },
+ {
+  "why": "어느 상자의 상품 바코드인지 몰라요",
+  "row": {"brand": "samsung", "number": "7654321", "name": null, "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": true, "code": null, "code_one_colour": false},
+  "answer": {"number": "7654321", "brand": "samsung", "verdict": "new", "message": null, "where": null, "group": null, "model": null, "how": null, "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false, "split": null},
+  "notes": ["어느 상자의 상품 바코드인지 몰라요. 모델을 골라 주세요"]
+ },
+ {
+  "why": "모델 표에 그 색이 없어요",
+  "row": {"brand": "samsung", "number": "0193407", "name": "S26 256 새벽빛", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "0193407", "brand": "samsung", "verdict": "new", "message": null, "where": null, "group": "text:S26256새벽빛", "model": null, "how": null, "by_supplier": false, "candidates": [{"model_id": 5, "model_name": "SM-S942N_256G", "pet_name": null, "colour": "블랙", "capacity": "256G", "usual_carrier": null, "keeps": false}, {"model_id": 6, "model_name": "SM-S942N_256G", "pet_name": null, "colour": "화이트", "capacity": "256G", "usual_carrier": null, "keeps": false}], "suggest": {"model_name": "SM-S942N_256G", "colour": "새벽빛"}, "kind_warn": false, "split": {"model": "S26", "colour": "새벽빛", "capacity": "256GB"}},
+  "notes": ["모델 표에 아직 없어요: SM-S942N_256G · 새벽빛"]
+ },
+ {
+  "why": "모델 표에 그 이름이 없어요",
+  "row": {"brand": "samsung", "number": "1234568", "name": "S26 울트라 512 블랙", "supplier_id": null, "carrier": "KT", "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "1234568", "brand": "samsung", "verdict": "new", "message": null, "where": null, "group": "text:S26울트라512블랙", "model": null, "how": null, "by_supplier": false, "candidates": [], "suggest": {"model_name": "S26 울트라 512G", "colour": "블랙"}, "kind_warn": false, "split": {"model": "S26 울트라", "colour": "블랙", "capacity": "512GB"}},
+  "notes": ["모델 표에 아직 없어요: S26 울트라 512G · 블랙"]
+ },
+ {
+  "why": "그 거래처가 늘 넣던 이름이에요",
+  "row": {"brand": "apple", "number": "GPTEST0002", "name": "아이폰 17 프로 256 실버", "supplier_id": 1, "carrier": "KT", "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0002", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:아이폰17프로256실버", "model": {"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}, "how": "supplier", "by_supplier": true, "candidates": [{"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": {"model": "아이폰 17 프로", "colour": "실버", "capacity": "256GB"}},
+  "notes": ["이 거래처에서 늘 들어오던 이름이에요"]
+ },
+ {
+  "why": "상품 바코드만 온 폰도 이름은 그 거래처의 것이에요",
+  "row": {"brand": "apple", "number": "GPTEST0004", "name": null, "supplier_id": 1, "carrier": "KT", "raw": null, "format": null, "gtin": "8806097679431", "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0004", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "gtin:8806097679431", "model": {"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}, "how": "supplier", "by_supplier": true, "told_by": "gtin", "candidates": [{"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": null},
+  "notes": ["이 거래처에서 늘 들어오던 이름이에요"]
+ },
+ {
+  "why": "글이 모델을 다 말해요",
+  "row": {"brand": "apple", "number": "GPTEST0003", "name": "UIP17PR-256 실버", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0003", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:UIP17PR256실버", "model": {"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "usual_carrier": null}, "how": "name", "by_supplier": false, "candidates": [], "suggest": null, "kind_warn": false, "split": {"model": "UIP17PR-256", "colour": "실버", "capacity": "256GB"}},
+  "notes": []
+ },
+ {
+  "why": "색 뒤에 따로 적은 모르는 말은 다른 폰이라는 말일 수 있어요. 거래처가 늘 넣던 이름이 있어도 물어요",
+  "paste": "아이폰 17 프로 256 실버 멕스 GPTEST0005",
+  "row": {"brand": "apple", "number": "GPTEST0005", "name": "아이폰 17 프로 256 실버 멕스", "supplier_id": 1, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "GPTEST0005", "brand": "apple", "verdict": "new", "message": null, "where": null, "group": "text:아이폰17프로256실버멕스", "model": null, "how": null, "by_supplier": true, "candidates": [{"model_id": 1, "model_name": "AIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "keeps": null, "usual_carrier": null}, {"model_id": 3, "model_name": "UIP17PR-256 (아이폰 17 프로 256G)", "pet_name": "아이폰 17 프로", "colour": "실버", "capacity": "256G", "keeps": null, "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": {"model": "아이폰 17 프로 멕스", "colour": "실버", "capacity": "256GB"}},
+  "notes": ["비고: 멕스"]
+ },
+ {
+  "why": "머리줄에 적은 모르는 말도 그 아래 번호의 것이에요",
+  "paste": "S26 256 블랙 울트러\n1234569",
+  "row": {"brand": "samsung", "number": "1234569", "name": "S26 256 블랙 울트러", "supplier_id": null, "carrier": null, "raw": null, "format": null, "gtin": null, "gtin_doubt": false, "code": null, "code_one_colour": false},
+  "answer": {"number": "1234569", "brand": "samsung", "verdict": "new", "message": null, "where": null, "group": "text:S26256블랙울트러", "model": null, "how": null, "by_supplier": false, "candidates": [{"model_id": 5, "model_name": "SM-S942N_256G", "pet_name": null, "colour": "블랙", "capacity": "256G", "keeps": null, "usual_carrier": null}], "suggest": null, "kind_warn": false, "split": {"model": "S26 울트러", "colour": "블랙", "capacity": "256GB"}},
+  "notes": []
+ }
+]
