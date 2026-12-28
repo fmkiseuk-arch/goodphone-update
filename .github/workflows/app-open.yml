@@ -1,11 +1,14 @@
-# 앱이 켜지기는 하는지 봐요: 16KB 쪽 크기 폰(새 갤럭시 · 픽셀)과 진짜 폰용(arm64) 파일.
-# '앱 안드로이드'는 4KB 쪽 크기의 x86_64 가상 폰에서만 돌아서, 켜자마자 꺼지는 것을 못 봤어요(사장님 폰, 2026-12-28).
+# 앱이 켜지기는 하는지 봐요: 진짜 폰용(arm64) 파일, 16KB 쪽 크기 폰, 그리고 꺼지던 앱 위에 그대로 깔기.
+# 앱 0.7.5가 사장님 폰에서 켜자마자 꺼졌어요(2026-12-28): 타우리의 규칙 파일(proguard-tauri.pro)이 없는 나무에서 만들어서
+# R8이 TauriActivity.getPluginManager를 지웠어요. '앱 안드로이드'는 늘 새로 만든 앱을 봐서 이것을 못 봤어요.
 name: 앱 켜지는지
 on:
   push:
     branches: [ccr-880a1e86-rwmdpf]
     paths:
       - '.github/workflows/app-open.yml'
+      - 'inventory/app/android-e2e/open.sh'
+      - 'inventory/app/src-tauri/tauri.conf.json'
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,7 +26,7 @@ env:
   TAURI_CLI_SHA256: b1c20ce3911604d27a61b7c7db67bf621e316c6e9d75f52c4b77d78c7069d42a
 jobs:
   build:
-    name: 지금 것과 고친 것 만들기
+    name: 켜 볼 앱 만들기
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -67,29 +70,32 @@ jobs:
           path: ${{ env.LIBS }}
           key: android-libs-${{ hashFiles('inventory/Cargo.lock', 'inventory/server/Cargo.lock') }}-${{ github.run_id }}
           restore-keys: android-libs-${{ hashFiles('inventory/Cargo.lock', 'inventory/server/Cargo.lock') }}-
-      - name: 만들기(지금 것 → 고친 것)
+      - name: 만들기(사장님 폰에서 꺼진 것 · 고친 것)
         working-directory: inventory/app
         run: |
           rustup target add x86_64-linux-android aarch64-linux-android
-          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          bt="$ANDROID_HOME/build-tools/$BUILD_TOOLS"; app=src-tauri/gen/android/app
           out="$GITHUB_WORKSPACE/gp-open"; mkdir -p "$out"
           export KS_PASS="$(openssl rand -hex 16)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/temp.jks" -storepass:env KS_PASS -alias temp -dname CN=temp -keyalg RSA -keysize 2048 -validity 7
-          make() { # <이름>
+          make() { # <이름> <폰 종류>...
+            local name="$1"; shift
             cargo tauri android build --apk --split-per-abi --target x86_64 aarch64
-            for a in x86_64 arm64; do
-              "$bt/zipalign" -f -p 4 "src-tauri/gen/android/app/build/outputs/apk/$a/release/app-$a-release-unsigned.apk" "$RUNNER_TEMP/aligned.apk"
-              "$bt/apksigner" sign --ks "$RUNNER_TEMP/temp.jks" --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$out/$1-$a.apk" "$RUNNER_TEMP/aligned.apk"
-            done
-            for so in "$out/$1-x86_64.apk:x86_64" "$out/$1-arm64.apk:arm64-v8a"; do
-              unzip -p "${so%%:*}" "lib/${so##*:}/libgoodphone_inventory_lib.so" > "$RUNNER_TEMP/lib.so"
-              echo "== $1 ${so##*:}"; readelf -lW "$RUNNER_TEMP/lib.so" | grep -E 'LOAD|RELRO'
+            for a in "$@"; do
+              "$bt/zipalign" -f -P 16 4 "$app/build/outputs/apk/$a/release/app-$a-release-unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+              "$bt/apksigner" sign --ks "$RUNNER_TEMP/temp.jks" --ks-pass env:KS_PASS --key-pass env:KS_PASS --out "$out/$name-$a.apk" "$RUNNER_TEMP/aligned.apk"
+              python3 -I ../scripts/check-apk.py "$out/$name-$a.apk" "$bt" plugins/boxscan/src/mobile.rs || [ "$name" = broken ]
             done
           }
-          make now
-          sed -i 's|^fn main() {|fn main() {\n    println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");\n    println!("cargo:rustc-link-arg-cdylib=-Wl,-z,common-page-size=16384");|' src-tauri/build.rs
-          cat src-tauri/build.rs
-          make fixed
+          # 한 번 만들어 타우리의 빌드 걸음을 끝낸 뒤, 그 걸음이 만든 규칙 파일이 없는 나무에서 다시 만들어요(꺼진 앱을 만든 때와 같아요)
+          cargo tauri android build --apk --split-per-abi --target x86_64 aarch64
+          rm "$app/proguard-tauri.pro"
+          cp "$app/proguard-rules.pro" "$RUNNER_TEMP/rules"
+          sed -i '/TauriActivity {/,/^}/d' "$app/proguard-rules.pro"
+          make broken arm64
+          cp "$RUNNER_TEMP/rules" "$app/proguard-rules.pro"
+          make fixed x86_64 arm64
+          [ ! -e "$app/proguard-tauri.pro" ] || echo "::warning::타우리가 규칙 파일을 다시 만들었어요: 이 시험은 그 파일이 없는 때를 못 봤어요"
           rm -f "$RUNNER_TEMP/temp.jks" "$out"/*.idsig
           ls -la "$out"
       - uses: actions/upload-artifact@v6
@@ -139,7 +145,7 @@ jobs:
       - name: 켜 보기
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64" PATH="$JAVA_HOME_21_X64/bin:$PATH"
-          IMAGE='system-images;${{ matrix.image }};x86_64' inventory/app/android-e2e/open.sh gp-open/now-${{ matrix.abi }}.apk gp-open/fixed-${{ matrix.abi }}.apk
+          IMAGE='system-images;${{ matrix.image }};x86_64' inventory/app/android-e2e/open.sh $(ls gp-open/{broken,fixed}-${{ matrix.abi }}.apk 2> /dev/null)
       - uses: actions/upload-artifact@v6
         if: always()
         with:

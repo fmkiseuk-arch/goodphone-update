@@ -15,6 +15,10 @@
 3) 플러그인 명령(찍기·사진에서 읽기·보내기·작은 그림)과 그 인자 클래스의 이름이 그대로인지
    - 타우리는 명령을 이름으로 찾고(리플렉션), 인자는 Jackson이 set… 함수로 채워요. R8이 이름을 바꾸면 버튼을 눌러도 아무 일도 안 일어나요.
 4) 라벨 사진을 색 있게 저장하는 데 쓰는 카메라 라이브러리의 변환 함수가 있는지(없으면 흑백으로 저장돼요)
+5) 앱이 켜질 때 러스트(타우리)가 이름으로 부르는 함수가 있는지
+   - 앱 0.7.5가 진짜 폰에서 켜자마자 꺼졌어요(2026-12-28). TauriActivity.getPluginManager를 R8이 지웠어요: 지우지 말라는 규칙
+     (proguard-tauri.pro)은 타우리가 만들어 주는데, 다른 나무에서 만든 target을 같이 쓰면 그 일이 건너뛰어져요.
+6) 64비트 라이브러리가 16KB 쪽 크기 폰에서도 열리는지(정렬이 4KB면 안드로이드 15의 그런 폰에서 켜자마자 꺼져요)
 
 사용: check-apk.py <apk> <build-tools 폴더> [러스트 mobile.rs 경로]
 """
@@ -86,6 +90,26 @@ def class_block(dump: str, cls: str) -> str | None:
     return None
 
 
+def page_problems(data: bytes) -> list[str]:
+    """64비트 .so가 16KB 쪽 크기 폰에서 열리는지: LOAD 정렬, 그리고 RELRO(읽기만 하게 잠그는 자리)와 한 쪽을 나눠 쓰는 쓰는 자리가 없는지."""
+    if data[:4] != b"\x7fELF" or data[4] != 2:
+        return []  # 32비트 폰에는 16KB 쪽이 없어요
+    (phoff,) = struct.unpack_from("<Q", data, 0x20)
+    size, count = struct.unpack_from("<HH", data, 0x36)
+    heads = [struct.unpack_from("<IIQQQQQQ", data, phoff + size * k) for k in range(count)]
+    loads = [h for h in heads if h[0] == 1]
+    bad = {f"LOAD 정렬이 {h[7]:#x}예요(16KB = {PAGE:#x}가 돼야 해요)" for h in loads if h[7] < PAGE}
+    for h in heads:
+        if h[0] != 0x6474E552:
+            continue
+        end = h[3] + h[6]
+        locked = -(-end // PAGE) * PAGE  # 폰은 쪽 하나를 통째로 잠가요
+        for _, flags, _, vaddr, _, _, memsz, _ in loads:
+            if flags & 2 and vaddr < locked and vaddr + memsz > end:
+                bad.add(f"RELRO 끝({end:#x})과 쓰는 자리가 한 쪽에 있어요(폰이 그 자리까지 잠가서 꺼져요)")
+    return sorted(bad)
+
+
 def has_default_constructor(dump: str, cls: str) -> bool | None:
     """None: 클래스가 dex에 없음."""
     descriptor = "L" + cls.replace(".", "/") + ";"
@@ -94,6 +118,13 @@ def has_default_constructor(dump: str, cls: str) -> bool | None:
             return re.search(r"name\s+: '<init>'\n\s+type\s+: '\(\)V'", block) is not None
     return None
 
+
+# 켜질 때 러스트가 JNI로 부르는 함수(tauri 2.13 src/plugin/mobile.rs). 하나라도 없으면 화면이 뜨기 전에 앱이 꺼져요.
+START_METHODS = {
+    "kr.goodphone.inventory.TauriActivity": ("getPluginManager",),
+    "app.tauri.plugin.PluginManager": ("load", "runCommand"),
+}
+PAGE = 0x4000
 
 PLUGIN = "kr.goodphone.boxscan.BoxScanPlugin"
 # 명령(@Command), 화면이 닫힐 때 불리는 함수(@ActivityCallback), 권한 답을 받는 함수(@PermissionCallback)
@@ -140,6 +171,20 @@ def main() -> int:
         for native in ("readBitmap", "readYBuffer"):
             if f"name          : '{native}'" not in block:
                 bad.append(f"zxingcpp.BarcodeReader.{native}: 네이티브 함수 이름이 없어요(R8이 바꿨어요)")
+
+    # 5) 켜질 때 러스트가 부르는 함수
+    for cls, names in START_METHODS.items():
+        block = class_block(dump, cls)
+        if block is None:
+            bad.append(f"{cls}: dex에 클래스가 없어요(앱이 켜지자마자 꺼져요)")
+            continue
+        for name in names:
+            if f"name          : '{name}'" not in block:
+                bad.append(f"{cls}.{name}: 없어요(R8이 지웠어요. 앱이 켜지자마자 꺼져요)")
+    # 6) 16KB 쪽 크기 폰
+    with zipfile.ZipFile(apk) as z:
+        for so in sorted(n for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")):
+            bad += [f"{so}: {why}" for why in page_problems(z.read(so))]
 
     # 3) 플러그인 명령과 인자 클래스(이름으로 찾는 것들)
     plugin = class_block(dump, PLUGIN)

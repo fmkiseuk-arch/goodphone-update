@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 앱 파일마다 가상 폰에 깔고 세 번씩 켜서, 켜자마자 꺼지는지만 봐요. 깃허브의 '앱 켜지는지' 작업이 불러요.
+# 앱 파일마다 가상 폰에 깔고(앞의 앱 위에 그대로) 세 번씩 켜서, 켜자마자 꺼지는지만 봐요. 깃허브의 '앱 켜지는지' 작업이 불러요.
 # 쓰는 법: IMAGE='system-images;android-36;google_apis_ps16k;x86_64' open.sh <앱.apk>...
 # 끝 상태: 마지막 파일이 세 번 다 켜져 있으면 0, 아니면 1, 가상 폰을 못 켜면 3.
 set -uo pipefail
@@ -35,7 +35,6 @@ sleep 20
 last=1
 for apk in "$@"; do
   name="$(basename "$apk" .apk)"; good=0
-  adb -s emulator-5554 uninstall "$APP" > /dev/null 2>&1
   timeout 240 adb -s emulator-5554 install -r "$apk" 2>&1 | tail -n 2
   for n in 1 2 3; do
     phone "am force-stop $APP; logcat -c; logcat -b crash -c"
