@@ -546,7 +546,12 @@
     });
   }
   /* 이 폰의 고유 번호: 처음 열 때 한 번 만들어서 폰에 저장해요. 저장이 안 되는 브라우저면 ''. */
+  function linkDev() { // 텔레그램 알림의 단추로 열었을 때, 주소에 든 내 폰 번호(카톡과 다른 브라우저여도 같은 폰으로 알아봐요)
+    return typeof LINK !== 'undefined' && LINK.tg && /^[0-9a-f]{16}$/.test(LINK.d || '') ? LINK.d : '';
+  }
   function deviceId() {
+    // 이 브라우저에 다른 번호가 이미 있으면 그건 그대로 두고, 이번에만 주소의 번호를 써요
+    if (linkDev()) { if (!mem.get('att:device')) mem.set('att:device', LINK.d); return LINK.d; }
     var id = mem.get('att:device');
     if (id && /^[0-9a-f]{16}$/.test(id)) return id;
     // 저장된 폰 번호가 없는데(아이폰이 저장 정보를 지웠거나 처음) '내 전용 주소'로 열었으면 주소에 든 번호를 써요
@@ -577,7 +582,7 @@
     var text = '';
     if (KAKAO && !mem.get('att:kakaoTip')) {
       text = '<b>카톡 안에서 그대로 쓰세요.</b> 오른쪽 위(또는 아래) ⋯ 메뉴의 <b>"다른 브라우저로 열기"는 누르지 마세요.</b> 다른 브라우저로 열면 "새 폰"으로 보여서 사장님 승인을 다시 받아야 해요.';
-    } else if (OTHER_BROWSER && !mem.get('att:name') && !mem.get('att:brOk')) {
+    } else if (OTHER_BROWSER && !(typeof LINK !== 'undefined' && LINK.tg) && !mem.get('att:name') && !mem.get('att:brOk')) {
       text = '<b>카카오톡에서 받은 링크로 열어 주세요.</b> 이 앱은 카톡 안에서 쓰는 게 기본이에요. 여기(다른 브라우저)서 쓰면 카톡에서 열 때 "새 폰"으로 보여서 사장님 승인을 다시 받아야 해요. 카톡 대화방의 링크를 눌러 다시 열어 주세요.';
     }
     $('inapp').hidden = !text;
@@ -2170,7 +2175,7 @@
   /* 입사 등록(처음 온 직원)과 내 인사 정보(이미 일하는 직원) — 같은 칸을 써요 */
   var JOIN = { mode: 'join' };
   // 입사 등록 링크: 주소 끝에 ?join=지점이름(&code=입사코드)가 붙어 있으면 양식을 바로 열고 지점·코드를 채워요
-  var LINK = { join: false, store: '', code: '', d: '', n: '' };
+  var LINK = { join: false, store: '', code: '', d: '', n: '', tg: false };
   try {
     google.script.url.getLocation(function (loc) {
       var q = (loc && loc.parameter) || {};
@@ -2178,6 +2183,7 @@
       // 내 전용 주소(?d=폰번호&n=이름): 아이폰이 저장 정보를 지워도 이 주소로 열면 같은 폰으로 알아봐요
       if (/^[A-Za-z0-9_-]{8,64}$/.test(q.d || '')) LINK.d = q.d;
       if (q.n) LINK.n = String(q.n).trim();
+      if (q.tg === '1') { LINK.tg = true; paintInapp(); } // 텔레그램 알림의 단추로 열었어요: '카톡 링크로 열어 주세요'는 안 보여요
       if (q.code) LINK.code = String(q.code).replace(/\D/g, '').slice(0, 6);
     });
   } catch (e) { /* 주소를 못 읽어도 괜찮아요 */ }
@@ -2557,7 +2563,7 @@
 
   /* 이름 목록 받기: 이 폰에 넣어 둔 직원 코드와 이 폰 번호를 같이 보내요(등록된 폰이면 코드 없이 내 이름만 와요) */
   function staffList(code) {
-    return call('getStaffList', code != null ? code : mem.get('att:scode') || '', mem.get('att:device') || LINK.d || '');
+    return call('getStaffList', code != null ? code : mem.get('att:scode') || '', linkDev() || mem.get('att:device') || LINK.d || '');
   }
   $('lockForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -2593,7 +2599,7 @@
      (내 오늘 기록과 이름 목록을 동시에 받아요). 새 목록이 오면 바뀐 것만 맞춰요 */
   var early = null;
   try { early = JSON.parse(mem.get('att:info') || 'null'); } catch (e) { early = null; }
-  var earlyName = mem.get('att:name') || LINK.n;
+  var earlyName = (LINK.tg && LINK.n) || mem.get('att:name') || LINK.n;
   if (early && early.staff && earlyName && !mem.get('att:join') && early.staff.some(function (p) { return p.name === earlyName; })) {
     S.info = early;
     $('store').textContent = early.store;
@@ -2601,10 +2607,11 @@
     renderNames();
     pick(earlyName);
   } else early = null;
-  var bootDev = mem.get('att:device') || LINK.d || '';
+  var bootDev = linkDev() || mem.get('att:device') || LINK.d || '';
   staffList().then(function (info) {
     // 내 전용 주소(?d=폰번호)를 늦게 읽어서 폰 번호 없이 물어봤으면 한 번 더(등록된 폰이면 코드 없이 열려요)
-    if (info.locked && !bootDev && (mem.get('att:device') || LINK.d)) return staffList();
+    // 텔레그램 단추로 열었는데 주소를 늦게 읽었으면 그 폰 번호로 다시
+    if (linkDev() ? bootDev !== linkDev() : info.locked && !bootDev && (mem.get('att:device') || LINK.d)) return staffList();
     return info;
   }).then(function (info) {
     if (info.codeBad) mem.set('att:scode', null); // 사장님이 코드를 바꿨어요: 새 코드를 다시 넣어요
@@ -2618,6 +2625,7 @@
       // 이미 내 화면을 열었어요: 내 정보(매장·비밀번호 유무·테스트)가 바뀌었을 때만 다시 열어요
       var meNow = null;
       info.staff.forEach(function (p) { if (p.name === S.me.name) meNow = p; });
+      if (LINK.tg && LINK.n && S.me.name !== LINK.n && info.staff.some(function (p) { return p.name === LINK.n; })) return pick(LINK.n); // 텔레그램 주소를 늦게 읽었어요
       if (!meNow) return show('pick');
       if (meNow.store !== S.me.store || meNow.pin !== S.me.pin || meNow.test !== S.me.test) return pick(meNow.name);
       if (meNow.agreed && !S.me.agreed) { S.me.agreed = true; renderPinBox(); } // 다른 폰에서 동의했으면
@@ -2627,7 +2635,7 @@
     var join = mem.get('att:join');
     if (join && !info.staff.some(function (p) { return p.name === join; })) return checkJoin(true);
     if (join) mem.set('att:join', null);
-    if (!saved && LINK.n) saved = LINK.n; // 내 전용 주소로 열었으면 이름도 주소에서
+    if (LINK.n && (!saved || LINK.tg)) saved = LINK.n; // 내 전용 주소로 열었으면 이름도 주소에서
     if (info.only && info.staff.length === 1 && !info.staff.some(function (p) { return p.name === saved; })) saved = info.staff[0].name; // 이 폰에 등록된 사람
     if (saved && info.staff.some(function (p) { return p.name === saved; })) pick(saved);
     else if (LINK.join) openJoin('join'); // 입사 등록 링크(?join=지점)로 처음 온 사람은 바로 양식으로

@@ -1396,6 +1396,28 @@ async function seen(x, sel) {
   assert.deepEqual(jump.errors, []);
   await jump.page.close();
 
+  // ── 텔레그램 알림의 [출근 찍으러 가기]로 열기: 카톡과 다른 브라우저(번호가 따로 저장돼 있어도)인데 새 폰으로 안 막히고, 주소를 늦게 읽어도 내 화면이 바로 열려요 ──
+  g.gs.MEMO_ = {};
+  const tgUrl = g.gs.staffLink_(g.gs.findStaff_('김민우'));
+  assert.match(tgUrl, /[?&]tg=1&d=[0-9a-f]{16}&n=/);
+  const tgw = await open(browser, 'Index.html' + tgUrl.slice(tgUrl.indexOf('?')), g, {
+    device: 'c0c0c0c0c0c0c0c0', ua: 'Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  });
+  await tgw.page.addInitScript(() => { const u = window.google.script.url, f = u.getLocation; u.getLocation = (cb) => setTimeout(() => f(cb), 60); });
+  await tgw.page.evaluate(() => localStorage.removeItem('att:name'));
+  await tgw.page.reload();
+  await tgw.page.locator('#me:not([hidden])').waitFor();
+  assert.match(await tgw.page.textContent('#who'), /김민우/);
+  assert.equal(await tgw.page.isVisible('#lockCard'), false, '직원 코드도 안 물어요');
+  assert.equal(await tgw.page.isVisible('#inapp'), false, "'카톡 링크로 열어 주세요'가 안 떠요");
+  await tgw.page.fill('#pin', '0123');
+  await tgw.page.click('#btnOut');
+  await tgw.page.waitForFunction(() => /완료|아니에요|틀렸어요|떨어져/.test(document.getElementById('result').textContent) && !document.getElementById('result').classList.contains('busy'), null, { timeout: 40000 });
+  assert.match(await tgw.page.textContent('#result'), /퇴근 완료/);
+  assert.equal(await tgw.page.evaluate(() => localStorage.getItem('att:device')), 'c0c0c0c0c0c0c0c0', '이 브라우저에 있던 번호는 그대로 둬요');
+  assert.deepEqual(tgw.errors, []);
+  await tgw.page.close();
+
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {
     const overflow = await x.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
