@@ -46,6 +46,11 @@ function slim(code) {
   return out.join('\n');
 }
 
+/* 화면 HTML도 <script> 안의 설명과 줄 앞 빈칸을 빼요(붙여넣을 글이 줄고, 폰이 받는 화면도 가벼워져요). 태그 · 모양(CSS) · 글은 그대로예요 */
+function slimPage(html) {
+  return html.replace(/(<script>\n)([\s\S]*?)(\n<\/script>)/g, (m, a, js, b) => a + slim(js).replace(/\n{2,}/g, '\n') + b);
+}
+
 /* 화면 HTML을 짧은 줄 여러 개로: 한 줄이 15만 글자면 복사·붙여넣기 중에 잘리기 쉬워요. 40줄씩 묶어서 + 로 이어요 */
 function pageLit(html) {
   const lines = html.split('\n');
@@ -74,13 +79,13 @@ function bundle() {
   if (!VER_RE.test(code)) throw new Error("Code.gs 에 var CODE_VER = 'dev'; 줄이 없어요(코드 버전을 넣을 곳)");
   const ver = codeVersion(code, index, admin);
   const stamped = slim(code).replace(VER_RE, "var CODE_VER = '" + ver + "';");
-  const pages = 'var PAGES = {\n  Index:\n    ' + pageLit(index) + ',\n  Admin:\n    ' + pageLit(admin) + ',\n};\n';
+  const pages = 'var PAGES = {\n  Index:\n    ' + pageLit(slimPage(index)) + ',\n  Admin:\n    ' + pageLit(slimPage(admin)) + ',\n};\n';
   // 맨 끝 줄: 붙여넣은 뒤 이 줄이 보이면 끝까지 다 들어간 거예요
-  return head + stamped + '\n/* ───────────── 화면 HTML (Index.html, Admin.html 를 그대로 담음) ───────────── */\n' + pages +
+  return head + stamped + '\n/* ───────────── 화면 HTML (Index.html, Admin.html. 설명만 뺐어요) ───────────── */\n' + pages +
     '// ───── 여기가 끝이에요 (코드 버전 ' + ver + ') ─────\n';
 }
 
-module.exports = { bundle, codeVersion, slim };
+module.exports = { bundle, codeVersion, slim, slimPage };
 
 if (require.main === module) {
   const out = path.join(__dirname, 'dist', 'Code.gs');

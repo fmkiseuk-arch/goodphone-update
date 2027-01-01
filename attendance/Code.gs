@@ -414,9 +414,12 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
     if (place.memo) v[C.memo] = addMemo_(v[C.memo], place.memo);
     if (memo) v[C.memo] = addMemo_(v[C.memo], memo);
     applyCalc_(v, p.wage, set.grace);
-    writeLog_(sh, row, v);
+    // 휴무표 칸을 먼저 맞추고 기록을 써요: 기록을 쓴 뒤에 휴무표를 읽으면 저장이 끝날 때까지 한 번 더 기다려요(몰릴 때 줄이 길어져요)
+    var max = sh.getMaxRows(), markErr = false;
+    if (type === 'in') { try { syncLateMark_(now.date, p.name, v); } catch (err) { markErr = true; } }
+    writeLog_(sh, row, v, max);
+    if (markErr) syncLateMark_(now.date, p.name, v); // 휴무표가 잘못돼 있어도 출근 기록은 남겨요(예전과 같게 오류는 그대로 알려요)
     if (type === 'in') {
-      syncLateMark_(now.date, p.name, v);
       // 입사일보다 먼저 나와 찍은 신입(교육 등): 그 달 휴무표에 줄이 없어서 기록이 안 적혀요 → 입사일을 오늘로 당기고 줄을 만들어요
       var mg = monthGrid_(now.ym);
       if (p.name !== TEST_NAME && !(mg && mg.rows[p.name])) {
@@ -8471,8 +8474,10 @@ function findLog_(sh, date, name) {
   return null;
 }
 
-function writeLog_(sh, row, v) {
-  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 200);
+function writeLog_(sh, row, v, max) {
+  // max: 미리 물어 둔 줄 수(쓰던 중에 시트에 다시 물으면 그때까지 쓴 것이 다 저장될 때까지 기다려요)
+  max = max || sh.getMaxRows();
+  if (row > max) sh.insertRowsAfter(max, 200);
   var out = v.slice();
   [C.dIn, C.dOut].forEach(function (c) { out[c] = out[c] === '' ? '' : toNum_(out[c]); });
   var rg = sh.getRange(row, 1, 1, LOG_HEAD.length);
@@ -10114,16 +10119,16 @@ function monthGrid_(ym, fresh) {
   var sh = monthSheet_(ym);
   var g = null;
   if (sh) {
-    var width = Math.max(sh.getLastColumn(), MT.memo + 1), maxCols = 0;
-    var head;
-    try {
-      head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
-    } catch (err) {
-      // 손으로 만든 빈 탭은 칸이 26개뿐일 수 있어요: 있는 칸까지만 읽어요(평소에는 이 길로 안 와서 시트 호출이 늘지 않아요)
-      maxCols = sh.getMaxColumns();
-      width = maxCols;
-      head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
+    // 시트를 한 번만 읽어요(머리글·줄 수·내용을 따로 물으면 그때마다 기다려요)
+    var all = sh.getDataRange().getDisplayValues(), maxCols = 0;
+    var width = Math.max(all[0].length, MT.memo + 1);
+    var padTo = function (v, n) { v = v.slice(0, n); while (v.length < n) v.push(''); return v; };
+    if (all[0].length < width) {
+      // 손으로 만든 빈 탭은 칸이 26개뿐일 수 있어요: 있는 칸까지만 봐요(평소에는 이 길로 안 와요)
+      var mc = sh.getMaxColumns();
+      if (mc < width) width = maxCols = mc;
     }
+    var head = padTo(all[0], width);
     head = head.map(function (h) { return String(h).trim(); });
     var day1 = -1;
     head.forEach(function (h, i) { if (day1 < 0 && /^\d{1,2}\/1$/.test(h)) day1 = i; });
@@ -10138,12 +10143,13 @@ function monthGrid_(ym, fresh) {
     cols.memo = head.indexOf('메모') > cols.day1 ? head.indexOf('메모') : cols.day1 + 31;
     g = { sh: sh, rows: {}, cols: cols };
     // 1행에 '이름'도 날짜 머리글도 없으면(위에 제목 줄을 끼웠거나 손으로 만든 탭) 칸 위치를 몰라서 읽지도 쓰지도 않아요
-    g.bad = head.indexOf('이름') < 0 && day1 < 0 && sh.getLastRow() > 0;
+    g.bad = head.indexOf('이름') < 0 && day1 < 0 && (all.length > 1 || all[0].some(function (x) { return x !== ''; }));
     g.narrow = !!maxCols && maxCols < cols.day1 + 32; // 맨 오른쪽 칸(메모 등)을 지운 탭: 줄을 넣기 전에 칸을 채워요
-    var last = g.bad ? 0 : sh.getLastRow();
-    if (last >= 3) {
+    if (!g.bad && all.length >= 3) {
       var wide = Math.max(width, cols.day1 + 31);
-      sh.getRange(3, 1, last - 2, maxCols ? Math.min(wide, maxCols) : wide).getDisplayValues().forEach(function (v, i) {
+      if (maxCols) wide = Math.min(wide, maxCols);
+      all.slice(2).forEach(function (v, i) {
+        v = padTo(v, wide);
         var n = String(v[cols.name]).trim();
         if (n && !g.rows[n]) g.rows[n] = { row: i + 3, vals: v };
       });

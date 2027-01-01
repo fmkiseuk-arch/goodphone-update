@@ -304,7 +304,7 @@
           주민등록번호는 법(소득세법·4대보험법)에 따라 꼭 필요해서 암호로 바꿔 보관해요. 급여·4대보험 신고를 위해 세무사·노무사에게 맡길 수 있어요. 퇴사 후에는 법에서 정한 기간(근로자 명부 3년, 세금 자료 5년) 동안만 보관하고 지워요.
           동의하지 않을 수 있지만, 그러면 이 앱으로는 등록할 수 없으니 사장님께 직접 말씀해 주세요.</span></label>
       <label class="agree" id="jAgreeJoin"><input type="checkbox" id="jAgreeLoc">
-        <span><b>출퇴근 확인 동의(따로)</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고, 찍은 시간·매장까지 거리·폰 종류·잘못 찍은 시도(비밀번호 틀림, 매장 밖)를 기록해요. 위치 좌표는 저장하지 않고, 퇴사 후 3년까지 보관해요.
+        <span><b>출퇴근 확인 동의(따로)</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고(빨리 찍히게 화면이 열리면 폰 안에서 위치를 미리 재지만, 누르기 전에는 보내지 않아요), 찍은 시간·매장까지 거리·폰 종류·잘못 찍은 시도(비밀번호 틀림, 매장 밖)를 기록해요. 위치 좌표는 저장하지 않고, 퇴사 후 3년까지 보관해요.
           지금 체크하지 않으면 첫 출근 때 다시 물어봐요. 끝내 동의하지 않으면 점장님·사장님이 대신 찍어 줘요.</span></label>
       <button class="send" id="jSend" type="submit">등록하기</button>
     </form>
@@ -345,7 +345,7 @@
         <p class="rmsg" id="pinChangeMsg" hidden></p>
       </form>
       <label class="agree" id="agreeBox" hidden><input type="checkbox" id="agree">
-        <span><b>처음 한 번 동의가 필요해요.</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고, <b>찍은 시간, 매장까지 거리, 폰 종류·이 폰의 등록 번호, 잘못 찍은 시도</b>(비밀번호 틀림, 매장 밖)를 회사 시트에 기록하는 데 동의해요.
+        <span><b>처음 한 번 동의가 필요해요.</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고(빨리 찍히게 화면이 열리면 폰 안에서 위치를 미리 재지만, 누르기 전에는 보내지 않아요), <b>찍은 시간, 매장까지 거리, 폰 종류·이 폰의 등록 번호, 잘못 찍은 시도</b>(비밀번호 틀림, 매장 밖)를 회사 시트에 기록하는 데 동의해요.
           위치 좌표는 저장하지 않고, 기록은 퇴사 후 3년까지 보관해요. 동의하지 않아도 돼요. 그때는 점장님·사장님이 대신 찍어 줘요.</span></label>
     </div>
 
@@ -703,6 +703,7 @@
     closeForm();
     REQ.data = null;
     loadHome();
+    warmUp();
   }
 
   /* 오늘 근무·요청·퇴근 누락·쉬운 비밀번호를 한 번에 불러와요 */
@@ -950,11 +951,59 @@
     });
     return best ? { fix: best, votes: top } : null;
   }
+  /* 미리 재기: 화면이 열리면 폰 안에서 위치를 먼저 재 둬요. [출근]을 누르고 기다리는 시간이 줄어요.
+     위치 권한을 이미 허용한 폰만(권한 창을 갑자기 띄우지 않게). 누르기 전에는 아무 데도 안 보내요. 1분이면 멈춰요 */
+  var WARM = { id: null, list: [], at: 0, timer: null, ask: false, text: '위치 미리 재는 중 (누르기 전에는 안 보내요)' };
+  function warmStop() {
+    if (WARM.id != null) navigator.geolocation.clearWatch(WARM.id);
+    clearTimeout(WARM.timer);
+    WARM.id = null;
+    if ($('gpsText').textContent === WARM.text) gpsLine('');
+  }
+  function warmOk() {
+    if (WARM.id != null || S.busy || document.hidden || !S.me || !S.me.agreed || S.me.test || !S.info || S.info.mode === '안함' || $('me').hidden) return false;
+    var t = staleDay() ? null : S.today;
+    if (t && t.tIn && t.tOut) return false; // 오늘 것은 다 찍었어요
+    var end = t && t.tIn && t.sOut ? toMin(t.sOut) : null, now = nowMin();
+    return !(end != null && now != null && now >= 300 && now < end - 60); // 일하는 중에는 안 재요(퇴근 1시간 전부터)
+  }
+  function warmUp() {
+    if (WARM.ask || !warmOk() || !navigator.geolocation || !navigator.permissions || !navigator.permissions.query) return;
+    WARM.ask = true;
+    navigator.permissions.query({ name: 'geolocation' }).then(function (p) {
+      WARM.ask = false;
+      if (p.state !== 'granted' || !warmOk()) return;
+      WARM.list = [];
+      WARM.at = performance.now();
+      WARM.id = navigator.geolocation.watchPosition(function (pos) {
+        var f = fixOf(pos);
+        if (f.age > 15 || WARM.list.some(function (g) { return g.at === f.at && g.lat === f.lat && g.lng === f.lng; })) return;
+        f.got = performance.now(); // 폰 시계가 바뀌어도 안 틀어지는 시계
+        WARM.list.push(f);
+        if (WARM.list.length > 12) WARM.list.shift();
+      }, warmStop, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+      WARM.timer = setTimeout(warmStop, 60000);
+      if ($('gpsLine').hidden) gpsLine(WARM.text);
+    }, function () { WARM.ask = false; });
+  }
+  // 방금(10초 안) 미리 재 둔 값과, 재기 시작한 지 얼마나 됐는지. 한 번 쓰면 비워요(다시 잴 때는 새로 재요)
+  function warmTake() {
+    var now = performance.now(), ms = WARM.id != null ? now - WARM.at : 0;
+    var list = WARM.list.filter(function (f) { return now - f.got <= 10000; });
+    list.forEach(function (f) { f.age += Math.round((now - f.got) / 1000); });
+    warmStop();
+    WARM.list = [];
+    return { list: list, ms: ms };
+  }
+  document.addEventListener('visibilitychange', function () { if (document.hidden) warmStop(); else warmUp(); });
+  document.addEventListener('pointerdown', warmUp);
+
   function locate(onFix) {
     return new Promise(function (ok, no) {
       var geo = navigator.geolocation;
       if (!geo) return no({ code: 0 });
-      var list = [], done = false, id = null, timers = [], t2 = false, t3 = false;
+      var warm = warmTake();
+      var list = warm.list, done = false, id = null, timers = [], t2 = warm.ms >= 2000, t3 = warm.ms >= 3000;
       function stop() {
         done = true;
         if (id != null) geo.clearWatch(id);
@@ -974,6 +1023,12 @@
         var b = pickFix(list, 25);
         if (!b) return;
         if ((b.votes >= 2 && b.fix.acc <= 25) || (t2 && b.fix.acc <= 25) || (t3 && b.fix.acc <= 60)) finish();
+      }
+      if (list.length) { // 미리 재 둔 위치가 쓸 만하면 바로 끝나요
+        var w = pickFix(list, 25);
+        if (onFix && w) onFix(w.fix, list.length);
+        check();
+        if (done) return;
       }
       id = geo.watchPosition(function (p) {
         if (done) return;
