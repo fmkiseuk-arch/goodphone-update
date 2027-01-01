@@ -414,9 +414,12 @@ function punchWrite_(set, p, type, now, place, sched, away, memo, needIn) {
     if (place.memo) v[C.memo] = addMemo_(v[C.memo], place.memo);
     if (memo) v[C.memo] = addMemo_(v[C.memo], memo);
     applyCalc_(v, p.wage, set.grace);
-    writeLog_(sh, row, v);
+    // 휴무표 칸을 먼저 맞추고 기록을 써요: 기록을 쓴 뒤에 휴무표를 읽으면 저장이 끝날 때까지 한 번 더 기다려요(몰릴 때 줄이 길어져요)
+    var max = sh.getMaxRows(), markErr = false;
+    if (type === 'in') { try { syncLateMark_(now.date, p.name, v); } catch (err) { markErr = true; } }
+    writeLog_(sh, row, v, max);
+    if (markErr) syncLateMark_(now.date, p.name, v); // 휴무표가 잘못돼 있어도 출근 기록은 남겨요(예전과 같게 오류는 그대로 알려요)
     if (type === 'in') {
-      syncLateMark_(now.date, p.name, v);
       // 입사일보다 먼저 나와 찍은 신입(교육 등): 그 달 휴무표에 줄이 없어서 기록이 안 적혀요 → 입사일을 오늘로 당기고 줄을 만들어요
       var mg = monthGrid_(now.ym);
       if (p.name !== TEST_NAME && !(mg && mg.rows[p.name])) {
@@ -891,10 +894,10 @@ function staffTgTest(name, pin, device) {
   if (!set.tgToken) throw new Error('사장님이 아직 텔레그램 알림을 연결하지 않았어요.');
   if (!p.tg) throw new Error('먼저 [텔레그램 알림 켜기]로 연결해 주세요.');
   try {
-    tgSend_(set.tgToken, {
+    tgSend_(set.tgToken, addStaffLink_({
       chat_id: p.tg, disable_web_page_preview: true,
-      text: '[' + set.store + '] 시험 알림\n잘 받으셨으면 연결은 정상이에요. 출근 전 알림은 출근 약 ' + set.remind + '분 전에 "곧 출근이에요"로 와요(그 전에 출근을 찍으면 안 와요).',
-    }, 'staff');
+      text: '[' + set.store + '] 시험 알림\n잘 받으셨으면 연결은 정상이에요. 출근 전 알림은 출근 약 ' + set.remind + '분 전에 "곧 출근이에요"로 와요(그 전에 출근을 찍으면 안 와요). 아래 단추를 누르면 앱이 바로 열려요.',
+    }, p, '출퇴근 앱 열기'), 'staff');
   } catch (err) {
     var k = tgKind_(err);
     if (k === 'busy') throw new Error(tgBusyText_(err, '그 뒤에 다시 눌러 주세요.'));
@@ -3173,7 +3176,7 @@ function checkMissing(e) {
       var ok = 'out:' + now.date + ':' + p.name;
       if (end != null && now.min >= end + 10 && now.min <= end + 70 && !sent[ok]) {
         props.setProperty(ok, '1');
-        notifyStaff_(set, p, '퇴근을 아직 안 찍었어요', '오늘 ' + fmtTime_(end) + ' 퇴근 예정이었어요. 퇴근했다면 지금 찍어주세요(매장을 나왔으면 [기록 정정]으로 시간을 알려주세요). 아직 일하는 중이면 끝나고 찍으면 돼요.', { silent: true });
+        notifyStaff_(set, p, '퇴근을 아직 안 찍었어요', '오늘 ' + fmtTime_(end) + ' 퇴근 예정이었어요. 퇴근했다면 지금 찍어주세요(매장을 나왔으면 [기록 정정]으로 시간을 알려주세요). 아직 일하는 중이면 끝나고 찍으면 돼요.', { silent: true, link: '퇴근 찍으러 가기' });
       }
     }
     if (logs.some(function (r) { return r.name === p.name && r.tIn; })) return;
@@ -3188,7 +3191,7 @@ function checkMissing(e) {
     if (!bt && p.tg && set.tgToken && set.remind > 0 && now.min >= preFrom_(set, s) && now.min < s.start) {
       var pre = 'pre:' + now.date + ':' + p.name;
       // 보냈을 때만 '보냄'으로 적어요. 텔레그램이 막혀 못 갔으면 다음 10분 실행에 다시 해요(출근 시간 전까지)
-      if (!sent[pre] && notifyStaff_(set, p, '곧 출근이에요', '오늘 ' + fmtTime_(s.start) + ' 출근' + (p.store ? ' (' + p.store + ')' : '') + '. 도착하면 출근을 찍어주세요.')) {
+      if (!sent[pre] && notifyStaff_(set, p, '곧 출근이에요', '오늘 ' + fmtTime_(s.start) + ' 출근' + (p.store ? ' (' + p.store + ')' : '') + '. 도착하면 아래 단추를 눌러 출근을 찍어주세요.', { link: '출근 찍으러 가기' })) {
         props.setProperty(pre, now.time); // 보낸 시각(직원 화면 텔레그램 칸에 보여요)
         sent[pre] = now.time;
       }
@@ -3218,7 +3221,8 @@ function checkMissing(e) {
           : hrStatus_(p).state === 'ok' ? '이제 인사 정보가 다 채워졌어요. ' + soon + '까지 그 폰으로 출근을 다시 누르면 ' + bt.time + '로 찍혀요.'
           : soon + '까지 인사 정보 확인이 끝나면 그 폰으로 다시 눌러 주세요(' + bt.time + '로 찍혀요).');
     }
-    tried.push({ key: key, staff: !!(p.tg && set.tgToken), ok: notifyStaff_(set, p, '아직 출근을 안 찍었어요', body) });
+    tried.push({ key: key, staff: !!(p.tg && set.tgToken), ok: notifyStaff_(set, p, '아직 출근을 안 찍었어요', body,
+      bt && bt.why !== 'hr' ? {} : { link: '출근 찍으러 가기' }) }); // 새 폰 승인을 기다리는 사람에게는 단추를 안 붙여요(승인이 먼저예요)
   });
   // 그 매장 점장에게도(사장님 알림을 안 켰어도). 점장에게 갔거나 보낼 점장이 없으면 끝, 못 갔으면 다음 실행이 점장에게만 다시
   mgrLate_(set, forMgr, now).forEach(function (k) { props.setProperty(k, '1'); sent[k] = '1'; });
@@ -8470,8 +8474,10 @@ function findLog_(sh, date, name) {
   return null;
 }
 
-function writeLog_(sh, row, v) {
-  if (row > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 200);
+function writeLog_(sh, row, v, max) {
+  // max: 미리 물어 둔 줄 수(쓰던 중에 시트에 다시 물으면 그때까지 쓴 것이 다 저장될 때까지 기다려요)
+  max = max || sh.getMaxRows();
+  if (row > max) sh.insertRowsAfter(max, 200);
   var out = v.slice();
   [C.dIn, C.dOut].forEach(function (c) { out[c] = out[c] === '' ? '' : toNum_(out[c]); });
   var rg = sh.getRange(row, 1, 1, LOG_HEAD.length);
@@ -8852,17 +8858,42 @@ function notify_(set, title, body, opts) {
 }
 
 /**
+ * 텔레그램 알림에 붙일 그 직원의 앱 주소. 텔레그램에서 열면 카톡과 다른 브라우저라 그냥 주소로는 '새 폰'으로 막혀요.
+ * 그래서 등록된 폰 번호(d)와 이름(n)을 넣어요('내 전용 주소'와 같아요. 비밀번호·위치는 그대로 확인해요). tg=1: 텔레그램에서 연 링크.
+ * 등록된 폰이 없거나 PC뿐이면 폰 번호는 빼요(그 폰으로 찍을 때 등록돼요). 배포 전이면 ''.
+ */
+function staffLink_(p) {
+  var url = '';
+  try { url = ScriptApp.getService().getUrl() || ''; } catch (err) { /* 배포 전 */ }
+  if (!url) return '';
+  var id = devParts_(p.device).filter(function (x) { return !PC_LABEL_RE.test(devLabel_(x)); }).map(devId_)
+    .filter(function (x) { return /^[0-9a-f]{16}$/.test(x); })[0] || '';
+  return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'tg=1' + (id ? '&d=' + id : '') + '&n=' + encodeURIComponent(p.name);
+}
+
+/** 텔레그램 글 아래에 앱을 여는 단추를 붙여요. 그 직원 전용 주소라서 다른 사람에게 전달은 못 하게 해요. */
+function addStaffLink_(payload, p, label) {
+  var url = staffLink_(p);
+  if (!url) return payload;
+  payload.reply_markup = { inline_keyboard: [[{ text: label, url: url }]] };
+  payload.protect_content = true;
+  return payload;
+}
+
+/**
  * 직원 한 명에게 텔레그램 알림(직원이 앱에서 알림을 켰을 때만). 보냈으면 true.
- * 직원이 봇을 차단했거나 텔레그램이 안 되면 조용히 넘어가요.
+ * 직원이 봇을 차단했거나 텔레그램이 안 되면 조용히 넘어가요. opts.link: 글 아래에 붙일 앱 열기 단추 이름(예: '출근 찍으러 가기')
  */
 function notifyStaff_(set, p, title, body, opts) {
   if (!set.tgToken || !p || !p.tg) return false;
   if (OUTBOX_) { OUTBOX_.push(function () { notifyStaff_(set, p, title, body, opts); }); return true; }
   try {
-    tgSend_(set.tgToken, {
+    var msg = {
       chat_id: p.tg, text: '[' + set.store + '] ' + title + '\n' + body, disable_web_page_preview: true,
       disable_notification: !!(opts && opts.silent),
-    }, 'staff');
+    };
+    if (opts && opts.link) addStaffLink_(msg, p, opts.link);
+    tgSend_(set.tgToken, msg, 'staff');
     return true;
   } catch (err) {
     console.error(err);
@@ -10088,16 +10119,16 @@ function monthGrid_(ym, fresh) {
   var sh = monthSheet_(ym);
   var g = null;
   if (sh) {
-    var width = Math.max(sh.getLastColumn(), MT.memo + 1), maxCols = 0;
-    var head;
-    try {
-      head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
-    } catch (err) {
-      // 손으로 만든 빈 탭은 칸이 26개뿐일 수 있어요: 있는 칸까지만 읽어요(평소에는 이 길로 안 와서 시트 호출이 늘지 않아요)
-      maxCols = sh.getMaxColumns();
-      width = maxCols;
-      head = sh.getRange(1, 1, 1, width).getDisplayValues()[0];
+    // 시트를 한 번만 읽어요(머리글·줄 수·내용을 따로 물으면 그때마다 기다려요)
+    var all = sh.getDataRange().getDisplayValues(), maxCols = 0;
+    var width = Math.max(all[0].length, MT.memo + 1);
+    var padTo = function (v, n) { v = v.slice(0, n); while (v.length < n) v.push(''); return v; };
+    if (all[0].length < width) {
+      // 손으로 만든 빈 탭은 칸이 26개뿐일 수 있어요: 있는 칸까지만 봐요(평소에는 이 길로 안 와요)
+      var mc = sh.getMaxColumns();
+      if (mc < width) width = maxCols = mc;
     }
+    var head = padTo(all[0], width);
     head = head.map(function (h) { return String(h).trim(); });
     var day1 = -1;
     head.forEach(function (h, i) { if (day1 < 0 && /^\d{1,2}\/1$/.test(h)) day1 = i; });
@@ -10112,12 +10143,13 @@ function monthGrid_(ym, fresh) {
     cols.memo = head.indexOf('메모') > cols.day1 ? head.indexOf('메모') : cols.day1 + 31;
     g = { sh: sh, rows: {}, cols: cols };
     // 1행에 '이름'도 날짜 머리글도 없으면(위에 제목 줄을 끼웠거나 손으로 만든 탭) 칸 위치를 몰라서 읽지도 쓰지도 않아요
-    g.bad = head.indexOf('이름') < 0 && day1 < 0 && sh.getLastRow() > 0;
+    g.bad = head.indexOf('이름') < 0 && day1 < 0 && (all.length > 1 || all[0].some(function (x) { return x !== ''; }));
     g.narrow = !!maxCols && maxCols < cols.day1 + 32; // 맨 오른쪽 칸(메모 등)을 지운 탭: 줄을 넣기 전에 칸을 채워요
-    var last = g.bad ? 0 : sh.getLastRow();
-    if (last >= 3) {
+    if (!g.bad && all.length >= 3) {
       var wide = Math.max(width, cols.day1 + 31);
-      sh.getRange(3, 1, last - 2, maxCols ? Math.min(wide, maxCols) : wide).getDisplayValues().forEach(function (v, i) {
+      if (maxCols) wide = Math.min(wide, maxCols);
+      all.slice(2).forEach(function (v, i) {
+        v = padTo(v, wide);
         var n = String(v[cols.name]).trim();
         if (n && !g.rows[n]) g.rows[n] = { row: i + 3, vals: v };
       });

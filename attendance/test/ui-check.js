@@ -103,7 +103,7 @@ function serve() {
     const name = decodeURIComponent(req.url.split('?')[0]).replace(/^\//, '');
     if (!/^(Index|Admin)\.html$/.test(name)) { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end(fs.readFileSync(path.join(__dirname, '..', name)));
+    res.end(require('../build').slimPage(fs.readFileSync(path.join(__dirname, '..', name), 'utf8'))); // 붙여넣는 파일에 담기는 그대로
   });
   return new Promise((ok) => srv.listen(0, '127.0.0.1', () => { BASE = 'http://127.0.0.1:' + srv.address().port + '/'; ok(srv); }));
 }
@@ -1347,7 +1347,8 @@ async function seen(x, sel) {
   const gp = await open(browser, 'Index.html', g, { device: PHONE['박준호'], ua: ANDROID_KAKAO });
   await gp.page.locator('#me:not([hidden])').waitFor();
   assert.match(await gp.page.textContent('#who'), /박준호/);
-  await gp.page.evaluate(() => { window.__geoFail = 2; });
+  // 미리 재 둔 값이 있으면 그걸로 찍혀서, 이 시험에서는 미리 재기를 멈춰요
+  await gp.page.evaluate(() => { window.warmStop(); window.WARM.list = []; window.WARM.ask = true; window.__geoFail = 2; });
   await gp.page.fill('#pin', '432198');
   await gp.page.click('#btnIn');
   await seen(gp, '#geoHelp:not([hidden])');
@@ -1380,7 +1381,7 @@ async function seen(x, sel) {
     const el = document.getElementById('result');
     return !el.hidden && !el.classList.contains('busy') && /완료|떨어져 있어요|틀렸어요/.test(el.textContent);
   }, null, { timeout: 40000 });
-  await jump.page.evaluate((st) => { window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude, lng: st.longitude, acc: 12 }]; }, STORE);
+  await jump.page.evaluate((st) => { window.warmStop(); window.WARM.list = []; window.WARM.ask = true; window.__geoNext = [{ lat: st.latitude + 0.01, lng: st.longitude, acc: 20 }, { lat: st.latitude, lng: st.longitude, acc: 12 }]; }, STORE);
   await jump.page.fill('#pin', '432198');
   await jump.page.click('#btnOut');
   await settled();
@@ -1395,6 +1396,67 @@ async function seen(x, sel) {
   assert.equal(g.sheet('의심기록').getLastRow(), sus0 + 2, '한 번만 보내요');
   assert.deepEqual(jump.errors, []);
   await jump.page.close();
+
+  // ── 위치 미리 재기: 화면이 열리면 폰 안에서 먼저 재고, 누르면 그 값으로 바로 찍어요. 누르기 전에는 서버에 안 보내요 ──
+  const warm = await open(browser, 'Index.html', g, { device: PHONE['박준호'] });
+  await warm.page.locator('#me:not([hidden])').waitFor();
+  const startWarm = async () => {
+    await warm.page.evaluate(() => { window.S.today = { date: window.S.today && window.S.today.date, tIn: '', tOut: '' }; window.warmStop(); window.warmUp(); });
+    await warm.page.waitForFunction(() => window.WARM.list.length > 0, null, { timeout: 10000 });
+  };
+  await startWarm();
+  assert.match(await warm.page.textContent('#gpsLine'), /미리 재는 중 \(누르기 전에는 안 보내요\)/);
+  await warm.page.waitForTimeout(2200);
+  const fast = await warm.page.evaluate(() => {
+    const t0 = performance.now(), wp = navigator.geolocation.watchPosition;
+    let again = 0;
+    navigator.geolocation.watchPosition = function () { again++; return wp.apply(this, arguments); };
+    return window.locate().then((f) => { navigator.geolocation.watchPosition = wp; return { ms: performance.now() - t0, again, acc: f.acc, age: f.age, on: window.WARM.id, left: window.WARM.list.length }; });
+  });
+  assert.ok(fast.ms < 300, '미리 잰 값으로 바로 끝나요: ' + Math.round(fast.ms) + 'ms');
+  assert.deepEqual([fast.again, fast.on, fast.left], [0, null, 0], '다시 안 재고, 미리 재기를 멈추고, 값을 비워요');
+  // 비운 뒤(막혀서 한 번 더 잴 때)에는 새로 재요
+  const slow = await warm.page.evaluate(() => { const t0 = performance.now(); return window.locate().then(() => performance.now() - t0); });
+  assert.ok(slow > 1500, '새로 잴 때는 예전처럼 재요: ' + Math.round(slow) + 'ms');
+  // 일하는 중(퇴근 1시간 전까지)·다 찍은 날·권한을 아직 안 준 폰은 미리 안 재요
+  const off = await warm.page.evaluate(async () => {
+    const S = window.S, out = [], tick = () => new Promise((r) => setTimeout(r, 200));
+    const old = S.today;
+    S.today = { ...old, tIn: '10:00', tOut: '20:00' }; out.push(window.warmOk());
+    S.today = { ...old, tIn: '00:01', tOut: '', sOut: '23:59' }; out.push(window.nowMin() < 300 || !window.warmOk());
+    S.today = { ...old, tIn: '', tOut: '' };
+    const q = navigator.permissions.query;
+    navigator.permissions.query = () => Promise.resolve({ state: 'prompt' });
+    window.warmUp(); await tick(); out.push(window.WARM.id);
+    navigator.permissions.query = q;
+    S.today = old;
+    return out;
+  });
+  assert.deepEqual(off, [false, true, null]);
+  assert.deepEqual(warm.errors, []);
+  await warm.page.close();
+
+  // ── 텔레그램 알림의 [출근 찍으러 가기]로 열기: 카톡과 다른 브라우저(번호가 따로 저장돼 있어도)인데 새 폰으로 안 막히고, 주소를 늦게 읽어도 내 화면이 바로 열려요 ──
+  g.gs.MEMO_ = {};
+  const tgUrl = g.gs.staffLink_(g.gs.findStaff_('김민우'));
+  assert.match(tgUrl, /[?&]tg=1&d=[0-9a-f]{16}&n=/);
+  const tgw = await open(browser, 'Index.html' + tgUrl.slice(tgUrl.indexOf('?')), g, {
+    device: 'c0c0c0c0c0c0c0c0', ua: 'Mozilla/5.0 (Linux; Android 14; SM-S918N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  });
+  await tgw.page.addInitScript(() => { const u = window.google.script.url, f = u.getLocation; u.getLocation = (cb) => setTimeout(() => f(cb), 60); });
+  await tgw.page.evaluate(() => localStorage.removeItem('att:name'));
+  await tgw.page.reload();
+  await tgw.page.locator('#me:not([hidden])').waitFor();
+  assert.match(await tgw.page.textContent('#who'), /김민우/);
+  assert.equal(await tgw.page.isVisible('#lockCard'), false, '직원 코드도 안 물어요');
+  assert.equal(await tgw.page.isVisible('#inapp'), false, "'카톡 링크로 열어 주세요'가 안 떠요");
+  await tgw.page.fill('#pin', '0123');
+  await tgw.page.click('#btnOut');
+  await tgw.page.waitForFunction(() => /완료|아니에요|틀렸어요|떨어져/.test(document.getElementById('result').textContent) && !document.getElementById('result').classList.contains('busy'), null, { timeout: 40000 });
+  assert.match(await tgw.page.textContent('#result'), /퇴근 완료/);
+  assert.equal(await tgw.page.evaluate(() => localStorage.getItem('att:device')), 'c0c0c0c0c0c0c0c0', '이 브라우저에 있던 번호는 그대로 둬요');
+  assert.deepEqual(tgw.errors, []);
+  await tgw.page.close();
 
   // 가로 스크롤이 생기면 안 돼요
   for (const x of [s, far, pj, a, d, m, jn, jr]) {

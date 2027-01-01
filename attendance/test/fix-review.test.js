@@ -1499,3 +1499,42 @@ test('앱 시작일 전 출근(시험)은 월별·정산 합계와 휴무표에�
   const nov = plain(g.gs.yearData_('2026', ['김민우'])).김민우.months[10];
   assert.deepEqual({ days: nov.days, lateMin: nov.lateMin, lateCount: nov.lateCount }, { days: 0, lateMin: 0, lateCount: 1 });
 });
+
+/* ───── 텔레그램 출근 알림에 앱을 바로 여는 단추 ───── */
+
+test('텔레그램: 출근 전·미출근 알림에 앱을 여는 단추가 붙고, 그 링크로 다른 브라우저에서 찍어도 새 폰으로 막히지 않아요', () => {
+  const g = shop();
+  tgOn(g, ['김민우']);
+  g.gs.MEMO_ = {};
+  const btn = (m) => m.reply_markup && m.reply_markup.inline_keyboard[0][0];
+  const get = (re) => sentTo(g, '김민우').find((m) => re.test(m.text));
+  g.setKst('2026-11-16 09:38'); g.gs.MEMO_ = {}; g.gs.checkMissing();
+  const pre = get(/곧 출근이에요/);
+  assert.equal(btn(pre).text, '출근 찍으러 가기');
+  assert.equal(btn(pre).url, 'https://script.google.com/macros/s/TEST/exec?tg=1&d=' + PHONE.김민우 + '&n=' + encodeURIComponent('김민우'));
+  assert.equal(pre.protect_content, true, '내 전용 주소라 전달은 막아요');
+  g.setKst('2026-11-16 10:12'); g.gs.MEMO_ = {}; g.gs.checkMissing();
+  const late1 = get(/아직 출근을 안 찍었어요/);
+  assert.equal(btn(late1).text, '출근 찍으러 가기');
+  const d = new URL(btn(late1).url).searchParams.get('d');
+  g.gs.MEMO_ = {};
+  // 카톡으로 등록한 폰인데 텔레그램에서 열려 크롬으로 찍어요: 주소의 폰 번호라 통과
+  assert.equal(punchDev(g, '김민우', d, 'Android 크롬').type, 'in');
+  assert.ok(!suspectRows(g).some((x) => x[2] === '새 폰 승인 요청'));
+});
+
+test('텔레그램 단추: 새 폰 승인을 기다리는 사람에게는 안 붙고, PC만 등록됐으면 폰 번호를 빼고, 다른 알림에는 안 붙어요', () => {
+  const g = shop();
+  tgOn(g, ['김민우', '정하나']);
+  g.gs.MEMO_ = {};
+  g.setKst('2026-11-16 09:58'); g.gs.MEMO_ = {};
+  assert.throws(() => punchDev(g, '김민우', '1234123412341234', 'Android 크롬'), /새 폰 승인/);
+  g.setKst('2026-11-16 10:12'); g.gs.MEMO_ = {}; g.gs.checkMissing();
+  const m = sentTo(g, '김민우').find((x) => /에 막혔어요/.test(x.text));
+  assert.ok(m && !m.reply_markup);
+  g.gs.setStaffCell_(ROW.정하나, '등록폰', g.gs.devCell_('0f0f0f0f0f0f0f0f', 'Windows 크롬', '11/14 승인'));
+  g.gs.MEMO_ = {};
+  assert.equal(g.gs.staffLink_(g.gs.findStaff_('정하나')), 'https://script.google.com/macros/s/TEST/exec?tg=1&n=' + encodeURIComponent('정하나'));
+  g.gs.notifyStaff_(g.gs.settings_(), g.gs.findStaff_('정하나'), '다른 소식', '내용');
+  assert.ok(!sentTo(g, '정하나').at(-1).reply_markup);
+});

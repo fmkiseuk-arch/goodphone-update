@@ -801,6 +801,7 @@
   });
   function renderToday(r) {
     saveToday(r);
+    preMonth(r);
     $('perfLine').textContent = r.cached ? '' : r.clientMs != null ? '불러오는 데 ' + (r.clientMs / 1000).toFixed(1) + '초' + (r.ms != null ? ' (서버 ' + (r.ms / 1000).toFixed(1) + '초)' : '') : '';
     A.info = r.info;
     A.role = r.role || 'admin';
@@ -1739,11 +1740,26 @@
     $('supMsg').textContent = '';
     $('leaveTable').innerHTML = '';
     $('leaveMsg').textContent = '';
+    var pre = A.pre && A.pre.ym === ym && Date.now() - A.pre.at < 300000 ? A.pre.m : null; // 뒤에서 미리 받아 둔 것을 먼저 보여 줘요
+    A.pre = null;
+    if (pre) { A.month = pre; renderMonth(); }
     return call('adminMonth', A.cred, ym).then(function (m) {
       if (m.ym !== A.ym) return;
+      if (pre && A.month === pre && JSON.stringify(m) === JSON.stringify(pre)) return; // 그대로면 다시 안 그려요
       A.month = m;
       renderMonth();
     }).catch(function (e) { $('sumTable').innerHTML = '<tr><td class="red">' + esc(e.message) + '</td></tr>'; });
+  }
+
+  /* [오늘]이 뜬 뒤 한 번, 이번 달 [월별]을 뒤에서 미리 받아 둬요(누르면 바로 보이게. 누르면 최신 내용으로 다시 맞춰요) */
+  function preMonth(r) {
+    if (A.preDone || r.cached) return;
+    A.preDone = true;
+    var ym = r.date.slice(0, 7), cred = A.cred;
+    setTimeout(function () {
+      if (A.month || A.cred !== cred) return;
+      call('adminMonth', cred, ym).then(function (m) { if (A.cred === cred && !A.month) A.pre = { ym: m.ym, at: Date.now(), m: m }; }).catch(function () {});
+    }, 400);
   }
 
   /* 확인할 것: 결근?·퇴근 누락을 모아 보고 한 번에 처리 */

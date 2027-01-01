@@ -304,7 +304,7 @@
           주민등록번호는 법(소득세법·4대보험법)에 따라 꼭 필요해서 암호로 바꿔 보관해요. 급여·4대보험 신고를 위해 세무사·노무사에게 맡길 수 있어요. 퇴사 후에는 법에서 정한 기간(근로자 명부 3년, 세금 자료 5년) 동안만 보관하고 지워요.
           동의하지 않을 수 있지만, 그러면 이 앱으로는 등록할 수 없으니 사장님께 직접 말씀해 주세요.</span></label>
       <label class="agree" id="jAgreeJoin"><input type="checkbox" id="jAgreeLoc">
-        <span><b>출퇴근 확인 동의(따로)</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고, 찍은 시간·매장까지 거리·폰 종류·잘못 찍은 시도(비밀번호 틀림, 매장 밖)를 기록해요. 위치 좌표는 저장하지 않고, 퇴사 후 3년까지 보관해요.
+        <span><b>출퇴근 확인 동의(따로)</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고(빨리 찍히게 화면이 열리면 폰 안에서 위치를 미리 재지만, 누르기 전에는 보내지 않아요), 찍은 시간·매장까지 거리·폰 종류·잘못 찍은 시도(비밀번호 틀림, 매장 밖)를 기록해요. 위치 좌표는 저장하지 않고, 퇴사 후 3년까지 보관해요.
           지금 체크하지 않으면 첫 출근 때 다시 물어봐요. 끝내 동의하지 않으면 점장님·사장님이 대신 찍어 줘요.</span></label>
       <button class="send" id="jSend" type="submit">등록하기</button>
     </form>
@@ -345,7 +345,7 @@
         <p class="rmsg" id="pinChangeMsg" hidden></p>
       </form>
       <label class="agree" id="agreeBox" hidden><input type="checkbox" id="agree">
-        <span><b>처음 한 번 동의가 필요해요.</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고, <b>찍은 시간, 매장까지 거리, 폰 종류·이 폰의 등록 번호, 잘못 찍은 시도</b>(비밀번호 틀림, 매장 밖)를 회사 시트에 기록하는 데 동의해요.
+        <span><b>처음 한 번 동의가 필요해요.</b> 출근·퇴근을 누를 때만 휴대폰 위치(GPS)로 매장까지 거리를 계산하고(빨리 찍히게 화면이 열리면 폰 안에서 위치를 미리 재지만, 누르기 전에는 보내지 않아요), <b>찍은 시간, 매장까지 거리, 폰 종류·이 폰의 등록 번호, 잘못 찍은 시도</b>(비밀번호 틀림, 매장 밖)를 회사 시트에 기록하는 데 동의해요.
           위치 좌표는 저장하지 않고, 기록은 퇴사 후 3년까지 보관해요. 동의하지 않아도 돼요. 그때는 점장님·사장님이 대신 찍어 줘요.</span></label>
     </div>
 
@@ -546,7 +546,12 @@
     });
   }
   /* 이 폰의 고유 번호: 처음 열 때 한 번 만들어서 폰에 저장해요. 저장이 안 되는 브라우저면 ''. */
+  function linkDev() { // 텔레그램 알림의 단추로 열었을 때, 주소에 든 내 폰 번호(카톡과 다른 브라우저여도 같은 폰으로 알아봐요)
+    return typeof LINK !== 'undefined' && LINK.tg && /^[0-9a-f]{16}$/.test(LINK.d || '') ? LINK.d : '';
+  }
   function deviceId() {
+    // 이 브라우저에 다른 번호가 이미 있으면 그건 그대로 두고, 이번에만 주소의 번호를 써요
+    if (linkDev()) { if (!mem.get('att:device')) mem.set('att:device', LINK.d); return LINK.d; }
     var id = mem.get('att:device');
     if (id && /^[0-9a-f]{16}$/.test(id)) return id;
     // 저장된 폰 번호가 없는데(아이폰이 저장 정보를 지웠거나 처음) '내 전용 주소'로 열었으면 주소에 든 번호를 써요
@@ -577,7 +582,7 @@
     var text = '';
     if (KAKAO && !mem.get('att:kakaoTip')) {
       text = '<b>카톡 안에서 그대로 쓰세요.</b> 오른쪽 위(또는 아래) ⋯ 메뉴의 <b>"다른 브라우저로 열기"는 누르지 마세요.</b> 다른 브라우저로 열면 "새 폰"으로 보여서 사장님 승인을 다시 받아야 해요.';
-    } else if (OTHER_BROWSER && !mem.get('att:name') && !mem.get('att:brOk')) {
+    } else if (OTHER_BROWSER && !(typeof LINK !== 'undefined' && LINK.tg) && !mem.get('att:name') && !mem.get('att:brOk')) {
       text = '<b>카카오톡에서 받은 링크로 열어 주세요.</b> 이 앱은 카톡 안에서 쓰는 게 기본이에요. 여기(다른 브라우저)서 쓰면 카톡에서 열 때 "새 폰"으로 보여서 사장님 승인을 다시 받아야 해요. 카톡 대화방의 링크를 눌러 다시 열어 주세요.';
     }
     $('inapp').hidden = !text;
@@ -698,6 +703,7 @@
     closeForm();
     REQ.data = null;
     loadHome();
+    warmUp();
   }
 
   /* 오늘 근무·요청·퇴근 누락·쉬운 비밀번호를 한 번에 불러와요 */
@@ -945,11 +951,59 @@
     });
     return best ? { fix: best, votes: top } : null;
   }
+  /* 미리 재기: 화면이 열리면 폰 안에서 위치를 먼저 재 둬요. [출근]을 누르고 기다리는 시간이 줄어요.
+     위치 권한을 이미 허용한 폰만(권한 창을 갑자기 띄우지 않게). 누르기 전에는 아무 데도 안 보내요. 1분이면 멈춰요 */
+  var WARM = { id: null, list: [], at: 0, timer: null, ask: false, text: '위치 미리 재는 중 (누르기 전에는 안 보내요)' };
+  function warmStop() {
+    if (WARM.id != null) navigator.geolocation.clearWatch(WARM.id);
+    clearTimeout(WARM.timer);
+    WARM.id = null;
+    if ($('gpsText').textContent === WARM.text) gpsLine('');
+  }
+  function warmOk() {
+    if (WARM.id != null || S.busy || document.hidden || !S.me || !S.me.agreed || S.me.test || !S.info || S.info.mode === '안함' || $('me').hidden) return false;
+    var t = staleDay() ? null : S.today;
+    if (t && t.tIn && t.tOut) return false; // 오늘 것은 다 찍었어요
+    var end = t && t.tIn && t.sOut ? toMin(t.sOut) : null, now = nowMin();
+    return !(end != null && now != null && now >= 300 && now < end - 60); // 일하는 중에는 안 재요(퇴근 1시간 전부터)
+  }
+  function warmUp() {
+    if (WARM.ask || !warmOk() || !navigator.geolocation || !navigator.permissions || !navigator.permissions.query) return;
+    WARM.ask = true;
+    navigator.permissions.query({ name: 'geolocation' }).then(function (p) {
+      WARM.ask = false;
+      if (p.state !== 'granted' || !warmOk()) return;
+      WARM.list = [];
+      WARM.at = performance.now();
+      WARM.id = navigator.geolocation.watchPosition(function (pos) {
+        var f = fixOf(pos);
+        if (f.age > 15 || WARM.list.some(function (g) { return g.at === f.at && g.lat === f.lat && g.lng === f.lng; })) return;
+        f.got = performance.now(); // 폰 시계가 바뀌어도 안 틀어지는 시계
+        WARM.list.push(f);
+        if (WARM.list.length > 12) WARM.list.shift();
+      }, warmStop, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+      WARM.timer = setTimeout(warmStop, 60000);
+      if ($('gpsLine').hidden) gpsLine(WARM.text);
+    }, function () { WARM.ask = false; });
+  }
+  // 방금(10초 안) 미리 재 둔 값과, 재기 시작한 지 얼마나 됐는지. 한 번 쓰면 비워요(다시 잴 때는 새로 재요)
+  function warmTake() {
+    var now = performance.now(), ms = WARM.id != null ? now - WARM.at : 0;
+    var list = WARM.list.filter(function (f) { return now - f.got <= 10000; });
+    list.forEach(function (f) { f.age += Math.round((now - f.got) / 1000); });
+    warmStop();
+    WARM.list = [];
+    return { list: list, ms: ms };
+  }
+  document.addEventListener('visibilitychange', function () { if (document.hidden) warmStop(); else warmUp(); });
+  document.addEventListener('pointerdown', warmUp);
+
   function locate(onFix) {
     return new Promise(function (ok, no) {
       var geo = navigator.geolocation;
       if (!geo) return no({ code: 0 });
-      var list = [], done = false, id = null, timers = [], t2 = false, t3 = false;
+      var warm = warmTake();
+      var list = warm.list, done = false, id = null, timers = [], t2 = warm.ms >= 2000, t3 = warm.ms >= 3000;
       function stop() {
         done = true;
         if (id != null) geo.clearWatch(id);
@@ -969,6 +1023,12 @@
         var b = pickFix(list, 25);
         if (!b) return;
         if ((b.votes >= 2 && b.fix.acc <= 25) || (t2 && b.fix.acc <= 25) || (t3 && b.fix.acc <= 60)) finish();
+      }
+      if (list.length) { // 미리 재 둔 위치가 쓸 만하면 바로 끝나요
+        var w = pickFix(list, 25);
+        if (onFix && w) onFix(w.fix, list.length);
+        check();
+        if (done) return;
       }
       id = geo.watchPosition(function (p) {
         if (done) return;
@@ -2170,7 +2230,7 @@
   /* 입사 등록(처음 온 직원)과 내 인사 정보(이미 일하는 직원) — 같은 칸을 써요 */
   var JOIN = { mode: 'join' };
   // 입사 등록 링크: 주소 끝에 ?join=지점이름(&code=입사코드)가 붙어 있으면 양식을 바로 열고 지점·코드를 채워요
-  var LINK = { join: false, store: '', code: '', d: '', n: '' };
+  var LINK = { join: false, store: '', code: '', d: '', n: '', tg: false };
   try {
     google.script.url.getLocation(function (loc) {
       var q = (loc && loc.parameter) || {};
@@ -2178,6 +2238,7 @@
       // 내 전용 주소(?d=폰번호&n=이름): 아이폰이 저장 정보를 지워도 이 주소로 열면 같은 폰으로 알아봐요
       if (/^[A-Za-z0-9_-]{8,64}$/.test(q.d || '')) LINK.d = q.d;
       if (q.n) LINK.n = String(q.n).trim();
+      if (q.tg === '1') { LINK.tg = true; paintInapp(); } // 텔레그램 알림의 단추로 열었어요: '카톡 링크로 열어 주세요'는 안 보여요
       if (q.code) LINK.code = String(q.code).replace(/\D/g, '').slice(0, 6);
     });
   } catch (e) { /* 주소를 못 읽어도 괜찮아요 */ }
@@ -2557,7 +2618,7 @@
 
   /* 이름 목록 받기: 이 폰에 넣어 둔 직원 코드와 이 폰 번호를 같이 보내요(등록된 폰이면 코드 없이 내 이름만 와요) */
   function staffList(code) {
-    return call('getStaffList', code != null ? code : mem.get('att:scode') || '', mem.get('att:device') || LINK.d || '');
+    return call('getStaffList', code != null ? code : mem.get('att:scode') || '', linkDev() || mem.get('att:device') || LINK.d || '');
   }
   $('lockForm').addEventListener('submit', function (e) {
     e.preventDefault();
@@ -2593,7 +2654,7 @@
      (내 오늘 기록과 이름 목록을 동시에 받아요). 새 목록이 오면 바뀐 것만 맞춰요 */
   var early = null;
   try { early = JSON.parse(mem.get('att:info') || 'null'); } catch (e) { early = null; }
-  var earlyName = mem.get('att:name') || LINK.n;
+  var earlyName = (LINK.tg && LINK.n) || mem.get('att:name') || LINK.n;
   if (early && early.staff && earlyName && !mem.get('att:join') && early.staff.some(function (p) { return p.name === earlyName; })) {
     S.info = early;
     $('store').textContent = early.store;
@@ -2601,10 +2662,11 @@
     renderNames();
     pick(earlyName);
   } else early = null;
-  var bootDev = mem.get('att:device') || LINK.d || '';
+  var bootDev = linkDev() || mem.get('att:device') || LINK.d || '';
   staffList().then(function (info) {
     // 내 전용 주소(?d=폰번호)를 늦게 읽어서 폰 번호 없이 물어봤으면 한 번 더(등록된 폰이면 코드 없이 열려요)
-    if (info.locked && !bootDev && (mem.get('att:device') || LINK.d)) return staffList();
+    // 텔레그램 단추로 열었는데 주소를 늦게 읽었으면 그 폰 번호로 다시
+    if (linkDev() ? bootDev !== linkDev() : info.locked && !bootDev && (mem.get('att:device') || LINK.d)) return staffList();
     return info;
   }).then(function (info) {
     if (info.codeBad) mem.set('att:scode', null); // 사장님이 코드를 바꿨어요: 새 코드를 다시 넣어요
@@ -2618,6 +2680,7 @@
       // 이미 내 화면을 열었어요: 내 정보(매장·비밀번호 유무·테스트)가 바뀌었을 때만 다시 열어요
       var meNow = null;
       info.staff.forEach(function (p) { if (p.name === S.me.name) meNow = p; });
+      if (LINK.tg && LINK.n && S.me.name !== LINK.n && info.staff.some(function (p) { return p.name === LINK.n; })) return pick(LINK.n); // 텔레그램 주소를 늦게 읽었어요
       if (!meNow) return show('pick');
       if (meNow.store !== S.me.store || meNow.pin !== S.me.pin || meNow.test !== S.me.test) return pick(meNow.name);
       if (meNow.agreed && !S.me.agreed) { S.me.agreed = true; renderPinBox(); } // 다른 폰에서 동의했으면
@@ -2627,7 +2690,7 @@
     var join = mem.get('att:join');
     if (join && !info.staff.some(function (p) { return p.name === join; })) return checkJoin(true);
     if (join) mem.set('att:join', null);
-    if (!saved && LINK.n) saved = LINK.n; // 내 전용 주소로 열었으면 이름도 주소에서
+    if (LINK.n && (!saved || LINK.tg)) saved = LINK.n; // 내 전용 주소로 열었으면 이름도 주소에서
     if (info.only && info.staff.length === 1 && !info.staff.some(function (p) { return p.name === saved; })) saved = info.staff[0].name; // 이 폰에 등록된 사람
     if (saved && info.staff.some(function (p) { return p.name === saved; })) pick(saved);
     else if (LINK.join) openJoin('join'); // 입사 등록 링크(?join=지점)로 처음 온 사람은 바로 양식으로

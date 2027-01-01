@@ -748,7 +748,7 @@ test('같은 순간에 보낸 요청도 번호가 겹치지 않아요', () => {
 test('한 파일 버전(dist/Code.gs): 최신이고, 화면과 기능이 그대로 돌아가요', () => {
   const fs = require('fs');
   const path = require('path');
-  const { bundle } = require('../build');
+  const { bundle, slimPage } = require('../build');
   const dist = path.join(__dirname, '..', 'dist', 'Code.gs');
   assert.equal(fs.readFileSync(dist, 'utf8'), bundle(), 'dist/Code.gs 가 예전 거예요. node attendance/build.js 를 실행하세요.');
 
@@ -757,8 +757,8 @@ test('한 파일 버전(dist/Code.gs): 최신이고, 화면과 기능이 그대�
   const admin = g.gs.doGet({ parameter: { page: 'admin' } });
   assert.equal(staff.title, '출퇴근');
   assert.equal(admin.title, '출퇴근 관리');
-  assert.equal(staff.html, fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8'));
-  assert.equal(admin.html, fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8'));
+  assert.equal(staff.html, slimPage(fs.readFileSync(path.join(__dirname, '..', 'Index.html'), 'utf8')), '설명만 빼고 그대로');
+  assert.equal(admin.html, slimPage(fs.readFileSync(path.join(__dirname, '..', 'Admin.html'), 'utf8')), '설명만 빼고 그대로');
 
   g.gs.setup();
   g.gs.setSetting_('관리자PIN', '582941');
